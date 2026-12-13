@@ -90,6 +90,9 @@ class Meter:
         self.stated_usd: float | None = None
         self.errors = 0
         self.extra: dict[str, Any] = {}
+        #: each turn's work as the platform measured it (``timing.worked_ms`` of its last
+        #: ``usage``), by turn id: its waits for the researcher are not in it
+        self.worked_ms: dict[str, float] = {}
 
     def turn(self) -> Turn:
         turn = Turn(self.clock)
@@ -103,6 +106,14 @@ class Meter:
         if usage.get("cost_usd") is not None:
             self.stated_usd = (self.stated_usd or 0.0) + float(usage["cost_usd"])
         self.models.update(c["model"] for c in usage.get("calls") or [] if c.get("model"))
+        worked = (usage.get("timing") or {}).get("worked_ms")
+        if worked is not None and usage.get("turn_id"):
+            # a resumed turn's usage holds the work of its earlier runs too: the last one counts
+            self.worked_ms[str(usage["turn_id"])] = float(worked)
+
+    def worked(self) -> float:
+        """Seconds of work of every turn so far, waits for the researcher apart."""
+        return sum(self.worked_ms.values()) / 1000
 
     def usd(self) -> float | None:
         if self.stated_usd is not None:
@@ -138,6 +149,7 @@ class Meter:
             ],
             **{f"{kind}_tokens": n for kind, n in self.tokens.items()},
             "usd": self.usd(),
+            "worked_s": round(self.worked(), 3),
             "errors": self.errors,
             "wall_s": seconds(self.clock() - self.start),
             **self.extra,

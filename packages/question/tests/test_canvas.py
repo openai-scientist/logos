@@ -2,16 +2,15 @@ from logos_data.record import MemoryRecord
 from logos_question import framing
 from logos_question.canvas import PIECES, canvas
 from logos_question.cards import card
-from logos_question.literature.models import Paper
-from logos_question.objects import Chain, Decision, Gap, Hypothesis, Question
+from logos_question.objects import Chain, Decision, FoundPaper, Gap, Hypothesis, Question
 
 ABSTRACT = "Students who work long hours report lower grades in their first year."
 
 
 def _study():
     record = MemoryRecord()
-    paper = Paper(paper_id="p1", title="Work and grades", year=2020, doi="10.1/x",
-                  abstract=ABSTRACT)  # fmt: skip
+    paper = FoundPaper(id="p1", title="Work and grades", year=2020, doi="10.1/x",
+                       abstract=ABSTRACT)  # fmt: skip
     kept = record.append(card(paper, included=True, reason="on topic", by="agent:q",
                               quote="lower grades"))  # fmt: skip
     gap = record.append(Gap(kind="context", text="No study of Vietnam.", proposed_by="agent:q",

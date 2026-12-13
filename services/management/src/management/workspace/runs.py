@@ -29,6 +29,7 @@ import os
 import platform
 import uuid as uuid_module
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import metadata
@@ -134,6 +135,9 @@ class Run:
             "datasets": started.get("datasets") or ended.get("datasets") or [],
             "datasets_at_end": ended.get("datasets"),
             "plan": started.get("plan"),
+            **({"question_intake": started["question_intake"],
+                "question_data": started.get("question_data")}
+               if "question_intake" in started else {}),
             "lineage": started.get("lineage", {}),
             "conditions": started.get("conditions", []),
             "environment": started.get("environment", {}),
@@ -360,6 +364,8 @@ async def start_run(
     conditions: list[str] | None = None,
     datasets: list[dict[str, Any]] | None = None,
     plan: dict[str, Any] | None = None,
+    question_intake: dict[str, Any] | None = None,
+    question_data: dict[str, Any] | None = None,
 ) -> Run:
     """Open the next Run of ``workspace``, in ``db``'s transaction (under the Workspace's write
     lock). Refused while another Run is open: a Workspace's Runs follow one another.
@@ -373,8 +379,24 @@ async def start_run(
     runs = await runs_of(db, workspace.id)
     if any(r.finished is None for r in runs):
         raise APIError(409, "RUN_OPEN", "A Run of this Workspace is open: finish it first")
+    if workspace.kind == "question" and question_intake is None and runs:
+        previous = runs[-1].data
+        if "question_intake" in previous:
+            if trigger == "link":
+                raise APIError(422, "QUESTION_INTAKE_REQUIRED", "Select the sources for this Link")
+            question_intake = previous["question_intake"]
+            question_data = previous.get("question_data")
     title = " ".join(str(title).split())[:120] or "Run"
     inputs, sources = await _inputs(db, workspace)
+    if question_intake is not None:
+        inputs = [i for i in inputs if question_data and i["input_id"] == question_data["input_id"]]
+        sources = [
+            s
+            for s in sources
+            if any(
+                s["object_id"] == i["object_id"] and s["version"] == i["version"] for i in inputs
+            )
+        ]
     if conditions is None:
         conditions, bound = await _binding_links(db, workspace, inputs)
         if bound:
@@ -391,6 +413,11 @@ async def start_run(
         "conditions": list(dict.fromkeys(conditions or [])),
         "environment": environment_of(app_state),
         **({"plan": plan} if plan else {}),
+        **(
+            {"question_intake": question_intake, "question_data": question_data}
+            if question_intake is not None
+            else {}
+        ),
     }
     run_id = str(uuid4())
     row = await append_record(
@@ -438,6 +465,25 @@ def instructions_for(run: Run | None) -> str | None:
         f"## The current Run\n\nThis work is Run #{run.number:03d} of this Workspace, titled "
         f'"{title}" (the title of the Run, not the name of the Workspace).'
     ]
+    selection = run.data.get("question_intake")
+    if selection:
+        if selection["mode"] == "literature_only":
+            lines.append(
+                "This is a literature-only Run. There is no pinned dataset. Use the selected "
+                "documents and permitted literature to frame the question."
+            )
+        elif not run.data.get("question_data"):
+            lines.append(
+                "The Run expects a DSW input and has no accepted data publication. Record the "
+                "integrity limit. Use the selected sources for research you can support."
+            )
+        public_sources = {
+            "selected_only": "Use only the sources selected in the intake.",
+            "search_allowed": "You may search public literature.",
+            "propose_first": "Ask for approval before admitting proposed public papers.",
+        }
+        if policy := public_sources.get(selection.get("public_sources")):
+            lines.append(policy)
     link = (run.data.get("lineage") or {}).get("link")
     if link:
         lines.append(
@@ -461,7 +507,7 @@ def instructions_for(run: Run | None) -> str | None:
             f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
             "next one: say what was done and what is left, and end the turn."
         )
-    return "\n\n".join(lines) if link or conditions or until else None
+    return "\n\n".join(lines) if selection or link or conditions or until else None
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------
@@ -516,7 +562,22 @@ def outputs_of(rows: list[StudyRecord]) -> dict[str, Any]:
         for r in rows
         if r.kind == "dataset.published" and (r.payload or {}).get("dataset_version_id")
     ]
-    return {"objects": listed, "core_objects": dict(core), "published_versions": published}
+    products = [
+        {
+            "id": row.object_id,
+            "kind": row.object_kind,
+            "version": row.version,
+            "sha256": row.payload["product"]["sha256"],
+        }
+        for row in latest.values()
+        if row.status == "committed" and row.payload.get("product")
+    ]
+    return {
+        "objects": listed,
+        "core_objects": dict(core),
+        "published_versions": published,
+        "products": products,
+    }
 
 
 async def described_outputs(db: AsyncSession, rows: list[StudyRecord]) -> dict[str, Any]:
@@ -577,23 +638,7 @@ async def metrics_of(
     }
 
 
-async def finish_run(
-    db: AsyncSession,
-    workspace: Workspace,
-    run_id: str,
-    *,
-    status: str,
-    reason: str | None,
-    actor_user_id: UUID | None,
-) -> Run:
-    """End the open Run ``run_id`` with ``status``: its outputs and metrics are computed from
-    its records and frozen with it. Refused while a turn runs or waits in the Workspace (the
-    turn belongs to the Run), and for a Run already finished: history is not rewritten."""
-    if status not in ENDS:
-        raise APIError(422, "INVALID_STATUS", f"A Run ends as one of: {', '.join(ENDS)}")
-    if status != "completed" and not (reason or "").strip():
-        raise APIError(422, "REASON_REQUIRED", f"A Run that ends {status} needs its reason")
-    run = await run_of(db, workspace.id, run_id)
+async def ensure_finishable(db: AsyncSession, workspace: Workspace, run: Run) -> None:
     if run.finished is not None:
         raise APIError(409, "RUN_FINISHED", "This Run is finished; a correction is a new Run")
     busy = await db.scalar(
@@ -603,11 +648,42 @@ async def finish_run(
     )
     if busy:
         raise APIError(409, "RUN_BUSY", "A turn of the agent runs or waits in this Run")
+
+
+@dataclass(frozen=True)
+class PreparedCompletion:
+    publish: Callable[..., Awaitable[None]]
+    dataset_id: UUID | None = None
+    review_required_message: str | None = None
+
+
+async def finish_run(
+    db: AsyncSession,
+    workspace: Workspace,
+    run_id: str,
+    *,
+    status: str,
+    reason: str | None,
+    actor_user_id: UUID | None,
+    data_revision: int | None = None,
+    handoff: bool = False,
+) -> Run:
+    """End the open Run ``run_id`` with ``status``: its outputs and metrics are computed from
+    its records and frozen with it. Refused while a turn runs or waits in the Workspace (the
+    turn belongs to the Run), and for a Run already finished: history is not rewritten."""
+    if status not in ENDS:
+        raise APIError(422, "INVALID_STATUS", f"A Run ends as one of: {', '.join(ENDS)}")
+    if status != "completed" and not (reason or "").strip():
+        raise APIError(422, "REASON_REQUIRED", f"A Run that ends {status} needs its reason")
+    run = await run_of(db, workspace.id, run_id)
+    await ensure_finishable(db, workspace, run)
     rows = await _records_between(db, workspace.id, run.start_seq, None)
     finished_at = datetime.now(UTC)
     inputs, _ = await _inputs(db, workspace)
     data = {
         "status": status,
+        **({"handoff": True} if handoff else {}),
+        **({"data_revision": data_revision} if data_revision is not None else {}),
         "reason": (reason or "").strip() or None,
         "datasets": await datasets_of(db, workspace, inputs),
         "outputs": await described_outputs(db, rows),

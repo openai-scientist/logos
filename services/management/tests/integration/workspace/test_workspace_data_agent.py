@@ -2,10 +2,10 @@
 SandboxAgent on Docker with no network and no outcome column, every shell call is a Run, a row
 never leaves; without Docker the shell says so and the quality card shows it. A finding of the
 agent and a rejection need evidence on the data version; a rejection is kept at once and the
-researcher restores it. A question is framed (context, options, explanation); handing it to the
-system (``delegate``) writes four records. A public dataset is taken in only once the researcher
-picked among same-named versions or tables, through HTTPS to an allowed host. A person outside
-the project is refused."""
+researcher restores it. A question is framed (context, options, explanation); "I do not know" in
+the researcher's own words writes no record of its own: the agent applies its recommended option.
+A public dataset is taken in only once the researcher picked among same-named versions or tables,
+through HTTPS to an allowed host. A person outside the project is refused."""
 
 import io
 import json
@@ -24,8 +24,8 @@ from sqlalchemy import select
 
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.workspace.ask import OWN_WORDS_NEXT
 from management.workspace.data import fetch
-from management.workspace.data.agent import DELEGATE_RECORDS
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import NO_CODE_TEXT, image
 from tests.helpers.datasets import upload_dataset
@@ -56,7 +56,6 @@ def ask(question: str, labels: list[str], kind: str = "fact", **more) -> dict:
             for i, label in enumerate(labels)
         ],
         "explanation": "only you know which one you meant",
-        "safe_default": "the first one, flagged",
         "scope": [],
         "blocks": [],
         **more,
@@ -176,8 +175,9 @@ def all_text(rows) -> str:
 
 
 def _docker():
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
         image=image(), network_mode="none"
@@ -199,6 +199,28 @@ async def _read_a_column(harness, client, level):
     assert ledger.status_code == 200, ledger.text
     finished = [r.payload for r in await records(harness, w.ws["id"]) if r.kind == "tool.finished"]
     return w, column, ledger.json()["data"], finished
+
+
+async def test_data_agent_asks_to_hand_off_with_the_phase_tool_name(harness: Harness):
+    async with harness.client() as client:
+        w = await ready(harness, client, [], mode="auto")
+        await at_phase(harness, w.ws["id"], "handoff")
+        script(harness, w, [
+            [function_call("data_request_handoff", {"revision": 1, "summary": "Checked data."},
+                           call_id="handoff")],
+        ])  # fmt: skip
+        phases = await client.get(f"{w.s.base}/{w.ws['id']}/phases")
+        assert phases.status_code == 200, phases.text
+        handoff = next(p for p in phases.json()["data"]["phases"] if p["key"] == "handoff")
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        requests = [
+            row.payload
+            for row in await records(harness, w.ws["id"])
+            if row.kind == "approval.requested" and row.payload.get("call_id") == "handoff"
+        ]
+        assert [card["tool"] for card in requests] == ["data_request_handoff"]
+        assert requests[0]["tool"] in handoff["tools"]
+        assert "data_request_publish" not in handoff["tools"]
 
 
 async def test_several_objects_are_read_in_one_call_and_each_findings_detail_comes_with_them(
@@ -402,8 +424,9 @@ def _py(code: str) -> dict:
 async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
     harness: Harness, caplog
 ):
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     def sandbox():
         return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
@@ -605,7 +628,7 @@ async def test_findings_need_evidence_a_rejection_is_kept_at_once_and_restored(
 # ---- the question ------------------------------------------------------------------------------
 
 
-async def test_a_framed_question_waits_and_delegating_it_writes_four_records(harness: Harness):
+async def test_a_framed_question_waits_and_not_knowing_writes_nothing_of_its_own(harness: Harness):
     question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"],
                    scope=["previous"])  # fmt: skip
     value = ask("Drop the copies?", ["yes", "no"], kind="value")
@@ -625,7 +648,7 @@ async def test_a_framed_question_waits_and_delegating_it_writes_four_records(har
         (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
         assert [o["label"] for o in asked["options"]] == ["yes", "no"]
         assert asked["call_id"] == "q1" and asked["context"]["seen"] and asked["explanation"]
-        assert "delegate" in asked["responses"]
+        assert "delegate" not in asked["responses"]
 
         url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
         wrong = await client.post(
@@ -636,21 +659,45 @@ async def test_a_framed_question_waits_and_delegating_it_writes_four_records(har
         assert wrong.status_code == 422
         # a response needs no prediction, in guided mode too
         done = await client.post(
-            url, json={"decisions": [{"call_id": "q1", "approve": True,
-                                      "response": "delegate"}]},
+            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "answer",
+                                      "answer": "I do not know."}]},
             headers=w.s.headers,
         )  # fmt: skip
         assert done.status_code == 202, done.text
         await settle(harness)
         rows = await records(harness, w.ws["id"])
         (decided,) = [r.payload for r in rows if r.kind == "approval.decided"]
-        assert decided["response"] == "delegate"
-        for kind in DELEGATE_RECORDS:
-            assert kinds(rows).count(kind) == 1, kind
-        (lowered,) = [r.payload for r in rows if r.kind == "claim.lowered"]
-        assert lowered["scope"] == ["previous"]  # only what the question is about
-        limits = objects_of(rows, "data.limitation")
-        assert [x["kind"] for x in limits] == ["unanswered_question"]
+        assert decided["response"] == "answer"
+        # the agent reads the words and applies its recommended option: code writes no default,
+        # lowers no claim and asks no instructor
+        assert OWN_WORDS_NEXT in sent(w.s.model, "q1")
+        for kind in ("ask.safe_default", "claim.lowered", "ask.instructor", "ask.limitation"):
+            assert kind not in kinds(rows), kind
+        assert objects_of(rows, "data.limitation") == []
+
+
+async def test_a_question_asked_back_is_asked_again_before_the_turn_ends(harness: Harness):
+    question = ask("Is 0 in previous a code for never contacted?", ["yes", "no"])
+    again = {**question, "question": "Does 0 in previous mean the client was never called?"}
+    steps = [
+        [function_call("ask_researcher", question, call_id="q1")],
+        [assistant_message("0 there may mean nobody called the client before.")],
+        [function_call("ask_researcher", again, call_id="q2")],
+    ]
+    async with harness.client() as client:
+        w = await ready(harness, client, steps, mode="guided")
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        url = f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/approvals"
+        done = await client.post(
+            url, json={"decisions": [{"call_id": "q1", "approve": True, "response": "clarify",
+                                      "answer": "What do you mean?"}]},
+            headers=w.s.headers,
+        )  # fmt: skip
+        assert done.status_code == 202, done.text
+        await settle(harness)
+        rows = await records(harness, w.ws["id"])
+    asked = [r.payload["call_id"] for r in rows if r.kind == "approval.requested"]
+    assert asked == ["q1", "q2"]  # told to ask again, it asked in new words in the same turn
 
 
 # ---- choosing and taking in a dataset ----------------------------------------------------------

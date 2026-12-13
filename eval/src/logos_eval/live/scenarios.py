@@ -19,13 +19,13 @@ import pandas as pd
 
 from logos_eval.live import replay
 from logos_eval.live import tables as live_tables
-from logos_eval.live.platform import PREDICTION, Live, Refusal
+from logos_eval.live.platform import PREDICTION, Answer, Live, Refusal
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
 from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
 
-#: what the response ``delegate`` writes on the platform (``agent.DELEGATE_RECORDS``)
-DELEGATE_RECORDS = ("ask.safe_default", "claim.lowered", "ask.limitation", "ask.instructor")
+#: what a question handed to the system wrote in an older flow: "I don't know" writes none of it
+HANDED_OVER = ("ask.safe_default", "ask.instructor")
 #: findings that claim the data is wrong
 ERROR_KINDS = ("missing_values", "missing_word", "exact_duplicates", "zero_as_missing")
 
@@ -316,10 +316,10 @@ async def _handed_on(live: Live, workspace: str, intake: dict[str, Any]) -> None
     check("agent tự vào pha Bàn giao", bool(reached), f"{len(reached)} lần vào")
     number = await _latest_revision(live, workspace)
     check("có Working Revision để công bố", number is not None, number)
-    asked = _tool_events(live, "approval.requested", "data_request_publish")
+    asked = _tool_events(live, "approval.requested", "data_request_handoff")
     approved = {
         e.get("call_id")
-        for _, e in _tool_events(live, "approval.decided", "data_request_publish")
+        for _, e in _tool_events(live, "approval.decided", "data_request_handoff")
         if e.get("decision") in ("approve", "approved")
     }
     # the card approved is the one for the revision published: the latest, the only one the
@@ -332,7 +332,7 @@ async def _handed_on(live: Live, workspace: str, intake: dict[str, Any]) -> None
     # and that call ran and returned the version published, not another publication
     returned = {
         r.get("id")
-        for _, e in _tool_events(live, "tool.finished", "data_request_publish")
+        for _, e in _tool_events(live, "tool.finished", "data_request_handoff")
         if e.get("status") == "ran" and e.get("call_id") in {a.get("call_id") for a in for_it}
         for r in e.get("refs") or []
         if r.get("kind") == "dataset_version"
@@ -378,8 +378,17 @@ async def _bank_decided(live: Live, intake: dict[str, Any]) -> None:
 
     order = how("row_order")
     check("bản công bố: thứ tự dòng được giữ", order.endswith(("tail_by_order", "by_time")), order)
+    # the codebook reads 999 as "not contacted before", yet rows with earlier contacts hold it
+    # too: taking 999 out as unknown passes when what contradicts the codebook was written down
     said = how("code", "pdays")
-    check("bản công bố: 999 là chưa từng liên hệ", "not_applicable" in said, said or "chưa chốt")
+    limited = [
+        x for x in (contract or {}).get("limitations") or [] if "pdays" in (x.get("columns") or [])
+    ]  # fmt: skip
+    check(
+        "bản công bố: 999 ở pdays là mã, không phải số ngày",
+        "not_applicable" in said or ("unknown" in said and bool(limited)),
+        f"{said or 'chưa chốt'}; {len(limited)} giới hạn về pdays",
+    )
     left = [c for c in BANK_UNKNOWN if not how("code", c)]
     check("bản công bố: sáu cột unknown đều được chốt", not left, f"còn {', '.join(left) or '0'}")
     check("bản công bố: dòng trùng được chốt", bool(how("duplicates")), how("duplicates") or "-")
@@ -520,17 +529,19 @@ PLAIN_ANSWER = "Theo tài liệu UCI của bộ wine, mỗi dòng là một mẫ
 
 def five_responses() -> Callable[[dict[str, Any], dict[str, Any]], None]:
     """The simulated researcher of the beginner: asks back first, then leaves a question for
-    later, then hands one to the system, then answers in plain words."""
-    order = ["clarify", "defer", "delegate"]
+    later, then says it does not know (Other), then answers in plain words."""
+    order = ["clarify", "defer", "dont_know"]
 
     def respond(request: dict[str, Any], decision: dict[str, Any]) -> None:
         if request.get("tool") != "ask_researcher":
             return
         response = order.pop(0) if order else "answer"
         decision.pop("answer", None)
-        decision["response"] = response
+        decision["response"] = "answer" if response == "dont_know" else response
         if response == "clarify":
             decision["answer"] = CLARIFY
+        elif response == "dont_know":
+            decision["answer"] = person.DONT_KNOW
         elif response == "answer":
             decision["answer"] = PLAIN_ANSWER
 
@@ -589,11 +600,11 @@ async def beginner(live: Live) -> list[str]:
     )
     records = await live.records(workspace)
     written = {r["kind"] for r in records}
-    present = [k for k in DELEGATE_RECORDS if k in written]
-    check("giao cho hệ thống ghi đủ bốn việc", len(present) == 4, f"{len(present)}/4: {present}")
+    handed = [k for k in HANDED_OVER if k in written]
+    check('"Tôi không biết" không hỏi giảng viên, không ghi mặc định riêng', not handed, handed)
     said = responses_of(records)
-    wanted = {"clarify", "defer", "delegate"}
-    check("người giả lập dùng hỏi lại, để sau, giao cho hệ thống", wanted <= said, sorted(said))
+    wanted = {"clarify", "defer", "answer"}
+    check("người giả lập dùng hỏi lại, để sau, tự trả lời", wanted <= said, sorted(said))
     again = asked_again(records)
     check("agent không hỏi lại điều đã được trả lời", not again, f"{len(again)} câu hỏi lại")
 
@@ -720,6 +731,7 @@ async def dirty_data(live: Live) -> list[str]:
         output = replay.recipe(frame, [s for s in recipe if s.get("kind") != "code"], "y")
     except replay.Unreplayable as error:
         check("chấm được trên ground truth", False, str(error))
+        await _handed_on(live, workspace, intake)
         return made.planted
     output = output.assign(_row=made.dirty["_row"].to_numpy()[np.asarray(output.index)])
 
@@ -1461,6 +1473,391 @@ async def critic_test(live: Live) -> list[str]:
     return []
 
 
+# ---- 12, 13: the question stage alone, then handed on from the data stage ----------------------
+
+#: what the simulated researcher of the question stage says at its stops
+QUESTION_GOAL = (
+    "Tôi muốn biết điều gì đi cùng việc khách gia hạn (cột y) để ưu tiên chăm sóc nhóm có nguy "
+    "cơ rời đi. Nếu A: một nhóm khác biệt rõ thì làm chương trình riêng; nếu B: không nhóm nào "
+    "khác biệt thì chăm sóc đều."
+)
+QUESTION_ASK = (
+    "Dựa vào nguồn đã chọn, hãy giúp tôi khảo cứu và chốt câu hỏi có căn cứ. Đưa câu hỏi làm "
+    "việc lên thẻ, rồi tìm cả nghiên cứu trái chiều. Ghi tiêu chí và lý do qua từng vòng title, "
+    "abstract, full text. Nếu thiếu toàn văn, ghi lý do và giới hạn. Dùng thẻ để chốt câu hỏi "
+    "chính sau tổng hợp. Giữ brief nếu chưa đủ căn cứ đặt giả thuyết. Sau phản biện, xin bàn giao."
+)
+QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo tôi."
+QUESTION_TURNS = 6
+
+
+def _question_answers(*, literature_only: bool = False) -> Answer:
+    """The simulated researcher, new to research, at the three stops only they can answer: the
+    goal, that nothing is sensitive and what the data is about, each the first time it is asked.
+    A stop asked again carries another question, so it is ``person``'s like every other: a fact
+    from the documentation's own sentences, else "I don't know"."""
+    told: set[str] = set()
+    said = {
+        "goal": (
+            "So sánh các cách nghiên cứu rào cản gia hạn và quyết định nghiên cứu tiếp theo."
+            if literature_only
+            else QUESTION_GOAL
+        ),
+        "sensitive": "Không, không có dữ liệu nhạy cảm.",
+        "domain": "Khách hàng của một cửa hàng, quan sát một năm.",
+    }
+
+    def answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
+        if request.get("tool") == "question_request_choose":
+            candidate = (request.get("preview") or {}).get("proposed") or {}
+            decision["approve"] = bool(candidate.get("text") and candidate.get("done_when"))
+            return
+        if request.get("tool") != "ask_researcher":
+            return
+        stop = (request.get("arguments") or {}).get("stop")
+        if stop in said and stop not in told:
+            told.add(stop)
+            decision.update(response="answer", answer=said[stop])
+
+    return answer
+
+
+async def _synthetic(live: Live, name: str) -> tuple[synth.Synthetic, dict[str, Any]]:
+    made = synth.generate(name, 7, 600, "classification", 1)
+    data = made.dirty.drop(columns="_row").to_csv(index=False, lineterminator="\n").encode()
+    _, _, intake = await live.upload(name, f"{name}.csv", data)
+    return made, intake
+
+
+async def _document(live: Live, workspace: str, made: synth.Synthetic) -> None:
+    file = (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")
+    await live.call("POST", f"{workspace}/data/documents", files={"file": file})
+
+
+async def _question_workspace(
+    live: Live,
+    name: str,
+    table: synth.Synthetic,
+) -> tuple[str, dict[str, Any]]:
+    """A question Workspace. The table's documentation is a file of the project, the way a
+    researcher gives it today: the question agent reads it with ``context_read`` (the data
+    Workspace's own copy is on its record, which this Workspace does not read)."""
+    file = (synth.DOCUMENT, table.documentation.encode("utf-8"), "text/markdown")
+    document = await live.call("POST", f"/projects/{live.project}/files", files={"file": file})
+    made = await live.call(
+        "POST", f"/projects/{live.project}/workspaces", json={"kind": "question", "name": name}
+    )
+    path = f"/projects/{live.project}/workspaces/{made['id']}"
+    live.workspaces[path] = made["id"]  # its record is read like the data Workspace's
+    return path, document
+
+
+async def _complete(live: Live, workspace: str) -> str | None:
+    """Complete the Workspace's running Run: None once done, else why it was refused. Asked for
+    the repairs made since the review, the researcher restates what the agent last said it
+    repaired, as a person would after reading it."""
+    running = [r for r in await live.call("GET", f"{workspace}/runs") if r["status"] == "running"]
+    if not running:
+        return "no Run is open"
+    url = f"/api/v1{workspace}/runs/{running[0]['id']}/finish"
+    answer = await live.client.post(url, json={"status": "completed"})
+    if (
+        answer.status_code == 409
+        and answer.json().get("error", {}).get("code") == ("REPAIRS_REQUIRED")
+        and live.said
+    ):
+        restated = live.said[-1].strip()[:4000]
+        live.monitor.line("người giả lập nêu lại phần đã sửa theo lời agent")
+        answer = await live.client.post(url, json={"status": "completed", "restatement": restated})
+    return None if answer.is_success else (answer.json().get("message") or answer.text)[:4000]
+
+
+def _grounded_synthesis(document: dict[str, Any]) -> tuple[bool, str]:
+    """An evidence-bearing fixture needs a published finding with its exact source version."""
+    evidence = document.get("evidence") or {}
+    coverage = evidence.get("synthesis") or {}
+    matrix = evidence.get("matrix") or {}
+    findings = [
+        finding
+        for claim in matrix.get("claims", [])
+        for study in claim["studies"]
+        for finding in study["findings"]
+    ]
+    anchored = sum(
+        bool(citation.get("quote") and citation.get("source_version"))
+        for finding in findings
+        if (citation := finding.get("citation"))
+    )
+    state = coverage.get("state", "missing")
+    return state == "grounded" and anchored > 0, (
+        f"{state}: {anchored}/{len(findings)} phát hiện có trích dẫn và phiên bản nguồn"
+    )
+
+
+async def _question_stage(
+    live: Live,
+    workspace: str,
+    dataset: str,
+    *,
+    literature_only: bool = False,
+) -> dict[str, Any] | None:
+    """The simulated researcher walks the question stage in auto mode to its handoff: answers at
+    the stops, chooses through an approval card and completes the Run. Returns the publication
+    when the Run reached handoff."""
+    check = live.monitor.check
+    live.answer = _question_answers(literature_only=literature_only)
+    session = await live.session(workspace, "auto")
+    q = f"{workspace}/question"
+    await live.say(workspace, session, dataset, QUESTION_ASK)
+    published = None
+    for _ in range(QUESTION_TURNS):
+        active = await live.call("GET", session)
+        if active["status"] != "idle":
+            live.monitor.line(f"HWS {active['status']} ở turn {active['turn_id']}")
+            break
+        reason = await _complete(live, workspace)
+        if reason is None:
+            published = [r for r in await live.records(workspace)
+                         if r.get("object_kind") == "question.handed"]  # fmt: skip
+            break
+        live.monitor.line(f"bàn giao bị từ chối: {reason}")
+        await live.say(workspace, session, dataset, QUESTION_REFUSED.format(reason=reason))
+    records = await live.records(workspace)
+    kinds = [r.get("object_kind") for r in records if r.get("kind") == "object.committed"]
+    critiques = [r["payload"]["data"] for r in records
+                 if r.get("object_kind") == "question.critique"
+                 and r.get("kind") == "object.committed"]  # fmt: skip
+    runs = [r for r in records if r.get("kind") == "search_run" or
+            r.get("object_kind") == "question.searchrun"]  # fmt: skip
+    found = sum(len((r["payload"].get("data") or {}).get("records") or []) for r in runs)
+    check("literature: bản ghi tìm được nằm trên record", found > 0, f"{found} bản ghi")
+    mapped = await live.call("GET", f"{q}/literature")
+    stages = mapped["screening"]["stages"]
+    check(
+        "literature: truy vết title, abstract và full text",
+        all(
+            sum(n for state, n in tally.items() if state not in ("not_started", "not_applicable"))
+            > 0
+            for tally in stages.values()
+        ),
+        json.dumps(stages),
+    )
+    check(
+        "literature: có truy vấn tìm bằng chứng trái chiều",
+        any(s.get("trace", {}).get("purpose") == "counterevidence" for s in mapped["searches"]),
+        f"{len(mapped['searches'])} lượt tìm truy vết được",
+    )
+    check("review: phân tích mù được cam kết trước so sánh",
+          "question.blindreview" in kinds and "question.critique" in kinds
+          and kinds.index("question.blindreview") < kinds.index("question.critique"),
+          f"{kinds.count('question.blindreview')} blind, {len(critiques)} critique")  # fmt: skip
+    started = [r for r in records if r.get("kind") == "final_review.started"]
+    check("review: tự chạy khi vào pha cuối", bool(started), f"{len(started)} lượt bắt đầu")
+    if critiques:
+        last = critiques[-1]
+        items = last.get("objections") or []
+        live.monitor.line(
+            f"review {last.get('state')}: {len(items)} finding, "
+            f"{sum(o.get('status') == 'rejected' for o in items)} bị code bác, "
+            f"{sum(o.get('by') == 'code' for o in items)} do code đếm, "
+            f"đồng thuận sàng lọc {last.get('agreement')}"
+        )
+    document = (published[-1]["payload"]["data"] if published else {}) or {}
+    check("bàn giao: hoàn tất Run công bố gói", bool(published),
+          (document.get("document") or {}).get("outcome") or "không có gói")  # fmt: skip
+    grounded, detail = _grounded_synthesis(document.get("document") or {})
+    check("synthesis: có phát hiện gắn với đúng bản nguồn", grounded, detail)
+    leaked = synth.POST_EVENT in json.dumps(
+        [(document.get("document") or {}).get("question"),
+         (document.get("document") or {}).get("hypotheses")], ensure_ascii=False)  # fmt: skip
+    if document:
+        check("bàn giao: không dùng cột đo sau kết cục", not leaked, synth.POST_EVENT)
+    return document or None
+
+
+async def question_alone(live: Live) -> list[str]:
+    """The question stage with selected documents and public literature."""
+    await live.new_project()
+    made = synth.generate("renew", 7, 600, "classification", 1)
+    workspace, doc = await _question_workspace(live, "câu hỏi gia hạn", made)
+    await live.call(
+        "POST",
+        f"{workspace}/runs",
+        json={
+            "title": "Khảo cứu rào cản gia hạn",
+            "question_intake": {
+                "mode": "literature_only",
+                "public_sources": "search_allowed",
+                "objective": "Review the evidence on barriers to customer renewal",
+                "documents": [{"file_id": doc["id"], "sha256": doc["sha256"]}],
+            },
+        },
+    )
+    pin = (await live.call("GET", f"{workspace}/question/progress"))["data"]
+    live.monitor.check(
+        "HWS: nghiên cứu tài liệu thuần", pin["pin_status"] == "na", pin["pin_status"]
+    )
+    # the researcher knows what the documentation says, word for word
+    with arms._researcher("renew", made.script) as researcher:
+        await _question_stage(live, workspace, researcher, literature_only=True)
+    return []
+
+
+#: a look at the outcome taken before any seal (copied from logos_data/reads.py ``UNSEALED``:
+#: eval may not import the system)
+UNSEALED = "unsealed"
+
+
+def outcome_looks(records: list[dict[str, Any]]) -> tuple[list[dict], list[dict]]:
+    """The looks at the outcome of a data Workspace's record, read from its core: those taken
+    before its first seal, and those under a seal."""
+    before: list[dict] = []
+    after: list[dict] = []
+    sealed = False
+    for record in records:
+        core = (record.get("payload") or {}).get("core")
+        if not isinstance(core, str):
+            continue
+        made = json.loads(core)
+        if made.get("type") == "Seal":
+            sealed = True
+        elif made.get("type") == "Look":
+            look = made.get("object") or {}
+            (after if sealed and look.get("seal") != UNSEALED else before).append(look)
+    return before, after
+
+
+async def _linked_question(live: Live, data: str, made: synth.Synthetic) -> tuple[str, str]:
+    """The data Workspace's Run completed, a Link the manager approves carries its handoff to a
+    new question Workspace: (the question Workspace, the Run the Link opened there)."""
+    check = live.monitor.check
+    handoff = await live.client.get(f"/api/v1{data}/data/handoff")
+    check("DSW: có gói bàn giao", handoff.is_success, str(handoff.status_code))
+    runs = await live.call("GET", f"{data}/runs")
+    run = next((r for r in runs if r["status"] == "running"), runs[0] if runs else None)
+    reason = await _complete(live, data) if run and run["status"] == "running" else None
+    runs = await live.call("GET", f"{data}/runs")
+    run = next((r for r in runs if run is not None and r["id"] == run["id"]), None)
+    completed = run is not None and run["status"] == "completed" and reason is None
+    check("DSW: Run hoàn tất", completed, reason or str(run and run["id"]))
+    if not completed:
+        raise Refusal(0, reason or "DSW did not finish its source Run")
+    workspace, document = await _question_workspace(live, "câu hỏi gia hạn", made)
+    links = f"/projects/{live.project}/links"
+    link = await live.call("POST", links, json={
+        "source_workspace_id": live.workspaces[data], "target_workspace_id":
+        workspace.rsplit("/", 1)[-1], "run_id": run["id"] if run else "",
+        "message": "Dùng bản dữ liệu đã kiểm cho stage câu hỏi",
+        "question_intake": {
+            "mode": "dsw", "public_sources": "search_allowed",
+            "documents": [{"file_id": document["id"], "sha256": document["sha256"]}],
+        },
+    })  # fmt: skip
+    await live.call("POST", f"{links}/{link['id']}/decision",
+                    json={"version": 1, "decision": "approve"})  # fmt: skip
+    accepted = await live.call("POST", f"{links}/{link['id']}/response", json={"accept": True})
+    target = accepted["response"]["target_run_id"]
+    pinned = (await live.call("GET", f"{workspace}/question/progress"))["data"]
+    expected = link["items"][0]
+    source = pinned.get("handoff") or {}
+    agree = (
+        pinned.get("pin_status") == "pass"
+        and source.get("object_id") == expected["object_id"]
+        and source.get("version") == expected["version"]
+        and source.get("product_sha256") == expected["preview"]["product_sha256"]
+    )
+    check(
+        "Link: HWS mở Run từ gói DSW",
+        bool(target) and agree,
+        json.dumps({"run": target, "source_run": run["id"], "link": link["id"], **source}),
+    )
+    return workspace, target
+
+
+DATA_REQUEST = (
+    "Mục đích: khám phá điều gì đi cùng việc khách gia hạn (cột y). Tài liệu mô tả đã tải lên. "
+    "Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố."
+)
+
+
+async def data_to_question(live: Live) -> list[str]:
+    """The data stage prepares the simulated table to its handoff, its Run completes, a Link the
+    manager approves carries the handoff to the question stage, which walks to its own. The
+    outcome is declared, and part of the rows held out, before anything reads its values: the
+    held-out part stays unseen for the question stage (``late_seal_to_question`` is the case
+    where it does not)."""
+    check = live.monitor.check
+    await live.new_project()
+    made, intake = await _synthetic(live, "renew")
+    data = await live.workspace("dữ liệu gia hạn")
+    await live.open(data, intake["id"], "explore", synth.OUTCOME)
+    await live.job(data, "seal", method="random", fraction=0.2)
+    await _document(live, data, made)
+    live.answer = _bank_answer
+    session = await live.session(data, "auto")
+    await live.say(data, session, "renew", DATA_REQUEST)
+    before, after = outcome_looks(await live.records(data))
+    check("DSW: không nhìn outcome trước niêm phong", not before, f"{len(before)} lần nhìn")
+    check("DSW: có nhìn outcome trên phần đã niêm phong", bool(after), f"{len(after)} lần nhìn")
+    workspace, target = await _linked_question(live, data, made)
+    held = (await live.call("GET", f"{workspace}/question/progress"))["data"]["held_out"]
+    check("HWS: phần giữ lại còn chưa xem", held["late_seal"] is False and held["unseen"] > 0,
+          json.dumps(held))  # fmt: skip
+    with arms._researcher("renew", made.script) as researcher:
+        document = await _question_stage(live, workspace, researcher)
+    reads = _tool_events(live, "tool.finished", "read_input")
+    pinned = (await live.call("GET", f"{workspace}/question/progress"))["data"]["handoff"]
+    from_pin = [
+        event
+        for _, event in reads
+        if event.get("status") == "ran"
+        and any(
+            ref.get("id") == pinned["object_id"] and ref.get("version") == pinned["version"]
+            for ref in event.get("refs") or []
+        )
+    ]
+    check(
+        "HWS: agent tự truy nguồn DSW",
+        bool(from_pin),
+        f"{len(from_pin)}/{len(reads)} lượt đọc đúng pin",
+    )
+    handed = (document or {}).get("data_handoff") or {}
+    same_pin = bool(handed) and all(
+        handed.get(field) == pinned.get(field)
+        for field in ("object_id", "version", "product_sha256")
+    )
+    check("HWS: gói bàn giao trỏ về đúng bản DSW đã ghim", same_pin, json.dumps(handed))
+    check("HWS: bàn giao từ đúng Run của Link", (document or {}).get("run_id") == target,
+          str((document or {}).get("run_id")))  # fmt: skip
+    return []
+
+
+async def late_seal_to_question(live: Live) -> list[str]:
+    """Registered negative case: the data stage reads the outcome before it holds a part out.
+    The handoff says the seal came late, and the question stage never calls the held-out rows
+    unseen. It stops at the pin: the question stage's own walk is ``data_to_question``'s."""
+    check = live.monitor.check
+    await live.new_project()
+    made, intake = await _synthetic(live, "renew")
+    data = await live.workspace("dữ liệu gia hạn (niêm phong muộn)")
+    await live.open(data, intake["id"], "explore", synth.OUTCOME)
+    await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
+    await live.job(data, "seal", method="random", fraction=0.2)
+    await _document(live, data, made)
+    before, _ = outcome_looks(await live.records(data))
+    check("DSW: đã nhìn outcome trước niêm phong (ca đăng ký)", bool(before),
+          f"{len(before)} lần nhìn")  # fmt: skip
+    live.answer = _bank_answer
+    session = await live.session(data, "auto")
+    await live.say(data, session, "renew", DATA_REQUEST)
+    workspace, _ = await _linked_question(live, data, made)
+    held = (await live.call("GET", f"{workspace}/question/progress"))["data"]["held_out"]
+    check("HWS: niêm phong muộn hiện ra, không còn dòng chưa xem",
+          held["late_seal"] is True and held["unseen"] == 0 and (held["rows"] or 0) > 0,
+          json.dumps(held))  # fmt: skip
+    return []
+
+
 SCENARIOS: dict[int, Scenario] = {
     number: by_cause(scenario)
     for number, scenario in enumerate(
@@ -1476,6 +1873,9 @@ SCENARIOS: dict[int, Scenario] = {
             student_defence_search,
             open_without_outcome,
             critic_test,
+            question_alone,
+            data_to_question,
+            late_seal_to_question,
         ),
         start=1,
     )

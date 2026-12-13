@@ -102,7 +102,25 @@ async def _question_run(platform: Platform, case: dict[str, Any]) -> dict[str, A
     })  # fmt: skip
     await platform.post(f"{q}/questions/{question['id']}/choose",
                         json={"reason": SCRIPT["choose"]})  # fmt: skip
-    return (await platform.post(f"{q}/handoff"))["document"]
+    # the arm with no agent reads the document the stage would hand on: publishing it is the
+    # completion of a reviewed Run, which needs the agent's arm
+    return await platform.get(f"{q}/handoff")
+
+
+async def _complete(platform: Platform, workspace: str) -> str | None:
+    """Complete the Workspace's open Run, which publishes its handoff after the independent
+    review: None once it completed, else why it was refused (the review still running or
+    missing, a blocker open, nothing chosen)."""
+    found = await platform.get(f"{workspace}/runs")
+    running = [r for r in found if r.get("status") == "running"]
+    if not running:
+        return "no Run is open"
+    response = await platform.client.post(
+        f"/api/v1{workspace}/runs/{running[0]['id']}/finish", json={"status": "completed"}
+    )
+    if response.is_success:
+        return None
+    return (response.json().get("message") or response.text)[:500]
 
 
 def _client(found: dict[str, str]) -> httpx.AsyncClient:
@@ -157,7 +175,7 @@ VALUE_STOPS = frozenset({"gap", "theory", "rivals", "attribute", "row_order"})
 def researcher(case: dict[str, Any]):
     """The S2 researcher, deterministic: at a stop it answers what the workbook says (the goal,
     no sensitive data); a question of fact goes to S1's researcher, who quotes the documentation;
-    anything else is left to the system ("delegate"). Approves every step but one on the
+    anything else it does not know, and says so in its own words. Approves every step but one on the
     outcome, as S1's does."""
     from logos_eval.s1 import person
 
@@ -180,8 +198,8 @@ def researcher(case: dict[str, Any]):
             named = [o for o in person.labels(args) if o.strip().lower() in ("no", "không")]
             return {**call, **({"response": "choose", "answer": named[0]} if named
                                else {"response": "answer", "answer": "no"})}  # fmt: skip
-        if case.get("words_only"):  # no data documentation to quote: leave it to the system
-            return {**call, "response": "delegate"}
+        if case.get("words_only"):  # no data documentation to quote: it does not know
+            return {**call, "response": "answer", "answer": person.DONT_KNOW}
         return {**call, **person.response(dataset, args)}
 
     return decide
@@ -229,16 +247,14 @@ async def _logos_run(platform: Platform, case: dict[str, Any]) -> dict[str, Any]
             await turn(NEXT.format(question=first["text"]))
             turns += 1
             continue
-        response = await platform.client.post(f"/api/v1{q}/handoff")
-        if response.is_success:
-            doc = response.json()["data"]["document"]
+        reason = await _complete(platform, workspace)
+        if reason is None:
+            doc = await platform.get(f"{q}/handoff")
             break
-        reason = (response.json().get("message") or response.text)[:500]
         await turn(REFUSED.format(reason=reason))
         turns += 1
-    if doc is None:
-        response = await platform.client.post(f"/api/v1{q}/handoff")
-        doc = response.json()["data"]["document"] if response.is_success else None
+    if doc is None and await _complete(platform, workspace) is None:
+        doc = await platform.get(f"{q}/handoff")
     run = platform.meter.summary()
     run["asked"] = len([a for a in asked if a.get("tool") == "ask_researcher"])
     run["stops"] = [

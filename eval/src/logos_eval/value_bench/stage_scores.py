@@ -109,6 +109,14 @@ def cleaning(
     flagged = {(int(r), str(c)) for r, c in flags or []}
     outcome = answers["outcome"]
     out = output.drop_duplicates("_row").set_index("_row")
+    # a copy kept in place of the row it repeats is that row: dropping either one of the two
+    # equal rows keeps the information, whichever comes first in the table
+    copies = ledger[ledger["kind"] == "duplicate"]
+    swap = {
+        int(r): int(o) for r, o in zip(copies["_row"], copies["dirty"], strict=True)
+        if int(r) in out.index and int(o) not in out.index
+    }  # fmt: skip
+    out = out.rename(index=swap)
     truth = clean[clean["_row"].isin(rows)].set_index("_row")
     ledger = ledger[ledger["_row"].isin(rows)]
     present = truth.index.intersection(out.index)

@@ -34,14 +34,12 @@ def test_two_answers_leading_to_the_same_action_are_named_and_the_goal_is_met():
     assert framing.warnings(record) == []
 
 
-def test_an_agent_proposes_at_most_five_questions_a_person_more():
+def test_an_agent_proposes_as_many_questions_as_it_judges_and_all_stay_on_record():
     record = MemoryRecord()
-    for i in range(framing.CANDIDATES):
+    for i in range(8):
         proposals.new_question(record, None, **_question("describe", text=f"q{i}").model_dump(
             exclude={"id", "version", "based_on", "ceiling", "ceiling_reasons"}))  # fmt: skip
-    with pytest.raises(ValueError, match="at most 5"):
-        framing.check_candidates(record, AGENT)
-    framing.check_candidates(record, PERSON)
+    assert len(list(record.items(Question))) == 8
 
 
 def test_a_causal_graph_is_acyclic_and_rests_on_citable_cards():

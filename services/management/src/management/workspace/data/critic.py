@@ -40,7 +40,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from agents.sandbox import Manifest
 from agents.sandbox.entries import File
@@ -67,44 +67,35 @@ from logos_data.objects import (
     Verification,
     digest,
 )
+from logos_data.review import ReviewFinding, Severity
+from logos_data.review import open_blockers as unmet_findings
 from logos_dataset.numbers import unknown
 from logos_dataset.seal import SealGate
 from sqlalchemy import func, select
 
 from management.core.errors import APIError
-from management.workspace import objects
-from management.workspace.ask import RESOLVED
+from management.workspace import answer_check, objects
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
-from management.workspace.data.agent import skill_source
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
 from management.workspace.data.store import WorkspaceRecord
 from management.workspace.data.tools import data_toolkit
-from management.workspace.evidence import (  # noqa: F401 (the critic's records, kept here too)
-    ANSWER_CHECK_FAILED,
-    ANSWER_CHECKED,
-    ANSWER_CHECKING,
-    ANSWER_CONTRADICTION,
-    ANSWER_UNCHECKED,
-)
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import (
     Actor,
-    append_record,
     core_id,
     object_id,
     study_reads,
     study_writes,
 )
+from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
     check_api,
-    critic_for,
     independent_critic,
-    model_name,
     settings_for,
 )
 
@@ -152,6 +143,8 @@ class Critics:
     #: the last critique of a Workspace that ended in an error, with its kind, until a new one
     #: starts: its state reads ``failed`` and a verification starts it again
     failed: dict[UUID, str] = field(default_factory=dict)
+    #: how many critiques of a Workspace failed one after another
+    failures: dict[UUID, int] = field(default_factory=dict)
 
     def running(self, workspace_id: UUID) -> bool:
         return workspace_id in self.tasks
@@ -172,10 +165,14 @@ class Critics:
         self.failed.pop(workspace_id, None)
 
         async def go() -> None:
+            from management.workspace import final_review
+
             if after is not None:
                 await asyncio.gather(after, return_exceptions=True)
             if only_if_needed:
                 async with study_reads(app_state, workspace_id) as db:
+                    if not await final_review.rounds_available(app_state, db, workspace_id):
+                        return
                     workspace = await db.get(Workspace, workspace_id)
                     found = await latest(db, workspace)
                 # a newer revision marks the critique stale: one still done or not independent
@@ -198,9 +195,14 @@ class Critics:
         def done(t: asyncio.Task) -> None:
             self.tasks.pop(workspace_id, None)
             jobs.tasks.pop(key, None)
-            if not t.cancelled() and t.exception() is not None:
-                self.failed[workspace_id] = type(t.exception()).__name__
-                logger.warning("critique failed: %s", type(t.exception()).__name__)
+            if t.cancelled():
+                return
+            if t.exception() is None:
+                self.failures.pop(workspace_id, None)
+                return
+            self.failed[workspace_id] = type(t.exception()).__name__
+            self.failures[workspace_id] = self.failures.get(workspace_id, 0) + 1
+            logger.warning("critique failed: %s", type(t.exception()).__name__)
 
         task.add_done_callback(done)
         return True
@@ -269,6 +271,35 @@ def limitations(data: dict[str, Any]) -> list[str]:
     ]
 
 
+def open_blockers(
+    review: dict[str, Any] | None,
+    purpose: str,
+    *,
+    include_stale: bool = False,
+) -> list[dict[str, Any]]:
+    if not review:
+        return []
+    report = review.get("critique") or {}
+    if report.get("state") != "done" or (not include_stale and review["state"] != "done"):
+        return []
+    return unmet_findings(
+        ReviewFinding(
+            index=index,
+            severity=item.get("severity", "medium"),
+            purpose=purpose,
+            text=item["text"],
+            evidence=item["critic_evidence"],
+            clear_when=item.get("clear_when", ""),
+            blocking=purpose in item.get("blocking_purposes", []) and bool(item.get("clear_when")),
+            resolved=(item.get("resolved") or {}).get("choice")
+            in {"assistant", "neither", "fixed"},
+            rechecked=bool(item.get("resolved")),
+        )
+        for index, item in enumerate(report.get("disagreements", []))
+        if item["status"] == OPEN
+    )
+
+
 async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
     """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
     async with study_reads(app_state, workspace.id) as db:
@@ -278,7 +309,8 @@ async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
         return {"state": "running", "dataset_version": None, "limitations": []}
     if workspace.id in critics.failed:
         return {
-            "state": "failed",
+            # failed again after a new start: the study goes on, and its label says so
+            "state": "failed" if critics.failures.get(workspace.id, 1) < 2 else "unavailable",
             "dataset_version": None,
             "limitations": [f"the critique failed ({critics.failed[workspace.id]})"],
         }
@@ -357,6 +389,14 @@ async def _stale_if_behind(app_state, workspace_id: UUID, based_on) -> None:
 
 
 async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
+    from management.workspace import final_review
+
+    return await final_review.review(
+        app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id)
+    )
+
+
+async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
     """Run the critique of the Workspace now and record it; returns the critique's data."""
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
@@ -441,7 +481,7 @@ async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, An
     judged = await _judge(app_state, context, actor, work.differences)
     counts = await _counts(app_state, workspace_id, since)
     data = {
-        "state": "done",
+        "state": "done" if blind_out.status == compared.status == "done" else "failed",
         "model": name,
         "dataset_version": version,
         "blind_analysis": blind_ref,
@@ -713,9 +753,11 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
     ) -> Result:
         """Note a problem you found and the treatment you think reasonable, citing your run ids
         or the library's finding ids; write only numbers they give (others are flagged)."""
+        # its own runs of an earlier critique count too: blind, on the same data, and the critic
+        # remembers them; only the assistant's stay out of its evidence (``_evidence`` sides)
         runs = {
             k: v for k, v in (await _runs(context.app_state, context.workspace_id)).items()
-            if v[0].seq > since
+            if v[0].seq > since or _critic_row(v[0])
         }  # fmt: skip
         found = await _work_on(
             context, actor, lambda r: _evidence(r, runs, evidence, ("critic", "library"))
@@ -840,13 +882,23 @@ def _disagree_tool(work: _Work) -> ToolSpec:
         text: str,
         critic_evidence: list[str],
         assistant_evidence: list[str],
+        severity: Severity = "medium",
+        blocking_purposes: list[
+            Literal["explore", "predict_or_test", "describe", "prepare_for_others"]
+        ]
+        | None = None,
+        clear_when: str = "",
     ) -> Result:
         """Record a difference: a problem the assistant missed, a step you disagree with, or a
         conclusion that changes with the treatment; cite your run or finding ids, and the
-        assistant's step, finding or run ids (none for a problem it missed)."""
+        assistant's step, finding or run ids (none for a problem it missed). Rate the impact.
+        List only purposes that cannot be met with this issue present. For a blocker, specify
+        exactly what a researcher must change or demonstrate to clear it."""
         work.differences.append(
             {"kind": kind, "text": text, "critic_evidence": list(critic_evidence),
-             "assistant_evidence": list(assistant_evidence)}
+             "assistant_evidence": list(assistant_evidence), "severity": severity,
+             "blocking_purposes": list(blocking_purposes or []) if clear_when.strip() else [],
+             "clear_when": clear_when.strip()}
         )  # fmt: skip
         return Result({"recorded": {"n": len(work.differences)}})
 
@@ -984,23 +1036,40 @@ def digest_bytes(data: bytes) -> str:
 
 
 async def resolve(
-    app_state, workspace: Workspace, user_id: UUID, index: int, choice: str, reason: str
+    app_state,
+    workspace: Workspace,
+    user_id: UUID,
+    index: int,
+    choice: str,
+    reason: str,
+    *,
+    evidence: list[str] | None = None,
+    expected: tuple[str, int] | None = None,
 ) -> dict[str, Any]:
     """The researcher decides an open difference: a new version of the critique says so, and the
     difference leaves the label."""
     async with study_writes(app_state, workspace.id) as db:
         found = await latest(db, workspace)
-        if found is None or found["state"] != "done":
+        if found is None or found["critique"]["state"] != "done":
             raise APIError(409, "NO_CRITIQUE", "There is no current critique to decide on")
+        if expected is not None and expected != (found["object_id"], found["version"]):
+            raise APIError(
+                409, "REVIEW_MOVED", "Read the current review before recording a recheck"
+            )
         data = found["critique"]
         items = data.get("disagreements", [])
         if not 0 <= index < len(items) or items[index]["status"] != OPEN:
             raise APIError(404, "NOT_FOUND", "No open difference has this number")
-        if items[index].get("resolved"):
+        if (items[index].get("resolved") or {}).get("choice") not in (None, "critic"):
             raise APIError(409, "ALREADY_DECIDED", "This difference is already decided")
         row = await objects.creation(db, workspace.project_id, found["object_id"], found["version"])
         items = [dict(d) for d in items]
-        items[index]["resolved"] = {"choice": choice, "reason": reason, "by": str(user_id)}
+        items[index]["resolved"] = {
+            "choice": choice,
+            "reason": reason,
+            "by": str(user_id),
+            **({"evidence": evidence} if evidence else {}),
+        }
         made = await objects.create_object(
             db,
             workspace,
@@ -1016,240 +1085,31 @@ async def resolve(
         return {**made.payload["data"], "version": made.version}
 
 
-# ---- the researcher's answer, checked -----------------------------------------------------------
+# ---- the researcher's answer, checked (``answer_check``) -----------------------------------------
 
-ANSWER_ENDS = (ANSWER_CHECKED, ANSWER_CONTRADICTION, ANSWER_CHECK_FAILED)
-ANSWER_INSTRUCTIONS = (
-    "You are the independent critic of a research dataset, on another model than the assistant. "
-    "The researcher answered a question of fact about the data. Check the answer against the "
-    "source documents (critic_documents, critic_read_document) and the library's findings and "
-    "columns. When they contradict it, report it once with critic_report_contradiction: what "
-    "contradicts the answer and the evidence (a library finding id, or a document's sha256 with a "
-    "word-for-word quote). When nothing contradicts it, say so in one sentence. You never change "
-    "the answer."
+
+async def _answer_holds(context, actor, items: list[Any]) -> None:
+    """Evidence against an answer holds when it is a library finding of this Workspace or a
+    quote found word for word in a source document."""
+
+    def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
+        library = {object_id(f.id, context.workspace_id) for f in _library(record)}
+        return library, {d.sha256: d.text for d in record.items(Document)}
+
+    library, docs = await _work_on(context, actor, read)
+    for item in items:
+        target = str((item or {}).get("ref") or "") if isinstance(item, dict) else ""
+        quote = answer_check.plain(item.get("quote") or "") if target in docs else ""
+        if target not in library and not (quote and quote in answer_check.plain(docs[target])):
+            raise Refused(f"evidence that does not hold: {target or item}")
+
+
+#: What the critic of a data Workspace reads to check an answer of fact.
+ANSWER_CHECK = answer_check.Checker(
+    against="the source documents (critic_documents, critic_read_document) and the library's "
+    "findings and columns",
+    evidence='{"ref": <library finding id>} or {"ref": <document sha256>, "quote": <word for '
+    "word>}",
+    tools=_reading_tools,
+    holds=_answer_holds,
 )
-
-
-def _plain(text: str) -> str:
-    return " ".join(str(text).split()).casefold()
-
-
-async def check_answer(
-    context: WorkspaceContext,
-    *,
-    question: str,
-    answer: str,
-    seen: str,
-    check_id: str | None = None,
-) -> dict[str, Any] | None:
-    """The independent critic checks the researcher's answer of fact against the documents and
-    the data. A contradiction it reports with evidence that holds (a library finding of this
-    Workspace, a quote found word for word in a document) is recorded (``critic.answer_
-    contradiction``) and returned: ``text``, ``evidence`` and the ``words`` they hold. The answer
-    itself is never changed. With no critic model, or the assistant's own, nothing is checked
-    and the record says so."""
-    model = critic_for(context.app_state)
-    name = None if model is None else model_name(model)
-    if model is None or name == context.model:
-        async with study_writes(context.app_state, context.workspace_id) as db:
-            await append_record(
-                db, context.workspace_id, kind=ANSWER_UNCHECKED,
-                payload={"summary": f"The answer was not checked: {NOT_INDEPENDENT}.",
-                         "question": question, "limitation": NOT_INDEPENDENT},
-                actor_kind="agent", actor_user_id=context.user_id,
-                actor_label=f"{context.role}:{context.model}",
-            )  # fmt: skip
-        return None
-    mine = WorkspaceContext(
-        app_state=context.app_state, workspace_id=context.workspace_id,
-        study_id=context.study_id, kind=context.kind, user_id=context.user_id,
-        role=str(Role.CRITIC), model=name,
-    )  # fmt: skip
-    actor = Actor("agent", context.user_id, f"critic:{name}")
-    found: dict[str, Any] = {}
-
-    @tool(
-        reads_outcome=False, changes_data=False, decision=False, words=["recorded"],
-        title="Report a contradicting answer",
-    )  # fmt: skip
-    async def critic_report_contradiction(text: str, evidence_json: str) -> Result:
-        """Report what contradicts the researcher's answer, with evidence: a JSON list of
-        {"ref": <library finding id>} or {"ref": <document sha256>, "quote": <word for word>}."""
-        try:
-            items = json.loads(evidence_json or "[]")
-        except ValueError as error:
-            raise Refused("evidence_json is JSON") from error
-        if not isinstance(items, list) or not items:
-            raise Refused("a contradiction needs evidence")
-
-        def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
-            library = {object_id(f.id, context.workspace_id) for f in _library(record)}
-            return library, {d.sha256: d.text for d in record.items(Document)}
-
-        library, docs = await _work_on(mine, actor, read)
-        words: list[str] = []
-        for item in items:
-            target = str((item or {}).get("ref") or "") if isinstance(item, dict) else ""
-            if target in library:
-                words.append(target)
-            elif (
-                target in docs
-                and _plain(item.get("quote") or "")
-                and _plain(item["quote"]) in _plain(docs[target])
-            ):
-                words += [target, str(item["quote"])]
-            else:
-                raise Refused(f"evidence that does not hold: {target or item}")
-        found.update(text=text, evidence=items, words=[text, *words])
-        async with study_writes(context.app_state, context.workspace_id) as db:
-            await append_record(
-                db, context.workspace_id, kind=ANSWER_CONTRADICTION,
-                payload={"summary": f"Critic: your answer contradicts the documents or the "
-                                    f"data: {text}",
-                         "question": question, "answer": answer, "text": text,
-                         "evidence": items, "check_id": check_id},
-                actor_kind="agent", actor_user_id=context.user_id,
-                actor_label=f"critic:{name}",
-            )  # fmt: skip
-        return Result({"recorded": {"n": 1}})
-
-    runtime = Runtime(
-        model=model,
-        tools=[*_reading_tools(mine, actor), critic_report_contradiction],
-        instructions=ANSWER_INSTRUCTIONS,
-        record=StudyRecordPort(mine),
-        disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
-        role=Role.CRITIC,
-        name="critic",
-        model_settings=settings_for(context.app_state, Role.CRITIC),
-    )
-    await runtime.run(
-        f"The question asked to the researcher: {question}\n"
-        f"What the assistant saw: {seen}\n"
-        f"The researcher's answer: {answer}"
-    )
-    return found or None
-
-
-# ---- the check of an answer, in the background --------------------------------------------------
-
-
-def checks_of(app_state) -> set[asyncio.Task]:
-    """The checks of answers running in this process."""
-    tasks = getattr(app_state, "answer_checks", None)
-    if tasks is None:
-        tasks = app_state.answer_checks = set()
-    return tasks
-
-
-async def settle_checks(app_state) -> None:
-    """Wait for every check of an answer running in this process (tests)."""
-    tasks = checks_of(app_state)
-    while tasks:
-        await asyncio.gather(*list(tasks), return_exceptions=True)
-
-
-async def _note(context: WorkspaceContext, kind: str, summary: str, **data: Any) -> None:
-    async with study_writes(context.app_state, context.workspace_id) as db:
-        await append_record(
-            db, context.workspace_id, kind=kind, payload={"summary": summary, **data},
-            actor_kind="agent", actor_user_id=context.user_id,
-            actor_label=f"critic:{data.get('critic') or context.model}",
-        )  # fmt: skip
-
-
-async def start_answer_check(
-    context: WorkspaceContext, *, question: str, answer: str, seen: str
-) -> str:
-    """Check the researcher's answer of fact without making the turn wait: ``checking`` once the
-    check is recorded as started (``critic.answer_checking``) and runs in the background, which
-    then records its end (``critic.answer_checked``, ``critic.answer_contradiction`` or
-    ``critic.answer_check_failed``); ``unchecked`` when no independent critic can check it (the
-    record says so at once). The researcher sees each state in the Workspace's stream; the
-    agent reads what is still open in its instructions before its next model call
-    (``answer_checks_text``)."""
-    model = critic_for(context.app_state)
-    if model is None or model_name(model) == context.model:
-        await check_answer(context, question=question, answer=answer, seen=seen)
-        return "unchecked"
-    check_id = str(uuid4())
-    await _note(
-        context, ANSWER_CHECKING, f"The critic is checking your answer: {question}",
-        question=question, answer=answer, check_id=check_id, critic=model_name(model),
-    )  # fmt: skip
-
-    async def work() -> None:
-        try:
-            found = await check_answer(
-                context, question=question, answer=answer, seen=seen, check_id=check_id
-            )
-        except Exception as error:  # the message may quote data: only its type is kept
-            logger.warning("answer check failed: %s", type(error).__name__)
-            await _note(
-                context, ANSWER_CHECK_FAILED,
-                f"The critic could not finish checking your answer: {question}. The answer "
-                "stands; it is not independently critiqued.",
-                question=question, check_id=check_id, error=type(error).__name__,
-                limitation=NOT_INDEPENDENT,
-            )  # fmt: skip
-            return
-        if found is None:
-            await _note(
-                context, ANSWER_CHECKED,
-                f"The critic checked your answer and found no contradiction: {question}",
-                question=question, check_id=check_id,
-            )  # fmt: skip
-
-    task = asyncio.create_task(work())
-    tasks = checks_of(context.app_state)
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
-    return "checking"
-
-
-async def answer_checks_text(app_state, workspace_id: UUID) -> str | None:
-    """What the agent is told of the checks of the researcher's answers, read by code from the
-    record before each model call: the checks still running, and each contradiction the
-    researcher was not asked about again since (an answered question that ``follows_check`` it
-    closes it). None when nothing is open."""
-    async with study_reads(app_state, workspace_id) as db:
-        rows = list(
-            await db.scalars(
-                select(StudyRecord)
-                .where(
-                    StudyRecord.workspace_id == workspace_id,
-                    StudyRecord.kind.in_([ANSWER_CHECKING, *ANSWER_ENDS, RESOLVED]),
-                )
-                .order_by(StudyRecord.seq.asc())
-            )
-        )
-    ended = {(r.payload or {}).get("check_id") for r in rows if r.kind in ANSWER_ENDS}
-    running = [
-        r.payload
-        for r in rows
-        if r.kind == ANSWER_CHECKING and (r.payload or {}).get("check_id") not in ended
-    ]
-    followed = {(r.payload or {}).get("follows_check") for r in rows if r.kind == RESOLVED}
-    open_ones = [
-        r.payload
-        for r in rows
-        if r.kind == ANSWER_CONTRADICTION and (r.payload or {}).get("check_id") not in followed
-    ]
-    if not running and not open_ones:
-        return None
-    lines = ["## The critic's checks of the researcher's answers (read by code from the record)"]
-    lines += [f'- still checking: "{p.get("question")}"' for p in running]
-    for p in open_ones:
-        evidence = "; ".join(
-            str(e.get("ref")) + (f' ("{e["quote"]}")' if e.get("quote") else "")
-            for e in p.get("evidence") or []
-        )
-        lines.append(
-            f'- contradiction on "{p.get("question")}" '
-            f'(the researcher answered "{p.get("answer")}"): {p.get("text")}.'
-            f" Evidence: {evidence}. Ask the researcher again about the context, in plain words, "
-            f'showing this evidence, with follows_check="{p.get("check_id")}"; never change '
-            "their answer yourself."
-        )
-    return "\n".join(lines)

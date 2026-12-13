@@ -35,6 +35,8 @@ class WorkspaceKind:
     #: workspace, actor)`` gives a ``phases.PhaseAccess``; the platform's phase service serves
     #: the progress, the moves and the agent's phase text from it
     phases: Callable[..., Any] | None = None
+    #: A turn can focus on a phase of its bound object, independently of Workspace progress.
+    session_phase: Callable[..., Any] | None = None
     #: its phases, declared on the shared engine (``logos_data.phase_plan.PhasePlan``): the
     #: kernel reads its criteria, readiness and moves from it; None: the kind has none yet
     plan: Any = None
@@ -44,9 +46,28 @@ class WorkspaceKind:
     #: the level of readiness of what it hands on: ``readiness(app_state, workspace, actor)``
     readiness: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
+    prepare_completion: Callable[..., Any] | None = None
+    #: a completed Run hands on only through the kind's completion, after its independent review
+    #: (``final_review``: one round per Run, only open blockers stop it); False: the kind gates
+    #: its review in a phase of its own (the data Workspace's Verify) and publishes as before
+    review_gates_completion: bool = False
     #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
     #: user_id, phase)``, run after the move is written (work that may begin early)
     entered: Callable[..., Any] | None = None
+    instructions: str = ""
+    runtime_model: Callable[..., Any] | None = None
+
+
+async def _data_completion(*args):
+    from management.workspace.data.lifecycle_routes import prepare_completion
+
+    return await prepare_completion(*args)
+
+
+async def _question_completion(*args):
+    from management.workspace.question.routes import prepare_completion
+
+    return await prepare_completion(*args)
 
 
 @cache
@@ -60,8 +81,12 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.phase_hooks import entered as data_entered
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
+    from management.workspace.design.assistant import phase_reader as design_phase
+    from management.workspace.design.models import runtime_model as design_model
+    from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
+    from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.store import handoff_current as question_handoff_current
 
     kinds = [
@@ -75,6 +100,7 @@ def registry() -> dict[str, WorkspaceKind]:
             facts=data_facts,
             readiness=data_readiness,
             entered=data_entered,
+            prepare_completion=_data_completion,
         ),
         WorkspaceKind(
             "question",
@@ -84,8 +110,17 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=question_phases,
             plan=QUESTION_PLAN,
             handoff_current=question_handoff_current,
+            entered=question_entered,
+            prepare_completion=_question_completion,
+            review_gates_completion=True,
         ),
-        WorkspaceKind("design"),
+        WorkspaceKind(
+            "design",
+            design_toolkit,
+            session_phase=design_phase,
+            instructions=DESIGN_INSTRUCTIONS,
+            runtime_model=design_model,
+        ),
         WorkspaceKind("execution"),
         WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),
     ]

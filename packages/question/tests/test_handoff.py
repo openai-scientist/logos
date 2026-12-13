@@ -1,10 +1,18 @@
 import pytest
 
 from logos_data.record import MemoryRecord
+from logos_question import framing, phases
 from logos_question import handoff as handoff_api
-from logos_question import phases
 from logos_question.handoff import REQUEST_BACK, HandoffRefused, handoff, schema_errors
-from logos_question.objects import Chain, Critique, Decision, Hypothesis, Protocol, Question
+from logos_question.objects import (
+    Chain,
+    Critique,
+    Decision,
+    Hypothesis,
+    Protocol,
+    Question,
+    SourceCard,
+)
 
 
 def _question(text, family="effect", **extra):
@@ -37,6 +45,20 @@ def _hypothesis(question, statement, rival=False):
     )
 
 
+def _theory_citation(record):
+    return record.append(
+        SourceCard(
+            id="sourcecard-1",
+            title="Work and grades",
+            quote="Work hours",
+            quote_checked=True,
+            included=True,
+            reason="Relevant cohort",
+            proposed_by="agent:q",
+        )
+    )
+
+
 def test_nothing_is_handed_before_a_person_chooses_the_main_question():
     record = MemoryRecord()
     record.append(_question("Does work lower the GPA?", main=True))
@@ -48,6 +70,7 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     record = MemoryRecord()
     main = record.append(_question("Does work lower the GPA?", main=True, chosen_by="person:dat"))
     other = record.append(_question("Do weekend jobs differ?"))
+    _theory_citation(record)
     record.append(_hypothesis(main, "More hours, lower GPA."))
     record.append(_hypothesis(main, "Weak students work more.", rival=True))
     record.append(_hypothesis(other, "Weekend jobs hurt less."))
@@ -74,6 +97,88 @@ def test_a_describe_question_is_handed_with_no_hypothesis():
     assert handoff(record)["hypotheses"] == []
 
 
+def test_a_deferred_hypothesis_preserves_the_primary_question_in_a_brief():
+    record = MemoryRecord()
+    question = record.append(
+        _question(
+            "Is work related to grades?",
+            "associate",
+            main=True,
+            chosen_by="person:dat",
+        )
+    )
+    record.append(
+        Decision(
+            stop=framing.HYPOTHESIS_DEFERRED,
+            subject=question.id,
+            choice="deferred",
+            reason="A longitudinal sample is needed to test the competing explanations.",
+            by="person:dat",
+        )
+    )
+    document = handoff(record)
+    assert document["question"]["id"] == question.id
+    assert document["hypotheses"] == []
+    assert document["readiness"]["level"] != "handoff"
+    assert any("longitudinal sample" in limit for limit in document["limitations"])
+
+
+def test_reopening_a_hypothesis_restores_handoff_requirements_and_keeps_decision_history():
+    record = MemoryRecord()
+    question = record.append(
+        _question("Does work lower the GPA?", main=True, chosen_by="person:dat")
+    )
+    other = record.append(_question("Do weekend jobs differ?"))
+    deferred = record.append(
+        Decision(
+            stop=framing.HYPOTHESIS_DEFERRED,
+            subject=question.id,
+            choice="deferred",
+            reason="Wait for checked evidence.",
+            by="person:dat",
+        )
+    )
+    assert handoff(record)["hypotheses"] == []
+    reopened = record.append(
+        Decision(
+            stop=framing.HYPOTHESIS_DEFERRED,
+            subject=question.id,
+            choice=framing.HYPOTHESIS_REOPENED_CHOICE,
+            reason="The evidence can now support a hypothesis.",
+            by="person:dat",
+        )
+    )
+    other_deferred = record.append(
+        Decision(
+            stop=framing.HYPOTHESIS_DEFERRED,
+            subject=other.id,
+            choice="deferred",
+            by="person:dat",
+        )
+    )
+    with pytest.raises(HandoffRefused, match="1 to 3 hypotheses"):
+        handoff(record)
+
+    _theory_citation(record)
+    hypotheses = [
+        record.append(_hypothesis(question, "More hours, lower GPA.")),
+        record.append(_hypothesis(question, "Weak students work more.", rival=True)),
+    ]
+    document = handoff(record)
+    assert [h["id"] for h in document["hypotheses"]] == [h.id for h in hypotheses]
+    ready = {
+        condition["name"]: condition["holds"]
+        for level in document["readiness"]["levels"]
+        for condition in level["conditions"]
+    }
+    assert ready["hypotheses"] is True
+    assert ready["testable_hypothesis"] is True
+    assert deferred.reason not in document["limitations"]
+    assert framing.hypothesis_deferral(record, question.id) is None
+    assert framing.hypothesis_deferral(record, other.id) == other_deferred
+    assert list(record.items(Decision)) == [deferred, reopened, other_deferred]
+
+
 def test_changing_the_literature_invalidates_review_and_publication_without_editing_the_question():
     record = MemoryRecord()
     question = record.append(_question("How many students work?", "describe", main=True,
@@ -95,6 +200,7 @@ def test_published_handoff_keeps_the_verified_document(family):
     question = record.append(_question("What can the data answer?", family, main=True,
                                        chosen_by="person:dat"))  # fmt: skip
     if family == "effect":
+        _theory_citation(record)
         record.append(_hypothesis(question, "Work lowers GPA."))
         record.append(_hypothesis(question, "Weak students work more.", rival=True))
     snapshot = handoff_api.publish(record, by="person:dat")
@@ -152,8 +258,87 @@ def test_a_stop_is_a_valid_result_handed_with_the_evidence_read():
     assert document["stopped"]["needs"] == ["family income"]
     assert document["evidence"]["gaps"][0]["cards"] == [card.id]
     assert schema_errors(document) == []
-    last = progress(record, None)[-1]
+    last = next(phase for phase in progress(record, None) if phase["key"] == "critique")
     assert {e["key"]: e["met"] for e in last["exit"]}["chosen"] is True
     assert last["handed"] is False  # handing on is its own action
     record.append(_question("How many work?", "describe", main=True, chosen_by="person:dat"))
     assert handoff(record)["outcome"] == "handed"  # a choice replaces the stop
+
+
+def _grounded_on(checked: bool):
+    from logos_question.objects import SourceCard
+
+    record = MemoryRecord()
+    main = record.append(_question("Does work lower the GPA?", main=True, chosen_by="person:dat"))
+    card = record.append(
+        SourceCard(title="Work and grades", quote="q", quote_checked=checked, included=True,
+                   reason="on topic", proposed_by="agent:q")
+    )  # fmt: skip
+    for h in (_hypothesis(main, "More hours, lower GPA."),
+              _hypothesis(main, "Weak students work more.", rival=True)):  # fmt: skip
+        chain = h.chain.model_copy(update={"theory_grounds": [card.id]})
+        record.append(h.model_copy(update={"chain": chain}))
+    return record, card
+
+
+def test_whoever_decides_to_hand_on_a_claim_on_an_unfound_quote_is_never_handed():
+    record, card = _grounded_on(checked=False)
+    with pytest.raises(HandoffRefused, match=f"{card.id}: cited, but its quote was not found"):
+        handoff(record)
+    assert handoff(_grounded_on(checked=True)[0])["question"]
+
+
+def test_a_hypothesis_cannot_hand_off_a_superseded_citation():
+    record, original = _grounded_on(checked=True)
+    record.append(
+        SourceCard(
+            title=original.title,
+            quote="The corrected passage",
+            quote_checked=True,
+            included=True,
+            reason="Rechecked after review",
+            proposed_by="person:dat",
+            based_on=[original.id],
+        )
+    )
+    with pytest.raises(HandoffRefused, match="no longer eligible"):
+        handoff(record)
+
+
+def test_a_column_known_only_after_the_outcome_is_never_handed_as_its_cause():
+    from dataclasses import replace
+
+    from logos_question.data_view import DataView
+
+    record = MemoryRecord()
+    main = record.append(
+        _question("Does follow-up raise renewal?", main=True, chosen_by="person:dat",
+                  targets={"exposure": ["followup_score"], "outcome": ["y"]})
+    )  # fmt: skip
+    _theory_citation(record)
+    record.append(_hypothesis(main, "More follow-up, more renewal."))
+    record.append(_hypothesis(main, "Loyal customers get more follow-up.", rival=True))
+    data = DataView(version="v1", columns=frozenset({"followup_score", "y"}), roles={},
+                    confirmed={}, domain=None, certainty=None, domain_by_person=False,
+                    known_before={"followup_score": False})  # fmt: skip
+    with pytest.raises(HandoffRefused, match="followup_score: known only after the outcome"):
+        handoff(record, data=data)
+    assert handoff(record, data=replace(data, known_before={"followup_score": True}))["question"]
+
+
+def test_a_study_changed_after_its_review_is_handed_saying_so_unless_a_repair_was_checked():
+    record = MemoryRecord()
+    question = record.append(_question("How many students work?", "describe", main=True,
+                                      chosen_by="person:dat"))  # fmt: skip
+    record.append(
+        Critique(state="done", on=[question.id], basis_sha256=phases.review_basis(record))
+    )
+    record.append(Protocol(include=["student surveys"], by="person:dat"))
+    unreviewed = "the study changed after the independent review"
+    stale = handoff(record)
+    assert stale["critique"]["state"] == "stale"
+    assert any(unreviewed in line for line in stale["limitations"])
+    # the platform passes a repair note only once a repair was rechecked against evidence
+    repaired = handoff(record, repair_note="Added the protocol the reviewer asked for.")
+    assert repaired["critique"]["state"] == "repaired"
+    assert not any(unreviewed in line for line in repaired["limitations"])

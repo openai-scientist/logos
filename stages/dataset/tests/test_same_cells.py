@@ -78,3 +78,11 @@ def test_empty_columns_and_unequal_lengths():
     assert same_cells(empty, empty).tolist() == []
     with pytest.raises(ValueError):
         same_cells(pd.Series([1, 2]), pd.Series([1]))
+
+
+def test_a_cell_that_only_lost_its_edge_spaces_is_a_change_of_the_table():
+    from logos_dataset.impact import frame_change
+
+    before = pd.DataFrame({"seg": ["west", "WEST ", None], "n": [1, 2, 3]})
+    after = pd.DataFrame({"seg": ["west", "WEST", None], "n": [1, 2, 3]})
+    assert frame_change(before, after, None)["cells_by_column"] == {"seg": 1}

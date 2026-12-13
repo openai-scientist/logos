@@ -1,12 +1,12 @@
 from logos_data.record import MemoryRecord
 from logos_question.cards import RETRACTED, card, citable, uncited
-from logos_question.literature.models import Paper
+from logos_question.objects import FoundPaper
 
 ABSTRACT = "Students working more than 15 hours a week had a lower GPA in the first year."
 
 
 def _paper(**extra):
-    return Paper(paper_id="p1", title="Work and grades", abstract=ABSTRACT, doi="10.1/x", **extra)
+    return FoundPaper(id="p1", title="Work and grades", abstract=ABSTRACT, doi="10.1/x", **extra)
 
 
 def test_a_quote_found_word_for_word_is_checked():
@@ -44,7 +44,7 @@ def test_a_full_text_the_researcher_added_is_read_instead_of_the_abstract():
 
 
 def test_a_retracted_study_is_set_aside():
-    out = card(_paper(is_retracted=True), included=True, reason="on topic", by="agent:q")
+    out = card(_paper(retracted=True), included=True, reason="on topic", by="agent:q")
     assert not out.included and out.reason == RETRACTED
 
 

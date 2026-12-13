@@ -49,6 +49,7 @@ import logging
 import os
 import re
 import time
+import traceback
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -88,7 +89,7 @@ from .disclosure import is_cell
 from .events import AgentEvent, Change, Role
 from .ports import Disclosure, Record, Refused, Withheld
 from .sandbox import SUCCEEDED, Sandbox
-from .skills import SkillSource, index_text, skill_tools
+from .skills import PLATFORM, SkillSource, index_text, skill_tools
 from .tracing import local_tracing
 
 logger = logging.getLogger("logos_agent.runtime")
@@ -101,10 +102,10 @@ BLIND_REFUSED = (
     "refused: the blind analysis may not see the assistant's work (a result with source agent "
     "or role assistant); analyse the data yourself"
 )
-#: The five kinds of response to a question: one of its options, free words, a question back
-#: (the agent answers it, then asks again), "the system decides" (the safe default applies), or
-#: "later" (the question stays open and the work that depends on it waits).
-RESPONSES = ("choose", "answer", "clarify", "delegate", "defer")
+#: The four kinds of response to a question: one of its options, free words (Other), a question
+#: back (the agent answers it, then asks again), or "later" (the question stays open and the work
+#: that depends on it waits).
+RESPONSES = ("choose", "answer", "clarify", "defer")
 PLAN = "set_plan"
 PLAN_DESCRIPTION = (
     "Show the researcher your plan before you work: each step is the task, why, whether the "
@@ -161,7 +162,7 @@ def option_labels(arguments: Any) -> list[str]:
 def response_of(arguments: Any, given: Any) -> dict[str, Any] | None:
     """The researcher's response to a question as ``{"response", "text"}``, or None when it is
     not one the question takes: ``choose`` names one of its options, ``answer`` and ``clarify``
-    carry words, ``delegate`` and ``defer`` need none. A bare string is an option's label when it
+    carry words, ``defer`` needs none. A bare string is an option's label when it
     is one, else free words."""
     if isinstance(given, str):
         kind = "choose" if given in option_labels(arguments) else "answer"
@@ -211,6 +212,9 @@ class ToolSpec:
     # answer, unless ``waits`` says this one does not (it runs at once and informs)
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
     waits: Callable[[Mapping[str, Any]], bool] | None = None
+    # a reason the call would be refused (None when it would not): such a call changes nothing,
+    # so it runs at once and the tool refuses it, with no approval asked of the researcher
+    refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
 
 
 @dataclass(frozen=True)
@@ -257,6 +261,7 @@ def tool(
     preview: Callable[..., Any] | None = None,
     asks: Callable[[Mapping[str, Any]], Any] | None = None,
     waits: Callable[[Mapping[str, Any]], bool] | None = None,
+    refuses: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
@@ -267,7 +272,8 @@ def tool(
     call's ``evidence`` must be Findings based on that object's current version. ``preview``
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
-    answer with ``answer_of``."""
+    answer with ``answer_of``. ``refuses`` gives the reason a call would be refused: it then runs
+    at once, refused, without asking for approval (see ``ToolSpec.refuses``)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
         labels = Labels(reads_outcome, _tier(changes_data), decision)
@@ -281,6 +287,7 @@ def tool(
             preview=preview,
             asks=asks,
             waits=waits,
+            refuses=refuses,
         )
 
     return wrap
@@ -339,6 +346,35 @@ class Outcome:
 def digest(obj: Any) -> str:
     text = obj if isinstance(obj, str) else json.dumps(obj, sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _counted(usage: Usage | None) -> dict[str, int] | None:
+    """A ``Usage`` as the numbers a saved state keeps, None for none."""
+    if usage is None:
+        return None
+    return {
+        "requests": usage.requests,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "total_tokens": usage.total_tokens,
+        "cached_tokens": usage.input_tokens_details.cached_tokens or 0,
+        "reasoning_tokens": usage.output_tokens_details.reasoning_tokens or 0,
+    }
+
+
+def _uncounted(numbers: Mapping[str, int] | None) -> Usage | None:
+    """The ``Usage`` a saved state kept (``_counted``), None for none."""
+    if not numbers:
+        return None
+    usage = Usage(
+        requests=numbers["requests"],
+        input_tokens=numbers["input_tokens"],
+        output_tokens=numbers["output_tokens"],
+        total_tokens=numbers["total_tokens"],
+    )
+    usage.input_tokens_details.cached_tokens = numbers["cached_tokens"]
+    usage.output_tokens_details.reasoning_tokens = numbers["reasoning_tokens"]
+    return usage
 
 
 async def _settled(value: Any) -> Any:
@@ -406,16 +442,22 @@ PROVIDER_UNAVAILABLE = "provider_unavailable"
 #: names the tool and says how to read the result again, so a long turn does not send every result
 #: it ever read at each call. The session keeps every result whole; nothing is hidden, only not
 #: repeated. A result shorter than ``TRIM_ABOVE`` characters is always sent as it is.
+#: How many times one turn may be told to go on after it answered (``settle``).
+SETTLE_NUDGES = 4
 KEPT_RESULTS = 12
 TRIM_ABOVE = 600
+#: Older results are shortened ``TRIM_STEP`` at a time, not one more at each call: what the model
+#: was sent stays the same for that many calls, so the provider's cache of it is used again.
+TRIM_STEP = 8
 #: The results never shortened: what the researcher answered, and a move between phases.
 NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
 
 
 def trimmed(items: list[Any]) -> list[Any]:
-    """``items`` with each tool result older than the last ``KEPT_RESULTS`` (and longer than
-    ``TRIM_ABOVE``) replaced by a line naming its tool and arguments: the model calls the tool
-    again if it needs the result. Messages, calls and the researcher's answers stay as they are."""
+    """``items`` with the oldest tool results (longer than ``TRIM_ABOVE``) replaced by a line
+    naming the tool and its arguments: the model calls the tool again if it needs the result. At
+    least the last ``KEPT_RESULTS`` go whole; the older ones are shortened ``TRIM_STEP`` at a time.
+    Messages, calls and the researcher's answers stay as they are."""
     names = {
         i.get("call_id"): (i.get("name"), i.get("arguments"))
         for i in items
@@ -425,7 +467,8 @@ def trimmed(items: list[Any]) -> list[Any]:
         n for n, i in enumerate(items)
         if isinstance(i, Mapping) and i.get("type") == "function_call_output"
     ]  # fmt: skip
-    old = set(results[:-KEPT_RESULTS]) if len(results) > KEPT_RESULTS else set()
+    over = max(0, len(results) - KEPT_RESULTS)
+    old = set(results[: over // TRIM_STEP * TRIM_STEP])
     out = []
     for n, item in enumerate(items):
         output = item.get("output") if n in old else None
@@ -629,6 +672,7 @@ class _Turn:
     inflight: set[asyncio.Task[Any]] = field(default_factory=set)
     result: RunResultStreaming | None = None
     carried: Usage | None = None  # the usage of the run before the one that settled the turn
+    nudged: int = 0  # the nudges of the turn, its resumed runs included
     cancelled: bool = False
     error: BaseException | None = None
     outcome: Outcome | None = None
@@ -647,6 +691,9 @@ class _Turn:
     retry_calls: set[str] = field(default_factory=set)
     retry_tool_ms: float = 0.0
     incomplete: bool = False
+    # seconds the turn worked in its runs before this one: a wait for the researcher between
+    # them does not count
+    worked: float = 0.0
     provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
     titles: list[str] = field(default_factory=list)
@@ -708,6 +755,8 @@ def _timing(turn: _Turn, spans: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "first_event_ms": since(turn.first_event),
         "first_token_ms": since(turn.first_token),
         "total_ms": since(time.monotonic()),
+        # the turn's work over all its runs, without the waits for the researcher between them
+        "worked_ms": round((turn.worked + time.monotonic() - turn.began) * 1000, 3),
         "model_ms": model_ms,
         "tool_ms": spent("function"),
         "tokens_per_s": round(output * 1000 / model_ms, 3) if model_ms > 0 else None,
@@ -880,6 +929,8 @@ class Runtime:
         if skills is not None and self.role == Role.CRITIC:  # independent of what users wrote
             skills = skills.platform_only()
         self._skills = list(skills.index()) if skills is not None else []
+        self._source = skills
+        self._phase_skills: dict[str, str] = {}  # a phase's key -> the whole text of its Skills
         self._own = instructions
         guidance = index_text(self._skills)
         self.instructions = "\n\n".join(p for p in (instructions, guidance) if p)
@@ -905,7 +956,10 @@ class Runtime:
                 self.phase_now = await _settled(self.phase())
             if self.phase_now is not None:
                 guidance = index_text(self._skills, self.phase_now.key)
-                text = "\n\n".join(p for p in (self._own, self.phase_now.text, guidance) if p)
+                whole = await self._skills_of(self.phase_now.key)
+                text = "\n\n".join(
+                    p for p in (self._own, self.phase_now.text, guidance, whole) if p
+                )
             if self.mode == Mode.GUIDED and self.role != Role.CRITIC:
                 return f"{text}\n\n{GUIDED_PLAN}"
             return text
@@ -1016,6 +1070,9 @@ class Runtime:
             if missing:
                 raise PredictionRequired(missing)
         turn = self._begin(saved["turn_id"])
+        turn.carried = _uncounted(saved.get("carried"))
+        turn.nudged = int(saved.get("nudged") or 0)
+        turn.worked = float(saved.get("worked") or 0.0)
         turn.answers = answers
         now = self.clock()
 
@@ -1034,8 +1091,10 @@ class Runtime:
         async for event in self._drive(turn, opening, run_state, max_turns):
             yield event
 
-    async def run(self, text: str, *, max_turns: int | None = None) -> Outcome:
-        async for _ in self.stream(text, max_turns=max_turns):
+    async def run(
+        self, text: str, *, max_turns: int | None = None, turn_id: str | None = None
+    ) -> Outcome:
+        async for _ in self.stream(text, max_turns=max_turns, turn_id=turn_id):
             pass
         assert self.outcome is not None
         return self.outcome
@@ -1177,15 +1236,22 @@ class Runtime:
                     sandbox=sandbox,
                     call_model_input_filter=self._deliver,
                 )
-                for again in (False, True):
-                    if again:
-                        # the answer left a decision without its request: the model is told
-                        # once to ask, in this turn and with what it already knows
+                first = True
+                while True:
+                    if not first:
+                        # the answer left a decision without its request, or stopped before the
+                        # handoff in auto mode: the model is told so, in this turn and with what
+                        # it already knows, at most ``SETTLE_NUDGES`` times in the whole turn
+                        if turn.nudged >= SETTLE_NUDGES:
+                            break
                         nudge = await _settled(self.settle()) if self._answered(turn) else None
                         if not nudge:
                             break
-                        turn.carried = turn.result.context_wrapper.usage
+                        turn.nudged += 1
+                        turn.carried = turn.carried or Usage()
+                        turn.carried.add(turn.result.context_wrapper.usage)
                         start = nudge
+                    first = False
                     turn.result = Runner.run_streamed(
                         self.agent,
                         start,
@@ -1268,6 +1334,23 @@ class Runtime:
         """Whether a tool the hooks see is the sandbox's shell: not a tool of the toolkit and not
         the runtime's own ``set_plan``, which emits its own event and is no run of code."""
         return bool(name) and name not in self.specs and name != PLAN
+
+    async def _skills_of(self, phase: str) -> str:
+        """The whole text of the platform's Skills marked for ``phase``, read once per phase
+        through the source (which records the read): the model needs no call to read them. A
+        project's Skills stay in the index, read on demand."""
+        if self._source is None:
+            return ""
+        if phase not in self._phase_skills:
+            names = [s.name for s in self._skills if s.scope == PLATFORM and phase in s.phases]
+            read = [await self._source.read(n, turn_id=self._turn_id()) for n in names]
+            texts = [f"### {s.name}\n\n{s.text.strip()}" for s in read if s is not None and s.text]
+            self._phase_skills[phase] = (
+                f"## Skills of the current phase ({phase}), already read\n\n" + "\n\n".join(texts)
+                if texts
+                else ""
+            )
+        return self._phase_skills[phase]
 
     def _plan_tool(self) -> FunctionTool:
         step = {
@@ -1447,6 +1530,10 @@ class Runtime:
                     "turn_id": turn.id,
                     "asked": turn.asked,
                     "paused": sorted(turn.paused),
+                    # the runs a nudge started before this one: the SDK's state holds only its own
+                    "carried": _counted(turn.carried),
+                    "nudged": turn.nudged,
+                    "worked": turn.worked + time.monotonic() - turn.began,
                 }
             )
         output = result.final_output if status in ("done", "incomplete") else None
@@ -1659,6 +1746,8 @@ class Runtime:
         async def ask_researcher(
             _ctx: RunContextWrapper[Any], params: dict[str, Any], call_id: str
         ) -> bool:
+            if spec.refuses is not None and await _settled(spec.refuses(params or {})) is not None:
+                return False  # it would be refused: it runs at once and changes nothing
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
                 fit = await _settled(spec.asks(params or {})) is None
                 return fit and (spec.waits is None or spec.waits(params or {}))
@@ -1751,6 +1840,8 @@ class Runtime:
             }
             if discarded:
                 event["discarded"] = True
+            if status == "refused":  # what the model read, so a refusal is read on the record
+                event["refusal"] = text
             await turn.channel.emit(event)
             return text
 
@@ -1797,8 +1888,14 @@ class Runtime:
         except Refused as refused:
             return await finish("refused", f"refused: {refused.reason}")
         except Exception as exc:
-            # the message of an exception may quote data: only its type reaches the model
-            return await finish("failed", f"the tool failed ({type(exc).__name__})")
+            # the message of an exception may quote data: the model, the record and the log get
+            # its type, the log also where it was raised, so a failing tool can be found
+            error = type(exc).__name__
+            where = traceback.extract_tb(exc.__traceback__)[-1]
+            logger.warning(
+                "tool %s failed: %s at %s:%s", spec.name, error, where.filename, where.lineno
+            )
+            return await finish("failed", f"the tool failed ({error})", extra={"error": error})
         finally:
             _CALLER.reset(caller)
             _ANSWER.reset(token)

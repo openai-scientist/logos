@@ -2,7 +2,7 @@
 
 import pytest
 
-from logos_engine.framing import frame
+from logos_agent.framing import frame
 
 
 def test_a_forged_marker_is_removed_and_one_real_pair_remains():

@@ -129,6 +129,11 @@ def missing_flag(column: str, reason: str) -> str:
     return f"{column}__{reason}"
 
 
+def _numbered(values: list[Any]) -> bool:
+    """Whether a value is a number, or text that writes one."""
+    return bool(pd.to_numeric(pd.Series([str(v) for v in values]), errors="coerce").notna().any())
+
+
 def flag_columns(columns: Iterable[Any]) -> set[str]:
     """The columns of a table that are flags ``to_missing`` wrote beside another of its columns."""
     names = {str(c) for c in columns}
@@ -136,9 +141,11 @@ def flag_columns(columns: Iterable[Any]) -> set[str]:
 
 
 def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
-    """Cells equal to the code in ``values`` (one per step) become missing, for ``reason`` (one of
+    """Cells equal to the code in ``values`` become missing, for ``reason`` (one of
     ``MISSING_REASONS``). A flag beside each column (``missing_flag``) is true where the cell held
-    the code, so no information is lost: the cell, its flag and the code give back layer 1."""
+    the code, so no information is lost: the cell, its flag and the code give back layer 1. One
+    number per step; the words a column writes for one reason ("N/A", "NULL") go in one, since the
+    flag then says what each of them says."""
     codes = {cell_key(v) for v in params["values"]}
     out = frame.copy()
     for name in columns:
@@ -152,7 +159,8 @@ def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
 
 def _flag_value(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
     """Cells equal to ``value`` mean something else than a number (999: never contacted): a new
-    column ``flag`` says so, and the cell becomes missing (not applicable)."""
+    column ``flag`` says so, and the cell becomes missing (not applicable). ``to_missing`` does the
+    same and states the reason: one or the other, never both."""
     (name,) = columns
     code = cell_key(params["value"])
     hit = frame[name].map(cell_key).eq(code).to_numpy()
@@ -214,10 +222,83 @@ def _normalize_text(
 def _convert_units(
     frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]
 ) -> pd.DataFrame:
-    """Each number times ``factor`` (thousands to units, pounds to kilograms)."""
+    """Each number times ``factor`` (thousands to units, pounds to kilograms); with ``above`` or
+    ``below``, only the numbers beyond that fixed bound (grams among kilograms: above 1000)."""
     out = frame.copy()
     for name in columns:
-        out[name] = _numbers(frame[name]) * float(params["factor"])
+        numbers = _numbers(frame[name])
+        if params.get("above") is None and params.get("below") is None:
+            out[name] = numbers * float(params["factor"])
+            continue
+        hit = pd.Series(True, index=frame.index)
+        if params.get("above") is not None:
+            hit &= numbers > float(params["above"])
+        if params.get("below") is not None:
+            hit &= numbers < float(params["below"])
+        # a bounded conversion changes only the numbers past the bound; every other cell stays
+        out[name] = frame[name].astype(object).mask(hit, numbers * float(params["factor"]))
+        out[name] = _typed(out[name].tolist(), frame.index)
+    return out
+
+
+#: The directives a date format may use: the same in every locale, a whole day at least.
+DATE_DIRECTIVES = frozenset("YymdHMS%")
+
+
+def _date_format_problem(form: str) -> str | None:
+    """Why ``form`` cannot read a day the same way everywhere, or None."""
+    import re
+
+    used = re.findall(r"%(.)", form)
+    if not used or any(d not in DATE_DIRECTIVES for d in used):
+        return f"{form!r} uses a directive outside %Y %y %m %d %H %M %S"
+    if not {"Y", "y"} & set(used) or "m" not in used or "d" not in used:
+        return f"{form!r} does not name a year, a month and a day"
+    if len(used) != len(set(used)):
+        return f"{form!r} names a directive twice"
+    return None
+
+
+def _dates_of(text: str, formats: Sequence[str]) -> set[str]:
+    """The days ``text`` reads as under each format, written ``YYYY-MM-DD``: none, one, or more
+    when the formats disagree (03/04 as the 3rd of April and as the 4th of March)."""
+    from datetime import datetime
+
+    days = set()
+    for form in formats:
+        try:
+            days.add(datetime.strptime(text, form).date().isoformat())
+        except ValueError:
+            continue
+    return days
+
+
+def _parse_date(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
+    """Each cell read under the declared ``formats`` (``strptime`` codes, the whole text must
+    match) and written as one day, ``YYYY-MM-DD``. A cell no format reads, or that two formats read
+    as different days, refuses the step, with the counts and never a cell: make it missing first,
+    or declare fewer formats when the document settles the order of day and month."""
+    formats = [str(f) for f in params["formats"]]
+    out = frame.copy()
+    for name in columns:
+        values: list[Any] = []
+        unread = ambiguous = 0
+        for cell in frame[name].tolist():
+            text = cell_key(cell)
+            if text is None:
+                values.append(None)
+                continue
+            days = _dates_of(text, formats)
+            unread += not days
+            ambiguous += len(days) > 1
+            values.append(next(iter(days)) if len(days) == 1 else None)
+        if unread or ambiguous:
+            raise StepRefused(
+                "date_not_read",
+                f"{name}: {unread} cells no format reads, {ambiguous} read as more than one day "
+                f"under {formats}",
+            )
+        out[name] = pd.Series(values, index=frame.index, dtype="string")
     return out
 
 
@@ -284,7 +365,8 @@ CATALOGUE: dict[str, Kind] = {
     "map_values": Kind(_map_values, "value", ("mapping",), on_outcome=True),
     "cast": Kind(_cast, "format", ("to",), on_outcome=True),
     "normalize_text": Kind(_normalize_text, "format", (), ("case",), on_outcome=True),
-    "convert_units": Kind(_convert_units, "value", ("factor",)),
+    "convert_units": Kind(_convert_units, "value", ("factor",), ("above", "below")),
+    "parse_date": Kind(_parse_date, "format", ("formats",)),
     "clip": Kind(_clip, "value", (), ("lower", "upper")),
     "drop_duplicates": Kind(_drop_duplicates, "rows", ()),
     # text with a structure read into new columns beside it (``structured_text``)
@@ -323,10 +405,12 @@ def spec(
     if kind == "flag_value" and (len(columns) != 1 or params["flag"] in frame_columns):
         raise StepRefused("bad_flag", "flag_value takes one column and a new column name")
     if kind == "to_missing":
-        if not isinstance(params["values"], list) or len(params["values"]) != 1:
+        values = params["values"]
+        if not isinstance(values, list) or not values or (len(values) > 1 and _numbered(values)):
             raise StepRefused(
                 "one_code_per_step",
-                "to_missing takes one code per step, so its flag says which code a cell held",
+                "to_missing takes one code per step, so its flag says which code a cell held "
+                "(several words for one reason may go together)",
             )
         if params["reason"] not in MISSING_REASONS:
             raise StepRefused(
@@ -338,6 +422,29 @@ def spec(
             raise StepRefused(
                 "bad_flag", f"{missing_flag(taken[0], params['reason'])} is a column already"
             )
+    if kind == "map_values":
+        # a cell is read without its edge spaces (``cell_key``): so is the key that names it
+        mapping: dict[str, Any] = {}
+        for key, value in params["mapping"].items():
+            if mapping.setdefault(str(key).strip(), value) != value:
+                raise StepRefused(
+                    "mapping_conflict",
+                    f"'{str(key).strip()}' is mapped twice: edge spaces do not tell keys apart",
+                )
+        params["mapping"] = mapping
+    if kind == "parse_date":
+        formats = params["formats"]
+        if (
+            not isinstance(formats, list)
+            or not formats
+            or not all(isinstance(f, str) for f in formats)
+        ):
+            raise StepRefused(
+                "bad_formats", "parse_date takes a list of strptime formats, such as ['%d/%m/%Y']"
+            )
+        problem = next((p for p in map(_date_format_problem, formats) if p), None)
+        if problem:
+            raise StepRefused("bad_formats", problem)
     if kind == "structure_text":
         if len(columns) != 1 or not isinstance(params["spec"], dict):
             raise StepRefused("bad_structure", "structure_text takes one column and a spec")

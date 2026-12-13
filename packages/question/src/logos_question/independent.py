@@ -1,0 +1,198 @@
+"""The independent review of a question Workspace, as code checks it: the sample the reviewer
+screens blind, the agreement of its screening with the review's, the studies it expected that the
+review does not hold, and the adjudication of each finding it makes.
+
+The reviewer is another model and reads only the record. It works in two runs (the platform's
+``question.critic``): a blind analysis from the purpose, the data and its own searches, committed
+as a ``BlindReview`` before it reads anything of the assistant's; then a comparison with the
+assistant's work. Code then decides what can be decided without a model:
+
+- a finding that cites nothing, or an id that is not on the record nor in the blind analysis, is
+  rejected with why (kept, never in the way);
+- a ``support`` finding cites the card whose passage does not hold the claim;
+- a ``claim`` finding reads what the ceiling rules say of its question (``code``);
+- a blocking finding says what clears it (``clear_when``), or it does not block;
+- each study the reviewer expected and the review does not hold is a ``missed_study`` finding
+  (found by a search but not screened, or never found), and each paper of the sample screened the
+  other way a ``screening`` finding: facts code counted (``by="code"``), never blocking by
+  themselves; the reviewer's own findings say when one changes an answer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Iterable
+
+from logos_data.record import StudyRecord
+from logos_question import review, rules
+from logos_question.cards import current as current_cards
+from logos_question.data_view import DataView
+from logos_question.objects import (
+    Agreement,
+    BlindReview,
+    FoundPaper,
+    Objection,
+    Question,
+    SourceCard,
+)
+
+#: How many papers of each decision (kept, set aside) the reviewer screens again, at most.
+SAMPLE_EACH = 10
+#: How evidence names a column of the data.
+COLUMN = "column:"
+
+
+def cohen_kappa(pairs: list[tuple[bool, bool]]) -> float | None:
+    """Agreement of two screeners beyond chance; None for fewer than two pairs or when chance
+    agreement is complete."""
+    n = len(pairs)
+    if n < 2:
+        return None
+    observed = sum(1 for a, b in pairs if a == b) / n
+    first_yes = sum(1 for a, _ in pairs if a) / n
+    second_yes = sum(1 for _, b in pairs if b) / n
+    expected = first_yes * second_yes + (1 - first_yes) * (1 - second_yes)
+    if expected == 1:
+        return None
+    return (observed - expected) / (1 - expected)
+
+
+def _order(seed: str, key: str) -> str:
+    return hashlib.sha256(f"{seed}:{key}".encode()).hexdigest()
+
+
+def sample(record: StudyRecord, seed: str) -> list[FoundPaper]:
+    """The papers the reviewer screens again: up to ``SAMPLE_EACH`` the review kept and as many it
+    set aside, picked and ordered by ``seed`` (the research basis), so the same record gives the
+    same sample and the order says nothing of the decision."""
+    found = review.found(record)
+    status = review.statuses(record)
+    picked: list[FoundPaper] = []
+    for decision in (review.INCLUDED, review.EXCLUDED):
+        ids = sorted((i for i, s in status.items() if s == decision), key=lambda i: _order(seed, i))
+        picked += [found[i] for i in ids[:SAMPLE_EACH]]
+    return sorted(picked, key=lambda p: _order(seed, f"shown:{p.id}"))
+
+
+def _card_of(record: StudyRecord, paper: FoundPaper) -> SourceCard | None:
+    cards = current_cards(record)
+    made = next((c for c in cards if c.paper == paper.id), None)
+    return made or next((c for c in cards if review._same_study(c, paper)), None)
+
+
+def agreement(record: StudyRecord, blind: BlindReview) -> Agreement:
+    """The reviewer's blind screening against the review's latest decision on the same papers."""
+    pairs: list[tuple[bool, bool]] = []
+    disagreed: list[str] = []
+    found = review.found(record)
+    for screen in blind.screened:
+        paper = found.get(screen.paper)
+        card = None if paper is None else _card_of(record, paper)
+        if card is None:
+            continue
+        pairs.append((screen.included, card.included))
+        if screen.included != card.included:
+            disagreed.append(screen.paper)
+    return Agreement(
+        n=len(pairs),
+        agreed=sum(a == b for a, b in pairs),
+        kappa=None if (k := cohen_kappa(pairs)) is None else round(k, 3),
+        disagreed=disagreed,
+    )
+
+
+def _subject(record: StudyRecord, on: list[str]) -> str:
+    """What a finding on the review as a whole is about: its protocol, else the first subject."""
+    protocol = review.protocol(record)
+    return protocol.id if protocol is not None else on[0]
+
+
+def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Objection]:
+    """The findings code counts from the blind analysis: each expected study the review does not
+    hold, and each sampled paper screened the other way."""
+    out: list[Objection] = []
+    found = review.found(record)
+    status = review.statuses(record)
+    for expected in blind.expected:
+        paper = expected.paper
+        if _card_of(record, paper) is not None:
+            continue
+        held = found.get(paper.id) or next(
+            (p for p in found.values() if review._same_study(p, paper)), None
+        )
+        where = (
+            "a search of the review found it but it was never screened"
+            if held is not None and status.get(held.id) == review.NOT_SCREENED
+            else "no search of the review found it"
+        )
+        cited = f"{paper.title}" + (f" (doi {paper.doi})" if paper.doi else "")
+        out.append(Objection(
+            subject=_subject(record, on), check="missed_study",
+            text=f"The reviewer expects {cited} in this review ({expected.why}); {where}.",
+            severity="medium", blocking=False, evidence=[paper.id], by="code",
+            clear_when="screen it, or say why it is outside the review's scope",
+        ))  # fmt: skip
+    for screen in blind.screened:
+        paper = found.get(screen.paper)
+        card = None if paper is None else _card_of(record, paper)
+        if card is None or card.included == screen.included:
+            continue
+        theirs = "keeps" if screen.included else "sets aside"
+        ours = "kept" if card.included else "set aside"
+        out.append(Objection(
+            subject=card.id, check="screening",
+            text=f"The reviewer {theirs} {paper.title!r} by {screen.criterion!r} "
+                 f"({screen.reason}); the review {ours} it by {card.criterion!r} ({card.reason}).",
+            severity="low", blocking=False, evidence=[card.id, screen.paper], by="code",
+            clear_when="screen it again on the criteria and record which line applies",
+        ))  # fmt: skip
+    return out
+
+
+def _known(record: StudyRecord, blind: BlindReview | None, data: DataView | None) -> set[str]:
+    """Every id a finding may cite: the record's items, the blind analysis and what it names,
+    the found papers, and the data's columns as ``column:<name>``."""
+    ids = {item.id for item in record.items()}  # type: ignore[attr-defined]
+    ids |= set(review.found(record))
+    if blind is not None:
+        ids |= {blind.id, *(e.paper.id for e in blind.expected), *(s.paper for s in blind.screened)}
+    if data is not None:
+        ids |= {f"{COLUMN}{c}" for c in data.columns}
+    return ids
+
+
+def adjudicate(
+    record: StudyRecord,
+    findings: Iterable[Objection],
+    *,
+    blind: BlindReview | None,
+    data: DataView | None,
+) -> list[Objection]:
+    """Each finding of the reviewer as code judges what it can check (see the module)."""
+    known = _known(record, blind, data)
+    cards = {c.id for c in current_cards(record)}
+    questions = {q.id: q for q in record.items(Question)}  # type: ignore[attr-defined]
+    out: list[Objection] = []
+    for finding in findings:
+        why = ""
+        unknown = [e for e in finding.evidence if e not in known]
+        if not finding.evidence:
+            why = "it cites no evidence on the record"
+        elif unknown:
+            why = f"it cites what is neither on the record nor in the blind analysis: {unknown}"
+        elif finding.check == "support" and not set(finding.evidence) & cards:
+            why = "a support finding cites the card whose passage does not hold the claim"
+        code = finding.code
+        if finding.check == "claim" and finding.subject in questions:
+            problems = rules.ceiling_problems(questions[finding.subject], data)
+            code = (
+                f"the ceiling rules agree: {'; '.join(problems)}"
+                if problems
+                else "the ceiling rules find no claim above what the design allows"
+            )
+        blocking = finding.blocking and bool(finding.clear_when.strip()) and not why
+        out.append(finding.model_copy(update={
+            "status": "rejected" if why else "open", "rejected_why": why, "code": code,
+            "blocking": blocking,
+        }))  # fmt: skip
+    return out

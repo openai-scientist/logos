@@ -7,8 +7,8 @@ phases: [context]
 
 # What the answer is for
 
-A question is worth the study only if its answer changes what someone does. Find that out first,
-in the researcher's words, before you read a single study.
+A question is worth the study when its answer helps someone understand a problem or decide what
+to do. Read the selected documents as context and clarify what the researcher wants to learn.
 
 ## Ask in plain words
 
@@ -25,18 +25,15 @@ and the study records "goal not stated".
 
 ## The domain
 
-Read what the data stage settled with `question_read_data`. When the domain is not known, ask one
-plain question with `ask_researcher` (stop `domain`) ("Where did this data come from? What is one row about?") and record the answer as the
-`domain` decision. If nobody knows, only describe, explore and structure questions go on, at the
-lowest ceiling; send a request back to the data stage.
+For a literature-only Run, use the selected documents and the approved scope for public sources.
+Propose questions without dataset columns. State what the literature establishes and what would
+need empirical data. A research brief can be completed with the chosen question and synthesis,
+with the hypothesis deferred if its justification is too weak. Missing data is expected here.
 
-With no data yet, the stage still does its work in words: propose the candidate questions (each
-names no columns), search and screen the literature, name the gaps, and state the hypotheses and
-rivals the questions need. Stop only after that work, never in its place. When the data cannot
-answer any question the researcher cares about (no data, no outcome confirmed, no column that
-fits), call `question_stop` with the reason and what the data stage must add: the researcher
-approves the call itself, so do not ask them first, and never ask the same stop again to get a
-stop.
+When there is a pinned data handoff, read its dictionary, timing and limits. Ask one plain
+question at the `domain` stop if the research setting is unclear. If a data-dependent question
+cannot be answered with the available data, propose a feasible scope or record a data need.
+Use `question_stop` only when the researcher agrees there is no useful research direction.
 
 ## Ethics
 

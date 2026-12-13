@@ -15,7 +15,7 @@ from typing import Any, Protocol
 
 import httpx
 
-from logos_question.literature.dedup import deduplicate
+from logos_question.literature.dedup import deduplicate, identify
 from logos_question.literature.models import (
     SKIPPED_NO_KEY,
     Paper,
@@ -357,9 +357,9 @@ class MultiSourceSearch:
                 papers = await ask(provider, f"doi:{doi}", _lookup_call(provider, doi))
                 if papers:
                     found[doi] = papers[0]
-        report.papers = [
+        report.papers = identify(
             dataclasses.replace(found[d], doi=found[d].doi or d) for d in dois if d in found
-        ]
+        )
         return report
 
     async def registered(self, doi: str) -> Paper | None:

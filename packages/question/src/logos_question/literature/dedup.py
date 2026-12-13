@@ -11,6 +11,7 @@ from logos_question.literature.models import (
     make_paper_id,
     normalise_arxiv_id,
     normalise_doi,
+    normalise_title,
     title_key,
 )
 
@@ -20,13 +21,23 @@ def _stamped(paper: Paper) -> Paper:
     if len(paper.source_records) != 1 or paper.source_records[0].citations is not None:
         return paper
     record = dataclasses.replace(
-        paper.source_records[0], citations=paper.citation_count, has_doi=bool(paper.doi)
+        paper.source_records[0],
+        citations=paper.citation_count,
+        has_doi=bool(paper.doi),
+        publication_type=paper.pub_type,
     )
     return dataclasses.replace(paper, source_records=(record,))
 
 
-def _merge(primary: Paper, other: Paper) -> Paper:
+def _merge(primary: Paper, other: Paper, *, matched_by: str) -> Paper:
     """Merge two records of the same work: keep the richer one, fill gaps, union provenance."""
+    other = dataclasses.replace(
+        other,
+        source_records=tuple(
+            dataclasses.replace(r, matched_by=r.matched_by or matched_by)
+            for r in other.source_records
+        ),
+    )
     if (other.citation_count, len(other.abstract)) > (
         primary.citation_count,
         len(primary.abstract),
@@ -59,15 +70,36 @@ def _merge(primary: Paper, other: Paper) -> Paper:
     )
 
 
+def _matches_metadata(one: Paper, other: Paper) -> bool:
+    if one.doi and other.doi and normalise_doi(one.doi) != normalise_doi(other.doi):
+        return False
+    if (
+        one.arxiv_id
+        and other.arxiv_id
+        and (normalise_arxiv_id(one.arxiv_id) != normalise_arxiv_id(other.arxiv_id))
+    ):
+        return False
+    if (
+        one.pub_type
+        and other.pub_type
+        and ((one.pub_type.casefold() == "preprint") != (other.pub_type.casefold() == "preprint"))
+    ):
+        return False
+    return (not one.year or not other.year or one.year == other.year) and (
+        [normalise_title(a.name) for a in one.authors]
+        == [normalise_title(a.name) for a in other.authors]
+    )
+
+
 def deduplicate(papers: Iterable[Paper]) -> list[Paper]:
-    """Collapse duplicates by DOI, then arXiv id, then normalised title.
+    """Match reports by DOI, arXiv id or compatible title, authors and year.
 
     Papers get stable ids and unique citation keys.
     """
     result: list[Paper] = []
     by_doi: dict[str, int] = {}
     by_arxiv: dict[str, int] = {}
-    by_title: dict[str, int] = {}
+    by_title: dict[str, list[int]] = {}
 
     def keys(paper: Paper) -> tuple[str, str, str]:
         return (
@@ -78,27 +110,58 @@ def deduplicate(papers: Iterable[Paper]) -> list[Paper]:
 
     for paper in map(_stamped, papers):
         doi, arxiv, title = keys(paper)
-        index = None
-        for table, key in ((by_doi, doi), (by_arxiv, arxiv), (by_title, title)):
-            if key and key in table:
-                index = table[key]
-                break
+        index = by_doi.get(doi)
+        reason = "doi"
+        if index is None and arxiv:
+            index, reason = by_arxiv.get(arxiv), "arxiv"
+        if index is None and title:
+            index = next(
+                (i for i in by_title.get(title, []) if _matches_metadata(result[i], paper)), None
+            )
+            reason = "title_author_year"
         if index is None:
             index = len(result)
             result.append(paper)
         else:
-            result[index] = _merge(result[index], paper)
+            result[index] = _merge(result[index], paper, matched_by=reason)
         merged_doi, merged_arxiv, merged_title = keys(result[index])
         for table, key in (
             (by_doi, merged_doi),
             (by_arxiv, merged_arxiv),
-            (by_title, merged_title),
         ):
             if key:
                 table[key] = index
+        for key in {title, merged_title} - {""}:
+            members = by_title.setdefault(key, [])
+            if index not in members:
+                members.append(index)
 
+    return identify(result)
+
+
+def identify(papers: Iterable[Paper]) -> list[Paper]:
+    """Give every paper its stable id and a distinct citation key: every paper a search, a chase
+    or a lookup returns goes through here."""
     identified = [
-        dataclasses.replace(p, paper_id=make_paper_id(p.doi, p.arxiv_id, p.title)) for p in result
+        dataclasses.replace(
+            p,
+            paper_id=make_paper_id(
+                p.doi,
+                p.arxiv_id,
+                p.title,
+                metadata="|".join(
+                    filter(
+                        None,
+                        [
+                            str(p.year or ""),
+                            *(normalise_title(a.name) for a in p.authors),
+                            "preprint" if p.pub_type.casefold() == "preprint" else "",
+                        ],
+                    )
+                ),
+            ),
+        )
+        for p in papers
     ]
     return assign_unique_cite_keys(identified)
 

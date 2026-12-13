@@ -29,6 +29,27 @@ Answer = Callable[[dict[str, Any], dict[str, Any]], None]
 #: measured and reported, the turn is never cut at it.
 BUDGET_SECONDS = 25 * 60
 
+
+def _unshown(record: dict[str, Any]) -> dict[str, Any]:
+    """A record without the output of a Run the model was allowed to see: that output is the
+    ledger of what it saw, kept on purpose; every other field is still searched for rows."""
+    payload = record.get("payload") or {}
+    data = payload.get("data")
+    if not (
+        isinstance(data, dict)
+        and str(data.get("id", "")).startswith("run-")
+        and data.get("output_status") in ("shown", "partial")
+    ):
+        return record
+    kept = {**payload, "data": {k: v for k, v in data.items() if k != "output"}}
+    if isinstance(payload.get("core"), str):  # the same Run as the core wrote it, as JSON text
+        core = json.loads(payload["core"])
+        if isinstance(core.get("object"), dict):
+            core["object"] = {k: v for k, v in core["object"].items() if k != "output"}
+        kept["core"] = json.dumps(core, ensure_ascii=False)
+    return {**record, "payload": kept}
+
+
 class Refusal(Exception):
     """A call the platform refused."""
 
@@ -62,12 +83,18 @@ class Live(api.Platform):
         self._workspace = ""
         self._mode = "auto"
         self._requests: dict[str, dict[str, Any]] = {}
+        self._turn_usage: dict[str, dict[str, int]] = {}
 
     # ---- the stream -----------------------------------------------------------------------------
 
-    async def _follow(self, events, turn, session, dataset, turn_id, asked) -> None:
+    async def _follow(
+        self, events, turn, session, dataset, turn_id, asked, *, pending=None
+    ) -> None:
         self.followed.add(turn_id)
-        await super()._follow(self._watched(events), turn, session, dataset, turn_id, asked)
+        await super()._follow(
+            self._watched(events), turn, session, dataset, turn_id, asked,
+            counted=self._turn_usage.setdefault(turn_id, {}), pending=pending,
+        )  # fmt: skip
 
     async def _watched(
         self, events: AsyncIterator[ServerSentEvent]
@@ -187,7 +214,7 @@ class Live(api.Platform):
                 job = await self.call("GET", f"{workspace}/data/jobs/{job['id']}")
         self.monitor.line(f"việc {what}: {job['status']}", self.monitor.clock() - started)
         if job["status"] != "finished":
-            raise Refusal(0, f"the {what} job failed")
+            raise Refusal(0, f"the {what} job failed: {job.get('error') or job['status']}")
         await self.progress()
         return job.get("result")
 
@@ -196,24 +223,81 @@ class Live(api.Platform):
         self._mode = mode
         return f"{workspace}/sessions/{made['id']}"
 
+    async def resume(self, workspace: str, session: str, dataset: str) -> bool:
+        """Resume the existing turn from its journal after losing the client connection."""
+        state = await self.call("GET", session)
+        if state["status"] not in ("running", "waiting_approval") or not state["turn_id"]:
+            return False
+        turn_id = state["turn_id"]
+        rows = await self.records(workspace)
+        state = await self.call("GET", session)
+        if state["turn_id"] != turn_id or state["status"] == "idle":
+            return False
+        pending: dict[str, dict[str, Any]] = {}
+        wait_recorded = False
+        for row in rows:
+            payload = row.get("payload") or {}
+            if payload.get("turn_id") != turn_id:
+                continue
+            if row["kind"] == "approval.requested":
+                pending[payload["call_id"]] = payload
+                wait_recorded = False
+            elif row["kind"] == "approval.decided":
+                pending.pop(payload["call_id"], None)
+            elif row["kind"] == "turn.finished":
+                wait_recorded = payload.get("status") in ("waiting_approval", "paused")
+        self._requests.update(pending)
+        self._workspace = workspace
+        async with aconnect_sse(
+            self.client,
+            "GET",
+            f"{api.PREFIX}{workspace}/events",
+            headers={"Last-Event-ID": str(rows[-1]["seq"] if rows else 0)},
+            timeout=httpx.Timeout(60, read=None),
+        ) as stream:
+            if state["status"] == "waiting_approval" and pending and wait_recorded:
+                await self.decide(
+                    session, [self.decider(dataset, item) for item in pending.values()]
+                )
+                pending.clear()
+            await self._follow(
+                self._resumed(stream, workspace),
+                self.meter.turn(),
+                session,
+                dataset,
+                turn_id,
+                [],
+                pending=list(pending.values()),
+            )
+        return True
+
     async def say(self, workspace: str, session: str, dataset: str, text: str) -> bool:
         """One turn to its end, and what every turn must have: tokens, money and latency."""
         self._workspace = workspace
         number = len(self.meter.turns) + 1
         before = self.meter.tokens["input"] + self.meter.tokens["output"]
-        started = self.monitor.clock()
+        worked = self.meter.worked()
         self.monitor.line(f"lượt {number} bắt đầu")
         try:
             async with asyncio.timeout(self.turn_seconds):
                 self.unfinished = None
                 await self.turn(workspace, session, dataset, text[: api.REQUEST_LIMIT])
                 await self._continue(workspace, session, dataset)
+        except (TimeoutError, httpx.ReadError, httpx.RemoteProtocolError):
+            try:
+                async with asyncio.timeout(self.turn_seconds):
+                    if not await self.resume(workspace, session, dataset):
+                        raise RuntimeError("The session has no turn to resume")
+                    await self._continue(workspace, session, dataset)
+            except Exception as error:  # the message may quote data
+                return self.monitor.check(f"lượt {number} chạy xong", False, type(error).__name__)
         except Exception as error:  # the message may quote data: only its type is shown
             return self.monitor.check(f"lượt {number} chạy xong", False, type(error).__name__)
         done = self.meter.turns[-1].done
         used = self.meter.tokens["input"] + self.meter.tokens["output"] - before
-        took = self.monitor.clock() - started
-        # the product's budget is measured, never enforced by cutting the turn
+        # the product's budget is measured, never enforced by cutting the turn: on the work the
+        # platform measured, its "continue" turns included, the researcher's waits apart
+        took = self.meter.worked() - worked
         self.monitor.check(
             f"lượt {number} trong ngân sách {BUDGET_SECONDS // 60} phút",
             took <= BUDGET_SECONDS,
@@ -309,11 +393,12 @@ class Live(api.Platform):
                         recorded[kind] += new.get(f"{kind}_tokens") or 0
                         if used.get("turn_id") not in self.followed:
                             outside[kind] += new.get(f"{kind}_tokens") or 0
-            written.append(json.dumps(records, ensure_ascii=False))
+            written.append(json.dumps([_unshown(r) for r in records], ensure_ascii=False))
         canaries = self.canaries | set(planted)
         for name, read in (("sự kiện và Study Record", None), ("log của management", self.logs)):
             try:
-                text = "\n".join(written + [json.dumps(self.events, ensure_ascii=False)])
+                streamed = [_unshown({"payload": e})["payload"] for e in self.events]
+                text = "\n".join(written + [json.dumps(streamed, ensure_ascii=False)])
                 text = text if read is None else read()
             except Exception as error:
                 self.monitor.check(f"không giá trị dòng thô trong {name}", False, repr(error)[:80])

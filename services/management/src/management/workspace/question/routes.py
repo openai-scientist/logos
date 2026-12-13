@@ -4,8 +4,8 @@ checked against the full text the researcher read; the decisions a person
 makes at a stop (goal, domain, sensitive, ethics, gap, theory, rivals); the independent critique;
 the handoff to the design stage (previewed, then made); and the change of phase.
 
-The question stage reads the project's data Workspace directly (its record and the readiness of
-its clean version) and writes only to its own Workspace. No route returns a row of data."""
+Explicitly scoped Runs read their selected sources and a published data handoff when present.
+The question stage writes to its own Workspace. No route returns a row of data."""
 
 from __future__ import annotations
 
@@ -14,9 +14,23 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_question import canvas, cards, data_view, framing, handoff, phases, proposals, review
+from logos_data.review import split_review_work
+from logos_question import (
+    canvas,
+    cards,
+    data_view,
+    feasibility,
+    framing,
+    handoff,
+    hypothesis_candidates,
+    phases,
+    proposals,
+    review,
+)
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
+from logos_question.literature import screening
+from logos_question.literature import work as review_work
 from logos_question.objects import (
     Applies,
     Chain,
@@ -27,6 +41,8 @@ from logos_question.objects import (
     Prediction,
     QuestionSource,
     RiskOfBias,
+    ScreeningRound,
+    SearchRun,
     Sesoi,
     Stance,
     Stopped,
@@ -39,11 +55,11 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import evidence, runs
+from management.workspace import evidence, final_review, runs
 from management.workspace.models import Workspace
-from management.workspace.question import critic, store
+from management.workspace.question import critic, intake, store
 from management.workspace.question import evidence as question_evidence
-from management.workspace.record import Actor, RecordMoved, expect, head, study_reads, study_writes
+from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(
@@ -144,6 +160,16 @@ class ProtocolWritten(BaseModel):
     exclude: list[str] = Field(default_factory=list, max_length=30)
     queries: list[str] = Field(default_factory=list, max_length=30)
     reason: str = Field(default="", max_length=4000)
+    kind: Literal["scoping", "rapid", "systematic", "exploratory", ""] = Field(
+        default="", description="The kind of review the purpose calls for."
+    )
+    kind_why: str = Field(default="", max_length=2000)
+    stopping_rule: str = Field(default="", max_length=2000)
+
+
+class ScreeningBatch(BaseModel):
+    round_name: ScreeningRound
+    studies: list[screening.ScreeningInput] = Field(min_length=1, max_length=100)
 
 
 class AppraisalWritten(BaseModel):
@@ -220,7 +246,7 @@ def _by(principal: Principal) -> str:
 
 async def _readiness(request: Request, workspace: Workspace, principal: Principal) -> str | None:
     async with study_reads(request.app.state, workspace.id) as db:
-        data = await store.data_workspace(db, workspace)
+        data = await store.draft_data_source(db, workspace)
     return await store.readiness_of(request.app.state, data, _actor(principal))
 
 
@@ -229,37 +255,20 @@ async def _run(
     workspace: Workspace,
     principal: Principal,
     work: Callable[[store.QuestionRecord, data_view.DataView], Any],
-    *,
-    capture_data_handoff: bool = False,
 ) -> Any:
     """Load the record with the data stage's readiness, run ``work`` on it and write what it
     appended; a refusal of the core is 422 with its reasons."""
     readiness = await _readiness(request, workspace, principal)
     async with study_writes(request.app.state, workspace.id) as db:
-        record = await store.load(db, workspace, capture_data_handoff=capture_data_handoff)
-        known = {item.id for item in record.items(Handed)} if capture_data_handoff else set()
+        record = await store.load(db, workspace, capture_data_handoff=True)
         try:
             result = work(record, data_view.read(record, readiness, record.facts))
         except (ValueError, HandoffRefused) as error:
             raise APIError(422, "QUESTION_REFUSED", str(error)) from error
-        publication_run = None
         try:
-            published = capture_data_handoff and any(
-                item.id not in known for item in record.items(Handed)
-            )
-            if published and await runs.open_run(db, workspace.id) is None:
-                await expect(db, workspace.id, record.head)
-                publication_run = await runs.start_run(
-                    db, request.app.state, workspace, actor_user_id=principal.user.id,
-                    title="Publish question handoff", purpose="publish", trigger="publish",
-                )
-                record.head = await head(db, workspace.id)
             await store.flush(db, workspace, record, _actor(principal))
         except RecordMoved as error:
             raise APIError(409, "RECORD_MOVED", str(error)) from error
-        if publication_run is not None:
-            await runs.finish_run(db, workspace, publication_run.id, status="completed",
-                                  reason=None, actor_user_id=principal.user.id)  # fmt: skip
         return result
 
 
@@ -282,7 +291,9 @@ async def read_progress(
     def work(record, data):
         return {
             "questions": [_dump(x) for x in proposals.questions(record)],
+            **split_review_work(phases.open_blockers(record, include_stale=True)),
             "hypotheses": [_dump(x) for x in proposals.hypotheses(record)],
+            "hypothesis_candidates": hypothesis_candidates.view(record),
             "data": {
                 "workspace_id": None
                 if record.data_workspace is None
@@ -292,6 +303,17 @@ async def read_progress(
                 "domain_known": data.domain_known,
                 "roles": data.roles,
                 "readiness": data.readiness,
+                "pin_status": record.pin_status,
+                "pin_reason": record.pin_reason,
+                "handoff": _dump(record.data_handoff) if record.data_handoff else None,
+                # the rows the data stage held out, and whether they are still unseen: a seal
+                # after a look at the outcome leaves none unseen; None where it does not say
+                "held_out": {
+                    "rows": data.confirmation_rows,
+                    "late_seal": data.late_seal,
+                    "rows_seen": data.rows_seen,
+                    "unseen": feasibility.unseen_rows(data),
+                },
             },
         }
 
@@ -340,7 +362,13 @@ async def read_canvas(
     """The stage as the run screen draws a run: the discourse graph (``nodes``, ``edges``) and
     the nine pieces of the research canvas (``pieces``), from the Study Record only."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(await _run(request, workspace, principal, canvas.canvas))
+    result = await _run(
+        request,
+        workspace,
+        principal,
+        lambda record, data: {**canvas.canvas(record, data), "intake": record.question_intake},
+    )
+    return ok(result)
 
 
 @router.post("/questions", status_code=201, response_model=Item)
@@ -430,18 +458,7 @@ async def choose_question(
     by = _by(principal)
 
     def work(record, data):
-        chosen = proposals.find(record, question_id)
-        for other in proposals.questions(record):
-            if other.main and other.id != chosen.id:
-                proposals.revise_question(record, data, other.id, main=False, chosen_by=None)
-        source = "proposal_kept" if chosen.source == "agent" else chosen.source
-        new = proposals.revise_question(
-            record, data, chosen.id, main=True, chosen_by=by, source=source
-        )
-        record.append(
-            Decision(stop="choose", subject=new.id, choice="main", reason=body.reason, by=by)
-        )
-        return _dump(new)
+        return _dump(proposals.choose(record, data, question_id, by=by, reason=body.reason))
 
     return ok(await _run(request, workspace, principal, work))
 
@@ -556,7 +573,88 @@ async def write_protocol(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(review.write_protocol(r, by=_by(principal), **fields)),
+            lambda r, _d: _dump(
+                review.write_protocol(
+                    r,
+                    by=_by(principal),
+                    staged=r.question_intake is not None or bool(body.stopping_rule),
+                    **fields,
+                )
+            ),
+        )
+    )
+
+
+@router.get("/literature", response_model=Item)
+async def read_literature(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """The review protocol, recorded search history, and reproducible screening counts."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+
+    def work(record, _data):
+        protocol = review.protocol(record)
+        scope = review.scoped(record)
+        return {
+            "protocol": _dump(protocol) if protocol else None,
+            "searches": [
+                item.model_dump(mode="json", exclude={"records"})
+                for item in record.items(SearchRun)
+            ],
+            "source_proposals": review.source_proposals(record),
+            "screening": screening.progress(record),
+            "reports": [
+                paper.model_dump(mode="json", exclude={"abstract"})
+                for paper in review.found(record).values()
+            ],
+            "flow": review.prisma(record),
+            "scope": _dump(scope) if scope else None,
+        }
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+@router.get("/literature/work", response_model=Item)
+async def read_literature_work(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    limit: int = 20,
+    offset: int = 0,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Show what each report still needs and whether the review has a grounded synthesis."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    return ok(await _run(
+        request, workspace, principal,
+        lambda record, _data: review_work.progress(record, limit=limit, offset=offset),
+    ))  # fmt: skip
+
+
+@router.post("/screening", status_code=201, response_model=Item)
+async def write_screening(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: ScreeningBatch,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Record the learner's decision on one or more papers in the current protocol."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, _d: screening.batch(
+                r, round_name=body.round_name, items=body.studies, by=_by(principal)
+            ),
         )
     )
 
@@ -710,6 +808,79 @@ async def run_critique(
     return ok(await critic.critique(request.app.state, workspace, principal.user.id))
 
 
+async def prepare_completion(
+    app_state, db, workspace, principal, revision, restatement, request_id
+):
+    record = await store.load(db, workspace)
+    data_workspace = await store.draft_data_source(db, workspace)
+    await db.commit()
+    readiness = await store.readiness_of(app_state, data_workspace, _actor(principal))
+
+    async def publish(writes, held, run, cleanup):
+        record = await store.load(writes, held, capture_data_handoff=True)
+        if record.question_intake:
+            await intake.check_documents(writes, held.project_id, record.question_intake)
+        try:
+            publish_handoff(
+                record, readiness, by=_by(principal), restatement=restatement, run_id=run.id
+            )
+            await store.flush(writes, held, record, _actor(principal))
+        except RecordMoved as error:
+            raise APIError(409, "RECORD_MOVED", str(error)) from error
+
+    return runs.PreparedCompletion(
+        publish, review_required_message=_review_required_message(record)
+    )
+
+
+def _review_required_message(record: store.QuestionRecord) -> str:
+    key = phases.PLAN.current(record)
+    phase = next(phase for phase in phases.PLAN.phases if phase.key == key)
+    return (
+        f"The Run is at {phase.name}. Complete the independent review in Critique before "
+        "handing off. Review the current phase's remaining work to continue."
+    )
+
+
+def publish_handoff(
+    record: store.QuestionRecord,
+    readiness: str | None,
+    *,
+    by: str,
+    restatement: str | None,
+    run_id: str,
+) -> Handed:
+    """Use the same publication contract for the finish action and the agent's card."""
+    found = phases.critique_of(record)
+    if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
+        raise APIError(409, "REVIEW_REQUIRED", _review_required_message(record))
+    stale = phases.critique_state(record) == "stale"
+    verified_repairs = any(
+        item.outcome == "fixed" and item.evidence
+        for item in phases.resolutions(record, found).values()
+    )
+    repair = (restatement or "").strip() if stale and verified_repairs else None
+    try:
+        previous = phases.handed_of(record)
+        if (
+            previous is not None
+            and previous.run_id == run_id
+            and previous.data_handoff == record.data_handoff
+        ):
+            return previous
+        return handoff.publish(
+            record,
+            data=data_view.read(record, readiness, record.facts),
+            by=by,
+            data_handoff=record.data_handoff,
+            repair_note=repair,
+            run_id=run_id,
+            limits=[record.pin_reason] if record.pin_reason else (),
+        )
+    except (ValueError, HandoffRefused) as error:
+        raise APIError(422, "QUESTION_REFUSED", str(error)) from error
+
+
 @router.get("/handoff", response_model=Item)
 async def read_handoff(
     project_id: UUID,
@@ -722,25 +893,6 @@ async def read_handoff(
     question that holds the hypotheses its family needs."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
     return ok(await _run(request, workspace, principal, lambda r, d: handoff.handoff(r, data=d)))
-
-
-@router.post("/handoff", status_code=201, response_model=Item)
-async def make_handoff(
-    project_id: UUID,
-    workspace_id: UUID,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> Item:
-    """Publish the document and its hash as a snapshot for a design link."""
-    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-
-    def work(record, data):
-        snapshot = handoff.publish(record, data=data, by=_by(principal),
-                                   data_handoff=record.data_handoff)  # fmt: skip
-        return {"document": snapshot.document, "sha256": snapshot.document_sha256}
-
-    return ok(await _run(request, workspace, principal, work, capture_data_handoff=True))
 
 
 @router.post("/stop", status_code=201, response_model=Item)

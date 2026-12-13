@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 import numpy as np
@@ -73,6 +74,22 @@ def _numbers(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series.astype("string").str.strip(), errors="coerce").astype("float64")
 
 
+def _day(text: str | None, formats: list[str]) -> str | None:
+    """The one day ``text`` reads as under the formats, ``YYYY-MM-DD``; a text read as no day or
+    as two cannot be replayed (the platform refuses such a step)."""
+    if text is None:
+        return None
+    days = set()
+    for form in formats:
+        try:
+            days.add(datetime.strptime(text, form).date().isoformat())
+        except ValueError:
+            continue
+    if len(days) != 1:
+        raise Unreplayable(f"a parse_date step reads a cell as {len(days)} days")
+    return days.pop()
+
+
 def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[str, Any]):
     out = frame.copy()
     if kind == "drop_duplicates":
@@ -81,7 +98,10 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
         cells = frame[name]
         if kind == "to_missing":
             codes = {key(v) for v in params["values"]}
-            out[name] = cells.mask(cells.map(key).isin(codes).to_numpy())
+            hit = cells.map(key).isin(codes).to_numpy()
+            out[name] = cells.mask(hit)
+            if params.get("reason"):  # the flag the platform writes beside the column
+                out[f"{name}__{params['reason']}"] = hit
         elif kind == "flag_value":
             hit = cells.map(key).eq(key(params["value"])).to_numpy()
             out[params["flag"]] = hit
@@ -97,9 +117,22 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
                 text = text.str.lower()
             out[name] = text.where(text != "")
         elif kind == "convert_units":
-            out[name] = _numbers(cells) * float(params["factor"])
+            numbers, hit = _numbers(cells), pd.Series(True, index=cells.index)
+            if params.get("above") is None and params.get("below") is None:
+                out[name] = numbers * float(params["factor"])
+                continue
+            if params.get("above") is not None:
+                hit &= numbers > float(params["above"])
+            if params.get("below") is not None:
+                hit &= numbers < float(params["below"])
+            out[name] = cells.astype(object).mask(hit, numbers * float(params["factor"]))
         elif kind == "clip":
             out[name] = _numbers(cells).clip(lower=params.get("lower"), upper=params.get("upper"))
+        elif kind == "parse_date":
+            days = [_day(key(c), params["formats"]) for c in cells]
+            out[name] = pd.Series(days, index=cells.index, dtype="string")
+        elif kind == "structure_text":
+            continue  # the column stays as it is; what is read goes to new columns, not scored
         elif kind == "fill_mean":
             out[name] = _numbers(cells).fillna(_numbers(cells).mean())
         else:
@@ -108,11 +141,19 @@ def _step(frame: pd.DataFrame, kind: str, columns: list[str], params: Mapping[st
 
 
 def recipe(frame: pd.DataFrame, steps: list[Mapping[str, Any]], outcome: str | None):
-    """The steps applied in order, each to the table without the outcome."""
+    """The steps applied in order, each to the table without the outcome; a step on the outcome
+    alone sees only it."""
     out = frame
     for step in steps:
+        kind, columns, params = step["kind"], list(step["columns"]), step.get("params") or {}
+        if columns == [outcome]:
+            out = out.assign(**{outcome: _step(out[columns], kind, columns, params)[outcome]})
+            continue
         hidden = out.drop(columns=[outcome]) if outcome in out.columns else out
-        changed = _step(hidden, step["kind"], list(step["columns"]), step.get("params") or {})
+        absent = [c for c in columns if c not in hidden.columns]
+        if absent:
+            raise Unreplayable(f"a {kind} step works on {absent[0]}, a column not replayed")
+        changed = _step(hidden, kind, columns, params)
         if outcome in out.columns:
             changed = changed.assign(**{outcome: out.loc[changed.index, outcome]})
         out = changed

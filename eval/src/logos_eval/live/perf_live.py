@@ -28,13 +28,16 @@ class PerfLive(Live):
     def now(self) -> float:
         return self.meter.clock() - self.t0
 
-    async def _follow(self, events, turn, session, dataset, turn_id, asked) -> None:
+    async def _follow(
+        self, events, turn, session, dataset, turn_id, asked, *, pending=None
+    ) -> None:
         self._turn_id = turn_id
-        self.order.append(turn_id)
-        self.requested[turn_id] = turn.start - self.t0
-        self.stamped[turn_id] = []
+        if turn_id not in self.requested:
+            self.order.append(turn_id)
+            self.requested[turn_id] = turn.start - self.t0
+            self.stamped[turn_id] = []
         await super()._follow(
-            self._stamping(events, turn_id), turn, session, dataset, turn_id, asked
+            self._stamping(events, turn_id), turn, session, dataset, turn_id, asked, pending=pending
         )
 
     async def _stamping(self, events, turn_id: str):

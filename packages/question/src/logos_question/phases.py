@@ -1,4 +1,4 @@
-"""The six phases of the question Workspace, on the phase engine every kind shares.
+"""The seven phases of the question Workspace, on the phase engine every kind shares.
 
 Each phase is worth something to the study and owes the outputs that carry that worth:
 
@@ -12,9 +12,10 @@ Each phase is worth something to the study and owes the outputs that carry that 
 5. HYPOTHESIS, state what is expected: 0..N Hypothesis Records (effect, performance, structure,
    equivalence; a priori or post hoc), Conceptual Framework, Falsification Criteria. None is
    forced: the phase does not apply when no question holds a hypothesis.
-6. CRITIQUE, review and finish: Independent Critique, Readiness Assessment, Research Brief, ED
-   Handoff Package. Handing on is an action of its own: the researcher sends it through the
-   manager's approval, never an exit condition.
+6. CRITIQUE, review and repair: Independent Critique, Readiness Assessment, Research Brief, ED
+   Handoff Package. The review finds limits and additions; what stays open is a limitation.
+7. HANDOFF, hand on: the researcher approves handing the package on (the agent asks on a card,
+   as the data Workspace asks to publish); the package then goes to design through a Link.
 
 The phases are done in order: each marks its minimum (``MINIMUM``), the conditions it cannot be
 left forward without, and the agent tools that do its work (``TOOLS``), refused in the others.
@@ -46,9 +47,10 @@ from logos_data.phase_plan import (
 )
 from logos_data.product import sha256
 from logos_data.record import StudyRecord
-from logos_question import ethics, framing, review, rules
+from logos_data.review import ReviewFinding
+from logos_data.review import open_blockers as unmet_findings
+from logos_question import ethics, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.cards import gap_problems
 from logos_question.data_view import DataView
 from logos_question.families import FORMS, HYPOTHESES
 from logos_question.feasibility import feasibility, feasible, issues_for
@@ -57,17 +59,23 @@ from logos_question.objects import (
     CausalSketch,
     Critique,
     Decision,
+    EvidenceComparison,
+    EvidenceFinding,
+    ExtractionLimit,
     Gap,
     Handed,
     Hypothesis,
+    HypothesisCandidate,
     Intake,
     Protocol,
     Purpose,
     Question,
     Resolution,
+    ScreeningDecision,
     SearchRun,
     SourceCard,
     Stopped,
+    StudyGroup,
 )
 
 PLAN = PhasePlan(
@@ -196,6 +204,11 @@ PLAN = PhasePlan(
             (
                 Output("questions", "Research Questions", "the candidate questions"),
                 Output(
+                    "early_hypotheses",
+                    "Exploratory Hypotheses",
+                    "plausible answers and what would distinguish them before literature review",
+                ),
+                Output(
                     "type", "Question Type", "each question's type and the columns its type needs"
                 ),
                 Output("completion", "Completion Criteria", "when each question is answered"),
@@ -213,6 +226,19 @@ PLAN = PhasePlan(
                     "a written purpose",
                     "Let the agent propose a few candidate questions, or add your own; say why "
                     "each matters.",
+                ),
+                Exit(
+                    "working",
+                    "questions",
+                    "the researcher chose a working question for the literature review",
+                    "Compare the candidates and offer a working question on a decision card.",
+                ),
+                Exit(
+                    "early_hypotheses",
+                    "early_hypotheses",
+                    "the working question has at least four distinct exploratory hypotheses",
+                    "Give each candidate a mechanism, expected observation and distinguishing "
+                    "check. State which evidence is available and which remains to be gathered.",
                 ),
                 Exit(
                     "framed",
@@ -315,11 +341,19 @@ PLAN = PhasePlan(
                     "Let the agent search and screen studies against the criteria.",
                 ),
                 Exit(
+                    "assessment",
+                    "screening",
+                    "eligible reports are assessed at the depth promised in the protocol",
+                    "Record title and abstract decisions in order. Try full text for eligible "
+                    "reports and record a reason when the text is unavailable.",
+                ),
+                Exit(
                     "quotes",
                     "cards",
                     "every study kept has its quote checked word for word",
-                    "Each kept study needs a quote that matches its text word for word. Paste "
-                    "the full text if the abstract does not hold the passage.",
+                    "Give each kept study a quote copied word for word from its full text or "
+                    "abstract. If a paper is important and inaccessible, record that limitation "
+                    "and accept a copy the researcher adds within the approved source scope.",
                     integrity=True,
                 ),
             ),
@@ -362,6 +396,14 @@ PLAN = PhasePlan(
                 ),
             ),
             (
+                Exit(
+                    "evidence",
+                    "matrix",
+                    "there is checked evidence to compare, or a scoped report explains what "
+                    "prevented extraction",
+                    "Use the review work to extract findings from readable eligible papers. "
+                    "Record the assessed limits if sources could not support a synthesis.",
+                ),
                 Exit(
                     "appraised",
                     "matrix",
@@ -611,30 +653,90 @@ PLAN = PhasePlan(
                 ),
             ),
         ),  # fmt: skip
+        Phase(
+            "handoff",
+            "Handoff: hand on to design",
+            "Hand the study on to experiment design: the main question with its hypotheses, or "
+            "the stop with its reason, and every limit the review and the readiness found. The "
+            "researcher approves it; code refuses only what would mislead design.",
+            Roles(
+                code=(
+                    "builds the package, refuses a claim on an unfound quote or a column known "
+                    "only after the outcome, and carries every open objection as a limitation"
+                ),
+                agent=(
+                    "asks the researcher to hand on (question_request_handoff), saying in plain "
+                    "words what is handed and the limits it carries"
+                ),
+                researcher="approves handing on, or sends the study back to a phase",
+            ),
+            (
+                Output(
+                    "handed",
+                    "Published handoff",
+                    "the package published for experiment design, with its limitations",
+                ),
+            ),
+            (
+                Exit(
+                    "published",
+                    "handed",
+                    "the researcher approved handing on and the package is published",
+                    "Use question_preview_handoff, then question_request_handoff.",
+                    integrity=True,
+                ),
+            ),
+        ),  # fmt: skip
     ),
 )
 #: The exit conditions each phase cannot be left forward without (``Exit.minimum``).
 MINIMUM: dict[str, tuple[str, ...]] = {
-    "context": ("goal", "pinned", "domain", "sensitive", "ethics"),
-    "question": ("candidates", "typed", "done_when", "within_ceiling"),
-    "literature": ("protocol", "screened", "quotes"),
-    "synthesis": ("gaps", "grounded", "gap_chosen"),
+    "context": ("goal", "domain", "sensitive", "ethics"),
+    "question": ("candidates", "working", "typed", "done_when", "within_ceiling"),
+    "literature": ("protocol", "screened", "assessment", "quotes"),
+    "synthesis": ("evidence", "gaps", "grounded", "gap_chosen"),
     "hypothesis": ("standing", "measured", "look", "within_ceiling", "falsifiable"),
-    "critique": ("critique", "resolved", "feasible", "chosen", "package", "ethics"),
+    # the review finds limits and additions: an objection left open is carried as a limitation
+    # of the handoff, so ``resolved`` is shown but never holds the study back
+    "critique": ("critique", "chosen", "package", "ethics"),
+    "handoff": ("published",),
 }
-#: The agent tools that write each phase's outputs (``Phase.tools``): refused while the study is
-#: in another phase. Reading and searching stay open in every phase: the data, the context, a
-#: search of the literature, a Skill.
+#: Tools displayed with each phase's work. Research drafts can be written across phases.
 TOOLS: dict[str, tuple[str, ...]] = {
     "context": ("question_write_purpose",),
-    "question": ("question_propose",),
-    "literature": ("question_add_source", "question_write_protocol", "question_appraise_source"),
-    "synthesis": ("question_appraise_source", "question_add_gap", "question_draw_dag"),
+    "question": ("question_propose", "question_propose_hypothesis_candidates"),
+    "literature": ("question_screen", "question_screen_round", "question_write_protocol",
+                   "question_appraise_source", "question_record_review_scope",
+                   "question_record_finding", "question_extract_finding",
+                   "question_limit_extraction"),
+    "synthesis": ("question_appraise_source", "question_add_gap", "question_draw_dag",
+                  "question_record_review_scope", "question_record_finding",
+                  "question_extract_finding", "question_limit_extraction",
+                  "question_link_study_reports", "question_compare_evidence"),
     "hypothesis": ("question_propose_hypothesis", "question_name_threats", "question_draw_dag"),
-    "critique": (),
+    "critique": ("run_final_review",),
+    "handoff": ("question_request_handoff", "run_final_review"),
 }  # fmt: skip
 PLAN = replace(
     PLAN,
+    cross_phase_tools=frozenset(
+        name
+        for names in TOOLS.values()
+        for name in names
+        if name
+        not in {
+            "question_write_purpose",
+            "question_propose_hypothesis",
+            "question_request_handoff",
+            "run_final_review",
+        }
+    ),
+    guidance=(
+        "Use the phases to explain progress. Read, search, analyze and keep drafts across phases "
+        "whenever this helps the research. Start from the available sources and the work already "
+        "recorded. Propose phase changes and show the minimum left open. Ask for approval on "
+        "formal selection, changes to the approved purpose, and publication."
+    ),
     phases=tuple(
         replace(
             phase,
@@ -665,10 +767,13 @@ def latest[T](items: list[T]) -> list[T]:
 
 
 def current_hypotheses(record: StudyRecord) -> list[Hypothesis]:
-    """The latest hypotheses, each with ``question`` the latest version of its question: a new
-    version of a question (its threats named, a person's choice, an edit) keeps its hypotheses."""
+    """The latest hypotheses, following question revisions that preserve research meaning."""
     questions = list(record.items(Question))
-    newer = {b: q.id for q in questions for b in q.based_on}  # type: ignore[attr-defined]
+    by_id = {q.id: q for q in questions}
+    newer = {
+        prior: q.id for q in questions for prior in q.based_on if prior in by_id
+        and all(getattr(q, field) == getattr(by_id[prior], field) for field in rules.MEANING)
+    }  # fmt: skip
 
     def now(question_id: str) -> str:
         seen = set()
@@ -714,24 +819,77 @@ def critique_of(record: StudyRecord) -> Critique | None:
     return found[-1] if found else None  # type: ignore[return-value]
 
 
-def subjects(record: StudyRecord) -> list[str]:
+def subjects(record: StudyRecord, *, include_stop: bool = False) -> list[str]:
     """The ids a critique reads: the latest questions and hypotheses."""
     items = latest(list(record.items(Question))) + latest(list(record.items(Hypothesis)))
+    if purposes := list(record.items(Purpose)):
+        items.append(purposes[-1])
+    if include_stop and (stop := stopped_of(record)):
+        return sorted([*(i.id for i in items), stop.id])
     return sorted(i.id for i in items)  # type: ignore[attr-defined]
 
 
-def review_basis(record: StudyRecord) -> str:
+#: What a person's choice of the main question changes on a question (a new version of it): not
+#: what the reviewer read, so a choice made after the review leaves it current.
+_CHOICE = frozenset({"id", "version", "based_on", "main", "chosen_by", "source"})
+
+
+def research_content(record: StudyRecord, *, include_stop: bool = False) -> list[str]:
+    """The digests of what the reviewer reads of the questions and hypotheses: their content
+    without the choice of the main one (``_CHOICE``); a hypothesis names its question by that
+    question's digest, so it stays the same when only the choice changed."""
+    questions = latest(list(record.items(Question)))
+    digest = {q.id: sha256(q.model_dump(mode="json", exclude=_CHOICE)) for q in questions}
+    hypotheses = [
+        sha256({**h.model_dump(mode="json", exclude=_CHOICE | {"question"}),
+                "question": digest.get(h.question, h.question)})
+        for h in current_hypotheses(record)
+    ]  # fmt: skip
+    stop = [stop.id] if include_stop and (stop := stopped_of(record)) else []
+    return sorted([*digest.values(), *hypotheses, *stop])
+
+
+def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
     """Identify the evidence and framing the reviewer is asked to evaluate."""
-    kinds = (Appraisal, CausalSketch, Gap, Intake, Protocol, Purpose, SearchRun, SourceCard)
+    kinds = (
+        Appraisal,
+        CausalSketch,
+        EvidenceComparison,
+        EvidenceFinding,
+        ExtractionLimit,
+        Gap,
+        HypothesisCandidate,
+        Intake,
+        Protocol,
+        Purpose,
+        ScreeningDecision,
+        SearchRun,
+        SourceCard,
+        StudyGroup,
+    )
     evidence = sorted({item.id for kind in kinds for item in record.items(kind)})
-    review_stops = {"goal", "domain", "sensitive", "ethics", "rivals", "row_order", "attribute"}
-    framing_decisions = sorted({
-        item.id for item in record.items(Decision)
-        if item.stop in review_stops
-    })
-    return sha256({"subjects": subjects(record), "evidence": evidence,
-                   "framing_decisions": framing_decisions,
-                   "data_facts": getattr(record, "facts", None)})
+    review_stops = {
+        "goal",
+        "domain",
+        "sensitive",
+        "ethics",
+        "rivals",
+        "row_order",
+        "attribute",
+        review.LITERATURE_SCOPE,
+        framing.HYPOTHESIS_DEFERRED,
+    }
+    framing_decisions = sorted(
+        {item.id for item in record.items(Decision) if item.stop in review_stops}
+    )
+    return sha256(
+        {
+            "subjects": research_content(record, include_stop=include_stop),
+            "evidence": evidence,
+            "framing_decisions": framing_decisions,
+            "data_facts": getattr(record, "facts", None),
+        }
+    )
 
 
 def publication_basis(record: StudyRecord) -> str:
@@ -746,9 +904,12 @@ def critique_state(record: StudyRecord) -> str | None:
     found = critique_of(record)
     if found is None:
         return None
-    if sorted(found.on) != subjects(record):
-        return "stale"
-    if found.basis_sha256 is not None and found.basis_sha256 != review_basis(record):
+    stop = stopped_of(record)
+    include_stop = bool(stop and stop.id in found.on)
+    if found.basis_sha256 is None:  # an older critique names only the ids it read
+        if sorted(found.on) != subjects(record, include_stop=include_stop):
+            return "stale"
+    elif found.basis_sha256 != review_basis(record, include_stop=include_stop):
         return "stale"
     return found.state
 
@@ -787,6 +948,31 @@ def intake_of(record: StudyRecord) -> Intake | None:
     return found[-1] if found else None  # type: ignore[return-value]
 
 
+def open_blockers(record: StudyRecord, *, include_stale: bool = False) -> list[dict]:
+    review = critique_of(record)
+    if (
+        review is None
+        or review.state != "done"
+        or (not include_stale and critique_state(record) != "done")
+    ):
+        return []
+    answered = resolutions(record, review)
+    return unmet_findings(
+        ReviewFinding(
+            index,
+            objection.severity,
+            "research",
+            objection.text,
+            [objection.subject],
+            objection.clear_when,
+            objection.blocking and objection.status == "open",
+            index in answered and answered[index].outcome != "confirmed",
+            index in answered,
+        )
+        for index, objection in enumerate(review.objections)
+    )
+
+
 def resolutions(record: StudyRecord, critique: Critique) -> dict[int, Resolution]:
     """The latest answer to each objection of ``critique``, by its number."""
     out: dict[int, Resolution] = {}
@@ -796,7 +982,15 @@ def resolutions(record: StudyRecord, critique: Critique) -> dict[int, Resolution
     return out
 
 
-def resolve(record: StudyRecord, *, objection: int, outcome: str, why: str, by: str) -> Resolution:
+def resolve(
+    record: StudyRecord,
+    *,
+    objection: int,
+    outcome: str,
+    why: str,
+    by: str,
+    evidence: list[str] | None = None,
+) -> Resolution:
     """The researcher's answer to objection ``objection`` of the latest critique."""
     found = critique_of(record)
     if found is None:
@@ -811,6 +1005,7 @@ def resolve(record: StudyRecord, *, objection: int, outcome: str, why: str, by: 
         outcome=outcome,  # type: ignore[arg-type]
         why=why.strip(),
         by=by,
+        evidence=evidence or [],
         based_on=[found.id],
     )
     return record.append(made)  # type: ignore[return-value]
@@ -855,7 +1050,18 @@ def _context(
     items = list(context.get("items", []))
     documents = [i for i in items if i["source"] == "project_document"]
     intake = intake_of(record)
-    if intake is None:
+    if selection := context.get("question_intake"):
+        requested = {d["sha256"] for d in selection.get("documents", [])}
+        available = {
+            d.get("provenance", {}).get("sha256") for d in documents if d["status"] != "unavailable"
+        }
+        chosen = check(
+            requested <= available,
+            "the selected documents are in the map",
+            "a selected document is unavailable",
+            documents=sorted(requested - available),
+        )
+    elif intake is None:
         chosen = na("no Research Intake: the researcher chose no document to read first")
     elif not intake.documents:
         chosen = na("the Research Intake names no document")
@@ -869,10 +1075,14 @@ def _context(
             documents=absent,
         )
     inputs = [i["id"] for i in items if i["source"] == "dsw_input"]
-    if not inputs:
+    if context.get("pin_status") == "fail":
+        pinned = failed(context.get("pin_reason") or "no verified data publication is pinned")
+    elif selection and selection.get("mode") == "literature_only":
+        pinned = na("this Run uses its selected documents and permitted literature")
+    elif not inputs:
         pinned = na(
             "no data Workspace is linked"
-            if data is None
+            if data is None or data.version is None
             else "no data input is pinned: the stage reads the project's one data Workspace as it "
             "stands, until the researcher pins a version through a link"
         )
@@ -980,10 +1190,14 @@ def _context_row(
 
 
 def _question_row(record: StudyRecord, data: DataView | None, questions: list[Question]) -> Row:
+    from logos_question import proposals
+
     if not questions:
         none_yet = unknown("no question is proposed yet")
         return Row(
             {"candidates": failed("no question is proposed yet"), "framed": none_yet,
+             "early_hypotheses": none_yet,
+             "working": none_yet,
              "typed": none_yet, "done_when": none_yet, "within_ceiling": none_yet},
             False, {"questions": 0},
             work=[_work("propose a few candidate questions", "question_propose")],
@@ -995,10 +1209,28 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
     untyped = [q.id for q in questions if rules.type_problems(q, data)]
     open_ended = [q.id for q in questions if not q.done_when.strip()]
     above = [q.id for q in questions if rules.ceiling_problems(q, data)]
+    working = proposals.working_question(record) or next(
+        (question for question in questions if question.main and question.chosen_by), None
+    )
+    selected = (
+        check(working is not None, "a working question guides the review",
+              "the researcher has not chosen a working question")
+        if getattr(record, "question_intake", None)
+        else na("this study predates working-question decisions")
+    )  # fmt: skip
+    exploratory = hypothesis_candidates.view(record, working.id) if working else []
+    early = (
+        check(len(exploratory) >= 4, f"{len(exploratory)} exploratory hypotheses",
+              "the working question still needs distinct hypotheses", current=len(exploratory))
+        if working and getattr(record, "question_intake", None)
+        else na("exploratory hypotheses follow a working question")
+    )  # fmt: skip
     criteria = {
         "candidates": check(not aimless, f"{len(questions)} questions, each with its aim",
                             "some questions say neither why they matter nor under which purpose",
                             questions=aimless),
+        "working": selected,
+        "early_hypotheses": early,
         "framed": check(not unframed, "every comparative question names its population",
                         "some comparative questions name no population", questions=unframed)
         if framed_qs else na("no comparison, association, prediction or effect question: no "
@@ -1012,6 +1244,12 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
                                 "some questions claim more than their ceiling", questions=above),
     }  # fmt: skip
     work = []
+    if selected.state == "fail":
+        work.append(_work("offer a working question with its scope and alternatives",
+                          "question_request_choose", [q.id for q in questions]))  # fmt: skip
+    if early.state == "fail" and working:
+        work.append(_work("draft at least four plausible answers and distinguish their predictions",
+                          "question_propose_hypothesis_candidates", [working.id]))  # fmt: skip
     if aimless:
         work.append(_work("say why each question matters (why_it_matters), or write the purpose",
                           "question_propose", aimless))  # fmt: skip
@@ -1030,6 +1268,9 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
 
 
 def _literature_row(record: StudyRecord) -> Row:
+    from logos_question.literature import screening
+    from logos_question.literature import work as review_work
+
     cards = current_cards(record)
     kept = [c for c in cards if c.included]
     runs: list[SearchRun] = list(record.items(SearchRun))  # type: ignore[arg-type]
@@ -1072,27 +1313,56 @@ def _literature_row(record: StudyRecord) -> Row:
         )
     else:
         quotes = none_kept
+    assessment = na("this review has no staged assessment")
     work = []
+    coverage = (
+        review_work.progress(record, limit=1)["coverage"] if protocol and protocol.staged else {}
+    )
+    if coverage.get("ready_for_extraction"):
+        work.append(_work("extract checked findings from readable papers",
+                          "question_review_work"))  # fmt: skip
+    if protocol and protocol.staged:
+        owed = screening.outstanding(record, protocol, {card.paper for card in kept if card.paper})
+        if owed is None:
+            assessment = passed("eligible reports assessed to the planned review depth")
+        else:
+            stage, papers = owed
+            assessment = failed(
+                f"{len(papers)} reports still need a {stage} assessment at the planned depth",
+                papers=papers[:20],
+            )
+            action = "question_read_fulltext" if stage == "full_text" else "question_read_papers"
+            work.append(_work(f"read and record the {stage} decisions", action, papers[:20]))
     if protocol is None:
         work.append(_work("write the criteria before screening", "question_write_protocol"))
     if focal.state == "fail":
         work.append(_work("look up the papers the researcher chose first",
                           "question_search_literature", _scope_of(focal)))  # fmt: skip
-    if not cards:
+    if not cards and not coverage.get("ready_for_extraction"):
         work.append(_work("search and screen studies, the researcher's papers first",
                           "question_search_literature"))  # fmt: skip
     if unchecked:
         work.append(_work("find a passage that matches word for word, or ask the researcher to "
-                          "paste the full text", "question_add_source", unchecked))  # fmt: skip
+                          "paste the full text", "question_screen", unchecked))  # fmt: skip
     if kept and not any(c.stance in ("against", "mixed") for c in kept):
-        work.append(_work("search for studies that found the opposite, and give each kept card "
-                          "its stance", "question_search_literature"))  # fmt: skip
+        source_scope = getattr(record, "question_intake", None) or {}
+        if source_scope.get("public_sources") == "selected_only":
+            if not review.scoped(record):
+                work.append(_work("record that the selected sources did not provide contrary "
+                                  "evidence and public search is outside scope",
+                                  "question_record_review_scope"))  # fmt: skip
+        else:
+            work.append(_work("search for studies that found the opposite, and give each kept card "
+                              "its stance", "question_search_literature"))  # fmt: skip
     return Row(
         {"focal": focal,
          "scope": scope, "protocol": strategy,
-         "screened": check(bool(cards), f"{len(cards)} studies screened, each with its line and "
-                           "reason", "no study is screened yet"),
-         "quotes": quotes},
+         "screened": na("the review records its assessed scope and limitations")
+         if not cards and review.scoped(record) else check(bool(cards),
+                           f"{len(cards)} studies screened, each with its line and "
+                           f"reason; {review.prisma(record)['not_screened']} found papers left "
+                           "unscreened, carried as a limitation", "no study is screened yet"),
+         "assessment": assessment, "quotes": quotes},
         bool(cards) or protocol is not None,
         {"screened": len(cards), "kept": len(kept), "prisma": review.prisma(record),
          "unappraised": review.unappraised(record)},
@@ -1103,11 +1373,14 @@ def _literature_row(record: StudyRecord) -> Row:
 def _synthesis_row(
     record: StudyRecord, decisions: list[Decision], questions: list[Question], applies: bool
 ) -> Row:
+    from logos_question.literature import work as review_work
+
     kept = [c for c in current_cards(record) if c.included]
     appraised = review.appraisals(record)
     unappraised = review.unappraised(record)
-    every_gap: list[Gap] = list(record.items(Gap))  # type: ignore[arg-type]
-    ungrounded = [g.id for g in every_gap if gap_problems(g, record)]
+    every_gap = synthesis.gaps(record)
+    ungrounded = [g.id for g in every_gap if synthesis.gap_issues(record, g)]
+    scoped = review.scoped(record)
     grounded_gaps = [g for g in every_gap if g.id not in ungrounded]
     causal = [q for q in questions if q.family == "effect"]
     sketches = {q.id: framing.sketch(record, q.id) for q in causal}
@@ -1122,6 +1395,22 @@ def _synthesis_row(
         }  # fmt: skip
     else:
         found = {"appraised": none_kept}
+    protocol = review.protocol(record)
+    coverage = (
+        review_work.progress(record, limit=1)["coverage"] if protocol and protocol.staged else {}
+    )
+    state = coverage.get("state")
+    found["evidence"] = (
+        failed(
+            "findings from independent studies still need comparison"
+            if coverage.get("needs_comparison")
+            else "readable or previously extracted reports still need attention"
+        )
+        if state == "pending"
+        else passed(f"{coverage['claims']} claims linked to evidence")
+        if state == "grounded"
+        else na("the assessed scope is recorded without a synthesis")
+    )
     if every_gap:
         scopeless = [g.id for g in every_gap if not g.scope.strip()]
         found |= {
@@ -1133,11 +1422,14 @@ def _synthesis_row(
         }  # fmt: skip
     else:
         no_gap = na("no gap is named yet")
-        found |= {"gaps": failed("no gap is named yet"), "grounded": no_gap,
+        found |= {"gaps": na("the review states its scope without claiming a gap")
+                  if scoped else failed("no gap is named yet"), "grounded": no_gap,
                   "novelty": no_gap}  # fmt: skip
     found |= {
-        "gap_chosen": check(_stopped(decisions, GAP), "the researcher chose the gap",
-                            "no gap is chosen yet"),
+        "gap_chosen": (
+            na("the research proceeds without a gap") if not every_gap and scoped else
+            check(_stopped(decisions, GAP), "the researcher chose the gap", "no gap is chosen yet")
+        ),
         "theory": check(theory, "the researcher chose a theory", "no theory is chosen yet")
         if applies else na("no question needs a hypothesis"),
         "related": check(not unsketched, "every effect question has its causal graph",
@@ -1145,16 +1437,28 @@ def _synthesis_row(
         if causal else na("no effect question"),
     }  # fmt: skip
     work = []
+    if coverage.get("needs_comparison"):
+        work.append(_work("compare what independent studies measured, found and could support",
+                          "question_compare_evidence"))  # fmt: skip
+    elif state == "pending":
+        work.append(_work("read the next extraction or recheck, then save findings while reading",
+                          "question_review_work"))  # fmt: skip
     if unappraised:
         work.append(_work("appraise design, risk of bias and fit; a person confirms",
                           "question_appraise_source", unappraised))  # fmt: skip
-    if not grounded_gaps:
+    if not grounded_gaps and not scoped:
         work.append(
             _work(
                 "name what the kept studies have not answered, each gap on its cards "
                 "and with the scope searched",
                 "question_add_gap",
                 ungrounded,
+            )
+        )
+        work.append(
+            _work(
+                "record the assessed scope if the evidence cannot justify a gap",
+                "question_record_review_scope",
             )
         )
     if found["novelty"].state == "fail":
@@ -1170,10 +1474,12 @@ def _synthesis_row(
         work.append(_work("draft the causal graph", "question_draw_dag", unsketched))
     return Row(
         found,
-        bool(every_gap) or theory or bool(appraised),
+        bool(every_gap) or theory or bool(appraised) or scoped is not None,
         {
             "gaps": len(grounded_gaps),
             "matrix": evidence_matrix(record),
+            "evidence_by_study": synthesis.matrix(record),
+            "evidence_coverage": coverage,
             "sketches": {k: None if v is None else v.model_dump() for k, v in sketches.items()},
             "unsourced": {k: framing.unsourced(v) for k, v in sketches.items()},
         },
@@ -1189,7 +1495,8 @@ def _hypothesis_row(
     applies: bool,
     infeasible: list[str],
 ) -> Row:
-    hypotheses = current_hypotheses(record)
+    considered = {q.id for q in questions}
+    hypotheses = [h for h in current_hypotheses(record) if h.question in considered]
     citable = {c.id for c in current_cards(record) if c.included and c.quote_checked}
     above = {q.id for q in questions if rules.ceiling_problems(q, data)}
     unsettled = [q.id for q in questions if rules.set_problems(q, hypotheses)]
@@ -1211,6 +1518,10 @@ def _hypothesis_row(
         if threatened else na("no association, comparison or effect question"),
     }  # fmt: skip
     if hypotheses:
+        scope = getattr(record, "question_intake", None) or {}
+        measurement_planned = scope.get("mode") == "literature_only" and (
+            data is None or data.version is None
+        )
         groundless = [
             h.id for h in hypotheses if h.chain is None or not set(h.chain.theory_grounds) & citable
         ]
@@ -1237,7 +1548,8 @@ def _hypothesis_row(
             "mechanism": check(not chainless, "every hypothesis states its mechanism",
                                "some hypotheses state no mechanism", hypotheses=chainless),
             "measured": check(not unmeasured, "every hypothesis names its columns",
-                              "some hypotheses name no column", hypotheses=unmeasured),
+                              "some hypotheses name no column", hypotheses=unmeasured)
+            if not measurement_planned else na("the brief proposes future measurements"),
             "look": check(not mislabelled, "every hypothesis is labelled as the look ledger "
                           "records", "some hypotheses are labelled against the look ledger",
                           hypotheses=mislabelled),
@@ -1319,11 +1631,11 @@ def _critique_row(
     elif found is None or critique != "done":
         resolved = unknown("no independent critique of the current version to answer yet")
     else:
-        open_ = [f"{found.id}#{i}" for i in range(len(found.objections)) if i not in answers]
+        open_ = [f"{found.id}#{item['index']}" for item in open_blockers(record)]
         resolved = check(
             not open_,
-            "every objection is answered",
-            f"{len(open_)} objections are not answered",
+            "every blocking objection is answered",
+            f"{len(open_)} blocking objections are not answered",
             objections=open_,
         )
     if stopped is not None:
@@ -1349,18 +1661,21 @@ def _critique_row(
                              "the checklist is not looked at again")  # fmt: skip
     work = []
     if critiqued.state == "fail":
-        work.append(_work("have the independent critique run (the researcher's critique action) "
-                          "and answer its objections"))  # fmt: skip
+        work.append(_work("the independent review starts by itself in this phase: read it "
+                          "(read_review_feedback waits while it runs) and recheck each finding",
+                          "read_review_feedback"))  # fmt: skip
     if resolved.state == "fail":
         work.append(
             _work(
-                "help the researcher answer each objection: fixed, carried as a "
-                "limitation, or disagreed with a reason",
-                None,
+                "recheck each open objection against the source or a fresh check and record "
+                "what you found: fixed, confirmed, or dismissed with the contrary evidence; one "
+                "you cannot fix here stays open and goes to the handoff as a limitation",
+                "record_finding_recheck",
                 _scope_of(resolved),
             )
         )
-    if infeasible:
+    has_data = data is not None and data.version is not None
+    if infeasible and has_data:
         work.append(_work("change the question or stop saying what data is needed",
                           "question_stop", infeasible))  # fmt: skip
     if chosen.state == "fail" and questions:
@@ -1372,7 +1687,8 @@ def _critique_row(
         {
             "critique": critiqued,
             "resolved": resolved,
-            "feasible": check(not infeasible and not untyped and not above,
+            "feasible": na("this Run can finish as a brief; feasibility needs a data version")
+            if questions and not has_data else check(not infeasible and not untyped and not above,
                               "every question can be answered on the data",
                               "some questions cannot be answered on the data yet",
                               questions=sorted({*infeasible, *untyped, *above}))
@@ -1401,6 +1717,28 @@ def _critique_row(
     )  # fmt: skip
 
 
+def _handoff_row(record: StudyRecord) -> Row:
+    """Whether the researcher handed the study on: a handoff published on the current research."""
+    handed = handed_of(record)
+    published = check(
+        handed is not None,
+        "the package is published for experiment design",
+        "the package is not handed on yet",
+    )
+    work = (
+        []
+        if handed is not None
+        else [
+            _work(
+                "ask the researcher to hand on, saying what is handed and its limits",
+                "question_request_handoff",
+            )
+        ]  # fmt: skip
+    )
+    return Row({"published": published}, handed is not None, {"handed": handed is not None},
+               work=work)  # fmt: skip
+
+
 def _rows(
     record: StudyRecord,
     data: DataView | None,
@@ -1419,14 +1757,18 @@ def _rows(
     checks = {q.id: feasibility(q, hypotheses, data) for q in questions}
     infeasible = [k for k, items in checks.items() if not feasible(items)]
     # no question yet: whether hypotheses are needed is not known, so they are not ruled out
-    applies = not questions or any(HYPOTHESES[q.family][1] > 0 for q in questions)
+    chosen = next((q for q in questions if q.main and q.chosen_by), None)
+    deferred = chosen is not None and framing.hypothesis_deferral(record, chosen.id)
+    focus = [chosen] if chosen else questions
+    applies = not deferred and (not focus or any(HYPOTHESES[q.family][1] > 0 for q in focus))
     return {
         "context": _context_row(record, data, decisions, questions, sensitive, context),
         "question": _question_row(record, data, questions),
         "literature": _literature_row(record),
         "synthesis": _synthesis_row(record, decisions, questions, applies),
-        "hypothesis": _hypothesis_row(record, data, decisions, questions, applies, infeasible),
+        "hypothesis": _hypothesis_row(record, data, decisions, focus, applies, infeasible),
         "critique": _critique_row(record, data, questions, sensitive, critique, checks, infeasible),
+        "handoff": _handoff_row(record),
     }
 
 

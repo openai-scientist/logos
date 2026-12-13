@@ -212,12 +212,27 @@ def run_checks(
     )
 
 
+def _prepare_seal(record: WorkspaceRecord) -> Cleaning:
+    """Prepare a recipe opened by HTTP before its first look."""
+    work = (
+        _revising(record)
+        if record.steps is not None and _opened_version(record) is None
+        else cleaning(record)
+    )
+    if record.outcome and not any(
+        c.kind == "outcome" and c.columns == [record.outcome] and work.version.id in c.based_on
+        for c in record.items(Constraint)
+    ):
+        work.declare_outcome(record.outcome)
+    return work
+
+
 def seal(
     record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str]
 ) -> dict[str, Any]:
     """Seal the latest data version and run the suite again, its outcome checks now on the
     exploration rows."""
-    version = latest(record)
+    version = _prepare_seal(record).version
     outcome = positive = None
     for c in record.items(Constraint):
         # the first column declared an outcome is the one the seal keeps the classes of
@@ -509,9 +524,9 @@ def steps(record: WorkspaceRecord) -> list[dict[str, Any]]:
 def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
     work = _revising(record)
-    made = work.propose(by=by, **asked)
+    made = work.propose(by=by, changes_something=True, **asked)
     _revised(record, work, f"added step {made.kind}")
-    return _step(made)
+    return {**_step(made), "effect": work.effect(made.id)}
 
 
 def propose_text_structure(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
@@ -531,7 +546,7 @@ def propose_code(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
     work = _revising(record)
     made = work.propose_code(by=by, **asked)
     _revised(record, work, "added a step written as code")
-    return _step(made)
+    return {**_step(made), "effect": work.effect(made.id)}
 
 
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
@@ -901,7 +916,7 @@ def purpose_view(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, An
 
 
 def handoff(record: WorkspaceRecord) -> dict[str, Any]:
-    return handoff_core.handoff(cleaning(record), gated=True, purpose=_purpose(record))
+    return handoff_core.handoff(cleaning(record), gated=True, purpose=purpose_of(record))
 
 
 def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
@@ -915,7 +930,7 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
         return {}
     context = context_of(record)
     return {
-        **handoff_core.handoff(work, gated=False, purpose=_purpose(record)),
+        **handoff_core.handoff(work, gated=False, purpose=purpose_of(record)),
         "context": None
         if context is None
         else {
@@ -938,7 +953,7 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
     }
 
 
-def _purpose(record: WorkspaceRecord) -> str:
+def purpose_of(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""
     return record.purpose or handoff_core.PREDICT
@@ -984,7 +999,7 @@ def _progress(
             "clean_version": None,
         }
     head_version = work.head()
-    document = handoff_core.handoff(work, gated=True, purpose=_purpose(record))
+    document = handoff_core.handoff(work, gated=True, purpose=purpose_of(record))
     limits = list(critique["limitations"]) if critique and state != "stale" else []
     label = document["verification"]["label"] if document["verification"] else None
     if label is not None and limits:
@@ -1199,7 +1214,7 @@ def seal_knowing(
 ) -> dict[str, Any]:
     """The agent's seal: when columns change along the file, a seal that does not keep the order
     needs ``why``, and leaves the limitation that the rows kept aside mix periods."""
-    drift = drifting(cleaning(record))
+    drift = drifting(_prepare_seal(record))
     out_of_order = bool(drift) and method in ("random", "by_group")
     if out_of_order and not why.strip():
         raise CleaningError(

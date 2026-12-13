@@ -140,7 +140,10 @@ it can be linked at once.
 ### The critic's check of an answer
 
 An answer of fact goes back to the agent at once; the independent critic checks it in the
-background. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
+background, in the data Workspace (against its documents and the library's findings) and in the
+question Workspace (against the project's documents and the pinned data handoff) alike, with the
+same records (the question Workspace's registry: `GET /workspaces/{w}/question/evidence`).
+`ask.resolved` now carries the researcher's `answer`. Show its state from the Workspace stream: `critic.answer_checking` (under way, with
 `check_id`), then `critic.answer_checked`, `critic.answer_contradiction` (with `text` and
 `evidence`) or `critic.answer_check_failed`; `critic.answer_unchecked` when no independent critic
 exists. Each record's `summary` is the sentence to show. The researcher's answer is never
@@ -152,6 +155,49 @@ answer they check, not as a turn of the assistant.
 The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&stale=`) backs
 "Xem bằng chứng": each entry has `claim`, `type`, `source`, `method`, `version`,
 `verification`, `limitation`, `stale`, `values` and `warnings`; `counts` covers every entry.
+
+## Finish DSW and HWS with a handoff
+
+**HWS.** Every HWS Run ends with the independent review; there is no flag. The review starts by
+itself in the background when the Workspace enters its last phase (Critique), and the assistant
+waits for it before the handoff. `POST /question/critique` runs it on demand (one round per Run,
+`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `1`; outside a Run it has no round limit). The handoff
+is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
+`status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
+document. A review that is `not_independent` (no critic model, or the assistant's own) lets the
+Run complete, carried as a limitation.
+
+The review is blind first: the critic reads the brief, the documents and its own literature
+searches, and its analysis is committed as a `question.blindreview` object before it reads the
+assistant's work. Show, from `/question/progress` (the Critique phase's `objections`) or the
+critique object:
+
+- each finding's `check` (`support`, `chain`, `refutable`, `confounder`, `claim`, `measure`,
+  `feasible`, `other`, and two code counts: `missed_study`, `screening`), `severity`, `blocking`
+  (absent means true), `clear_when`, `evidence` (the ids it rests on), `by` (absent: the critic;
+  `code`: a fact code counted) and `code` (what code's own check found);
+- `status: "rejected"` with `rejected_why` for a finding code rejected (it cites nothing on the
+  record): show it struck through, never as work;
+- the critique's `agreement` (`n`, `agreed`, `kappa`, `disagreed`): the critic's blind screening
+  of a sample of the review's papers against the review's decisions.
+
+Only open, blocking, unanswered findings stop the completion (`REVIEW_RECHECK_REQUIRED`,
+`REVIEW_BLOCKED`); every other finding is carried as a limitation.
+
+**DSW.** The critic runs by itself from Explore and Verify gates on it, as before. A DSW Run may
+complete with `handoff: true` and `revision`; the publication route still works inside a Run.
+
+- Read `pending_rechecks` and `open_blockers` from the Workspace `/data/progress` or `/question/progress`. Show proposed blockers awaiting evidence separately from confirmed blockers requiring a fix. The assistant can read the report and record an evidence-backed recheck. Findings dismissed with evidence need no change. Nonblocking findings stay in the report.
+- Use `restatement` for a guided-mode summary or to record what changed after the independent review. The server returns `REVIEW_REQUIRED`, `REVIEW_RECHECK_REQUIRED`, `REVIEW_BLOCKED` or `REPAIRS_REQUIRED` when the corresponding condition remains open.
+- Use `outputs.products[]` for the versioned handoff reference and hash in both workspaces. DSW additionally returns `outputs.published_datasets`. Retry the same completion request to read the saved result. Use the existing Link action to send the finished product for approval.
+
+### HWS literature
+
+Every paper a search finds is kept on the record (`question.searchrun` `records`) and has a
+status: `included`, `excluded` or `not_screened`. The Literature phase's `prisma` adds
+`not_screened`. The agent reads papers page by page (`question_read_papers`) and screens them in
+batches (`question_screen`, which replaces `question_add_source`); a card names the paper it was
+made from (`paper`).
 
 ## Explore Workspace (new routes)
 
@@ -251,13 +297,17 @@ exploration rows until the confirmation part is opened.
 
 The agent of a data Workspace sees the data within the permission of its dataset: a dataset
 classified `public` or `internal` (and not held `strict` by a local runner) is `open`, any other
-`strict` (results pass the disclosure checks, as before). Whatever the scope, every tool result
+`strict` (results pass the disclosure checks, as before). A Workspace whose kind reads no dataset
+(the question Workspace) holds no row and is always `open`: it reads its record, the literature,
+the documents and what an upstream Workspace handed on. Whatever the scope, every tool result
 that reached the model is one line of the ledger.
 
 | Route | Returns |
 |---|---|
 | `GET /workspaces/{w}/exposures` | `{scope, n, reads_outcome, by, exposures[]}`: `scope` now (`open` or `strict`); each line `{seq, at, turn_id, call_id, tool, status, scope, part, reads_outcome, refs, rows_shown, sent_sha256, sent_bytes, result_sha256, discarded}`, oldest first. `part`: `features` (every row, outcome out), `exploration`, `unsealed` (every row with the outcome, before any seal) or null (code in the sandbox: not known). `rows_shown` is null when the tool cannot know it. Never a value of the data. |
 
+- A `tool.finished` with `status: "refused"` carries `refusal`: the words the agent read (what
+  was wrong and the way on). A screen may show it under the refused step.
 - The record also holds `exposure` lines (kind `exposure`, right after each `tool.finished`);
   they come on the Workspace's stream like every record: a screen that does not show them skips
   that kind.

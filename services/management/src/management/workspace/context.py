@@ -15,6 +15,7 @@ Workspace, under its dataset's level, not as a document."""
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import unicodedata
 from dataclasses import dataclass
@@ -28,13 +29,15 @@ from sqlalchemy import select
 from management.projects.models import ProjectFile
 from management.workspace import objects
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.question import intake
 from management.workspace.record import append_record, study_reads, study_writes
 
 ASSEMBLED = "context.assembled"
 EXTRACTED = "document.extracted"
 DOC = "doc:"
+RECORD = "record:"  # a decision or a limitation of the Workspace's record, by its seq
 INPUT = "input:"
-TEXT_KINDS = ("pdf", "docx", "text")
+TEXT_KINDS = intake.DOCUMENT_KINDS
 #: the most characters one ``context_read`` gives; the result says where to go on
 READ_CHARS = 12_000
 SEARCH_CONTEXT = 240  # characters on each side of a hit
@@ -99,6 +102,8 @@ async def document_pages(app_state, file: ProjectFile) -> list[Page]:
         cache = app_state.context_pages = {}
     if file.sha256 not in cache:
         data = await _bytes(app_state, file)
+        if hashlib.sha256(data).hexdigest() != file.sha256:
+            raise Refused("The document no longer matches the SHA-256 selected for research.")
         cache[file.sha256] = await asyncio.to_thread(
             pages_of, file.kind, file.original_filename, data
         )
@@ -110,13 +115,20 @@ def _doc_id(file: ProjectFile) -> str:
 
 
 async def _documents(app_state, db, workspace: Workspace) -> list[ContextItem]:
-    files = await db.scalars(
-        select(ProjectFile)
-        .where(ProjectFile.project_id == workspace.project_id)
-        .order_by(ProjectFile.created_at.asc())
-    )
     items = []
-    for file in files:
+    async for selected, file in intake.files_for_run(db, workspace):
+        if file is None:
+            items.append(
+                ContextItem(
+                    id=f"{DOC}{selected['sha256'][:12]}",
+                    source="project_document",
+                    title=selected["name"],
+                    status="unavailable",
+                    reason="the selected file is missing or its content changed",
+                    provenance={"sha256": selected["sha256"], "file": selected["file_id"]},
+                )
+            )
+            continue
         base = {
             "id": _doc_id(file),
             "source": "project_document",
@@ -151,7 +163,8 @@ async def _documents(app_state, db, workspace: Workspace) -> list[ContextItem]:
 
 async def _inputs(db, workspace: Workspace) -> list[ContextItem]:
     items = []
-    for pinned in await objects.active_inputs(db, workspace.id):
+    run = await intake.current(db, workspace)
+    for pinned in await intake.inputs(db, workspace):
         made = await objects.creation(db, workspace.project_id, pinned.object_id, pinned.version)
         latest = await objects.latest_version(db, workspace.project_id, pinned.object_id)
         source = None
@@ -163,31 +176,33 @@ async def _inputs(db, workspace: Workspace) -> list[ContextItem]:
             id=f"{INPUT}{pinned.object_id}@{pinned.version}",
             source="dsw_input" if source is not None and source.kind == "data" else "input",
             title=f"{kind} pinned from {source.name if source else 'an external source'}",
-            status="stale" if newer else "available_not_read",
+            status="stale" if newer and run is None else "available_not_read",
             reason=f"version {latest} exists; the study rests on {pinned.version} until the "
             "researcher pins the newer one" if newer else "",
-            how="context_read or read_input",
+            how="read_input",
             provenance={"version": str(pinned.version), "seq": str(made.seq if made else "")},
         ))  # fmt: skip
     return items
 
 
 async def _decided(db, workspace: Workspace) -> list[ContextItem]:
-    rows = list(
-        await db.scalars(
-            select(StudyRecord)
-            .where(StudyRecord.workspace_id == workspace.id, StudyRecord.kind.in_(DECIDED))
-            .order_by(StudyRecord.seq.asc())
-        )
+    run = await intake.current(db, workspace)
+    query = select(StudyRecord).where(
+        StudyRecord.workspace_id == workspace.id,
+        StudyRecord.kind.in_(DECIDED),
     )
+    if run is not None:
+        query = query.where(StudyRecord.seq > run.start_seq)
+    rows = list(await db.scalars(query.order_by(StudyRecord.seq.asc())))
     if not rows:
         return []
     return [
         ContextItem(
-            id=f"record:{r.seq}",
+            id=f"{RECORD}{r.seq}",
             source="limitation" if r.kind in ("ask.limitation", "claim.lowered") else "decision",
             title=str((r.payload or {}).get("summary") or r.kind),
             status="provided",
+            how="context_read",
             provenance={"seq": str(r.seq), "kind": r.kind},
         )
         for r in rows
@@ -272,18 +287,45 @@ async def assembled(app_state, workspace_id: UUID, turn: str | None = None) -> s
 async def _file(app_state, workspace_id: UUID, item_id: str) -> ProjectFile:
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
-        files = await db.scalars(
-            select(ProjectFile).where(ProjectFile.project_id == workspace.project_id)
-        )
-        for file in files:
-            if _doc_id(file) == item_id:
+        async for _, file in intake.files_for_run(db, workspace):
+            if file is not None and (_doc_id(file) == item_id or str(file.id) == item_id):
                 if file.kind not in TEXT_KINDS:
                     raise Refused("a table is data: read it through a data Workspace")
                 return file
     raise Refused(f"no document {item_id!r}: context_index lists what you may read")
 
 
-def context_toolkit(context) -> list[ToolSpec]:
+async def document_text(app_state, workspace_id: UUID, item_id: str) -> str:
+    """The whole text of a project document (``doc:...``); ``Refused`` naming what may be read."""
+    pages = await document_pages(app_state, await _file(app_state, workspace_id, item_id))
+    return "\n".join(p.text for p in pages)
+
+
+async def _decision(context, item_id: str) -> Result:
+    """A decision or limitation the manifest lists, whole, as its record holds it."""
+    try:
+        seq = int(item_id.removeprefix(RECORD))
+    except ValueError as error:
+        raise Refused(f"no decision {item_id!r}: context_index lists them") from error
+    async with study_reads(context.app_state, context.workspace_id) as db:
+        workspace = await db.get(Workspace, context.workspace_id)
+        run = await intake.current(db, workspace)
+        row = await db.scalar(
+            select(StudyRecord).where(
+                StudyRecord.workspace_id == context.workspace_id, StudyRecord.seq == seq,
+                StudyRecord.kind.in_(DECIDED),
+                StudyRecord.seq > (run.start_seq if run is not None else 0),
+            )
+        )  # fmt: skip
+    if row is None:
+        raise Refused(f"no decision {item_id!r}: context_index lists them")
+    payload = {k: v for k, v in (row.payload or {}).items() if v not in (None, "", [], {})}
+    return Result({"record": item_id, "kind": row.kind, "by": row.actor_label or row.actor_kind,
+                   "actor_user_id": str(row.actor_user_id) if row.actor_user_id else None,
+                   **payload})  # fmt: skip
+
+
+def context_toolkit(context, *, blind: bool = False) -> list[ToolSpec]:
     """``context_index``, ``context_read`` and ``context_search``: the manifest and the text of
     the project's documents, page by page, always saying where a read stops."""
 
@@ -295,8 +337,9 @@ def context_toolkit(context) -> list[ToolSpec]:
         manifest = await assemble(context.app_state, context.workspace_id)
         rows = {
             i.id: {"label": f"{i.title} [{i.source}] {i.status}"
-                   + (f": {i.reason}" if i.reason else "")}
+                   + (f": {i.reason}" if i.reason else "") + (f"; read: {i.how}" if i.how else "")}
             for i in manifest.items
+            if not blind or i.source in ("project_document", "dsw_input")
         }  # fmt: skip
         return Result({"items": rows}, words=[*rows, *(r["label"] for r in rows.values())])
 
@@ -307,9 +350,19 @@ def context_toolkit(context) -> list[ToolSpec]:
     async def context_read(item_id: str, page: int = 1, start: int = 0) -> Result:
         """The text of a project document from ``page`` (and character ``start`` in it). The
         result says the pages it gives, the next page to read, and the pages that hold no text:
-        never take a part for the whole document."""
+        never take a part for the whole document. A decision or limitation of the manifest
+        (``record:...``) is read whole: what was asked, answered or limited, and by whom."""
+        if item_id.startswith(RECORD):
+            if blind:
+                raise Refused("Recorded decisions are outside the blind review. Read the brief.")
+            return await _decision(context, item_id)
+        if item_id.startswith(INPUT):
+            from management.workspace.turns import read_input_tool
+
+            return await read_input_tool(context).fn(item_id)
         if not item_id.startswith(DOC):
-            raise Refused("context_read reads documents (doc:...); read an input with read_input")
+            raise Refused("context_read reads documents (doc:...) and decisions (record:...); "
+                          "read an input with read_input")  # fmt: skip
         file = await _file(context.app_state, context.workspace_id, item_id)
         pages = await document_pages(context.app_state, file)
         if not 1 <= page <= len(pages):
@@ -363,10 +416,8 @@ def context_toolkit(context) -> list[ToolSpec]:
             raise Refused("search for three characters or more")
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
-            files = list(await db.scalars(
-                select(ProjectFile).where(ProjectFile.project_id == workspace.project_id,
-                                          ProjectFile.kind.in_(TEXT_KINDS))
-            ))  # fmt: skip
+            files = [file async for _, file in intake.files_for_run(db, workspace)
+                     if file is not None and file.kind in TEXT_KINDS]  # fmt: skip
         hits: list[tuple[str, int, str]] = []
         for file in files:
             for p in await document_pages(context.app_state, file):

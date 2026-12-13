@@ -166,7 +166,8 @@ def test_a_turn_out_of_time_is_a_timeout(topics, tmp_path):
     def late(request):
         raise TimeoutError
 
-    code, lines, _ = go(topics[:1], tmp_path, Replay(turns=late))
+    # the turn runs out of time, and so does the attempt to resume it
+    code, lines, _ = go(topics[:1], tmp_path, Replay(turns=late, **{"s-1": late}))
     assert (code, lines[0].split(",")[0]) == (1, "one 1: timeout")
 
 

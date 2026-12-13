@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import AsyncExitStack
 from typing import Any, Literal
 from uuid import UUID
 
@@ -33,12 +34,12 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
-from management.workspace import objects, runs
+from management.workspace import final_review, objects, runs
 from management.workspace import phases as phase_service
-from management.workspace.data import code, dossier, lifecycle, service, store
+from management.workspace.data import code, critic, dossier, lifecycle, service, store
 from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
-from management.workspace.models import AgentSession, Workspace
+from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -546,6 +547,10 @@ async def _verified(
         )
     verify = next(p for p in read["phases"] if p["key"] == "verify")
     for c in verify["exit"]:
+        if c["key"] == "critique" and c["state"] == "na":  # no critique was possible
+            assessment.limitations.append(
+                {"code": "verify_critique", "text": f"{c['text']}: {c['why']}"}
+            )
         if c["met"] or not c["minimum"]:
             continue
         if c["key"] == "verified" and c["why"] == NOT_VERIFIED:
@@ -645,6 +650,151 @@ class PublishBlocked(Exception):
         )
 
 
+async def _publish_assessed(
+    app_state,
+    writes: AsyncSession,
+    held: Workspace,
+    revision: lifecycle.Revision,
+    assessment: lifecycle.Assessment,
+    principal: Principal,
+    request_id: str | None,
+    restatement: str,
+    contract: dict[str, Any],
+    cleanup: AsyncExitStack | None = None,
+) -> DatasetVersion:
+    version = await lifecycle.publish(
+        writes,
+        app_state.file_store,
+        held,
+        revision,
+        assessment,
+        principal.user.id,
+        request_id,
+        contract=contract,
+    )
+    if cleanup is not None:
+        cleanup.push_async_callback(lifecycle._discard, app_state.file_store, version.storage_key)
+        if part := version.source_details.get("seal_part"):
+            cleanup.push_async_callback(
+                lifecycle._discard, app_state.file_store, part["storage_key"]
+            )
+    if restatement:
+        await append_record(
+            writes,
+            held.id,
+            kind="publish.restatement",
+            payload={
+                "summary": (
+                    "You restated in your own words what this version did and what limits it."
+                ),
+                "text": restatement,
+                "revision": revision.number,
+                "version_id": str(version.id),
+                "for_instructor": True,
+            },
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            refs=[objects.ref("dataset_version", str(version.id), None)],
+        )
+    return version
+
+
+async def prepare_completion(
+    app_state, db, workspace, principal, revision, restatement, request_id
+):
+    project_id, workspace_id = workspace.project_id, workspace.id
+    if revision is None:
+        raise APIError(422, "REVISION_REQUIRED", "Select the revision to finish")
+    lifecycle.ensure_latest(await lifecycle.latest_revision(db, workspace), revision)
+    restatement = (restatement or "").strip()
+    if not restatement and await guided(app_state, workspace_id):
+        raise APIError(
+            422, "RESTATEMENT_REQUIRED", "Explain the changes and limits of this revision"
+        )
+    _, assessed_revision, assessment, _ = await _assessed(
+        app_state, db, principal, project_id, workspace_id, revision, rebuild=True
+    )
+    parent = await db.get(DatasetVersion, assessed_revision.opened_from_version_id)
+    dataset_id = parent.dataset_id
+    await db.commit()
+    if assessment.errors:
+        raise APIError(409, "PUBLISH_BLOCKED", str(PublishBlocked(assessment.errors)))
+
+    async def publish(writes, held, run, cleanup):
+        latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), revision)
+        record = await store.load(writes, app_state, held)
+        await at_revision(app_state, writes, record, latest)
+        review = await critic.latest(writes, held)
+        if review is None or review["critique"]["state"] != "done":
+            raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
+        changed = review["state"] == "stale"
+        findings = review["critique"].get("disagreements", [])
+        verified_repairs = any(
+            (decision := finding.get("resolved") or {}).get("choice") == "fixed"
+            and decision.get("evidence")
+            for finding in findings
+        )
+        final_review.require_repairs(changed, restatement, verified_repairs)
+        final_review.require_clear(
+            critic.open_blockers(review, service.purpose_of(record), include_stale=True)
+        )
+        if await lifecycle.published_from_recipe(writes, held, revision):
+            rows = await writes.scalars(
+                select(StudyRecord).where(
+                    StudyRecord.workspace_id == held.id,
+                    StudyRecord.seq > run.start_seq,
+                    StudyRecord.object_kind == lifecycle.HANDOFF,
+                    StudyRecord.kind == "object.committed",
+                )
+            )
+            for row in rows:
+                version = await writes.get(
+                    DatasetVersion, UUID(row.payload["data"]["dataset_version_id"])
+                )
+                if (
+                    version
+                    and version.status == "active"
+                    and version.source_details.get("revision") == revision
+                ):
+                    return
+            raise APIError(
+                409, "ALREADY_PUBLISHED", "This revision was published in a different Run"
+            )
+        contract = service.research_contract(record)
+        if not contract:
+            raise APIError(409, "NO_DATA_HANDOFF", "Run the dataset checks before finishing")
+        contract["critic_findings"] = findings
+        contract["critic_review"] = {
+            "object_id": review["object_id"],
+            "version": review["version"],
+            "state": "repaired" if changed else "done",
+            "repair_note": restatement if changed else None,
+        }
+        contract["limitations"].extend(
+            {
+                "id": f"{review['object_id']}:{index}",
+                "kind": "critique",
+                "text": limit,
+                "columns": [],
+            }
+            for index, limit in enumerate(review["limitations"])
+        )
+        await _publish_assessed(
+            app_state,
+            writes,
+            held,
+            assessed_revision,
+            assessment,
+            principal,
+            request_id,
+            restatement,
+            contract,
+            cleanup,
+        )
+
+    return runs.PreparedCompletion(publish, dataset_id)
+
+
 async def publish_revision_as(
     app_state,
     db: AsyncSession,
@@ -675,59 +825,48 @@ async def publish_revision_as(
     await db.commit()
     if assessment.errors:
         raise PublishBlocked(assessment.errors)
-    async with study_writes(app_state, workspace.id) as writes:
-        project, _ = await require_project_access(writes, principal, project_id, contribute=True)
-        ensure_writable_project(project)
-        held = await writes.get(Workspace, workspace.id)
-        # checked again under the lock: the contract frozen is the one of the revision verified
-        latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), number)
-        if await lifecycle.published_from_recipe(writes, held, number):
-            raise APIError(409, "ALREADY_PUBLISHED", f"Revision {number} is already published")
-        record = await store.load(writes, app_state, held)
-        await at_revision(app_state, writes, record, latest)
-        contract = service.research_contract(record)
-        own_run = None
-        if await runs.open_run(writes, workspace.id) is None:
-            parent = await writes.get(DatasetVersion, revision.opened_from_version_id)
-            dataset = await writes.get(Dataset, parent.dataset_id)
-            own_run = await runs.start_run(
-                writes, app_state, held, actor_user_id=principal.user.id,
-                title=f"Publish {dataset.name} from revision {revision.number}",
-                purpose="publish", trigger="publish",
-            )  # fmt: skip
-        version = await lifecycle.publish(
-            writes,
-            app_state.file_store,
-            held,
-            revision,
-            assessment,
-            principal.user.id,
-            request_id,
-            contract=contract,
-        )
-        if restatement:
-            await append_record(
-                writes,
-                workspace.id,
-                kind="publish.restatement",
-                payload={
-                    "summary": (
-                        "You restated in your own words what this version did and what limits it."
-                    ),
-                    "text": restatement,
-                    "revision": revision.number,
-                    "version_id": str(version.id),
-                    "for_instructor": True,
-                },
-                actor_kind="user",
-                actor_user_id=principal.user.id,
-                refs=[objects.ref("dataset_version", str(version.id), None)],
+    async with AsyncExitStack() as cleanup:
+        async with study_writes(app_state, workspace.id) as writes:
+            project, _ = await require_project_access(
+                writes, principal, project_id, contribute=True
             )
-        if own_run is not None:
-            await runs.finish_run(
-                writes, held, own_run.id, status="completed", reason=None,
-                actor_user_id=principal.user.id,
-            )  # fmt: skip
+            ensure_writable_project(project)
+            held = await writes.get(Workspace, workspace.id)
+            # checked again under the lock: the contract frozen is the one of the revision verified
+            latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), number)
+            parent = await writes.get(DatasetVersion, revision.opened_from_version_id)
+            await writes.get(Dataset, parent.dataset_id, with_for_update=True)
+            if await lifecycle.published_from_recipe(writes, held, number):
+                raise APIError(409, "ALREADY_PUBLISHED", f"Revision {number} is already published")
+            record = await store.load(writes, app_state, held)
+            await at_revision(app_state, writes, record, latest)
+            contract = service.research_contract(record)
+            own_run = None
+            if await runs.open_run(writes, workspace.id) is None:
+                dataset = await writes.get(Dataset, parent.dataset_id)
+                own_run = await runs.start_run(
+                    writes, app_state, held, actor_user_id=principal.user.id,
+                    title=f"Publish {dataset.name} from revision {revision.number}",
+                    purpose="publish", trigger="publish",
+                )  # fmt: skip
+            version = await _publish_assessed(
+                app_state,
+                writes,
+                held,
+                revision,
+                assessment,
+                principal,
+                request_id,
+                restatement,
+                contract,
+                cleanup,
+            )
+            if own_run is not None:
+                await runs.finish_run(
+                    writes, held, own_run.id, status="completed", reason=None,
+                    actor_user_id=principal.user.id,
+                )  # fmt: skip
+        cleanup.pop_all()
     return version
 
 

@@ -55,10 +55,11 @@ from logos_data.objects import (
     Verification,
 )
 from logos_data.phase_plan import still_carried
+from logos_data.reads import current as newest
 from logos_data.reads import lineage
 from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
-from logos_dataset.decisions import decisions
+from logos_dataset.decisions import decisions, same_code
 from logos_dataset.dictionary import (
     SEAL_MIXES_PERIODS,
     confirmed_roles,
@@ -673,6 +674,27 @@ def _verification(cleaning: Cleaning, version: CleanVersion) -> Verification | N
     return found[-1] if found else None  # type: ignore[return-value]
 
 
+#: A code the recipe takes out as missing for a reason not known: what it stood for is a limit of
+#: its columns that the next stage reads.
+CODE_MEANING_UNKNOWN = "code_meaning_unknown"
+
+
+def unknown_codes(version: CleanVersion) -> list[dict[str, Any]]:
+    """The limitation each ``to_missing`` step of ``version``'s recipe carries when its reason is
+    ``unknown``: worked out from the step, so it holds exactly while the step does."""
+    return [
+        {
+            "id": f"{CODE_MEANING_UNKNOWN}-{entry['step']}",
+            "kind": CODE_MEANING_UNKNOWN,
+            "text": f"what {', '.join(map(str, entry['params'].get('values') or []))} stood for in "
+            f"{', '.join(entry['columns'])} is not known: taken out as missing",
+            "columns": list(entry["columns"]),
+        }
+        for entry in version.recipe
+        if entry["kind"] == "to_missing" and entry["params"].get("reason") == "unknown"
+    ]
+
+
 def _limits(cleaning: Cleaning, version: CleanVersion, checked: Verification) -> dict[str, Any]:
     """The limitations and label of ``checked`` for the views of ``version`` now: an unknown
     finding set aside then counts once a view holds its column, and the other way round."""
@@ -932,6 +954,15 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
         }
         for x in cleaning.limitations()
         if x.columns and x.kind != UNITS_SPLIT
+    ] + [
+        {
+            "columns": x["columns"],
+            "views": [v.id for v in views(cleaning, version) if set(v.columns) & set(x["columns"])],
+            "level": "exploration",
+            "limitation": x["id"],
+            "why": x["text"],
+        }
+        for x in unknown_codes(version)
     ]
     return {"level": reached, "levels": levels, "scoped": scoped}
 
@@ -1098,7 +1129,8 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
         "limitations": [
             {"id": x.id, "kind": x.kind, "text": x.text, "columns": list(x.columns)}
             for x in cleaning.limitations()
-        ],
+        ]
+        + unknown_codes(version),
         "decisions": decisions(cleaning),
         "verification": None
         if checked is None
@@ -1125,8 +1157,10 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
 
 #: The states of the independent critique a verification needs (the platform keeps it): run on
 #: this data version and revision, or not run because no independent model is set
-#: ("not independently critiqued", a limitation). Missing or stale, the verification is not done.
-CRITIQUE_DONE = ("done", "not_independent")
+#: ("not independently critiqued", a limitation), or it failed, was started again and failed again
+#: (``unavailable``, a limitation too: an outage of its model holds no study). Missing, stale or
+#: failed once, the verification is not done.
+CRITIQUE_DONE = ("done", "not_independent", "unavailable")
 
 
 def _criterion(state: str, why: str, **evidence: Any) -> dict[str, Any]:
@@ -1163,7 +1197,8 @@ def _rows(
     ]
     predictions = record.count(Prediction)
     outcome_looks = [k for k in record.items(Look) if k.check.startswith("eda_")]  # type: ignore[attr-defined]
-    patterns = list(record.items(Pattern))
+    # a corrected pattern is a new version of it: the one it replaces is checked no more
+    patterns = newest(list(record.items(Pattern)))
     runs = {r.id: r for r in record.items(Run)}
     mined = [r for r in runs.values() if str(getattr(r, "image", "")) in MINING_IMAGES]
     views_made = [v for v in record.items(PurposeView) if v.clean_version in clean_ids]  # type: ignore[attr-defined]
@@ -1213,7 +1248,12 @@ def _rows(
     codes = [d for d in waits if d["key"] == "code"]
     repeats = [d for d in waits if d["key"] == "duplicates"]
     asked = {i for d in owed if d["phase"] == "treat" for i in d["findings"]}
-    errors = [f for f in problems if f.status == "error" and f.id not in asked and not decided(f)]
+    # (a pile at an end that is a code's own rows waits with that code)
+    errors = [
+        f for f in problems
+        if f.status == "error" and f.id not in asked and not decided(f)
+        and same_code(f, problems) is None
+    ]  # fmt: skip
     unchecked_patterns = [
         p for p in patterns
         if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
@@ -1242,6 +1282,9 @@ def _rows(
         for f in problems:
             ids = lineage(f, every)
             if f.status != "error" or ids & (kept | fixed) or (ids & named and ids & unseen):
+                continue
+            twin = same_code(f, problems)
+            if twin is not None and lineage(twin, every) & kept:
                 continue
             left.append(f.id)
         if left:
@@ -1433,7 +1476,8 @@ def _rows(
                     if not unchecked_patterns
                     else _criterion(
                         "unknown",
-                        f"{len(unchecked_patterns)} patterns not checked against chance",
+                        f"{len(unchecked_patterns)} patterns not checked against chance: "
+                        + ", ".join(p.id for p in unchecked_patterns[:12]),
                         patterns=[p.id for p in unchecked_patterns],
                     )
                 ),  # fmt: skip
@@ -1475,6 +1519,10 @@ def _rows(
                         "na", "no independent model is set: a limitation, not a critique"
                     )
                     if critique == "not_independent"
+                    else _criterion("na", "the critique failed again: carried as a limitation")
+                    if critique == "unavailable"
+                    else _criterion("unknown", "the critique failed: verify again starts it")
+                    if critique == "failed"
                     else _criterion("unknown", f"the critique is {critique or 'not run'}")
                 ),
             },
@@ -1514,7 +1562,8 @@ def readings(
     or took one in (``chosen``) and has not read it. ``published``: a version published from the
     Workspace's recipe is active (the platform knows, not the core record). ``critique``: the
     state of the independent critique of the current data version and revision (``done``,
-    ``not_independent``, ``running``, ``stale``, None when there is none); the verification is
+    ``not_independent``, ``running``, ``stale``, ``failed``, ``unavailable``, None when there is
+    none); the verification is
     done only with a clean verification and a critique in ``CRITIQUE_DONE``."""
     if cleaning is not None:
         return _rows(cleaning, published, critique)

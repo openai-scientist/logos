@@ -13,6 +13,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_data.objects import KINDS, Stored
+from logos_data.review import Severity
 from logos_question.families import Claim, Family
 
 #: Who wrote the question's words: the researcher, the researcher editing a proposal, the
@@ -99,6 +100,23 @@ class Hypothesis(Stored):
     proposed_by: str
 
 
+class HypothesisCandidate(Stored):
+    """An exploratory possible answer, separate from a formal, refutable Hypothesis."""
+
+    question: str = Field(min_length=1)
+    statement: str = Field(min_length=1, max_length=4000)
+    mechanism: str = Field(min_length=1, max_length=4000)
+    expected_observation: str = Field(min_length=1, max_length=4000)
+    distinguishes: str = Field(min_length=1, max_length=4000)
+    check: str = Field(min_length=1, max_length=4000)
+    refs: list[str] = Field(default_factory=list, max_length=100)
+    columns: dict[str, list[str]] = Field(default_factory=dict)
+    look: Look
+    looked: list[str] = Field(default_factory=list)
+    assurance: Literal["exploratory"] = "exploratory"
+    proposed_by: str = Field(min_length=1)
+
+
 class Decision(Stored):
     """What a person decided at a stop of the stage: which stop, what, in their words. A stop
     answered "I do not know" is a decision too; ``known`` is then False."""
@@ -109,6 +127,7 @@ class Decision(Stored):
     reason: str = ""
     known: bool = True
     by: str = Field(min_length=1)
+    approval_key: str = Field(default="", exclude_if=lambda value: not value)
 
 
 #: Whether a study goes with the expected answer, against it, both, or says nothing of it.
@@ -136,6 +155,14 @@ class SourceCard(Stored):
     #: quote; empty when not said. A review that keeps only ``supports`` shows it.
     stance: Stance = ""
     proposed_by: str
+    #: The found paper it was made from (``FoundPaper.id``); empty for a study a person read.
+    paper: str = Field(default="", exclude_if=lambda value: not value)
+    protocol_id: str = Field(default="", exclude_if=lambda value: not value)
+    evidence_depth: str = Field(default="", exclude_if=lambda value: not value)
+
+
+#: The kinds of literature review a purpose may call for.
+ReviewKind = Literal["scoping", "rapid", "systematic", "exploratory", ""]
 
 
 class Protocol(Stored):
@@ -148,11 +175,67 @@ class Protocol(Stored):
     queries: list[str] = []
     by: str = Field(min_length=1)
     reason: str = ""
+    #: The kind of review the purpose calls for (``scoping``, ``rapid``, ``systematic``) and why:
+    #: the method follows what the answer is for, never a form; empty when nobody said.
+    review: ReviewKind = Field(default="", exclude_if=lambda value: not value)
+    review_why: str = Field(default="", exclude_if=lambda value: not value)
+    stopping_rule: str = Field(default="", exclude_if=lambda value: not value)
+    staged: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
+class FoundPaper(BaseModel):
+    """A paper a search returned, as its source gave it: what a card is made from and what the
+    independent reviewer screens again. Its title and abstract are text from outside."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    doi: str = ""
+    arxiv_id: str = Field(default="", exclude_if=lambda value: not value)
+    year: int = 0
+    abstract: str = ""
+    pub_type: str = ""
+    retracted: bool = False
+    providers: list[str] = []
+    authors: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    source_records: list[dict[str, Any]] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    #: Where its source says an open-access copy can be read; empty when it says none.
+    oa_url: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class FullText(Stored):
+    """The methods and results of a found paper's open-access full text, as read under the
+    network guards (``literature.fulltext``): text from outside, kept so a quote is checked
+    against it and the agent and the reviewer read the same words."""
+
+    paper: str = Field(min_length=1)
+    url: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+    by: str = Field(min_length=1)
+
+
+ScreeningRound = Literal["title", "abstract", "full_text"]
+ScreeningOutcome = Literal["pass", "exclude", "pending", "unavailable"]
+
+
+class ScreeningDecision(Stored):
+    paper_id: str
+    protocol_id: str
+    round: ScreeningRound
+    outcome: ScreeningOutcome
+    criterion: str
+    reason: str = Field(min_length=1)
+    locator: str = ""
+    by: str
 
 
 class SearchRun(Stored):
     """One search: its ``queries``, the records the sources returned (``found``) and the unique
-    papers left after removing duplicates (``papers``), with the sources that failed."""
+    papers left after removing duplicates (``papers``, each kept in ``records``), with the sources
+    that failed. A paper is found once and screened, or stays ``not_screened`` (``review``)."""
 
     queries: list[str] = Field(min_length=1)
     found: int = Field(ge=0)
@@ -162,6 +245,19 @@ class SearchRun(Stored):
     #: names those that could not be reached.
     sources: list[str] = []
     by: str = Field(min_length=1)
+    records: list[FoundPaper] = Field(default_factory=list, exclude_if=lambda value: not value)
+    trace: dict[str, Any] = Field(default_factory=dict, exclude_if=lambda value: not value)
+
+
+class ProposedSources(Stored):
+    """Search hits awaiting permission to enter a Run's evidence corpus."""
+
+    queries: list[str]
+    found: int
+    records: list[FoundPaper]
+    errors: list[str]
+    sources: list[str]
+    trace: dict[str, Any] = Field(default_factory=dict)
 
 
 #: The risk of bias of a study, in the words of RoB 2 and ROBINS-I.
@@ -184,6 +280,61 @@ class Appraisal(Stored):
     confirmed_by: str | None = None
 
 
+class GapJustification(BaseModel):
+    known: str = Field(min_length=1)
+    established_by: list[str] = Field(min_length=1)
+    open_problem: str = Field(min_length=1)
+    supporting_evidence: list[str] = Field(min_length=1)
+    contribution: str = Field(min_length=1)
+
+
+class StudyGroup(Stored):
+    reports: list[str] = Field(min_length=2)
+    reason: str = Field(min_length=1)
+    by: str
+
+
+class EvidenceFinding(Stored):
+    claim: str = Field(min_length=1)
+    card: str
+    population: str
+    study_design: str
+    measure: str
+    direction: Literal["supports", "against", "mixed", "null", "not_tested", "unclear"]
+    effect: str = ""
+    uncertainty: str = ""
+    locator: str = Field(min_length=1)
+    applicability: str = ""
+    by: str
+    passage: str = Field(default="", exclude_if=lambda value: not value)
+    evidence_depth: Literal["", "abstract", "full_text"] = Field(
+        default="", exclude_if=lambda value: not value
+    )
+    source_version: str = Field(default="", exclude_if=lambda value: not value)
+
+
+class EvidenceComparison(Stored):
+    """A comparison of findings that preserves their design and interpretation limits."""
+
+    focus: str = Field(min_length=1, max_length=4000)
+    findings: list[str] = Field(min_length=2, max_length=100)
+    relationship: Literal[
+        "agreement", "different_results", "different_designs", "insufficient_overlap"
+    ]
+    differences: str = Field(min_length=1, max_length=4000)
+    limits: str = Field(min_length=1, max_length=4000)
+    next_step: str = Field(min_length=1, max_length=4000)
+    by: str = Field(min_length=1, max_length=200)
+
+
+class ExtractionLimit(Stored):
+    paper: str
+    assessment: str
+    source_version: str
+    reason: str = Field(min_length=1)
+    by: str
+
+
 class Gap(Stored):
     """What the literature has not answered, from the cards it cites (``based_on``). ``scope``:
     where and up to when it was searched, so the gap claims no more than "not found within this
@@ -193,6 +344,11 @@ class Gap(Stored):
     text: str = Field(min_length=1)
     scope: str = ""
     proposed_by: str
+    justification: GapJustification | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    corpus: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    replaces: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class Intake(Stored):
@@ -211,7 +367,7 @@ class Intake(Stored):
 
 #: What the researcher did about an objection: changed the work, carried it as a limitation, or
 #: disagreed with a reason.
-Outcome = Literal["fixed", "limitation", "disagree"]
+Outcome = Literal["fixed", "limitation", "disagree", "confirmed"]
 
 
 class Resolution(Stored):
@@ -224,6 +380,7 @@ class Resolution(Stored):
     outcome: Outcome
     why: str = Field(min_length=1)
     by: str = Field(min_length=1)
+    evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 #: The checklist the critic scores against, so it judges each point instead of agreeing:
@@ -231,27 +388,105 @@ class Resolution(Stored):
 #: from the theory and the prediction from the mechanism), ``refutable``, ``confounder`` (a
 #: confounder or rival not named), ``claim`` (above what the design allows), ``measure`` (a column
 #: that does not measure the concept), ``feasible`` (the data cannot answer it), ``other``.
+#: Code adds two: ``missed_study`` (a study the reviewer's own search found and expects, which the
+#: review does not hold) and ``screening`` (a study the reviewer screened the other way).
 CriticCheck = Literal[
-    "support", "chain", "refutable", "confounder", "claim", "measure", "feasible", "other"
+    "support",
+    "chain",
+    "refutable",
+    "confounder",
+    "claim",
+    "measure",
+    "feasible",
+    "other",
+    "missed_study",
+    "screening",
 ]
 
 
 class Objection(BaseModel):
-    """One objection of the critique: what it is about (a question or a hypothesis id), which
-    point of the checklist it fails, and why."""
+    """One finding of the review: what it is about (an id of the record: a question, a
+    hypothesis, a card, the protocol), which point of the checklist it fails, why, and the ids it
+    rests on (``evidence``). Code adjudicates what can be checked: a finding whose evidence is not
+    on the record is ``rejected`` with why, shown but never in the way; ``code`` says what code's
+    own check found. ``by``: the critic, or code (a fact it counted, such as a missed study)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     subject: str = Field(min_length=1)
     check: CriticCheck = "other"
     text: str = Field(min_length=1)
+    severity: Severity = Field(default="high", exclude_if=lambda value: value == "high")
+    blocking: bool = Field(default=True, exclude_if=lambda value: value is True)
+    clear_when: str = Field(default="", exclude_if=lambda value: not value)
+    evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    status: Literal["open", "rejected"] = Field(
+        default="open", exclude_if=lambda value: value == "open"
+    )
+    rejected_why: str = Field(default="", exclude_if=lambda value: not value)
+    code: str = Field(default="", exclude_if=lambda value: not value)
+    by: Literal["critic", "code"] = Field(default="critic", exclude_if=lambda v: v == "critic")
+
+
+class ExpectedStudy(BaseModel):
+    """A study the reviewer, from its own search, expects any review of this question to hold,
+    and why: the paper as its source gave it, never a title recalled."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    paper: FoundPaper
+    why: str = Field(min_length=1)
+
+
+class BlindScreen(BaseModel):
+    """The reviewer's own screening of a paper the review screened, on the review's criteria,
+    without its decision."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    paper: str = Field(min_length=1)
+    included: bool
+    criterion: str = ""
+    reason: str = Field(min_length=1)
+
+
+class BlindReview(Stored):
+    """What the reviewer found before it read the assistant's work, committed (its id is the
+    digest of its content) before the comparison: the questions it would ask of this data for this
+    purpose, what the data cannot answer, the rival explanations it expects named, the studies its
+    own searches found that a review should hold, and its screening of a sample of the review's
+    papers. ``basis_sha256``: the research basis it was made on."""
+
+    model: str = Field(min_length=1)
+    basis_sha256: str = Field(min_length=1)
+    questions: list[str] = []
+    out_of_reach: list[str] = []
+    rivals: list[str] = []
+    expected: list[ExpectedStudy] = []
+    screened: list[BlindScreen] = []
+    searches: list[str] = []
+    notes: list[str] = []
+
+
+class Agreement(BaseModel):
+    """How the reviewer's blind screening agrees with the review's on the same papers: ``n``
+    papers, ``agreed``, Cohen's ``kappa`` (None under two papers or when chance agreement is
+    complete) and the papers screened the other way."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    n: int = Field(ge=0)
+    agreed: int = Field(ge=0)
+    kappa: float | None = None
+    disagreed: list[str] = []
 
 
 class Critique(Stored):
-    """The independent critique of the questions and hypotheses in ``on`` (their ids when it
-    ran): ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model,
-    or the assistant's own) with its ``reason``. It changes nothing: the researcher decides on each
-    objection. Once a question or a hypothesis changes, ``on`` no longer matches and it is stale."""
+    """The independent review of the questions and hypotheses in ``on`` (their ids when it ran):
+    ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model, or
+    the assistant's own) with its ``reason``. ``blind``: the reviewer's blind analysis, committed
+    first; ``agreement``: its screening against the review's. It changes nothing: each finding is
+    rechecked and answered. Once the research basis changes, it is stale."""
 
     state: Literal["done", "not_independent", "failed"]
     model: str | None = None
@@ -260,6 +495,8 @@ class Critique(Stored):
     objections: list[Objection] = []
     text: str = ""
     basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    blind: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    agreement: Agreement | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Purpose(Stored):
@@ -310,6 +547,7 @@ class DataHandoffRef(BaseModel):
     workspace_id: str
     object_id: str
     version: int
+    product_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Handed(Stored):
@@ -318,28 +556,39 @@ class Handed(Stored):
     question: str = Field(min_length=1)
     document_sha256: str = Field(min_length=64, max_length=64)
     by: str = Field(min_length=1)
+    run_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     basis_sha256: str | None = Field(default=None, exclude_if=lambda value: value is None)
     document: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     data_handoff: DataHandoffRef | None = Field(
-        default=None, exclude_if=lambda value: value is None,
+        default=None,
+        exclude_if=lambda value: value is None,
     )
 
 
 for _cls in (
     Question,
     Hypothesis,
+    HypothesisCandidate,
     Decision,
     SourceCard,
     Protocol,
     SearchRun,
+    ProposedSources,
     Appraisal,
     Gap,
+    StudyGroup,
+    EvidenceFinding,
+    EvidenceComparison,
+    ExtractionLimit,
     Critique,
+    BlindReview,
     Stopped,
     Purpose,
     CausalSketch,
     Handed,
     Intake,
     Resolution,
+    FullText,
+    ScreeningDecision,
 ):
     KINDS.setdefault(_cls.__name__, _cls)

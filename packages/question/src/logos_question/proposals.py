@@ -4,15 +4,17 @@ and refuses with the reasons (``ValueError``). A change is a new version based o
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from logos_data.record import StudyRecord
-from logos_question import cards, framing, rules
+from logos_question import cards, review, rules, synthesis
 from logos_question.data_view import DataView
 from logos_question.falsification import falsification, pair
 from logos_question.families import HYPOTHESES
-from logos_question.objects import Hypothesis, Question
+from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question
 from logos_question.phases import THREATENED, current_hypotheses, latest
+
+SelectionLevel = Literal["working", "primary"]
 
 
 def questions(record: StudyRecord) -> list[Question]:
@@ -30,6 +32,96 @@ def find(record: StudyRecord, question_id: str) -> Question:
     raise ValueError(f"no question {question_id}: name the latest version of a question")
 
 
+def find_for_deferral(record: StudyRecord, question_id: str) -> Question:
+    """Resolve an unchanged predecessor when only the choice created a new version."""
+    current = next((q for q in questions(record) if q.main and q.chosen_by), None)
+    if current is None:
+        raise ValueError("Choose a primary question before deferring its hypothesis.")
+    if current.id == question_id:
+        return current
+    by_id = {q.id: q for q in record.items(Question)}
+    old = by_id.get(question_id)
+    prior = current
+    while prior.based_on and prior.based_on[0] in by_id:
+        prior = by_id[prior.based_on[0]]
+        if prior.id == question_id:
+            changed_by_choice = {"id", "version", "based_on", "main", "chosen_by", "source"}
+            if old.model_dump(exclude=changed_by_choice) == current.model_dump(
+                exclude=changed_by_choice
+            ):
+                return current
+            break
+    raise ValueError("Use the current primary question for this decision.")
+
+
+def working_question(record: StudyRecord) -> Question | None:
+    chosen = next(
+        (
+            d
+            for d in reversed(list(record.items(Decision)))
+            if d.stop == "choose" and d.choice == "working"
+        ),
+        None,
+    )
+    if chosen is None:
+        return None
+    by_id = {q.id: q for q in record.items(Question)}
+    original = by_id.get(chosen.subject)
+    if original is None:
+        return None
+    meaning = {"text", "family", "targets", "population", "unit"}
+    for current in questions(record):
+        parent = current
+        while parent.id != original.id and parent.based_on and parent.based_on[0] in by_id:
+            parent = by_id[parent.based_on[0]]
+        if parent.id == original.id and current.model_dump(include=meaning) == original.model_dump(
+            include=meaning
+        ):
+            return current
+    return None
+
+
+def choose(
+    record: StudyRecord,
+    data: DataView | None,
+    question_id: str,
+    *,
+    by: str,
+    reason: str,
+    level: SelectionLevel = "primary",
+    approval_key: str = "",
+) -> Question:
+    chosen = find(record, question_id)
+    if level == "primary":
+        for candidate in questions(record):
+            if candidate.main and candidate.id != chosen.id:
+                revise_question(record, data, candidate.id, main=False, chosen_by=None)
+        if not chosen.main or not chosen.chosen_by:
+            source = "proposal_kept" if chosen.source == "agent" else chosen.source
+            chosen = revise_question(
+                record,
+                data,
+                chosen.id,
+                main=True,
+                chosen_by=by,
+                source=source,
+            )
+    record.append(
+        Decision(
+            stop="choose",
+            subject=chosen.id,
+            choice="main" if level == "primary" else "working",
+            reason=reason,
+            by=by,
+            approval_key=approval_key,
+            based_on=(*review.corpus_basis(record), *(gap.id for gap in synthesis.gaps(record)))
+            if level == "primary"
+            else [],
+        )
+    )
+    return chosen
+
+
 def _framed(fields: dict[str, Any], data: DataView | None) -> Question:
     claim, reasons = rules.ceiling(fields["family"], data)
     question = Question(**{**fields, "ceiling": claim, "ceiling_reasons": reasons})
@@ -39,9 +131,7 @@ def _framed(fields: dict[str, Any], data: DataView | None) -> Question:
 
 
 def new_question(record: StudyRecord, data: DataView | None, **fields: Any) -> Question:
-    """A question proposed by ``fields["proposed_by"]``, its ceiling set by code; an agent
-    proposes at most ``framing.CANDIDATES``."""
-    framing.check_candidates(record, fields["proposed_by"])
+    """A question proposed by ``fields["proposed_by"]``, its ceiling set by code."""
     return record.append(_framed(fields, data))  # type: ignore[return-value]
 
 
@@ -91,8 +181,21 @@ def new_hypothesis(
     chain = fields.get("chain")
     theory = list((chain or {}).get("theory_grounds", []) if isinstance(chain, dict) else
                   (chain.theory_grounds if chain else []))  # fmt: skip
-    if bad := cards.uncited(record, grounds + theory):
+    supported = {
+        item.id: item.card
+        for item in record.items(EvidenceFinding)
+        if item.id in set(grounds + theory)
+    }
+    if bad := cards.uncited(record, [supported.get(ref, ref) for ref in grounds + theory]):
         raise ValueError(f"grounds are not kept cards with a checked quote: {bad}")
+    if supported:
+        grounds = list(dict.fromkeys(supported.get(ref, ref) for ref in grounds))
+        theory = list(dict.fromkeys(supported.get(ref, ref) for ref in theory))
+        if isinstance(chain, dict):
+            fields["chain"] = {**chain, "theory_grounds": theory}
+        elif chain is not None:
+            fields["chain"] = chain.model_copy(update={"theory_grounds": theory})
+        fields["based_on"] = list(dict.fromkeys([*fields.get("based_on", []), *supported]))
     columns = dict(fields.pop("columns", None) or {})
     if data is not None and data.version is not None:
         named = {c for cs in columns.values() for c in cs}

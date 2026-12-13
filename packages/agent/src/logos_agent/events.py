@@ -56,7 +56,10 @@ USER_MESSAGE_DELIVERED = "user.message.delivered"
 
 #: the argument every tool takes besides its own: why the agent makes this call
 WHY = "why"
-WHY_DESCRIPTION = "One short sentence, in English: why you make this call now."
+WHY_DESCRIPTION = (
+    "At most 12 words, in English whatever language the researcher writes: why you make this "
+    "call now."
+)
 
 PREDICTION_QUESTION = "What do you expect to happen?"
 
@@ -87,7 +90,6 @@ RESPONSE_NAMES = {
     "choose": "chose",
     "answer": "answered",
     "clarify": "asked back",
-    "delegate": "handed it to the system",
     "defer": "put it off",
 }
 

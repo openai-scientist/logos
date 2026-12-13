@@ -2,9 +2,11 @@
 
 The scope comes from the permission of the data, not from a rule of this module: a Workspace whose
 dataset is classified ``public`` or ``internal`` (and whose version a local runner does not hold
-``strict``) is ``open``: tool results and the output of code reach the model as they are. Any other
-Workspace, or one whose data is not known yet, is ``strict``: results pass ``CellDisclosure`` and
-code output passes ``ExecDisclosure``, as before.
+``strict``) is ``open``: tool results and the output of code reach the model as they are. A
+Workspace that reads a dataset of any other level, or one whose data is not known yet, is
+``strict``: results pass ``CellDisclosure`` and code output passes ``ExecDisclosure``. A kind that
+reads no dataset holds no row: it reads its own record, the literature, the project's documents and
+what an upstream Workspace handed on through its exit, so it is ``open``.
 
 Whatever the scope, every tool result that reaches the model is one ``exposure`` record of the
 Study Record: which call, in which scope, on which part of the rows, whether it read the outcome,
@@ -41,9 +43,10 @@ DATA_VERSION = "data.datasetversion"  # the data core's ``DatasetVersion`` in th
 
 async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
     """``open`` when the data the Workspace reads may reach the model, else ``strict``: the newest
-    dataset version its record holds names the platform version it was read from."""
+    dataset version its record holds names the platform version it was read from. A kind that
+    reads no dataset has no row to keep from the model."""
     if not kinds.kind_of(workspace.kind).reads_datasets:
-        return STRICT
+        return OPEN
     row = await db.scalar(
         select(StudyRecord)
         .where(StudyRecord.workspace_id == workspace.id, StudyRecord.object_kind == DATA_VERSION)

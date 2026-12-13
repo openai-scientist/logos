@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from logos_question.cards import found_paper
 from logos_question.literature.models import Paper
 from logos_question.literature.search import FileCache, MultiSourceSearch, ProviderError
 
@@ -138,6 +139,16 @@ async def test_skipped_provider_and_source_selection_are_reported_without_reques
 
 
 @pytest.mark.asyncio
+async def test_a_paper_looked_up_by_doi_has_an_id_the_record_keeps():
+    # a source returns a paper with no id: the lookup gives it the one a search would
+    provider = _LookupProvider([_paper("By DOI", "10.1000/doi")])
+    report = await MultiSourceSearch([provider], inter_query_delay=0).lookup(["10.1000/doi"])
+    (paper,) = report.papers
+    assert paper.paper_id and paper.bib_key
+    assert found_paper(paper).id == paper.paper_id
+
+
+@pytest.mark.asyncio
 async def test_circuit_breaker_is_recorded_once_when_lookup_stops_asking():
     provider = _LookupProvider([_paper("Found", "10.1000/one")])
     provider.breaker = type("Breaker", (), {"blocks": True})()
@@ -167,3 +178,38 @@ async def test_the_registrar_gives_the_title_a_doi_resolves_to():
 async def test_without_the_registrar_a_doi_gives_nothing_to_replace():
     search = MultiSourceSearch([_Provider([_paper("Only an index")])])
     assert await search.registered("10.1000/a") is None
+
+
+def test_dedup_keeps_distinct_reports_with_the_same_title():
+    from logos_question.literature.dedup import deduplicate
+    from logos_question.literature.models import Author, Paper
+
+    title = "Customer Retention"
+    first = Paper("", title, authors=(Author("Alice Lee"),), year=2020)
+    second = Paper("", title, authors=(Author("Bob Kim"),), year=2020)
+    preprint = Paper(
+        "", title, doi="10.1010/Pre", authors=first.authors, year=2020, pub_type="preprint"
+    )
+    journal = Paper(
+        "",
+        title,
+        doi="10.1010/Journal",
+        authors=first.authors,
+        year=2020,
+        pub_type="journal-article",
+    )
+    copies = deduplicate([first, second])
+    assert len(copies) == len({p.paper_id for p in copies}) == 2
+    reports = deduplicate(
+        [
+            preprint,
+            journal,
+            preprint.__class__(
+                "",
+                title,
+                doi="https://doi.org/10.1010/PRE",
+                authors=first.authors,
+            ),
+        ]
+    )
+    assert len(reports) == 2

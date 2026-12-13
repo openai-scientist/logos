@@ -23,6 +23,8 @@ from management.workspace.exposure import OPEN
 from management.workspace.record import Actor, core_id, object_id
 
 STATES = ("checked", "not_applicable", "unchecked")
+#: what a proposed step changes on the exploration rows, shown with the proposal
+EFFECT = ("cells_changed", "cells_to_missing", "rows_dropped")
 #: the most findings one read lists by id; the rest are counted (read again after classifying)
 FINDINGS_SHOWN = 80
 #: the most findings one call of data_treatment_options weighs (its docstring says the number)
@@ -127,11 +129,15 @@ def data_toolkit(context) -> list[ToolSpec]:
             refs=[ref("coverage", card["id"])],
         )
 
+    def effect(made: dict[str, Any]) -> dict[str, Any]:
+        """What a proposed step changes on the exploration rows, as cells of a result."""
+        return {k: {"n": n} for k, n in made["effect"].items()}
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["proposed"],
+        words=["proposed", *EFFECT],
         title="Propose step {kind} on {columns}",
     )
     async def data_propose_step(
@@ -143,9 +149,16 @@ def data_toolkit(context) -> list[ToolSpec]:
         params_json: str = "{}",
         findings: list[str] | None = None,
     ) -> Result:
-        """Propose a cleaning step of the catalogue (params as JSON) answering some findings,
-        with why, one other reasonable step and why not that one. The findings are the evidence:
-        never one that read the outcome."""
+        """Propose a cleaning step of the catalogue answering some findings, with why, one other
+        reasonable step and why not that one. The findings are the evidence: never one that read
+        the outcome. kind and params_json: to_missing {"values":[999],"reason":"not_applicable"}
+        (empties the code and writes its flag itself; reason not_applicable, no_answer,
+        not_measured, invalid or unknown), map_values {"mapping":{"Male":"male"}}, normalize_text
+        {"case":"lower"}, cast {"to":"int"}, convert_units {"factor":0.001,"above":1000}
+        (above/below: only the numbers beyond that bound), clip {"lower":0}, parse_date
+        {"formats":["%Y-%m-%d","%d/%m/%Y"]} (dates written several ways, as one day YYYY-MM-DD),
+        drop_duplicates {}. The answer holds the step's id and what it changes on the exploration
+        rows; a step that changes nothing is refused."""
         try:
             params = json.loads(params_json or "{}")
         except json.JSONDecodeError as error:
@@ -154,13 +167,17 @@ def data_toolkit(context) -> list[ToolSpec]:
             raise Refused("a proposal names one other reasonable step and why not that one")
         why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
         who = proposer()
-        await run(
+        made = await run(
             lambda r: service.propose(
                 r, who, kind=kind, columns=columns, params=params, reason=why,
                 findings=findings or [], outcome_free_evidence=True,
             )
         )  # fmt: skip
-        return Result({"proposed": {"n": 1}})
+        return Result(
+            {"proposed": {made["id"]: {"n": 1}}, **effect(made)},
+            refs=[ref("step", made["id"])],
+            words=[made["id"]],
+        )
 
     @tool(
         reads_outcome=False,
@@ -210,7 +227,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["proposed", "rows", "columns", "learns"],
+        words=["proposed", "rows", "columns", "learns", *EFFECT],
         title="Propose a step written as code",
     )
     async def data_propose_code_step(
@@ -223,7 +240,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         """Propose a cleaning step you write as code: ``def step(df): ... return df``. It runs in
         the sandbox on the clean table without the outcome; ``df``'s index is the row key, keep it
         on the rows you keep. Its class comes from what it changes: ``rows`` when it drops rows,
-        else ``value``. Name one other reasonable step and why not that one."""
+        else ``value``. Name one other reasonable step and why not that one. The answer holds the
+        step's id and what it changes on the exploration rows. For a code, a spelling, a type or a
+        unit use the catalogue (``data_propose_step``): its steps can be replayed anywhere."""
         if not alternative.strip() or not why_not.strip():
             raise Refused("a proposal names one other reasonable step and why not that one")
         why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
@@ -236,8 +255,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         )  # fmt: skip
         learns = int(made["locality"].get("local") is False)
         return Result(
-            {"proposed": {"n": 1}, "rows": {"n": int(made["step_class"] == "rows")},
-             "columns": {"n": len(made["columns"])}, "learns": {"n": learns}},
+            {"proposed": {made["id"]: {"n": 1}}, "rows": {"n": int(made["step_class"] == "rows")},
+             "columns": {"n": len(made["columns"])}, "learns": {"n": learns}, **effect(made)},
+            refs=[ref("step", made["id"])],
+            words=[made["id"]],
         )  # fmt: skip
 
     async def impact_of(step_id: str) -> dict[str, Any]:
@@ -308,7 +329,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Reject step {step_id}",
     )
     async def data_reject_step(step_id: str, reason: str) -> Result:
-        """Reject a proposed step, with why."""
+        """Reject a proposed step, or withdraw an approved one (it can no longer be applied, or
+        it does not treat what it names), with why. A step that needs it is rejected first."""
         await run(lambda r: service.reject(r, step_id, reviewer, reason))
         return Result({"rejected": {"n": 1}})
 
@@ -551,7 +573,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         its kind, each with the rows and cells it changes and the finding's columns after it. Each
         option is named "<finding id>:<option>". Put them to the researcher as the options of one
         question (ask_researcher), with your recommendation and why; then propose the chosen one
-        (data_propose_step with the step shown). A kind with only "keep" needs a step you write
+        (data_propose_step with the step shown; ``unknown`` as the reason of to_missing stands for
+        what the source says the code means: replace it, not_applicable for a thing that never
+        happened). A kind with only "keep" needs a step you write
         (data_propose_code_step) or stays as it is."""
         asked = list(dict.fromkeys(finding_ids))
         if not asked or len(asked) > OPTIONS_AT_ONCE:

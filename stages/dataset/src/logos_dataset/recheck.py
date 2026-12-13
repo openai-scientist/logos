@@ -19,11 +19,12 @@ from logos_dataset.profile import declared_mask
 
 
 def _end_code(frame: pd.DataFrame, finding: Finding) -> int:
-    value = finding.statistics.get("value")
-    if value is None:
+    try:
+        value = float(finding.statistics["value"])
+    except (KeyError, TypeError, ValueError):
         return -1
     numbers = pd.to_numeric(frame[finding.columns[0]], errors="coerce")
-    return int((numbers == float(value)).sum())
+    return int((numbers == value).sum())
 
 
 def _missing_word(frame: pd.DataFrame, finding: Finding) -> int:
@@ -47,6 +48,7 @@ def _exact_duplicates(frame: pd.DataFrame, finding: Finding) -> int:
 #: what it counted (it cannot be checked again)
 COUNTS: dict[str, Callable[[pd.DataFrame, Finding], int]] = {
     "end_code": _end_code,
+    "zero_at_end": _end_code,
     "missing_word": _missing_word,
     "exact_duplicates": _exact_duplicates,
 }

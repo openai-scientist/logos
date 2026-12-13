@@ -49,10 +49,24 @@ def test_a_hypothesis_stated_after_looking_is_confirmed_only_on_unseen_rows():
     none_left = _data(known_before=known, confirmation_rows=0)
     assert _met(feasibility(question, [after], none_left))["unseen"] is False
     assert confirm_on(after, none_left) == "new data or a replication"
-    some_left = _data(known_before=known, confirmation_rows=300)
+    some_left = _data(known_before=known, confirmation_rows=300, late_seal=False)
     assert feasible(feasibility(question, [after], some_left))
     assert confirm_on(after, some_left) == "unseen rows"
     assert confirm_on(_hypothesis(question), some_left) == "the same rows"
+
+
+def test_rows_held_out_after_a_look_at_the_outcome_are_not_unseen():
+    question = _question()
+    after = _hypothesis(question, look="after", looked=["look-1"])
+    known = {"work_hours": True}
+    late = _data(known_before=known, confirmation_rows=122, late_seal=True, rows_seen=612)
+    (item,) = [i for i in feasibility(question, [after], late) if i["key"] == "unseen"]
+    assert item["met"] is False and "612 rows" in item["text"] and "not unseen" in item["text"]
+    assert confirm_on(after, late) == "new data or a replication"
+    # a package of version 1 does not say: not counted as unseen, and said to be unknown
+    unknown = _data(known_before=known, confirmation_rows=122)
+    assert _met(feasibility(question, [after], unknown))["unseen"] is None
+    assert confirm_on(after, unknown) == "new data or a replication"
 
 
 def test_ethics_warns_of_small_groups_and_refuses_a_causal_claim_on_an_attribute():

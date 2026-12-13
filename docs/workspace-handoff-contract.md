@@ -56,6 +56,18 @@ DSW giữ phân lớp dữ liệu, phương pháp IDA/EDA và cách tách phát 
 | HWS đánh giá, tổng hợp và chọn câu hỏi | Appraisal phù hợp thiết kế, độ chắc chắn phù hợp đơn vị tổng hợp, mâu thuẫn, gap gắn phạm vi tìm, căn cứ chọn câu hỏi. | Đánh giá một paper thay cho độ chắc chắn theo outcome. Tuyên bố gap phổ quát từ tìm kiếm hẹp. Ép mọi câu hỏi thành causal hoặc mọi tổng quan thành systematic review. |
 | HWS thiết kế và phản biện | Giả thuyết tùy chọn, mốc exposure, đối thủ và dự đoán phân biệt, claim ceiling, thiết kế sơ bộ, phản biện và quyết định. | Đổi post hoc thành a priori, bỏ Critic ở lộ trình câu hỏi mở, hoặc kết luận tương đương chỉ vì kiểm định khác biệt không có ý nghĩa. |
 
+### Quyết định thiết kế DSW · Hoàn tất một lần
+
+**Đã chốt phương án A.** Sau Verify, người nghiên cứu xem tóm tắt và bấm **Hoàn tất DSW**. Thao tác đó chốt phiên bản dữ liệu và tạo `data.handoff` trong Run hiện tại. Run chỉ chuyển sang `completed` khi cả hai đầu ra đã được lưu. Phương án tự chốt ngay khi Verify đạt tiết kiệm một lần bấm, nhưng có thể đóng phiên bản khi người nghiên cứu còn muốn chỉnh.
+
+Verify hiển thị mức ảnh hưởng `High`, `Medium`, `Low` riêng với trạng thái `Blocker`. Một finding chỉ chặn nếu nó khiến phiên bản hiện tại chưa đáp ứng được mục đích đã chọn. Mỗi blocker nêu bằng chứng, mục đích bị ảnh hưởng và điều kiện gỡ chặn. Nếu điều kiện kiểm được bằng code, dùng kết quả kiểm trên phiên bản hiện tại. Nếu cần phán đoán chuyên môn, lưu quyết định và căn cứ. Những finding còn lại được lưu trong báo cáo, kèm giới hạn tương ứng trong gói khi có ảnh hưởng đến cách dùng dữ liệu. Người dùng chỉ cần xử lý các blocker đang mở.
+
+Ví dụ, cột chỉ xuất hiện sau outcome là blocker khi vẫn được dùng làm đầu vào dự đoán. Sau khi áp ràng buộc cấm cột và kiểm lại đạt, finding vẫn giữ mức `High` và blocker được gỡ. Nếu người dùng chỉnh dữ liệu trong lúc duyệt, đánh giá phải áp dụng lại cho phiên bản mới. Nếu lưu thất bại, Run vẫn có thể được hoàn tất lại mà không tạo thêm bản công bố cho cùng lần chốt.
+
+Màn hình cuối hiển thị phiên bản đã chốt, giới hạn và trạng thái sẵn sàng chuyển sang Hypothesis. Khi chuyển qua Link, Hypothesis ghim đúng phiên bản đã được duyệt. Các mục Audit và Kiểm tra thực thi bên dưới mô tả hành vi đã được ghi nhận trước thay đổi này.
+
+**Quy trình cuối.** Mọi Run của HWS kết thúc bằng một lượt phản biện độc lập, không còn cờ bật: code tự chạy nền khi Workspace vào pha cuối, critic phân tích mù trước (cam kết `question.blindreview`), rồi so sánh, rồi code phân xử phần kiểm được (finding không dẫn chứng trên record bị bác kèm lý do; nghiên cứu critic tìm thấy mà review thiếu và mẫu sàng lọc lệch được code đếm; kappa sàng lọc). Bàn giao HWS chỉ còn một đường: hoàn tất Run. DSW giữ critic tự chạy từ Explore và Verify chặn theo nó. Giới hạn chung mặc định là một lượt và có thể cấu hình qua `WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`. Agent chủ động kiểm lại blocker đề xuất dựa trên nguồn hoặc kết quả kiểm. Một finding bị bác bỏ có căn cứ chỉ còn là dấu vết trong báo cáo. Finding được xác nhận phải có cách xử lý trước khi chốt. Nếu sửa sau phản biện, gói giữ căn cứ phản biện ban đầu và ghi phần đã sửa. API hoàn tất dùng chung, mỗi Workspace tạo sản phẩm nghiệp vụ của mình. Các Run cũ tiếp tục qua luồng tương thích trong thời gian frontend chuyển đổi.
+
 ## 3. Không gian suy luận của Agent
 
 **Agent phải có cách tiếp cận đầy đủ bằng chứng mà vai trò của mình được phép sử dụng.** Bản tóm tắt giúp điều hướng. Mỗi claim quan trọng trong đó phải dẫn được đến phần nguồn liên quan, bối cảnh lân cận và phiên bản. Khi còn tài liệu có quyền đọc mà chưa đưa vào context, Agent phải thấy nó tồn tại, chưa đọc phần nào và dùng tool nào để đọc tiếp. Ngân sách đọc ảnh hưởng mức hoàn thành được báo, không được biến phần chưa đọc thành giả định về nội dung.
@@ -105,3 +117,17 @@ Sổ exposure ghi người hoặc vai trò, source/artifact, phiên bản, trang
 - **Kiểm API.** Lượt kiểm lại Runs, Question Workspace, Question Agent, context, bằng chứng kế thừa và hợp đồng theo loại Workspace đạt 42/42. Hai ca xuất và chặn gói cũ cũng đạt sau lần siết cuối đối với dấu vết phản biện.
 - **Xuất đầu vào ED.** Một ca tích hợp đã dùng dữ liệu DSW được kiểm và niêm phong, ghim qua link, tạo câu hỏi có giả thuyết, chạy phản biện độc lập, duyệt snapshot và xuất `logos.design-input/1.0`. Ca kiểm cũng từ chối hash dữ liệu sai và gói bị thay đổi căn cứ sau duyệt.
 - **Khoảng cách còn lại.** Ca kiểm trên kết thúc ở file đầu vào ED. Chưa kiểm ED nhận file đó để chạy một plan thật, hoặc benchmark live khả năng tìm và sử dụng bằng chứng đối lập.
+
+
+### Đối chiếu sau khi tích hợp ED Workspace
+
+| Biên kiến trúc | Khoảng cách tìm thấy | Hành vi sau refactor |
+|---|---|---|
+| Platform → DSW/HWS/ED | ED có bảng tool riêng và phụ thuộc `StudySeal` của runtime cũ. | Registry cấp tool, hướng dẫn và bộ chọn model cho ED. Platform nạp router và seed Skills của cả ba Workspace. DSW Verify và HWS final review tiếp tục dùng cổng riêng của mỗi Workspace. |
+| DSW → HWS | Agent thấy ID nội bộ của dữ liệu. Phiên bản publish nằm ở link. Đường đọc pinned vẫn gọi readiness trên bản nháp DSW. | Tool HWS đưa UUID, SHA-256 của bản publish, từ điển và giới hạn đi cùng gói. HWS lấy readiness từ gói đã ghim. Snapshot mới ghi thêm hash của manifest DSW. |
+| HWS → ED | HWS xuất UUID và SHA-256 của bản publish. ED đối chiếu với ID và hash của bản làm sạch nội bộ. File nhập được ghi là nguồn external. | ED nhận file HWS xuất và hỗ trợ tạo trực tiếp từ link đã Accept. Luồng trực tiếp lưu phiên bản link, nguồn HWS, nguồn DSW và điều kiện duyệt. ED xác định kiểu outcome theo cột mà hypothesis chọn. |
+| DSW → chẩn đoán và dry run ED | Dữ liệu dựng từ record hiện hành có thể lệch bản đã duyệt. | ED đọc bản publish và kiểm file cùng mask niêm phong. Chẩn đoán đọc phân bố outcome trên phần khám phá. Dry run lấy phần khám phá và xáo outcome. ED chặn dữ liệu niêm phong nếu không xác minh được mask. Seal đã mở ở Explore hoặc đã được thiết kế khác giữ sẽ hạ quyền xác nhận. ED kiểm lại quyền sử dụng dữ liệu nguồn, kể cả bảng ghép. |
+
+Luồng trực tiếp dùng `POST /projects/{project_id}/workspaces/{workspace_id}/design/handoff/{link_id}/designs`. Body gồm `sha256` của tài liệu HWS đã duyệt, `fields` bổ sung theo chuẩn đầu vào, `title` và `hypothesis_id`. Khi nguồn thay đổi, bản thiết kế hiện trạng thái stale và cần cập nhật phê duyệt để gửi duyệt hoặc khóa. Câu hỏi mở và kết quả dừng có thể đọc qua biên nhận. Chuẩn `logos.design-input/1.0` yêu cầu ít nhất một hypothesis để dựng plan.
+
+Điều kiện duyệt viết tự do được ghi vào giới hạn của thiết kế để người nghiên cứu và reviewer xử lý. Platform chưa thực thi tự động các điều kiện dạng văn bản. Chất lượng tổng hợp tài liệu ngoài abstract, độ tổng quát của phương pháp DSW và exposure liên Workspace cần benchmark riêng.

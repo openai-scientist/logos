@@ -39,9 +39,10 @@ from uuid import UUID, uuid4
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import DatasetVersion as CoreVersion
-from logos_data.objects import Finding, Limitation, Look, PurposeView, Seal, Stored
+from logos_data.objects import Finding, Limitation, Look, PurposeView, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
+from logos_data.reads import Sealing, lineage, sealing
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -51,6 +52,7 @@ from logos_dataset.coverage import (
     unchecked,
     unknown_findings,
 )
+from logos_dataset.decisions import treating
 from logos_dataset.findings import CODE_KINDS, SKIPPED
 from logos_dataset.handoff import PHASE_EXIT, carried_conditions
 from logos_dataset.layers import environment
@@ -63,7 +65,7 @@ from logos_dataset.rebuild import (
     table_bytes,
     table_from_bytes,
 )
-from logos_dataset.seal import UNSEALED, published_part
+from logos_dataset.seal import published_part
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -250,38 +252,6 @@ async def outcomes(
 ) -> list[str]:
     """``outcomes_of`` the Workspace's core record as the Study Record holds it now."""
     return outcomes_of(await core_items(db, workspace_id), opened_from, outcome)
-
-
-@dataclass
-class Sealing:
-    """What the Workspace's record says about its seal and its looks at the outcome."""
-
-    seal: Seal | None
-    looks: list[Look]
-    looks_before_seal: list[Look]
-
-    @property
-    def held_out(self) -> bool:
-        return self.seal is not None and self.seal.method != "none"
-
-    @property
-    def late(self) -> bool:
-        return self.held_out and bool(self.looks_before_seal)
-
-    @property
-    def claim_level(self) -> str:
-        return "confirmatory" if self.held_out and not self.late else "exploratory"
-
-
-def sealing(items: list[Stored]) -> Sealing:
-    seals = [i for i in items if isinstance(i, Seal)]
-    looks = [i for i in items if isinstance(i, Look)]
-    seal = seals[0] if seals else None
-    before: list[Look] = []
-    if seal is not None:
-        position = items.index(seal)
-        before = [i for i in items[:position] if isinstance(i, Look) and i.seal == UNSEALED]
-    return Sealing(seal, looks, before)
 
 
 def seal_suggestion(purpose: str) -> dict[str, Any] | None:
@@ -489,13 +459,15 @@ def _limitations(
         )
     # a code among a column's values (999, "unknown") that no approved step re-encodes stays in
     # the published table, whatever its class: an analysis reads it as a value of the measure
-    treated = {c for s in steps if s.get("state") == "approved" for c in s.get("columns", [])}
+    approved = [Step(**s) for s in steps if s.get("state") == "approved"]
+    every = [i for i in items if isinstance(i, Finding)]
     coded = [
         f
         for f in findings
         if f.kind in CODE_KINDS
         and f.status != "rejected"
-        and not set(f.columns[:1]) & treated
+        and f.columns
+        and treating(f, lineage(f, every), approved) is None
         and touches(f.columns, f.reads_outcome, in_use)
     ]
     if coded:
@@ -803,7 +775,15 @@ async def _sealed_part(
 
     part_key = key.removesuffix("published.parquet") + "published.part.parquet"
     stored = await store.put(part_key, chunks())
-    return {"seal_id": seal.id, "storage_key": part_key, "sha256": stored.sha256, **facts}
+    return {
+        "seal_id": seal.id,
+        "method": seal.method,
+        "source_exploration_digest": seal.exploration_digest,
+        "source_confirmation_digest": seal.confirmation_digest,
+        "storage_key": part_key,
+        "sha256": stored.sha256,
+        **facts,
+    }
 
 
 async def publish(
@@ -838,10 +818,11 @@ async def publish(
         yield buffer
 
     stored = await store.put(key, chunks())
-    recipe = recipe_of(revision.steps)
-    sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
-    env = environment()
+    sealed = None
     try:
+        recipe = recipe_of(revision.steps)
+        sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
+        env = environment()
         version = DatasetVersion(
             id=version_id,
             dataset_id=dataset.id,
@@ -963,6 +944,11 @@ async def publish(
             earlier = await handoff_of(db, workspace.id, dataset.id)
             facts = await facts_of(db, workspace)
             facts["columns"] = version.column_names
+            facts["transformations"] = [
+                {"step": i, "kind": s.get("kind"), "columns": s.get("columns", []),
+                 "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"}}
+                for i, s in enumerate(recipe_of(revision.steps), start=1)
+            ]  # fmt: skip
             for key_name in ("roles", "confirmed", "known_before", "distinct"):
                 facts[key_name] = {
                     column: value
@@ -971,6 +957,7 @@ async def publish(
                 }
             if facts["seal"] is not None:
                 facts["seal"] = {
+                    **facts["seal"],
                     "rows": version.row_count,
                     "confirmation_rows": sealed["confirmation_rows"] if sealed else 0,
                 }
@@ -987,7 +974,13 @@ async def publish(
                 product_schema="logos.data-handoff/1",
                 result={"outcome": "produced", "content_sha256": sha256(payload),
                         "dataset_version_id": str(version.id), "dataset_sha256": version.sha256},
-                inputs=[{"kind": "dataset_version", "id": str(parent.id), "sha256": parent.sha256}],
+                inputs=[
+                    {"kind": "dataset_version", "id": str(parent.id), "sha256": parent.sha256,
+                     "role": "primary"},
+                    *[{"kind": "dataset_version", "id": item["version_id"],
+                       "sha256": item.get("sha256"), "role": item["role"]}
+                      for item in revision.inputs if item["version_id"] != str(parent.id)],
+                ],
                 exposure=facts.get("looks", []),
                 quality={"label": version.quality_label,
                          "verification": contract.get("verification")},
@@ -1005,6 +998,8 @@ async def publish(
         await db.flush()
     except BaseException:
         await asyncio.shield(_discard(store, key))
+        if sealed:
+            await asyncio.shield(_discard(store, sealed["storage_key"]))
         raise
     return version
 

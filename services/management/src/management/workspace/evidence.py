@@ -29,12 +29,17 @@ ANSWER_UNCHECKED = "critic.answer_unchecked"
 ANSWER_CHECKING = "critic.answer_checking"
 ANSWER_CHECKED = "critic.answer_checked"
 ANSWER_CHECK_FAILED = "critic.answer_check_failed"
+#: the critic concluded that what it read does not settle the answer
+ANSWER_UNSETTLED = "critic.answer_unsettled"
 
 #: What the critic's check of an answer says of it, by the record of the check.
 CHECKED = {
     ANSWER_CHECKING: "checking",
-    ANSWER_CHECKED: "not_contradicted",  # a critic's silence is not a proof
+    # the critic concluded consistent, with evidence code checked: two models can agree and
+    # both be wrong, so it is not a proof
+    ANSWER_CHECKED: "not_contradicted",
     ANSWER_CONTRADICTION: "contradicted",
+    ANSWER_UNSETTLED: "unchecked",
     ANSWER_CHECK_FAILED: "unchecked",
     ANSWER_UNCHECKED: "unchecked",
 }
@@ -75,6 +80,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
         p = r.payload or {}
         if r.kind == "approval.decided" and p.get("call_id") in asked:
             q = asked[p["call_id"]].payload or {}
+            # ``delegate`` (handed to the system) is a response of an older flow, still read
             if p.get("response") not in ("choose", "answer", "delegate"):
                 continue
             fact = q.get("kind") == "fact"
@@ -118,14 +124,18 @@ async def pins(db: AsyncSession, workspace_id: UUID) -> list[tuple[Workspace, in
     """The Workspaces this one pins an input of, each with where the pin ends in its record (the
     record that made the version pinned; None when that record is not found)."""
     out = []
-    for item in await objects.active_inputs(db, workspace_id):
+    from management.workspace.question import intake
+
+    workspace = await db.get(Workspace, workspace_id)
+    for item in await intake.inputs(db, workspace):
         if item.source_workspace_id is None:
             continue
         source = await db.get(Workspace, item.source_workspace_id)
         if source is None:
             continue
         made = await objects.creation(db, source.project_id, item.object_id, item.version)
-        out.append((source, None if made is None else made.seq))
+        if made is not None:
+            out.append((source, made.seq))
     return out
 
 

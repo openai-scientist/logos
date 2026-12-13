@@ -22,9 +22,9 @@ from management.identity.models import User, UserPlatformRole
 from management.skills import service as skills
 from management.skills.models import Skill, SkillVersion, WorkspaceSkillPin
 from management.workspace.data import critic
-from management.workspace.data.agent import WorkspaceSkills
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import Actor, study_reads
+from management.workspace.skill_context import WorkspaceSkills
 from management.workspace.turns import make_runtime
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -269,7 +269,7 @@ async def test_a_new_version_is_offered_and_accepting_it_pins_it(harness: Harnes
         assert codes["version"] == 2 and not codes["pinned"] and codes["upgrade"] is None
 
         accepted = await client.post(
-            f"{s.base}/{ws['id']}/data/skills/careful-codes/upgrade", headers=s.headers
+            f"{s.base}/{ws['id']}/skills/careful-codes/upgrade", headers=s.headers
         )
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()["data"] == {

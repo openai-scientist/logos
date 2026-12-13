@@ -132,18 +132,41 @@ def feasibility(
         ))  # fmt: skip
     after = [h for h in hypotheses if h.question == question.id and h.look == "after"]
     if after:
-        unseen = data.confirmation_rows or 0
-        out.append(
-            _item(
-                "unseen",
-                unseen > 0,
-                f"{unseen} unseen rows remain to confirm the hypotheses stated after looking"
-                if unseen
-                else "no unseen rows remain: a hypothesis stated after looking needs new data "
-                "or a replication",
-            )
-        )
+        out.append(_unseen(data))
     return out
+
+
+def unseen_rows(data: DataView | None) -> int:
+    """The rows held out that no look at the outcome read: none when the seal came after a look,
+    or when the data stage's package does not say (version 1)."""
+    if data is None or data.late_seal is not False:
+        return 0
+    return data.confirmation_rows or 0
+
+
+def _unseen(data: DataView) -> dict[str, Any]:
+    held = data.confirmation_rows or 0
+    if unseen := unseen_rows(data):
+        return _item(
+            "unseen", True, f"{unseen} unseen rows remain to confirm the hypotheses stated after "
+            "looking",
+        )  # fmt: skip
+    if held and data.late_seal is None:
+        return _item(
+            "unseen", None, f"{held} rows are held out, but the data stage's package does not "
+            "say whether the outcome was looked at before the seal: until it does, a hypothesis "
+            "stated after looking needs new data or a replication",
+        )  # fmt: skip
+    if held:
+        return _item(
+            "unseen", False, f"the seal came after looks at the outcome, the largest of them "
+            f"reading {data.rows_seen} rows: the {held} rows held out are not unseen, so a "
+            "hypothesis stated after looking needs new data or a replication",
+        )  # fmt: skip
+    return _item(
+        "unseen", False, "no unseen rows remain: a hypothesis stated after looking needs new "
+        "data or a replication",
+    )  # fmt: skip
 
 
 def feasible(items: list[dict[str, Any]]) -> bool:
@@ -155,6 +178,6 @@ def confirm_on(hypothesis: Hypothesis, data: DataView | None) -> str:
     rows; one stated after only on unseen rows, or on new data when none remain."""
     if hypothesis.look == "before":
         return "the same rows"
-    if data is not None and (data.confirmation_rows or 0) > 0:
+    if unseen_rows(data) > 0:
         return "unseen rows"
     return "new data or a replication"

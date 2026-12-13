@@ -28,7 +28,10 @@ finding the agent adds needs such evidence too."""
 
 from __future__ import annotations
 
+import copy
 import json
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -78,6 +81,12 @@ from logos_dataset.steps import (
 from logos_dataset.suite import OUTCOME_CHECKS
 
 LEARNS = "learns from the data"
+
+#: Previews kept by what they were measured on: the approval card measures the step the agent
+#: has just previewed, on the same rows, and the checks on 41 thousand rows take about a minute.
+PREVIEWS_KEPT = 32
+_previews: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_previews_lock = threading.Lock()
 LEARNS_FROM_OTHER_ROWS = "learns_from_other_rows"
 AFTER_SEEING = "proposed after seeing the outcome"
 #: The declaration that a data version has no outcome (yet): code may then run on every column.
@@ -665,12 +674,14 @@ class Cleaning:
         findings: list[str] | None = None,
         derived_from: list[str] | None = None,
         outcome_free_evidence: bool = False,
+        changes_something: bool = False,
     ) -> Step:
         """A proposed step, after the steps of the Working Revision. Refused at once
         (``StepRefused``, ``OutcomeUsed``) when it is not in the catalogue, names no column of the
         table, or is chosen by the outcome; with ``outcome_free_evidence`` (the agent's
-        proposals), also when an object it cites as evidence read the outcome. A kind the
-        catalogue knows learns is handed on to the fold at once."""
+        proposals), also when an object it cites as evidence read the outcome; with
+        ``changes_something`` (the platform's proposals), also when it would leave the table as it
+        is. A kind the catalogue knows learns is handed on to the fold at once."""
         protected = self.protected
         frame = apply_recipe(self.frame, self.recipe(), protected)
         names = [str(c) for c in frame.columns]
@@ -680,6 +691,8 @@ class Cleaning:
         step_class, params = spec(kind, columns, params, names, protected, derived_from)
         answered = self._answered(findings or [], outcome_free_evidence)
         learns = CATALOGUE[kind].learns
+        if changes_something and not learns:
+            self._changes_something(kind, columns, params, step_class, frame)
         step = Step(
             id=uuid4().hex[:12],
             kind=kind,
@@ -699,6 +712,46 @@ class Cleaning:
         if learns:
             self._fold(step)
         return step
+
+    def _changes_something(
+        self,
+        kind: str,
+        columns: list[str],
+        params: dict[str, Any],
+        step_class: str,
+        frame: pd.DataFrame,
+    ) -> None:
+        """Refuses a step that would leave the table as it is, as one written as code is: a code
+        an earlier step took out, a spelling no cell holds. A flag that is false on every row is
+        no change. A step that cannot be applied is left to its review, which says why."""
+        entry = {"kind": kind, "step_class": step_class, "columns": columns, "params": params}
+        try:
+            after = apply_recipe(frame, [entry], self.protected)
+        except StepRefused:
+            return
+        change = frame_change(frame, after, None)
+        added = change["columns_added"] if kind not in ("to_missing", "flag_value") else []
+        retyped = any(str(frame[c].dtype) != str(after[c].dtype) for c in columns if c in after)
+        if change["cells_changed"] or change["rows_dropped"] or added or (
+            retyped and kind == "cast"
+        ):  # fmt: skip
+            return
+        before = [
+            f"{s.kind} {json.dumps(s.params, ensure_ascii=False, default=str)} ({s.id})"
+            for s in self._steps
+            if s.state == "approved" and set(s.columns) & set(columns)
+        ]
+        done = f"; approved on it already: {'; '.join(before)}" if before else ""
+        raise StepRefused(
+            "step_changes_nothing",
+            f"this {kind} changes no cell of {', '.join(columns[:4])} as the table is now{done}",
+        )
+
+    def effect(self, step_id: str) -> dict[str, int]:
+        """What a step changes on the exploration rows, counted without running the checks."""
+        before, after = self._frames(self.step(step_id))
+        change = frame_change(before, after, self.protected)
+        return {k: change[k] for k in ("cells_changed", "cells_to_missing", "rows_dropped")}
 
     def _blind(self) -> dict[str, Any]:
         looks = seen_looks(self.record)
@@ -819,8 +872,30 @@ class Cleaning:
         return locality(entry, before, self.protected, seed=seed)
 
     def preview(self, step_id: str) -> dict[str, Any]:
-        """The measured effect of the step on the exploration rows (all rows with no seal)."""
+        """The measured effect of the step on the exploration rows (all rows with no seal). The
+        same step on the same rows, recipe, seal and settings is measured once
+        (``PREVIEWS_KEPT``)."""
         step = self.step(step_id)
+        key = json.dumps(
+            [self.version.id, None if self.seal is None else self.seal.id, step.id, step.kind,
+             step.params, step.columns, self.recipe_before(step), sorted(self.protected),
+             repr(self.p), SUITE_VERSION],
+            sort_keys=True, default=str,
+        )  # fmt: skip
+        with _previews_lock:
+            if key in _previews:
+                _previews.move_to_end(key)
+                return copy.deepcopy(_previews[key])
+        seen = self._preview(step)
+        if step.kind == CODE:  # its run may fail in the sandbox now and pass later: not kept
+            return seen
+        with _previews_lock:
+            _previews[key] = copy.deepcopy(seen)
+            while len(_previews) > PREVIEWS_KEPT:
+                _previews.popitem(last=False)
+        return seen
+
+    def _preview(self, step: Step) -> dict[str, Any]:
         before, after = self._frames(step)
         entry = {"kind": step.kind, "step_class": step.step_class, "columns": step.columns}
         try:
@@ -909,12 +984,31 @@ class Cleaning:
         )
         return Review(approved, None)
 
+    def failing(self, without: str | None = None) -> list[str]:
+        """The approved steps that cannot be applied, in order (``without``: a step left out)."""
+        frame, out = self.frame, []
+        for entry in self.recipe():
+            if entry["step"] == without:
+                continue
+            try:
+                frame = apply_recipe(frame, [entry], self.protected)
+            except (StepRefused, KeyError):
+                out.append(entry["step"])
+        return out
+
     def reject(self, step_id: str, reviewer: str, reason: str) -> Step:
+        """A step refused, with why: one that waits, or an approved one withdrawn (a later look
+        showed it wrong, or it can no longer be applied). An approved step that another one needs
+        waits for that one to be withdrawn first."""
         step = self.step(step_id)
-        if step.state != "proposed":
-            raise CleaningError(f"this step is {step.state}, not proposed")
+        if step.state not in ("proposed", "approved"):
+            raise CleaningError(f"this step is {step.state}: nothing to reject")
         if not reason.strip():
             raise CleaningError("a rejection needs a reason")
+        if step.state == "approved":
+            needing = set(self.failing(without=step.id)) - set(self.failing())
+            if needing:
+                raise CleaningError(f"reject first what needs this step: {', '.join(needing)}")
         return self._put(_reviewed(step, state="rejected", reviewer=reviewer, review_reason=reason))
 
     # ---- comparing two versions ------------------------------------------------------------

@@ -12,11 +12,11 @@ public dataset.
   wait, the researcher may change it later), ``fact`` (only the data's source knows: asked in
   plain words) or ``value`` (a goal or a value: a recommended option and each option's
   consequence). A question already answered in this Workspace is refused with its answer. The
-  response is one of five: ``choose``, ``answer``, ``clarify`` (the agent answers, then asks
-  again), ``delegate`` (code writes the safe default, a claim lowered on the question's scope
-  only, a limitation and a question for the instructor) or ``defer`` (the question stays open
-  and the tools that depend on it are refused until it is answered). An answer of fact is
-  checked by the independent critic against the documents and the data (``critic.check_answer``);
+  response is one of four: ``choose``, ``answer`` (Other: "I don't know" too, and the agent then
+  applies its recommended option, the safe default, under its own name), ``clarify`` (the agent
+  answers, then asks again) or ``defer`` (the question stays open and the tools that depend on
+  it are refused until it is answered). An answer of fact is
+  checked by the independent critic against the documents and the data (``answer_check``);
   a contradiction comes back with its evidence and the answer is never overwritten.
 - The agent settles a column's role (``data_confirm_role``) and when a column is known
   (``data_settle_timing``) itself, with evidence; the researcher corrects either by a route, and
@@ -34,9 +34,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import inspect
 import io
 import json
-import os
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
@@ -44,12 +44,11 @@ from logos_agent import (
     Option,
     Refused,
     Result,
-    Skill,
     ToolSpec,
     tool,
 )
-from logos_agent.questions import DECISIONS, Context
-from logos_data.objects import DatasetVersion, Document, PhaseSummary
+from logos_agent.questions import Context
+from logos_data.objects import Document, PhaseSummary
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.context import add_range_check
 from logos_dataset.dictionary import (
@@ -68,15 +67,13 @@ from management.datasets.dataset_ingest import create_dataset_with_version, uplo
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
-from management.skills import service as skills
+from management.workspace import answer_check, objects
 from management.workspace import ask as ask_flow
-from management.workspace import objects
 from management.workspace.ask import (  # noqa: F401 - names other modules read here
     ASK,
     CLAIM_LOWERED,
     CLARIFIED,
     DEFERRED,
-    DELEGATE_RECORDS,
     METHOD_CHOSEN,
     RESOLVED,
     Answered,
@@ -112,13 +109,6 @@ KIND = (
     + ", ".join(k for k in SENTENCES if k not in ("clear", "skipped"))
     + ". Otherwise a short snake_case name of your own."
 )
-SKILLS_ENV = "LOGOS_AGENT_SKILLS"
-SKILL_READ = "skill.read"
-SKILL_UPGRADE_OFFERED = "skill.upgrade_offered"
-SKILL_UPGRADED = "skill.upgraded"
-#: What a question may settle when the researcher hands it to the system: the items of a state
-#: it leaves proposed otherwise.
-SETTLES = ("steps", "features")
 #: where the agent looks before it asks what it could find itself
 SOURCES = (
     "data_documents: the source documents, quoted word for word",
@@ -131,16 +121,17 @@ ASK_DESCRIPTION = """Ask the researcher, framed as Question -> Context -> Option
 the researcher is told and may change it later), ``fact`` (only the data's source knows it) or
 ``value`` (a goal or a value: options with the recommended one and each one's consequence).
 ``context``: what you saw that leads to the question, with the ids of the records (findings,
-runs, documents). ``explanation``: why the researcher, not you, must decide. ``safe_default``:
-what applies when they hand the decision to the system. ``scope``: the columns the question is
-about. ``blocks``: the tools that must wait if they leave it for later.
+runs, documents). ``explanation``: why the researcher, not you, must decide. ``detail``: the
+question explained in plain words to someone new to it: what is asked, why it matters for the
+result, what each option changes in practice, with counts from the data as examples (never row
+values); short. ``scope``: the columns the question is about. ``blocks``: the tools that must
+wait if they leave it for later.
 
 The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more specific
 options, each with its consequence and exactly one recommended; the card adds "Other" for their
-own words, so never make an option "I will say it myself". When your question decides steps or
-features that wait for them, set ``settles`` (``steps``, ``features``) and ``default_decision``
-(``approve`` or ``reject``, the recommended option's meaning): handing the question to the system
-then closes every such item that way, and none stays proposed.
+own words, so never make an option "I will say it myself" or "I don't know". The recommended
+option is the safe default: when they answer that they do not know, apply it yourself as your
+decision, and write a limitation only where not knowing changes the result.
 
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
@@ -149,9 +140,28 @@ Right: "Where does this data come from, and what is one row?" / "When is this va
 down: before or after the moment you want to predict?"
 Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is this a leakage feature?" / "What is
 the role of column y?"
+Recommend the option the evidence supports. "Unclear, keep as it is" is the recommended option
+only when the evidence is truly split: a measurement that shows the defect (rows equal on every
+column, values exactly x1000 away from the rest) supports the repair.
 A question already answered in this Workspace is refused with its answer: do not ask it again.
 When the critic found an answer at odds with the documents or the data, ask again in new words
 about the context and set ``follows_check`` to that check's id (your instructions give it)."""
+
+
+def _graded(cleaning, evidence: list[dict[str, Any]]) -> str:
+    """``sourced`` when a quote or the researcher's answer backs it, else ``measured``. A run
+    cited must have ended ok on this data version without reading the outcome: a measurement that
+    read the outcome is no evidence for cleaning."""
+    for item in evidence:
+        ref = str(item.get("ref", ""))
+        if ref.startswith("run-"):
+            run = cleaning._evidence(ref.split("~", 1)[0])
+            if getattr(run, "reads_outcome", False):
+                raise CleaningError(f"run {ref} read the outcome: it is no evidence for cleaning")
+    sourced = any(
+        item.get("quote") or str(item.get("ref", "")).startswith("answer:") for item in evidence
+    )
+    return "sourced" if sourced else "measured"
 
 
 class MeaningItem(BaseModel):
@@ -230,151 +240,16 @@ MESSAGE = "message"  # evidence that quotes what the researcher wrote in a messa
 MESSAGE_SOURCE = "researcher_message"  # that message, kept as a document to be quoted
 
 
-def skills_off(app_state) -> bool:
-    """The ablation of the value bench: ``app.state.workspace_skills`` is False, or
-    ``LOGOS_AGENT_SKILLS=off``. The agents then read no Skill."""
-    chosen = getattr(app_state, "workspace_skills", None)
-    return chosen is False or (chosen is None and os.environ.get(SKILLS_ENV, "").lower() == "off")
-
-
-async def ensure_seeded(app_state) -> None:
-    """The repository's Skills in the Registry, once per process (start-up does it too). Two
-    turns starting at once seed once: the second waits for the first, then finds it done."""
-    if getattr(app_state, "skills_seeded", False):
-        return
-    lock = getattr(app_state, "skills_seeding", None)
-    if lock is None:
-        lock = app_state.skills_seeding = asyncio.Lock()
-    async with lock:
-        if getattr(app_state, "skills_seeded", False):
-            return
-        async with study_writes(app_state) as db:
-            await skills.seed(db, skills.seed_directories(app_state))
-        app_state.skills_seeded = True
-
-
-async def skill_entries(
-    app_state, workspace: Workspace, *, platform_only: bool = False
-) -> list[skills.Entry]:
-    """The Skills of the Workspace's agents for its stage, at their pinned versions; a newer
-    version of a pinned one is offered once in the Study Record (``skill.upgrade_offered``)."""
-    await ensure_seeded(app_state)
-    async with study_writes(app_state, workspace.id) as db:
-        found = await skills.entries(
-            db,
-            workspace_id=workspace.id,
-            project_id=workspace.project_id,
-            stage=workspace.kind,
-            platform_only=platform_only,
-        )
-        offers = [e for e in found if e.offer is not None]
-        if offers:
-            told = {
-                (r.payload.get("name"), r.payload.get("version"))
-                for r in await db.scalars(
-                    select(StudyRecord).where(
-                        StudyRecord.workspace_id == workspace.id,
-                        StudyRecord.kind == SKILL_UPGRADE_OFFERED,
-                    )
-                )
-            }
-            for e in offers:
-                assert e.offer is not None
-                if (e.skill.name, e.offer.number) in told:
-                    continue
-                await append_record(
-                    db,
-                    workspace.id,
-                    kind=SKILL_UPGRADE_OFFERED,
-                    payload={
-                        "name": e.skill.name,
-                        "scope": e.skill.scope,
-                        "pinned": e.version.number,
-                        "version": e.offer.number,
-                        "sha256": e.offer.sha256,
-                    },
-                    actor_kind="agent",
-                    actor_user_id=None,
-                    actor_label="skill-registry",
-                )
-    return found
-
-
-@dataclasses.dataclass
-class WorkspaceSkills:
-    """The Skills of one Workspace's agent (a ``SkillSource``): the index, fixed when the agent
-    is built, and the text of the pinned version. The first read pins the version; every read
-    is a ``skill.read`` record with its version and hash."""
-
-    app_state: Any
-    workspace: Workspace
-    actor: Actor
-    entries: list[skills.Entry]
-    platform: bool = False
-
-    def index(self) -> list[Skill]:
-        return [e.as_skill() for e in self.entries]
-
-    def platform_only(self) -> WorkspaceSkills:
-        kept = [e for e in self.entries if e.skill.scope == skills.PLATFORM]
-        return dataclasses.replace(self, entries=kept, platform=True)
-
-    async def read(self, name: str, *, turn_id: str | None) -> Skill | None:
-        if name not in {e.skill.name for e in self.entries}:
-            return None
-        async with study_writes(self.app_state, self.workspace.id) as db:
-            found = await skills.entries(
-                db,
-                workspace_id=self.workspace.id,
-                project_id=self.workspace.project_id,
-                stage=self.workspace.kind,
-                platform_only=self.platform,
-            )
-            entry = next((e for e in found if e.skill.name == name), None)
-            if entry is None:  # left the index since the agent was built
-                return None
-            pinned = await skills.pin(db, self.workspace.id, entry, self.actor.user_id)
-            read = entry.as_skill(text=True)
-            await append_record(
-                db,
-                self.workspace.id,
-                kind=SKILL_READ,
-                payload={
-                    "name": read.name,
-                    "scope": read.scope,
-                    "version": read.version,
-                    "sha256": read.sha256,
-                    "turn_id": turn_id,
-                    "pinned_now": pinned is not None,
-                    "deprecated": read.warning is not None,
-                },
-                actor_kind=self.actor.kind,
-                actor_user_id=self.actor.user_id,
-                actor_label=self.actor.label,
-            )
-        return read
-
-
-async def skill_source(
-    app_state, workspace: Workspace, actor: Actor, *, platform_only: bool = False
-) -> WorkspaceSkills | None:
-    """The Skills a Workspace's agent reads, from the Registry; None under the ablation."""
-    if skills_off(app_state):
-        return None
-    found = await skill_entries(app_state, workspace, platform_only=platform_only)
-    return WorkspaceSkills(app_state, workspace, actor, found, platform=platform_only)
-
-
 def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
-#: The question flow of a data Workspace (``ask``): where its agent looks, what it may settle.
-DATA_ASK = AskPlan(sources=SOURCES, settles=SETTLES)
+#: The question flow of a data Workspace (``ask``): where its agent looks.
+DATA_ASK = AskPlan(sources=SOURCES)
 
 
 def question_problem(arguments: dict[str, Any]) -> str | None:
-    """The shared question contract with this Workspace's sources and the items it may settle."""
+    """The shared question contract with this Workspace's sources."""
     return DATA_ASK.problem(arguments)
 
 
@@ -721,7 +596,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
                     out.append((item, evidence))
                     continue
                 try:
-                    made = service.classify(r, item.finding_id, item.status, item.reason, by)
+                    grade = _graded(service.cleaning(r), evidence)
+                    reason = f"{grade}: {item.reason}" if item.status == "error" else item.reason
+                    made = service.classify(r, item.finding_id, item.status, reason, by)
                     out.append((item, (made, evidence)))
                 except KNOWN as error:
                     out.append((item, str(error)))
@@ -910,9 +787,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_settle_metric(metric: str, baseline: str, reason: str) -> Result:
         """Settle how a class outcome is to be scored by the stages after, and against which
-        baseline, from the shares of its classes (``outcome_profile``) and the researcher's
-        purpose; ``reason``: why this metric fits those shares and that purpose. It goes to the
-        handoff and on the label."""
+        baseline, from the shares of its classes (the work of the Explore phase says how rare the
+        rarest is) and the researcher's purpose; ``reason``: why this metric fits those shares
+        and that purpose. It goes to the handoff and on the label."""
         made = await run(lambda r: service.settle_metric(r, metric, baseline, reason, by))
         await note(
             "metric.settled", f"The agent settled the score: {metric}, against {baseline}; you "
@@ -1064,8 +941,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         decision=False,
         asks=asks_for(context.app_state, context.workspace_id),
         waits=waits,
-        words=["response", "answer", "chosen", "clarify", "safe_default", "blocked", "next",
-               "method", "choose", "delegate", "defer", "check", "checking", "unchecked"],
+        words=["response", "answer", "chosen", "clarify", "blocked", "next", "method", "choose",
+               "defer", "check", "checking", "unchecked"],
         title="Ask you",
     )  # fmt: skip
     async def ask_researcher(
@@ -1074,16 +951,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
         context: Context,
         options: list[Option],
         explanation: str,
-        safe_default: str,
         scope: list[str],
         blocks: list[str],
-        settles: list[Literal["steps", "features"]] | None = None,
-        default_decision: Literal["approve", "reject"] | None = None,
+        detail: str | None = None,
         follows_check: str | None = None,
     ) -> Result:
         asked = Asked(
-            question, kind, context, options, explanation, safe_default, list(scope),
-            list(blocks), list(settles or []), default_decision, follows_check,
+            question, kind, context, options, explanation, list(scope), list(blocks), detail,
+            follows_check,
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return Result(made.data, words=made.words)
@@ -1091,74 +966,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
     ask_researcher.fn.__doc__ = ASK_DESCRIPTION
     context_of_tool = context
 
-    async def _limit(asked: Asked) -> None:
-        """A handed-over question is a limitation of the data version's cleaning too."""
+    from management.workspace.data.critic import ANSWER_CHECK  # it imports this module
 
-        def limit(record) -> Any:
-            if list(record.items(DatasetVersion)):
-                service.cleaning(record).add_limitation(
-                    "unanswered_question", f"Unknown: {asked.question}", asked.scope
-                )
-
-        await run(limit)
-
-    async def _after(asked: Asked, made: Answered) -> None:
-        """Handed over, the steps or features it settles close; an answer of fact goes to the
-        independent critic, checked against the documents and the data."""
-        if made.response == "delegate":
-            await _settled(asked.question, asked.settles, asked.default_decision)
-            return
-        if made.response not in ("choose", "answer") or asked.kind != "fact":
-            return
-        from management.workspace.data import critic
-
-        state = await critic.start_answer_check(
-            context_of_tool, question=asked.question, answer=made.text, seen=asked.context.seen
-        )
-        later = (
-            "the independent critic checks this answer in the background; go on with the "
-            "work. If it finds the answer at odds with the documents or the data, your "
-            "instructions will say so before your next step"
-            if state == "checking"
-            else "no independent critic could check this answer; it stands as given"
-        )
-        made.data |= {"check": state, "next": later}
-        made.words += [state, later]
-
-    plan = AskPlan(sources=SOURCES, settles=SETTLES, limit=_limit, after=_after)
-
-    async def _settled(question: str, items: list[str], decision: str | None) -> None:
-        """Handed to the system, a question about steps or features closes each one still
-        proposed with its safe default (approve or reject, the system as reviewer, with why);
-        none stays proposed. An approval the core refuses becomes a rejection."""
-        if not items or decision not in DECISIONS:
-            return
-        who = f"system (handed over by {reviewer})"
-        why = f"You handed it to the system: {question} Settled by the safe default: {decision}."
-        if "steps" in items:
-            for step in await run(service.steps):
-                if step.get("state") != "proposed":
-                    continue
-                sid = step["id"]
-                if decision == "approve":
-                    try:
-                        await run(lambda r, sid=sid: service.approve(r, sid, who, why))
-                        continue
-                    except Refused:
-                        pass
-                await run(lambda r, sid=sid: service.reject(r, sid, who, why))
-        if "features" in items:
-            for feature in await run(service.features):
-                if feature.get("state") != "proposed":
-                    continue
-                fid = feature["id"]
-                if decision == "approve":
-                    try:
-                        await run(lambda r, fid=fid: service.approve_feature(r, fid, who, why))
-                        continue
-                    except Refused:
-                        pass
-                await run(lambda r, fid=fid: service.reject_feature(r, fid, who, why))
+    plan = AskPlan(sources=SOURCES, check=ANSWER_CHECK)
 
     # ---- charts -----------------------------------------------------------------------------
 
@@ -1751,9 +1561,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_wait_for_critique(seconds: int = 240) -> Result:
         """Wait for the independent critique the verification started (at most ``seconds``, up
-        to 600), then its state: done, running, failed, stale or not_independent. Call it when
-        the critique is all the Verify phase still needs; while it runs you may read and look.
-        A failed one starts again with ``data_verify``."""
+        to 600), then its state: done, running, failed, unavailable, stale or not_independent.
+        Call it when the critique is all the Verify phase still needs; while it runs you may
+        read and look. A failed one starts again with ``data_verify``; one that failed again is
+        ``unavailable``: go on, the label carries it."""
         from management.workspace.data import critic  # it imports this module
 
         task = critic.critics_of(context.app_state).tasks.get(context.workspace_id)
@@ -1771,10 +1582,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["published"],
-        title="Publish revision {revision}",
+        title="Hand off revision {revision}",
     )
-    async def data_request_publish(revision: int, summary: str) -> Result:
-        """Ask the researcher to publish Working Revision ``revision`` (its number is in
+    async def data_request_handoff(revision: int, summary: str) -> Result:
+        """Ask the researcher to hand off Working Revision ``revision`` (its number is in
         ``study_record``), the version the next stages build on, once Verify is done.
         ``summary``: in plain words, what the version did and the limits it carries; the
         researcher reads it on the card. A revision that is no longer the latest is refused. On
@@ -1837,7 +1648,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_eda,
         study_record,
         data_wait_for_critique,
-        data_request_publish,
+        data_request_handoff,
         data_propose_meaning,
         data_classify_finding,
         data_confirm_role,
@@ -1889,16 +1700,25 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
         )  # fmt: skip
 
     async def note() -> str:
-        from management.workspace.data.critic import answer_checks_text  # it imports this module
-
-        return await answer_checks_text(app_state, workspace.id)
+        return await answer_check.open_text(app_state, workspace.id)
 
     return PhaseAccess(run, moved=service.carry, note=note)
 
 
-def hanging_of(app_state, workspace_id: UUID, actor: Actor):
+#: What the model is told in auto mode when it answered before the handoff with nothing waiting
+#: for the researcher: the researcher handed the walk to it.
+GO_ON = (
+    "Auto mode: the researcher handed you the whole walk and the study is in {phase}, before the "
+    "handoff. Do not end the turn: go on with the next open item of this phase (your "
+    "instructions list them) or propose the next phase. End it only to wait for the researcher "
+    "or once publication is requested."
+)
+
+
+def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = None, phase=None):
     """What the model is told when it answered and a step or a feature it proposed has no
-    request for the researcher: to ask for each now. None when nothing is left proposed."""
+    request for the researcher: to ask for each now. In auto mode, before the handoff, to go on
+    (``GO_ON``). None when nothing is left to do in the turn."""
 
     async def hanging() -> str | None:
         jobs = jobs_of(app_state)
@@ -1912,7 +1732,11 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor):
             if x.get("state") == "proposed"
         ]
         if not asks:
-            return None
+            if mode != "auto" or phase is None:
+                return None
+            now = phase()
+            now = await now if inspect.isawaitable(now) else now
+            return None if now is None or now.key == "handoff" else GO_ON.format(phase=now.key)
         return (
             "You proposed these and did not ask the researcher to decide them: "
             + "; ".join(asks)

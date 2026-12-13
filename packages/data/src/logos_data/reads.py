@@ -8,13 +8,58 @@ only."""
 from __future__ import annotations
 
 import unicodedata
+from dataclasses import dataclass
 from typing import Any
 
-from logos_data.objects import ColumnMeaning, DataContext
+from logos_data.objects import ColumnMeaning, DataContext, Look, Seal, Stored
 from logos_data.record import StudyRecord
 
 #: The prefix of an agent's name in ``by``: what no person settled.
 AGENT = "agent:"
+#: The ``seal`` of a ``Look`` taken with no seal decided (the seal was skipped, not yet made).
+UNSEALED = "unsealed"
+
+
+@dataclass
+class Sealing:
+    """What a data Workspace's record says about its seal and its looks at the outcome."""
+
+    seal: Seal | None
+    looks: list[Look]
+    looks_before_seal: list[Look]
+
+    @property
+    def held_out(self) -> bool:
+        return self.seal is not None and self.seal.method != "none"
+
+    @property
+    def late(self) -> bool:
+        """A part was held out after the outcome was looked at: it is no longer unseen."""
+        return self.held_out and bool(self.looks_before_seal)
+
+    @property
+    def rows_seen(self) -> int:
+        """The most rows one look before the seal read of the outcome (the ledger keeps each
+        look's count, not which rows: several looks may have read more rows together)."""
+        return max((look.rows_read for look in self.looks_before_seal), default=0)
+
+    @property
+    def claim_level(self) -> str:
+        return "confirmatory" if self.held_out and not self.late else "exploratory"
+
+
+def sealing(items: list[Stored]) -> Sealing:
+    """The seal of ``items`` (the record in order) and the looks taken before any seal was
+    decided that came before it. It is the first seal: the one whose part the gate keeps and a
+    publication hands on, so every reader of the seal (facts, gate, publication) reads the same."""
+    seals = [i for i in items if isinstance(i, Seal)]
+    looks = [i for i in items if isinstance(i, Look)]
+    seal = seals[0] if seals else None
+    before: list[Look] = []
+    if seal is not None:
+        position = items.index(seal)
+        before = [i for i in items[:position] if isinstance(i, Look) and i.seal == UNSEALED]
+    return Sealing(seal, looks, before)
 
 
 def normal(text: str) -> str:

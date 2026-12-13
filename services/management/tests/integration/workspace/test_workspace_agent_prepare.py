@@ -49,7 +49,6 @@ QUESTION = {
          "recommended": False},
     ],
     "explanation": "dự đoán là của bạn",
-    "safe_default": "không đoán trước",
     "scope": [],
     "blocks": [],
 }  # fmt: skip
@@ -97,8 +96,9 @@ async def _ask_then(harness, client, s, ws, sess, after: list[str]) -> None:
 
 
 def _docker():
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
         image=image(), network_mode="none"
@@ -300,7 +300,8 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
     explore = next(p for p in progress["phases"] if p["key"] == "explore")
     criteria = {c["key"]: c["state"] for c in explore["exit"]}
     assert criteria == {
-        "explored": "pass", "outcome_looked": "pass", "patterns_checked": "unknown"
+        "explored": "pass", "outcome_looked": "pass", "patterns_checked": "unknown",
+        "metric_settled": "unknown",  # y is a class: how it is scored is not settled
     }, explore["exit"]  # fmt: skip
     assert explore["decision"] == "open"
     assert RAW_VALUE not in _text(rows) + json.dumps(handoff) + json.dumps(progress)
