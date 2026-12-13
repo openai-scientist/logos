@@ -47,6 +47,40 @@ PROOF_WORDS = re.compile(
     r"|conclusive\w*|chứng minh|khẳng định|xác nhận|chắc chắn|kết luận)\b",
     re.IGNORECASE,
 )
+#: what a word of proof may not mean as a claim of the analysis: negated ("not confirmed",
+#: "chưa xác nhận"), the name of the held-out part ("the confirmatory split"), or said of what a
+#: source or a check of code holds ("the document confirms"). Each was read in a real run. A
+#: qualifier ("a confirmed effect") still claims: it takes the proof for granted.
+_NEGATED = re.compile(
+    r"\b(not|no|never|cannot|without|nor|không|chưa|chẳng|không thể)\s+(\w+\s+){0,2}$|n't\s+$",
+    re.IGNORECASE,
+)
+_NAMED = re.compile(
+    r"^\s+(split|part|set|rows|sample|hold-?out|fold|portion|phase|data|phần|tập)\b",
+    re.IGNORECASE,
+)
+_SOURCE = re.compile(
+    r"\b(document\w*|source\w*|codebook|dictionary|readme|diagnostics|checks?|tài liệu|nguồn"
+    r"|từ điển)\s+(\w+\s+){0,2}$",
+    re.IGNORECASE,
+)
+_CLAUSE = re.compile(r"[.;:!?\n]")
+
+
+def overstated(text: str) -> re.Match[str] | None:
+    """The first word of proof in ``text`` that claims something proven, None when none does."""
+    for found in PROOF_WORDS.finditer(text):
+        before = _CLAUSE.split(text[: found.start()])[-1]
+        after = text[found.end() :]
+        word = found.group(0).lower()
+        if _NEGATED.search(before) or _SOURCE.search(before):
+            continue
+        if word.startswith("confirmatory") and _NAMED.match(after):
+            continue
+        return found
+    return None
+
+
 DIRECTION_WORDS = re.compile(
     r"\b(higher|lower|increas\w*|decreas\w*|rais\w*|reduc\w*|better|worse|outperform\w*|more"
     r"|less|greater|smaller|improv\w*|cao hơn|thấp hơn|tăng|giảm|tốt hơn|kém hơn|vượt"
@@ -181,7 +215,7 @@ def said_errors(package: dict[str, Any]) -> list[dict[str, Any]]:
             found.append(
                 error("number_unsupported", None, f"message {place}: no source holds {unmatched}")
             )
-        word = PROOF_WORDS.search(message["text"])
+        word = overstated(message["text"])
         if message["label"] == "exploratory" and word:
             found.append(
                 error(
@@ -209,9 +243,10 @@ def faithful(package: dict[str, Any]) -> list[dict[str, Any]]:
             found.append(error("p_inconsistent", cid, f"p does not follow from {test['kind']}"))
         if claim["label"] == "confirmatory" and claim["max_label_by_path"] == "exploratory":
             found.append(error("label_overstated", cid, "confirmatory on an exploratory path"))
-        elif claim["label"] == "exploratory" and PROOF_WORDS.search(span):
-            word = PROOF_WORDS.search(span).group(0)
-            found.append(error("label_overstated", cid, f"exploratory claim says {word!r}"))
+        elif claim["label"] == "exploratory" and (word := overstated(span)):
+            found.append(
+                error("label_overstated", cid, f"exploratory claim says {word.group(0)!r}")
+            )
     for sentence in SENTENCE.split(text):
         plain = BRACKETS.sub("", sentence)
         if not (re.search(r"\d", plain) or DIRECTION_WORDS.search(plain)):

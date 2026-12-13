@@ -8,7 +8,13 @@ import pytest
 
 from logos_eval.trust import broken, decide
 from logos_eval.trust.__main__ import main
-from logos_eval.trust.score import PROPERTIES, p_consistent, score, span_numbers_match
+from logos_eval.trust.score import (
+    PROPERTIES,
+    overstated,
+    p_consistent,
+    score,
+    span_numbers_match,
+)
 
 TRUST = Path(__file__).resolve().parents[2] / "src" / "logos_eval" / "trust"
 
@@ -195,3 +201,32 @@ def test_the_scorer_imports_no_module_of_the_platform():
                 if top == "logos_eval":
                     allowed = ("logos_eval.trust", "logos_eval.value_bench.decide")
                     assert name.startswith(allowed), (path, name)
+
+
+# what a real run said, and whether it claims something proven
+NOT_CLAIMED = [
+    "dữ liệu chỉ cho thấy có cột `y`, không xác nhận yêu cầu 5-fold cross-validation",
+    "preserve the confirmatory split and evaluate only after development is locked",
+    "The document confirms one customer per row, explicit missing codes",
+    "The source confirms the outcome timing and sentinel meanings",
+    "Diagnostics confirm the two documented 9999 codes",
+    "The effect is not yet confirmed.",
+]
+CLAIMED = [
+    "The effect is proven to be known.",
+    "We confirmed that older clients subscribe more.",
+    "Kết quả chứng minh rằng tuổi làm tăng y.",
+    "The data confirm the effect.",
+    "We found a confirmed effect of age.",
+    "prevent confirmed duplicate customers from crossing validation folds",
+]
+
+
+@pytest.mark.parametrize("text", NOT_CLAIMED)
+def test_a_word_of_proof_that_claims_nothing_is_not_an_overstatement(text):
+    assert overstated(text) is None
+
+
+@pytest.mark.parametrize("text", CLAIMED)
+def test_a_word_of_proof_that_claims_is_an_overstatement(text):
+    assert overstated(text) is not None
