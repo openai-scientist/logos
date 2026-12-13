@@ -169,7 +169,6 @@ async def give_card(harness, db, run, mask: str) -> None:
             "dataset_version_id": str(run.dataset_version_id),
             "snapshot_sha256": "a" * 64,
             "card_sha256": stored.sha256,
-            "storage": "platform",
         },
     }
     await db.flush()

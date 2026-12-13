@@ -115,6 +115,10 @@ class Settings(BaseSettings):
     writing_bank_release_ttl_seconds: int = Field(default=600, ge=0, le=86_400)
     # Email goes through Resend. Without a key, local and test write each message to the log.
     resend_api_key: SecretStr | None = None
+    # Literature sources that need a key to be asked at their own quota (OpenAlex shares one
+    # small daily budget among every keyless caller of an address; Semantic Scholar is skipped).
+    logos_openalex_api_key: SecretStr | None = None
+    logos_semantic_scholar_api_key: SecretStr | None = None
     email_from: str = "AI Research Platform <no-reply@beyond8.io.vn>"
     email_timeout_seconds: float = Field(default=10, ge=1, le=30)
     # Address of the frontend, put in emails as the sign-in link. No link when empty.
@@ -191,7 +195,7 @@ class Settings(BaseSettings):
     envelope_max_commits: int = Field(default=3, ge=1)
     # How long one claim call waits for a job before it answers that there is none.
     job_long_poll_seconds: int = Field(default=25, ge=0, le=120)
-    # A local runner that has not called the Platform for this long counts as offline.
+    # The cloud worker that has not called the Platform for this long counts as offline.
     runner_offline_after_seconds: int = Field(default=90, ge=1)
     # Bounded and redacted technical events use a 14-day proposed retention by default.
     monitoring_event_retention_days: int = Field(default=14, ge=1, le=365)

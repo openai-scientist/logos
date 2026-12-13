@@ -308,13 +308,6 @@ async def _admit(
         )
         if validation_version is None:
             raise APIError(404, "NOT_FOUND", "Validation dataset version was not found")
-        if validation_version.storage != "platform" or dataset_version.storage != "platform":
-            raise APIError(
-                422,
-                "VALIDATION_SOURCE_NOT_UPLOADED",
-                "Both files must be uploaded to the Platform: a file that stays on a local "
-                "runner cannot be a validation source.",
-            )
     for version in (dataset_version, validation_version):
         if version is not None:
             await ensure_data_use(db, project_id, version.dataset_id)

@@ -119,7 +119,8 @@ def test_a_question_owes_its_type_when_it_is_answered_and_a_claim_within_its_cei
     record.append(_question("describe", {}, "describe"))
     assert _exit(record, "question") == {
         "candidates": True, "framed": True, "typed": True, "done_when": False,
-        "within_ceiling": True, "working": True, "early_hypotheses": True,
+        "within_ceiling": True, "working": True, "early_hypotheses": True, "leads": True,
+        "examined": True,
     }  # fmt: skip
     record.append(_question("describe", {}, "causal", done_when="the share is known"))
     met = _exit(record, "question")
@@ -147,7 +148,8 @@ def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
     assert "Why it matters: Know what problem the study serves" in text
     assert "- Problem Statement (open)" in text
     assert "search and screen studies" not in text  # the work of later phases is not shown
-    assert "keep drafts across phases" in text
+    assert "Read, look and compute freely in any phase" in text
+    assert "with your reason for it (open_reasons)" in text
 
 
 def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gated():
@@ -237,12 +239,13 @@ def test_choosing_the_main_question_after_the_review_leaves_it_current():
     assert phases.critique_state(record) == "stale"  # a change of meaning is
 
 
-def test_a_describe_study_needs_no_theory_and_skips_the_hypothesis_phase():
+def test_a_describe_study_needs_a_theory_and_the_hypothesis_phase_like_any_other():
     record = MemoryRecord()
     assert _exit(record, "synthesis")["theory"] is False  # no question yet: not ruled out
     record.append(_question("describe", {}, "describe"))
-    assert _states(record)["hypothesis"] == "not_applicable"
-    assert _exit(record, "synthesis")["theory"] is True
+    assert _states(record)["hypothesis"] != "not_applicable"
+    assert _exit(record, "synthesis")["theory"] is False
+    assert _exit(record, "hypothesis")["standing"] is False  # it holds 2 to 4 hypotheses
 
 
 def test_a_failed_critique_does_not_satisfy_the_phase():
@@ -273,6 +276,24 @@ def test_an_effect_question_needs_theory_threats_review_and_a_hypothesis():
                 theory_grounds=["sourcecard-1"],
                 mechanism="Work hours displace study hours",
             ),
+            look="before",
+            proposed_by="agent:q",
+        )
+    )
+    assert _exit(record, "hypothesis")["standing"] is False  # a main hypothesis needs a rival
+    record.append(
+        Hypothesis(
+            question=question.id,
+            form="effect",
+            statement="Weaker students work more.",
+            refuted_if="No gap in prior grades between those who work and those who do not.",
+            chain=Chain(
+                theory="Selection",
+                theory_grounds=["sourcecard-1"],
+                mechanism="Prior grades drive both work and GPA",
+            ),
+            rival=True,
+            rival_prediction="The drop vanishes once prior grades are held fixed",
             look="before",
             proposed_by="agent:q",
         )
@@ -388,6 +409,20 @@ def test_critique_needs_one_chosen_main_question_and_handing_on_is_its_own_actio
     record = MemoryRecord()
     chosen = record.append(_question("describe", {}, "describe", main=True, chosen_by="person:dat"))
     met = _exit(record, "critique")
+    assert met["package"] is False  # a describe question holds its hypotheses too
+    record.append(SourceCard(id="sourcecard-1", title="Work and grades", quote="Work hours",
+                             quote_checked=True, included=True, reason="cohort",
+                             proposed_by="agent:q"))  # fmt: skip
+    for statement, rival in (("Most students work.", False), ("Few students work.", True)):
+        record.append(Hypothesis(
+            question=chosen.id, form="structure", statement=statement,
+            refuted_if="The share is on the other side of half.",
+            chain=Chain(theory="Cost of study", theory_grounds=["sourcecard-1"],
+                        mechanism="Fees push students to work"),
+            rival=rival, rival_prediction="Under half work" if rival else "",
+            look="before", proposed_by="agent:q",
+        ))  # fmt: skip
+    met = _exit(record, "critique")
     assert (met["chosen"], met["package"]) == (True, True) and "handed" not in met
     assert met["ethics"] is False  # whether the study is sensitive is not said yet
     assert _critique(record)["handed"] is False
@@ -501,3 +536,15 @@ def test_final_review_is_available_when_the_run_reaches_review():
     assert "run_final_review" in PLAN.tools_refused("literature")
     assert "run_final_review" not in PLAN.tools_refused("critique")
     assert "read_review_feedback" not in PLAN.tools_refused("handoff")
+
+
+def test_every_found_paper_is_screened_or_left_by_a_recorded_scope():
+    record = MemoryRecord()
+    papers = [FoundPaper(id=f"p{i}", title=f"Study {i}", abstract="Work outcomes") for i in (1, 2)]
+    review.log_search(record, queries=["work"], found=2, records=papers, errors=[], by="agent:q")
+    record.append(SourceCard(title="Study 1", paper="p1", included=True, reason="on topic",
+                             proposed_by="agent:q"))  # fmt: skip
+    row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
+    # one paper found and never screened: not accounted for, and the work names how many
+    assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is False
+    assert any("screen the 1 found papers" in w["text"] for w in row["work"])

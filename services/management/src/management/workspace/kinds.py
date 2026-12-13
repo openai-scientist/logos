@@ -45,6 +45,13 @@ class WorkspaceKind:
     facts: Callable[..., Any] | None = None
     #: the level of readiness of what it hands on: ``readiness(app_state, workspace, actor)``
     readiness: Callable[..., Any] | None = None
+    #: how its agent reads the data handoff it pinned (``read_input``): ``read_pinned(db,
+    #: workspace, object_id, version, topic, query, cursor)`` gives the facts on ``topic``, or
+    #: None to read the publication as any object
+    read_pinned: Callable[..., Any] | None = None
+    #: a Workspace downstream analyses this one's pinned rows with its methods: ``mine(app_state,
+    #: workspace_id, version, method, columns, actor)`` gives what it found and the lines to keep
+    mine: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
     #: a completed Run hands on only through the kind's completion, after its independent review
@@ -56,6 +63,9 @@ class WorkspaceKind:
     entered: Callable[..., Any] | None = None
     instructions: str = ""
     runtime_model: Callable[..., Any] | None = None
+    #: the tools the researcher's tutor may use (``tutor``): only tools that write nothing; any
+    #: other tool of the kind is withheld from it. Empty: the kind offers no tutor
+    tutor_tools: frozenset[str] = frozenset()
 
 
 async def _data_completion(*args):
@@ -74,9 +84,11 @@ async def _question_completion(*args):
 def registry() -> dict[str, WorkspaceKind]:
     """Every kind, by name. The adapters are read here, once, so the kernel imports no kind."""
     from logos_dataset.phases import PLAN as DATA_PLAN
+    from logos_execution_core.phases import PLAN as EXECUTION_PLAN
     from logos_question.phases import PLAN as QUESTION_PLAN
 
     from management.workspace.data.agent import phase_access as data_phases
+    from management.workspace.data.jobs import mine_at as data_mine
     from management.workspace.data.jobs import readiness_level as data_readiness
     from management.workspace.data.phase_hooks import entered as data_entered
     from management.workspace.data.store import facts_of as data_facts
@@ -84,10 +96,13 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.design.assistant import phase_reader as design_phase
     from management.workspace.design.models import runtime_model as design_model
     from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
+    from management.workspace.execution.phase_access import phase_access as execution_phases
+    from management.workspace.execution.toolkit import EXECUTION_INSTRUCTIONS, execution_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
     from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.store import handoff_current as question_handoff_current
+    from management.workspace.question.store import read_pinned as question_read_pinned
 
     kinds = [
         WorkspaceKind(
@@ -99,8 +114,24 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=data_phases,
             facts=data_facts,
             readiness=data_readiness,
+            mine=data_mine,
             entered=data_entered,
             prepare_completion=_data_completion,
+            tutor_tools=frozenset(
+                {
+                    "read_input",
+                    "study_record",
+                    "data_findings",
+                    "data_coverage",
+                    "data_columns",
+                    "data_eda",
+                    "data_documents",
+                    "data_read_document",
+                    "data_search_document",
+                    "data_treatment_options",
+                    "read_review",
+                }
+            ),
         ),
         WorkspaceKind(
             "question",
@@ -110,18 +141,37 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=question_phases,
             plan=QUESTION_PLAN,
             handoff_current=question_handoff_current,
+            read_pinned=question_read_pinned,
             entered=question_entered,
             prepare_completion=_question_completion,
             review_gates_completion=True,
+            tutor_tools=frozenset(
+                {
+                    "read_input",
+                    "question_read_papers",
+                    "question_review_work",
+                    "context_index",
+                    "context_read",
+                    "context_search",
+                    "read_review",
+                }
+            ),
         ),
         WorkspaceKind(
             "design",
             design_toolkit,
+            {"execution": "design.handed"},
             session_phase=design_phase,
             instructions=DESIGN_INSTRUCTIONS,
             runtime_model=design_model,
         ),
-        WorkspaceKind("execution"),
+        WorkspaceKind(
+            "execution",
+            execution_toolkit,
+            plan=EXECUTION_PLAN,
+            phases=execution_phases,
+            instructions=EXECUTION_INSTRUCTIONS,
+        ),
         WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),
     ]
     assert [k.name for k in kinds] == list(NAMES)

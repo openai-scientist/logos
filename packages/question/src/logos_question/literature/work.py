@@ -79,14 +79,24 @@ def progress(record: StudyRecord, *, limit: int = 20, offset: int = 0) -> dict[s
                     ("abstract", bool(paper.abstract)),
                 ):
                     decision = stages[stage]
-                    if (observed and decision and decision.outcome == "pass"
-                            and decision.criterion in criteria
-                            and criteria[decision.criterion] in protocol.include):
+                    if (
+                        observed
+                        and decision
+                        and decision.outcome == "pass"
+                        and decision.criterion in criteria
+                        and criteria[decision.criterion] in protocol.include
+                    ):
                         basis = f"{stage}_screened"
                         break
-                if (basis is None and card and card.criterion in protocol.include
-                        and (card.protocol_id in compatible
-                             or (not card.protocol_id and not protocol.staged))):
+                if (
+                    basis is None
+                    and card
+                    and card.criterion in protocol.include
+                    and (
+                        card.protocol_id in compatible
+                        or (not card.protocol_id and not protocol.staged)
+                    )
+                ):
                     basis = "checked_card"
             if basis:
                 relevance["judged_relevant"] += 1
@@ -174,9 +184,15 @@ def progress(record: StudyRecord, *, limit: int = 20, offset: int = 0) -> dict[s
             "state": state,
             "reports": len(rows),
             "relevance": {
-                **{key: relevance[key] for key in (
-                    "judged_relevant", "excluded_by_protocol", "unresolved", "retracted"
-                )},
+                **{
+                    key: relevance[key]
+                    for key in (
+                        "judged_relevant",
+                        "excluded_by_protocol",
+                        "unresolved",
+                        "retracted",
+                    )
+                },
                 "relevant_by_basis": {
                     key: relevant_by_basis[key]
                     for key in ("full_text_screened", "abstract_screened", "checked_card")

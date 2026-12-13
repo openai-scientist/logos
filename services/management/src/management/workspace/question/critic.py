@@ -99,9 +99,13 @@ COMPARE_INSTRUCTIONS = (
     "the cited cards say what the claim or the gap says?), chain (does the mechanism follow from "
     "the theory, and the prediction from the mechanism?), refutable, confounder (a rival or "
     "confounder not named), claim (above what the design allows), measure (a column that does "
-    "not measure the concept), feasible (the data cannot answer it). Record each difference that "
-    "matters with question_critic_object, on the id it concerns, citing the ids it rests on "
-    "(cards, questions, hypotheses, gaps, the papers you expected, column:<name>); code rejects "
+    "not measure the concept), feasible (the data cannot answer it). Support covers the data "
+    "too: does each item of the data handoff a claim rests on (data_evidence) say what the claim "
+    "says, with its numbers? Is a lead of data_leads the data supports more strongly left "
+    "without a real reason (leads_not_pursued)? "
+    "Record each difference that matters with question_critic_object, on the id it concerns, "
+    "citing the ids it rests on (cards, questions, hypotheses, gaps, the papers you expected, "
+    "the data handoff's items and leads, column:<name>); code rejects "
     "a finding that cites nothing on the record. Do not restate what code counted: say when one "
     "of those changes an answer, citing the paper. Block only what keeps the study from serving "
     "its purpose, and say how a recheck shows it cleared (clear_when). Do not agree by default "
@@ -159,7 +163,21 @@ def _brief(record) -> dict[str, Any]:
             "issues": [{"kind": i.kind, "columns": list(i.columns)} for i in data.issues],
             "constraints": list(data.constraints),
         },
+        # what the data stage found, each a lead the question stage answers for
+        "data_leads": data_view.leads(record),
     }
+
+
+def _data_evidence(record) -> dict[str, Any]:
+    """The items of the data handoff the work rests on, whole, so the reviewer checks each claim
+    on its numbers: the grounds of the hypotheses, the refs of the candidates and the bases of
+    the gaps."""
+    ids = [
+        *(r for h in proposals.hypotheses(record) for r in h.grounds),
+        *(r for c in hypothesis_candidates.view(record) for r in c.get("refs") or []),
+        *(r for g in synthesis.gaps(record) for r in g.based_on),
+    ]
+    return data_view.evidence_of(record, ids)
 
 
 def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -> dict[str, Any]:
@@ -180,6 +198,13 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
         "stop": stopped.model_dump(mode="json") if (stopped := phases.stopped_of(record)) else None,
         "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
         "hypothesis_candidates": hypothesis_candidates.view(record),
+        "data_evidence": _data_evidence(record),
+        "data_leads": data_view.leads(record),
+        "leads_not_pursued": [
+            {"lead": d.subject, "why": d.reason}
+            for d in record.items(Decision)
+            if d.stop == data_view.LEAD
+        ],
         "sources": [c.model_dump(mode="json") for c in cards.current(record)],
         "gaps": [g.model_dump(mode="json") for g in synthesis.gaps(record)],
         "evidence_matrix": synthesis.matrix(record),
@@ -206,12 +231,13 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
 
 
 def _findings_on(record, on: list[str]) -> list[str]:
-    """What a finding may be about: the questions and hypotheses reviewed, the cards, the gaps and
-    the protocol."""
+    """What a finding may be about: the questions and hypotheses reviewed, their exploratory
+    candidates, the cards, the gaps and the protocol."""
     protocol = review.protocol(record)
     return sorted(
         {
             *on,
+            *(c["id"] for c in hypothesis_candidates.view(record)),
             *(c.id for c in cards.current(record)),
             *(g.id for g in record.items(Gap)),
             *([protocol.id] if protocol else []),
@@ -601,7 +627,8 @@ def _compare_tools(
         """One finding on an id of the work (a question, a hypothesis, a card, a gap, the
         protocol), with the point of the checklist it fails (``check``: support, chain, refutable,
         confounder, claim, measure, feasible or other), in plain words, citing the ids it rests on
-        (``evidence``: cards, questions, hypotheses, gaps, papers you expected, column:<name>).
+        (``evidence``: cards, questions, hypotheses, gaps, papers you expected, the data
+        handoff's items and leads, column:<name>).
         Rate impact high, medium or low. ``blocking`` only when the study cannot serve its
         purpose until it is fixed, saying in ``clear_when`` how a recheck shows it cleared."""
         if subject not in allowed:

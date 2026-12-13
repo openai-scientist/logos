@@ -22,9 +22,6 @@ from logos_contract.handoff_dataset import WorkingOutcome
 DATASET_DATA_CARD = "dataset.data_card/v1"
 DATASET_BRIEF = "dataset.brief/v2"
 
-# what a local runner may reveal of a file: "strict" rounds counts and hides extremes
-Disclosure = Literal["standard", "strict"]
-
 __all__ = [
     "DATASET_BRIEF",
     "DATASET_DATA_CARD",
@@ -34,7 +31,6 @@ __all__ = [
     "Chosen",
     "DataCard",
     "DataSource",
-    "Disclosure",
     "Decision",
     "DatasetBrief",
     "Measure",
@@ -230,7 +226,6 @@ class DataCard(_Open):
     gaps: list[str] = Field(default_factory=list)  # what the engine could not settle
     decisions: list[Decision] = Field(default_factory=list)  # questions asked during describe
     design: SurveyDesign | None = None  # None: a simple random sample is assumed
-    disclosure: Disclosure | None = None  # None for a file the Platform holds
     sensitive: list[SensitiveMark] = Field(default_factory=list)
 
     @model_validator(mode="after")

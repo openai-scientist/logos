@@ -31,7 +31,6 @@ from logos_contract.artifacts.experiment_design import PAIR_KINDS
 from logos_tables.masks import number_text
 from logos_tables.split import exploration_mask, mask_sha256
 
-from logos_analysis.counts import round_count
 from logos_analysis.registry import Analysis, NotComputedError
 from logos_analysis.registry.survey import DomainDesign
 
@@ -70,9 +69,7 @@ def rebuild_split(n_rows: int, card: DataCard, table: pd.DataFrame | None = None
         if table is None or card.split.unit_column not in table.columns:
             raise SplitMismatch("the file lacks the unit column of the card's split")
         units = table[card.split.unit_column]
-    # a strict card shows its row count rounded; the digest below checks the true split
-    rounded = card.disclosure == "strict" and round_count(n_rows) == card.n_rows
-    if n_rows != card.n_rows and not rounded:
+    if n_rows != card.n_rows:
         raise SplitMismatch("the file has a different number of rows than the card")
     # a table of another length cannot tell copies; the digest below then decides
     rows = table if table is not None and len(table) == n_rows else None

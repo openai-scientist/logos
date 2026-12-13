@@ -111,6 +111,61 @@ def score_config(config, truth):
     return folds
 
 
+def paired(pair, truth):
+    """Execution's confirmation (``PLAN["paired"]``): the difference compared − reference of the
+    primary metric on the sealed rows, scored once, and its paired bootstrap: the rows (or, with
+    a unit key, the units) drawn again with replacement, both models scored on the same draw
+    (Efron & Tibshirani 1993; the cluster bootstrap for repeated units). Only numbers leave."""
+    spec = PLAN["paired"]
+    name = spec["metric"]
+    compared, reference = pair
+    paths = [f"pred_{c}.parquet" for c in (compared, reference)]
+    if not all(os.path.exists(p) for p in paths):
+        return None
+    a, b = (pd.read_parquet(p).set_index("row")["value"] for p in paths)
+    rows = a.index.intersection(b.index)
+    y = truth.loc[rows, "y"].to_numpy(dtype=float)
+    pa, pb = a.loc[rows].to_numpy(dtype=float), b.loc[rows].to_numpy(dtype=float)
+    keep = ~np.isnan(y)
+    y, pa, pb, rows = y[keep], pa[keep], pb[keep], rows[keep]
+    groups = None
+    if os.path.exists("units.parquet"):  # the harness's unit of each row, as a hash
+        groups = pd.read_parquet("units.parquet").set_index("row").loc[rows, "unit"].to_numpy()
+
+    def diff(take):
+        return float(metric(name, y[take], pa[take]) - metric(name, y[take], pb[take]))
+
+    whole = np.arange(len(y))
+    estimate = diff(whole)
+    rng = np.random.default_rng(int(spec["seed"]))
+    draws = []
+    if groups is None:
+        for _ in range(int(spec["draws"])):
+            try:
+                draws.append(diff(rng.integers(0, len(y), size=len(y))))
+            except ValueError:  # a draw with one class only: no metric, not counted
+                continue
+    else:
+        labels, inverse = np.unique(groups, return_inverse=True)
+        members = [np.flatnonzero(inverse == i) for i in range(len(labels))]
+        for _ in range(int(spec["draws"])):
+            chosen = rng.integers(0, len(labels), size=len(labels))
+            try:
+                draws.append(diff(np.concatenate([members[i] for i in chosen])))
+            except ValueError:
+                continue
+    return {
+        "compared": compared,
+        "reference": reference,
+        "metric": name,
+        "estimate": estimate,
+        "rows": int(len(y)),
+        "units": None if groups is None else int(len(np.unique(groups))),
+        "draws": draws,
+        "seed": int(spec["seed"]),
+    }
+
+
 def main():
     env, hashes = fingerprint()
     out = {"environment": env, "hashes": hashes, "configs": {}}
@@ -118,10 +173,15 @@ def main():
         if os.path.exists("estimate.npy"):
             estimate = np.load("estimate.npy")
             out["estimate"] = {"finite": bool(np.isfinite(estimate).all())}
+            if PLAN.get("mode") == "full":
+                # Execution reads the estimate and its 95% interval; the dry run never does
+                out["estimate"]["values"] = [float(v) for v in estimate[:3]]
     else:
         truth = pd.read_parquet("truth.parquet").set_index("row")
         for config in PLAN["configs"]:
             out["configs"][config["id"]] = score_config(config, truth)
+        if PLAN.get("mode") == "full" and PLAN.get("paired"):
+            out["paired"] = [paired(p, truth) for p in PLAN["paired"]["pairs"]]
     with open("scores.json", "w") as handle:
         json.dump(out, handle)
     print(json.dumps({"scored": len(out["configs"]), "ok": True}))

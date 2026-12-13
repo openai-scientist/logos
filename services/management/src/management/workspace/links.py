@@ -34,9 +34,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
-from management.workspace import kinds, objects, products, runs
+from management.workspace import intake, kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.question import intake
 from management.workspace.record import append_record
 
 LINK = runs.LINK
@@ -189,6 +188,10 @@ def preview(row: StudyRecord) -> dict[str, Any]:
             "question_text": (document.get("question") or {}).get("text"),
             "hypothesis_count": len(document.get("hypotheses", [])),
         }
+    if row.object_kind == "design.handed":
+        from management.workspace.design.hand_on import preview as family_preview
+
+        return {**identity, "summary": (row.payload or {}).get("summary"), **family_preview(data)}
     if row.object_kind == "explore.nomination":
         return {
             "statement": data.get("statement"),

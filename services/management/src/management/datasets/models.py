@@ -100,22 +100,10 @@ class DatasetVersion(Base):
             "source_type IN ('upload', 'connection', 'public')",
             name="ck_dataset_versions_source_type",
         ),
-        CheckConstraint("storage IN ('platform', 'local')", name="ck_dataset_versions_storage"),
-        CheckConstraint(
-            "disclosure IN ('standard', 'strict')", name="ck_dataset_versions_disclosure"
-        ),
-        # Only a local runner applies a disclosure level; nothing limits a Platform file. A
-        # Platform-held version marked 'strict' would therefore claim a protection that is never
-        # in force, so the pair is constrained the way storage and location already are.
-        CheckConstraint(
-            "disclosure = 'standard' OR storage = 'local'",
-            name="ck_dataset_versions_disclosure_storage",
-        ),
         # An intake keeps no file: its table is built again from its raw file and checked
         # against `output_sha256` whenever it is read.
         CheckConstraint(
-            "(storage = 'platform' AND (storage_key IS NOT NULL OR kind = 'intake')) "
-            "OR (storage = 'local' AND runner_id IS NOT NULL)",
+            "storage_key IS NOT NULL OR kind = 'intake'",
             name="ck_dataset_versions_location",
         ),
     )
@@ -125,28 +113,18 @@ class DatasetVersion(Base):
         Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="RESTRICT"), nullable=False
     )
     version_number: Mapped[int] = mapped_column(Integer, nullable=False)
-    # None for a local version: its file stays on the researcher's machine.
+    # None for an Intake: its table is built again from its raw file.
     storage_key: Mapped[str | None] = mapped_column(String(400), unique=True)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     # Hash of the data, not of the bytes: a file saved again with its rows in another order, other
-    # line ends or another encoding keeps it. None when the format has none or the file is local.
+    # line ends or another encoding keeps it. None when the format has none.
     content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     column_names: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     source_type: Mapped[str] = mapped_column(
         String(16), nullable=False, default="upload", server_default="upload"
-    )
-    storage: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="platform", server_default="platform"
-    )
-    runner_id: Mapped[UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("runners.id", ondelete="RESTRICT")
-    )
-    # How much of a local file's summary may leave the runner; a Platform file is not limited.
-    disclosure: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="standard", server_default="standard"
     )
     # For a version read from a connection: which one, what was read and when. A copy rather
     # than a foreign key, so deleting the connection leaves the version as it was. For a public

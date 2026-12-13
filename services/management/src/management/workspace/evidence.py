@@ -124,7 +124,7 @@ async def pins(db: AsyncSession, workspace_id: UUID) -> list[tuple[Workspace, in
     """The Workspaces this one pins an input of, each with where the pin ends in its record (the
     record that made the version pinned; None when that record is not found)."""
     out = []
-    from management.workspace.question import intake
+    from management.workspace import intake
 
     workspace = await db.get(Workspace, workspace_id)
     for item in await intake.inputs(db, workspace):

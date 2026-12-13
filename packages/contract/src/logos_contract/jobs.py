@@ -9,7 +9,6 @@ from pydantic import ConfigDict, Field, model_validator
 
 from .artifacts.dataset import (
     DataSource,
-    Disclosure,
     Measure,
     Split,
     Summary,
@@ -90,7 +89,6 @@ __all__ = [
     "BundleSplit",
     "Diagnostic",
     "DiagnosticResult",
-    "Disclosure",
     "Estimate",
     "IngestReport",
     "JobKind",
@@ -367,7 +365,6 @@ class JobRequest(ContractModel):
     profile: ProfileAsk | None = None  # "profile"
     table: TableAsk | None = None  # "table"
     bundle: BundleAsk | None = None  # "bundle"
-    disclosure: Disclosure = "standard"  # the Platform sets it from the dataset version
     limits: JobLimits = JobLimits()
 
     @model_validator(mode="after")
@@ -401,7 +398,6 @@ class ProfileResult(ContractModel):
     variables: list[Variable]
     n_rows: int = Field(ge=0)
     split: Split  # built by the runner from the true row count
-    disclosure: Disclosure
 
 
 class Recomputed(ContractModel):
@@ -580,15 +576,13 @@ class BundleResult(ContractModel):
 
 #: The rule a runner applied when it computed nothing. ``small_exposure_level``: a level of the
 #: exposure has fewer than ``min_cell`` rows. ``small_estimate_support``: the estimate rests on
-#: fewer than ``min_cell`` rows. ``free_code_at_strict_disclosure``: free code cannot round what it
-#: returns. ``code_not_committed``: the code is not the one a commit names. ``column_absent``: the
-#: file lacks a column the request named. ``split_differs``: the file's split is not the run's.
-#: ``no_rows_in_part``: the part holds no row. ``sandbox_refused``: the sandbox did not run the
-#: code. ``code_result_unusable``: the code's result is not a result.
+#: fewer than ``min_cell`` rows. ``code_not_committed``: the code is not the one a commit names.
+#: ``column_absent``: the file lacks a column the request named. ``split_differs``: the file's
+#: split is not the run's. ``no_rows_in_part``: the part holds no row. ``sandbox_refused``: the
+#: sandbox did not run the code. ``code_result_unusable``: the code's result is not a result.
 RefusalRule = Literal[
     "small_exposure_level",
     "small_estimate_support",
-    "free_code_at_strict_disclosure",
     "code_not_committed",
     "column_absent",
     "split_differs",

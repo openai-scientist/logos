@@ -16,8 +16,9 @@ def test_links_and_toolkits_come_from_the_declared_kinds():
         ("data", "question"): "data.handoff",
         ("explore", "question"): "explore.nomination",
         ("question", "design"): "question.handed",
+        ("design", "execution"): "design.handed",
     }
-    assert set(turns.DEFAULT_TOOLKITS) == {"data", "question", "design"}
+    assert set(turns.DEFAULT_TOOLKITS) == {"data", "question", "design", "execution"}
     assert kinds.kind_of("data").reads_datasets and not kinds.kind_of("question").reads_datasets
 
 

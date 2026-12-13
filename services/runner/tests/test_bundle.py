@@ -27,8 +27,7 @@ from logos_tables.reading import read_dataset
 from logos_tables.split import EXPLORATION, mask_digest, split_labels
 
 from logos_runner.sandboxd import HttpSandbox, SandboxdApp, SandboxdSettings
-from tests.helpers import FILENAME
-from tests.test_worker import VERSION, FakePlatform, worker
+from tests.helpers import FILENAME, VERSION, FakePlatform
 
 FRACTIONS = {"exploration": 0.3}
 
@@ -188,8 +187,8 @@ def post(
         bundle=ask,
         limits=JobLimits(max_seconds=seconds),
     )
-    platform = FakePlatform(request)
-    runner = worker(platform, tmp_path, path, sha256)
+    platform = FakePlatform(request, path)
+    runner = platform.worker()
     runner.sandbox = sandbox or DockerSandbox(image=IMAGE)
     assert runner.run_once() is True
     (posted,) = platform.results

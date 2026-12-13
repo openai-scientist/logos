@@ -1,15 +1,13 @@
-"""One claim function judges a main verdict before the lock and after the unseal: the experiment
-design stage reads it on the projected exploration answers of the plan, the execution stage on the
-confirmation results. Each row is one case seen in a live run; both entries must give the claim
-value, the codes, the next step and the columns a conditional claim turns on that the row
-expects. The premises are decision records written by the engine's one writer, so a row reads the
-status the writer gives an agent's order: standing on a passage of a file, proposed (open) on a
-reason alone."""
+"""The claim function judges a main verdict after the unseal, on the confirmation results. Each
+row is one case seen in a live run; it must give the claim value, the codes, the next step and the
+columns a conditional claim turns on that the row expects. The premises are decision records
+written by the engine's one writer, so a row reads the status the writer gives an agent's order:
+standing on a passage of a file, proposed (open) on a reason alone."""
 
 from __future__ import annotations
 
 import pytest
-from logos_analysis.finding import build_findings, premise_states
+from logos_analysis.finding import build_findings
 from logos_analysis.finding import claim_inputs as finding_inputs
 from logos_analysis.verdict import judge_claim
 from logos_contract.handoff import AnalysisPlan
@@ -24,11 +22,10 @@ from logos_contract.handoff_decisions import (
 )
 from logos_engine.context import Answer
 from logos_engine.decisions import record
-from logos_experiment_design.report.interpretation import interpretation
-from logos_experiment_design.workbench.outlook import claim_of
 
 from logos_execution.report.assessment import assess
 from logos_execution.report.judge import claim_inputs, settle_next_step
+from tests.support.interpretation import interpretation
 
 RULE = {"direction": "> 0", "sesoi": 1.0, "alpha": 0.05, "label": "confirmatory"}
 PROGRAM = {"experiment_id": "H1-main", "exposure": ["sessions"]}
@@ -159,25 +156,6 @@ def _rule(ceiling):
     return {**RULE, **({"sesoi": ceiling["sesoi"]} if "sesoi" in ceiling else {})}
 
 
-def _design(verdict, comparisons, premises, added, ceiling=None):
-    ceiling = ceiling or {}
-    rows = [
-        {
-            "columns": _moved(column, added),
-            "verdict": word,
-            "experiment_id": f"H1-fork-{column or 'set'}",
-            "premise": f"moving {column or 'the set'}",
-        }
-        for _, column, word in comparisons
-    ]
-    states = premise_states({}, _records(premises), list(premises))
-    found = claim_of(
-        "H1", verdict, rows, states, _rule(ceiling), PROGRAM, diagram=not ceiling.get("no_diagram")
-    )
-    columns = (found.get("conditional") or {}).get("columns") or []
-    return found["value"], found["codes"], found["next_step"], columns
-
-
 def _execution(verdict, comparisons, premises, added, ceiling=None):
     ceiling = ceiling or {}
     table = interpretation("H1", RULE, RULE["label"])
@@ -227,12 +205,10 @@ def _execution(verdict, comparisons, premises, added, ceiling=None):
     [(*case[1:6], case[6] if len(case) > 6 else {}) for case in CASES],
     ids=[case[0] for case in CASES],
 )
-def test_the_claim_before_the_lock_and_after_the_unseal_is_one_rule(
+def test_the_claim_after_the_unseal_reads_the_rule_of_each_case(
     verdict, comparisons, premises, added, expected, ceiling
 ):
-    found = tuple(expected)
-    assert _design(verdict, comparisons, premises, added, ceiling) == found
-    assert _execution(verdict, comparisons, premises, added, ceiling) == found
+    assert _execution(verdict, comparisons, premises, added, ceiling) == tuple(expected)
 
 
 # The finding of a conditional claim asks one question per open column, and every set of

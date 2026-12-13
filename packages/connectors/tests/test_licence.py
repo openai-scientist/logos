@@ -86,4 +86,4 @@ def test_the_refusal_names_the_route_that_works():
     """A refusal that only says no sends the researcher to ask a human what to do instead."""
     with pytest.raises(ConnectorError) as raised:
         refuse_unless_redistributable("no_redistribution", confirmed=True)
-    assert "local runner" in raised.value.message
+    assert "upload" in raised.value.message

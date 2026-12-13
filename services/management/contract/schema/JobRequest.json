@@ -1245,15 +1245,6 @@
       "title": "Dataset Version Id",
       "type": "string"
     },
-    "disclosure": {
-      "default": "standard",
-      "enum": [
-        "standard",
-        "strict"
-      ],
-      "title": "Disclosure",
-      "type": "string"
-    },
     "kind": {
       "enum": [
         "profile",

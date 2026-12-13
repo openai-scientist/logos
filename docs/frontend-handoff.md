@@ -293,10 +293,78 @@ exploration rows until the confirmation part is opened.
   `EXPLORE_NOT_SEALED`, 422 `EXPLORE_CELL_NOT_ANSWERED`. A sealed version is never refused for
   its seal: `EXPLORE_SEALED_VERSION` and `EXPLORE_SEAL_BROKEN` are gone.
 
+## Execution Workspace (new routes)
+
+Experimental Design locks one design per hypothesis; the hypotheses of one input are a family.
+Execution carries out the whole family as it was locked, reads it by the family's rules and packs
+the research package of the four Workspaces. All under `/api/v1/projects/{project_id}`.
+
+### From Experimental Design
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{design_ws}/design/families/{family_key}/hand-on` | 201 `{id, version, kind: "design.handed", family_key, combine, clean_sha256, sealed, members[]}`: the locked family as one object. A design not part of a family hands on alone: use its design id as `family_key`. |
+
+Refusals: 409 `NOT_LOCKED` (a member not approved), `LOCK_BROKEN` (a Protocol no longer matches
+its lock hash), `RUN_FUNCTION_CHANGED`, `FAMILY_INCOMPLETE` (a primary hypothesis with no locked
+design), `FAMILY_DATA_DIFFERS` (members locked on different data versions). Then finish the Run
+and send a link to an Execution Workspace (`POST /links`) as for every Workspace: the item's
+`preview` lists the members (`member`, `title`, `level`, `primary`, `lock_hash`).
+
+The design input now takes a question without a hypothesis: a `hypotheses[]` item with
+`kind: "question"`, no `prediction` or `falsification`, and `answered_when` (what answers it).
+A hypothesis keeps `kind: "hypothesis"` (the default) with both.
+
+### The Execution Workspace
+
+`POST /workspaces` `{kind: "execution", name}`; the accepted link pins the family. Phases (on
+`GET /workspaces/{w}/phases`): `receive`, `run`, `confirm` (not applicable when no member
+confirms), `read`, `package`.
+
+| Route | Returns |
+|---|---|
+| `GET /workspaces/{w}/execution` | `{family, data_readable, runs[], seal, deviations[], reading, conclusions, package}`. `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
+| `POST /workspaces/{w}/execution/runs` `{part, designs?}` | 202 `{started[]}`. `part` is `development` (default) or `sealed`; empty `designs` means every design that runs this part. The designs run in parallel; a frozen result is never run again (an empty `started`). |
+| `POST /workspaces/{w}/execution/seal` `{reason}` | The opening `{seal_id, designs, reason, opened_before}`; then every confirmation runs on the sealed rows. Once per family. |
+| `POST /workspaces/{w}/execution/deviations` `{design, what, why, changes_test}` | 201 the deviation, with `after_results` read from the record (not asked). |
+| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], not_computed[], results}`. |
+| `POST /workspaces/{w}/execution/conclusions` `{member, text}` | 201 the researcher's conclusion for one hypothesis. |
+| `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. |
+| `GET /workspaces/{w}/execution/package.zip` | The research package: `report.md`, `readings.json`, `deviations.json`, `results/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS). No row of data: the data are named by hash. |
+
+- A run in `runs[]`: `{design, part, status, job_id}`; `status` is `running`, `done` or
+  `interrupted` (started before a restart: start it again). A done run holds `failure` (a sentence
+  to show, or null), `result` (`items[]` each `{key, kind, metric, evidence, compared, reference,
+  label}`, `not_computed[]`), `result_sha256`, `check` (`status`: `passed`, `failed`, `mismatch`,
+  `leak`; `problems[]`), `environment`, `seconds`, `at`.
+- A reading: `{design, member, part, key, item, level, reasons[], decision, why_no_conclusion}`.
+  `level` is `confirmation`, `exploration` (a lead: say so) or `not_usable`; `reasons` say why.
+  `decision`: `conclusion` (`better_meaningful`, `better_size_unclear`, `equivalent`, `worse`,
+  `inconclusive`), `text`, `interval`, `estimate`, `p`, `p_adjusted`, `alpha`, `adjusted_by`,
+  `read_with`. Show the interval beside the conclusion; the conclusion follows the adjusted tests.
+  `sensitivity` (a difference read against a margin only, else null): `{true_difference, se,
+  alpha, power, type_s, exaggeration, note}`, what the design could have seen if the true
+  difference were the margin. Show it beside a significant result: a low `power` with a large
+  `exaggeration` says the estimate likely overstates the effect.
+- A package's `stale[]` names the products that changed after the package (a newer design
+  version): show it as a warning, never hide it.
+- Refusals: 409 `NO_FAMILY`, `SEAL_CLOSED` (a sealed run before the opening), `NOT_A_CONFIRMATION`,
+  `NOTHING_TO_CONFIRM`, `NOT_READY` (a confirmation has not run on its development rows with its
+  code check passed), `RUNS_OPEN` (read before every result is in), `NOT_READ` (a conclusion or a
+  package before the reading), 404 `NOT_FOUND` (an unknown design or hypothesis), 409
+  `WRONG_WORKSPACE_KIND`.
+- A seal opened here is spent for the project: a later design on the same data sees EX-ED-07
+  and may only explore.
+- The assistant (`POST /workspaces/{w}/sessions`, as in every Workspace) reads the family and its
+  reading and explains them; it may start the development runs, and a deviation it proposes is an
+  approval card (`approval.requested`, tool `execution_propose_deviation`). It never opens the
+  seal, reads the family, writes a conclusion or assembles the package: those stay buttons of
+  the researcher.
+
 ## What the agent saw: the exposure ledger (new route)
 
 The agent of a data Workspace sees the data within the permission of its dataset: a dataset
-classified `public` or `internal` (and not held `strict` by a local runner) is `open`, any other
+classified `public` or `internal` is `open`, any other
 `strict` (results pass the disclosure checks, as before). A Workspace whose kind reads no dataset
 (the question Workspace) holds no row and is always `open`: it reads its record, the literature,
 the documents and what an upstream Workspace handed on. Whatever the scope, every tool result

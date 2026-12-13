@@ -33,7 +33,6 @@
       "enum": [
         "small_exposure_level",
         "small_estimate_support",
-        "free_code_at_strict_disclosure",
         "code_not_committed",
         "column_absent",
         "split_differs",

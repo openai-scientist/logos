@@ -36,10 +36,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.workspace import kinds, objects, products
+from management.workspace import intake, kinds, objects, products
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import creation
-from management.workspace.question import intake
 from management.workspace.record import (
     CAUSATION,
     CORE,
@@ -295,6 +294,20 @@ async def load(
     return record
 
 
+async def read_pinned(
+    db: AsyncSession, workspace: Workspace, object_id, version, topic, query, cursor
+) -> dict | None:
+    """``read_input`` of the data handoff this Workspace pinned: what it says on ``topic``, or
+    None for its publication itself (read as any object). Refused for another handoff."""
+    study = await load(db, workspace, capture_data_handoff=True)
+    binding = study.data_handoff
+    if binding is None or (binding.object_id, binding.version) != (object_id, version):
+        raise Refused(study.pin_reason or "this data handoff is outside the Run's pin")
+    if topic == "publication":
+        return None
+    return read_facts(study, topic or "overview", query, cursor)
+
+
 def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: int) -> dict:
     """Page the data publication's recorded observations. Every item stays with its source ref."""
     facts = record.facts or {}
@@ -313,6 +326,8 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
         "findings": facts.get("findings", []),
         "transformations": facts.get("transformations", []) + facts.get("features", []),
         "candidates": facts.get("candidates", []),
+        "patterns": facts.get("patterns", []),
+        "analyses": facts.get("analyses", []),
         "constraints": facts.get("data_constraints", []) + facts.get("limitations", []),
         "exposure": ([facts["seal"]] if facts.get("seal") else []) + facts.get("looks", []),
     }

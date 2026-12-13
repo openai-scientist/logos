@@ -172,14 +172,11 @@ def test_a_profile_result_round_trips_in_a_job_result_and_a_disclosure_is_checke
                 variables=[CARD["variables"][0]],
                 n_rows=12,
                 split=dict(seed=1, exploration_fraction=0.5, n_exploration=6, n_confirmation=6),
-                disclosure="strict",
             ),
             recomputed=[dict(name="a", summary=dict(n_valid=3, n_missing=0), absent_codes=["-9"])],
         ),
     )
     assert isinstance(result.profile, ProfileResult) and result.recomputed[0].name == "a"
-    with pytest.raises(ValidationError):
-        ProfileResult.model_validate(result.profile.model_dump() | dict(disclosure="loose"))
 
 
 def test_claim_key_sorts_lowercases_and_normalises_the_direction():

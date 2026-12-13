@@ -433,7 +433,8 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
         select(StudyRecord.id)
         .where(
             StudyRecord.study_id == project_id,
-            StudyRecord.kind == "explore.confirmation_opened",
+            # opened by an Explore confirmation or by an Execution family's confirmation
+            StudyRecord.kind.in_(("explore.confirmation_opened", "execution.seal_opened")),
             StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
         )
         .limit(1)

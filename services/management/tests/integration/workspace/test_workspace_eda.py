@@ -7,13 +7,16 @@ listed; no body carries a row."""
 
 import io
 import json
+from uuid import UUID
 
 import jsonschema
 import numpy as np
 import pandas as pd
 from logos_dataset import charts
 
+from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
+from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import RAW_VALUE, phases_url, records, study, workspace
@@ -214,6 +217,15 @@ async def test_the_story_the_gate_of_the_outcome_and_the_handoff_through_the_api
         assert kinds["keep_row_order"]["binding"] is True
         assert [v["name"] for v in document["views"]] == ["model"]
 
+        # a class outcome is scored against a baseline before exploring is done: the same call
+        # the agent's data_settle_metric makes
+        await jobs_of(harness.app.state).run(
+            harness.app.state,
+            UUID(ws["id"]),
+            lambda r: service.settle_metric(r, "balanced accuracy", "the majority class",
+                                            "the rare class matters", "researcher"),
+            Actor("user", None),
+        )  # fmt: skip
         progress = keep(await client.get(phases_url(base))).json()["data"]
         assert [p["phase"] for p in progress["phases"]] == list(range(9))
         decisions = {p["key"]: p["decision"] for p in progress["phases"]}

@@ -11,8 +11,7 @@ from logos_tables.tiers import REFUSED_BEFORE_UNSEAL
 from logos_runner import __version__
 from logos_runner.firewall import FirewallError, TableNames, check
 from logos_runner.table import table
-from tests.helpers import FILENAME, write_csv
-from tests.test_local import LocalPlatform, local_worker
+from tests.helpers import FILENAME, FakePlatform, write_csv
 
 VERSION = "00000000-0000-0000-0000-000000000001"
 STEP = {"kind": "set_missing_codes", "column": "y", "cites": "a1", "codes": ["-99"]}
@@ -75,52 +74,13 @@ def test_a_real_answer_to_every_operation_passes_the_firewall(dataset):
     assert len(result.table) == len(request.table.calls)
 
 
-def test_strict_disclosure_rounds_the_counts_and_shares_of_table_answers(dataset, tmp_path):
-    path, sha256, _ = dataset
-    request = make_request(sha256).model_copy(update={"disclosure": "strict"})
-    platform = LocalPlatform(request)
-    assert local_worker(platform, tmp_path, path, sha256, "strict").run_once()
-    (posted,) = platform.results
-    exact = posted_form(expected(path, request.table))
-    by_op = {c.op: a for c, a in zip(request.table.calls, posted["table"], strict=True)}
-    assert by_op["hash"]["rows"] % 10 == 0 and by_op["hash"]["hash"] == exact[2]["hash"]
-    assert all(n % 10 == 0 for n in by_op["complete"]["complete"])
-    assert by_op["checks"]["runs"]["range:age"]["failing"] % 10 == 0
-    assert by_op != {c.op: a for c, a in zip(request.table.calls, exact, strict=True)}
-
-
 def test_no_table_answer_shows_the_earliest_or_latest_year():
     from logos_runner.disclosure import table_answers
 
     found = [{"quality": {"rows": 12, "timeliness": {"min_year": 1999, "max_year": 2024}}}]
-    for level in ("standard", "strict"):
-        (answer,) = table_answers(found, level)
-        assert answer["quality"]["timeliness"]["value"] is None
-    assert table_answers(found, "standard")[0]["quality"]["rows"] == 12
-    assert table_answers(found, "strict")[0]["quality"]["rows"] == 10
-
-
-_LEVELS_AT_STRICT = [
-    (2, 1000, 2),
-    (1, 1000, 1),
-    (0, 0, 0),
-    (9, 90, 9),
-    (2, 15, None),
-    (3, 3, None),
-    (14, 1000, 10),
-    (997, 1000, 1000),
-]
-
-
-@pytest.mark.parametrize(("levels", "filled", "shown"), _LEVELS_AT_STRICT)
-def test_strict_answers_keep_a_few_levels_only_with_rows_enough(levels, filled, shown):
-    from logos_runner.disclosure import table_answers
-
-    found = [{"distinct": {"x": levels}, "filled": {"x": filled}}]
-    (answer,) = table_answers(found, "strict")
-    assert answer["distinct"]["x"] == shown
-    assert answer["filled"]["x"] % 10 == 0
-    assert table_answers(found, "standard") == found
+    (answer,) = table_answers(found)
+    assert answer["quality"]["timeliness"]["value"] is None
+    assert answer["quality"]["rows"] == 12
 
 
 def test_a_level_below_min_cell_is_not_a_label(tmp_path):
@@ -205,8 +165,8 @@ def test_a_firewall_failure_posts_a_technical_failure(dataset, tmp_path, monkeyp
     path, sha256, _ = dataset
     request = make_request(sha256, one_call_request().table)
     monkeypatch.setattr("logos_runner.worker.table", lambda *_: (fake({"rows": -1}), NAMES))
-    platform = LocalPlatform(request)
-    local_worker(platform, tmp_path, path, sha256).run_once()
+    platform = FakePlatform(request, path)
+    platform.worker().run_once()
     assert platform.results[0]["error"] == "FirewallError in firewall"
 
 
@@ -413,17 +373,14 @@ def _signed(x):
 
 
 @pytest.mark.parametrize(
-    ("level", "ones", "mean_shown", "extremes_shown"),
+    ("ones", "mean_shown"),
     [
-        ("standard", 3, False, False),  # 3 of 1000 cells hold 1: the mean gives them back
-        ("standard", 997, False, False),  # and so does what is left of the rows
-        ("standard", 400, True, False),  # positive control: a share of many rows stays
-        ("strict", 400, True, False),  # strict keeps only the mean and sd of a marginal
+        (3, False),  # 3 of 1000 cells hold 1: the mean gives them back
+        (997, False),  # and so does what is left of the rows
+        (400, True),  # positive control: a share of many rows stays
     ],
 )
-def test_a_marginal_of_a_binary_column_gives_back_no_small_count_and_no_extreme(
-    level, ones, mean_shown, extremes_shown
-):
+def test_a_marginal_of_a_binary_column_gives_back_no_small_count_and_no_extreme(ones, mean_shown):
     from logos_runner.disclosure import table_answers
 
     stats = {
@@ -438,10 +395,8 @@ def test_a_marginal_of_a_binary_column_gives_back_no_small_count_and_no_extreme(
         }.items()
     }
     found = [{"marginals": {"y": {"n": 1000, "kind": "numeric", "statistics": stats}}}]
-    (answer,) = table_answers(found, level, 5)
+    (answer,) = table_answers(found, 5)
     shown = answer["marginals"]["y"]["statistics"]
     assert (shown["mean"] is not None) is mean_shown
-    if level == "strict":
-        assert shown["min"] is None and shown["max"] is None
-    else:  # the tails stand in for the extremes
-        assert shown["min"] == stats["p1"] and shown["max"] == stats["p99"]
+    # the tails stand in for the extremes
+    assert shown["min"] == stats["p1"] and shown["max"] == stats["p99"]

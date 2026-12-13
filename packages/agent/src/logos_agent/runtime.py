@@ -415,16 +415,22 @@ def _model_name(model: Any) -> str:
     return name if isinstance(name, str) else type(model).__name__
 
 
+#: The roles whose work the blind analysis may not see: every agent role but the critic's own.
+WORKING_ROLES = frozenset(str(r) for r in Role if r != Role.CRITIC)
+
+
 def assistant_work(node: Any) -> bool:
-    """Whether ``node`` (a tool's result, or its JSON text) holds an object of the assistant's
-    work: one with ``source = agent`` or ``role = assistant``, at any depth."""
+    """Whether ``node`` (a tool's result, or its JSON text) holds an object of the agent's work:
+    one with ``source = agent`` or the ``role`` of an agent other than the critic, at any
+    depth."""
     if isinstance(node, str):
         try:
             node = json.loads(node)
         except ValueError:
             return False
     if isinstance(node, Mapping):
-        if node.get("source") == "agent" or node.get("role") == "assistant":
+        role = node.get("role")
+        if node.get("source") == "agent" or (isinstance(role, str) and role in WORKING_ROLES):
             return True
         return any(assistant_work(v) for v in node.values() if not isinstance(v, str))
     if isinstance(node, list | tuple):
@@ -947,7 +953,7 @@ class Runtime:
         self._hooks = _Ledger(self)
         self.blind = blind
         guarded = [self._guarded(spec) for spec in tools]
-        if self.role != Role.CRITIC:  # the critic does not plan
+        if self.role not in (Role.CRITIC, Role.TUTOR):  # neither the critic nor a tutor plans
             guarded.append(self._plan_tool())
 
         async def instructions_now(_ctx: Any, _agent: Any) -> str:

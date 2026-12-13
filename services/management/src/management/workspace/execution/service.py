@@ -1,0 +1,875 @@
+"""The Execution Workspace: a family of locked designs, carried out as it was locked.
+
+Its state is the Study Record, folded (nothing else holds it):
+
+- the family is the ``design.handed`` object an accepted link pinned (``family_of``);
+- ``execution.run_started`` / ``execution.run_done``: each run of one design on one part of the
+  rows, the second holding the frozen result with its hash, the code check, the environment and
+  the hashes of every file the sandbox ran. A run started with no end and no task alive in this
+  process was interrupted (a restart): it may be started again, and nothing it began is kept;
+- ``execution.seal_opened``: the sealed rows opened once for the family, with the reason, also
+  read by every other Workspace of the project (a seal opened here is spent for a later design);
+- ``execution.deviation``: a change from a locked Protocol, with what, why and when;
+- ``execution.read``: the family read together, frozen; ``execution.conclusion``: the
+  researcher's own words for one hypothesis;
+- ``execution.package``: the research package, a committed object with its files.
+
+The runs go through the sandbox the dry run uses (the data stage's image, network off, the
+platform's harness and scorer, ``design.run._sandbox``). At most ``SLOTS`` run at once; the
+designs of a family run in parallel, and nothing is read until every result is in, so no
+conclusion depends on the order the runs finished in."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+import pandas as pd
+from fastapi.concurrency import run_in_threadpool
+from logos_design import check
+from logos_design.lifecycle import lock_hash
+from logos_design.model import Protocol
+from logos_design.standard import load
+from logos_execution_core import package, report
+from logos_execution_core.family import Member, read_family
+from logos_execution_core.label import Deviation, label
+from logos_execution_core.phases import Progress
+from logos_execution_core.plan import Part, run_plan
+from logos_execution_core.results import Result, read
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.core.errors import APIError
+from management.workspace import objects, runs
+from management.workspace.models import StudyRecord, Workspace
+from management.workspace.record import Actor, append_record, study_reads, study_writes
+
+logger = logging.getLogger("management.workspace.execution")
+
+HANDED = "design.handed"
+STARTED, DONE = "execution.run_started", "execution.run_done"
+SEAL = "execution.seal_opened"
+DEVIATION = "execution.deviation"
+READ = "execution.read"
+CONCLUSION = "execution.conclusion"
+PACKAGE = "execution.package"
+#: the sandbox slots the runs of every Workspace share in one process
+SLOTS = 4
+_tasks: dict[str, asyncio.Task] = {}
+
+
+def _semaphore(app_state) -> asyncio.Semaphore:
+    """The app's sandbox slots, made in its own event loop."""
+    slots = getattr(app_state, "execution_slots", None)
+    if slots is None:
+        slots = app_state.execution_slots = asyncio.Semaphore(SLOTS)
+    return slots
+
+
+def ensure_execution(workspace: Workspace) -> None:
+    if workspace.kind != "execution":
+        raise APIError(409, "WRONG_WORKSPACE_KIND", "This route is for an Execution Workspace")
+
+
+# ---- the family --------------------------------------------------------------------------------
+
+
+@dataclass
+class Family:
+    object_id: str
+    version: int
+    source_workspace_id: str
+    key: str
+    combine: str | None
+    #: the data version every member was locked on
+    data: dict[str, Any]
+    members: list[dict[str, Any]]
+    protocols: dict[str, Protocol]
+
+    @property
+    def ref(self) -> dict[str, Any]:
+        return {"object_id": self.object_id, "version": self.version}
+
+    def member(self, design: str) -> dict[str, Any]:
+        found = next((m for m in self.members if m["design_id"] == design), None)
+        if found is None:
+            raise APIError(404, "NOT_FOUND", f"No design {design} in the family")
+        return found
+
+    @property
+    def confirms(self) -> list[str]:
+        """The designs that confirm on the sealed rows (their Protocol says so)."""
+        return [
+            d
+            for d, p in self.protocols.items()
+            if p.level == "confirmation"
+            and p.validation.sealed
+            and p.ceiling.basis == "sealed_part"
+        ]
+
+    def parts(self, design: str) -> list[Part]:
+        return ["development", "sealed"] if design in self.confirms else ["development"]
+
+
+async def family_of(db: AsyncSession, workspace: Workspace) -> Family | None:
+    """The family the latest accepted link pinned, or None."""
+    for pin in reversed(await objects.active_inputs(db, workspace.id)):
+        if pin.version is None:
+            continue
+        row = await objects.creation(db, workspace.project_id, pin.object_id, pin.version)
+        if row is None or row.object_kind != HANDED:
+            continue
+        data = row.payload["data"]
+        return Family(
+            object_id=row.object_id,
+            version=int(row.version or 1),
+            source_workspace_id=str(row.workspace_id),
+            key=data["family_key"],
+            combine=data.get("combine"),
+            data=data["data"],
+            members=list(data["members"]),
+            protocols={
+                m["design_id"]: Protocol.model_validate(m["protocol"]) for m in data["members"]
+            },
+        )
+    return None
+
+
+# ---- the state, folded from the record ---------------------------------------------------------
+
+
+@dataclass
+class State:
+    family: Family | None
+    done: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    running: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    interrupted: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    seal: dict[str, Any] | None = None
+    deviations: list[Deviation] = field(default_factory=list)
+    reading: dict[str, Any] | None = None
+    conclusions: dict[str, dict[str, Any]] = field(default_factory=dict)
+    package: dict[str, Any] | None = None
+
+    def result(self, design: str, part: str) -> Result | None:
+        found = self.done.get((design, part))
+        if found is None or "result" not in found:
+            return None
+        return Result.model_validate(found["result"])
+
+    def needed(self) -> list[tuple[str, str]]:
+        f = self.family
+        return [] if f is None else [(d, p) for d in f.protocols for p in f.parts(d)]
+
+
+def _mine(payload: dict[str, Any], family: Family) -> bool:
+    return (payload.get("family") or {}) == family.ref
+
+
+async def state_of(db: AsyncSession, workspace: Workspace) -> State:
+    family = await family_of(db, workspace)
+    state = State(family)
+    if family is None:
+        return state
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace.id,
+            or_(StudyRecord.kind.like("execution.%"), StudyRecord.object_kind == PACKAGE),
+        )
+        .order_by(StudyRecord.seq)
+    )
+    for row in rows:
+        body = row.payload or {}
+        if row.object_kind == PACKAGE:
+            data = body.get("data") or {}
+            if _mine(data, family):
+                state.package = {**data, "object_id": row.object_id, "version": row.version}
+            continue
+        if not _mine(body, family):
+            continue
+        key = (body.get("design"), body.get("part"))
+        if row.kind == STARTED:
+            state.running[key] = {**body, "seq": row.seq}
+            state.done.pop(key, None)
+        elif row.kind == DONE:
+            if (state.running.get(key) or {}).get("job_id") == body.get("job_id"):
+                state.running.pop(key, None)
+            state.done[key] = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
+        elif row.kind == SEAL:
+            state.seal = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
+        elif row.kind == DEVIATION:
+            state.deviations.append(Deviation.model_validate(body["deviation"]))
+        elif row.kind == READ:
+            state.reading = {**body, "seq": row.seq}
+        elif row.kind == CONCLUSION:
+            state.conclusions[body["member"]] = {**body, "seq": row.seq}
+    for key, started in list(state.running.items()):
+        task = _tasks.get(started["job_id"])
+        if task is None or task.done():
+            state.interrupted[key] = state.running.pop(key)
+    return state
+
+
+def progress(state: State, *, data_readable: bool | None = None) -> Progress:
+    f = state.family
+    if f is None:
+        return Progress()
+    broken = tuple(
+        m["member"] for m in f.members if lock_hash(f.protocols[m["design_id"]]) != m["lock_hash"]
+    )
+    developed, confirmed, code_failed, failed, missing = set(), set(), [], [], []
+    for (design, part), done in state.done.items():
+        if "failure" in done:
+            failed.append(f"{design} ({part})")
+            continue
+        (developed if part == "development" else confirmed).add(design)
+        if done["check"]["status"] != "passed":
+            code_failed.append(f"{design} ({part})")
+        missing += done["result"].get("not_computed") or []
+    primary = tuple(m["member"] for m in f.members if m.get("primary", True))
+    return Progress(
+        received=True,
+        broken_locks=broken,
+        data_readable=data_readable,
+        designs=tuple(f.protocols),
+        developed=frozenset(developed),
+        code_failed=tuple(code_failed),
+        failed_runs=tuple(failed),
+        not_computed=tuple(missing),
+        confirms=tuple(f.confirms),
+        seal_opened=state.seal is not None,
+        seal_opened_before=bool((state.seal or {}).get("opened_before")),
+        confirmed=frozenset(confirmed),
+        read=state.reading is not None,
+        members=primary,
+        concluded=frozenset(state.conclusions),
+        deviations=len(state.deviations),
+        packaged=state.package is not None,
+        stale=tuple((state.package or {}).get("stale") or ()),
+    )
+
+
+# ---- the rows a run reads ----------------------------------------------------------------------
+
+
+async def _rows(app_state, protocol: Protocol, data_workspace_id: UUID, actor: Actor):
+    """Every row of the version the family was locked on, and its development rows (the
+    exploration part, or every row with no seal), read on the data host."""
+    from management.workspace.data import service as data_service
+    from management.workspace.data.jobs import jobs_of
+    from management.workspace.design import facts as input_facts
+
+    if protocol.data.publication_id is not None:
+        async with study_reads(app_state, data_workspace_id) as db:
+            return await input_facts.publication_rows(app_state, db, protocol.data)
+
+    def split(record):
+        work = data_service.cleaning(record)
+        version = work.clean_version(protocol.data.clean_version_id)
+        whole = work.tier2(version)
+        return whole, work.exploration(whole)
+
+    return await jobs_of(app_state).run(app_state, data_workspace_id, split, actor)
+
+
+def _table(
+    protocol: Protocol, part: Part, whole: pd.DataFrame, development: pd.DataFrame
+) -> tuple[bytes, int | None, dict[str, Any]]:
+    """The table a run reads, as parquet, the number of development rows before the sealed ones
+    (a confirmation), and what was read (counts and names only)."""
+    wanted = check.columns(protocol)
+    missing = [c for c in wanted if c not in whole.columns]
+    if missing:
+        raise KeyError(missing[0])
+    train_rows = None
+    if part == "development":
+        table = development
+    else:
+        sealed = whole.drop(index=development.index)
+        if len(sealed) == 0:
+            raise ValueError("the version has no sealed rows")
+        if protocol.question_type in ("describe", "compare_groups"):
+            table = sealed
+        else:
+            table = pd.concat([development, sealed])
+            train_rows = len(development)
+    table = table[wanted].reset_index(drop=True)
+    buffer = io.BytesIO()
+    table.to_parquet(buffer)
+    body = buffer.getvalue()
+    return (
+        body,
+        train_rows,
+        {
+            "part": part,
+            "rows": int(len(table)),
+            "development_rows": int(len(development)),
+            "sealed_rows": int(len(whole) - len(development)),
+            "columns": wanted,
+            "table_sha256": check.sha256(body),
+        },
+    )
+
+
+# ---- one run -----------------------------------------------------------------------------------
+
+
+async def _write(
+    app_state, workspace_id: UUID, kind: str, payload: dict[str, Any], user_id: UUID | None
+) -> StudyRecord:
+    async with study_writes(app_state, workspace_id) as db:
+        return await append_record(
+            db,
+            workspace_id,
+            kind=kind,
+            payload=payload,
+            actor_kind="user" if user_id else "system",
+            actor_user_id=user_id,
+        )
+
+
+async def _execute(
+    app_state,
+    workspace_id: UUID,
+    family: Family,
+    design: str,
+    part: Part,
+    job_id: str,
+    user_id: UUID,
+) -> None:
+    from management.workspace.design.run import UNAVAILABLE, _sandbox
+
+    member = family.member(design)
+    protocol = family.protocols[design]
+    base = {"family": family.ref, "design": design, "part": part, "job_id": job_id}
+    started = datetime.now(UTC)
+    try:
+        async with _semaphore(app_state):
+            actor = Actor("user", user_id, "execution")
+            whole, development = await _rows(
+                app_state, protocol, UUID(member["data_workspace_id"]), actor
+            )
+            table, train_rows, read_facts = await run_in_threadpool(
+                _table, protocol, part, whole, development
+            )
+            s = load(protocol.standard)
+            plan = run_plan(protocol, part, train_rows=train_rows, standard=s)
+            sent = check.sandbox_files()
+            files = {
+                **sent,
+                "runfn.py": member["run_source"].encode("utf-8"),
+                "plan.json": json.dumps(plan).encode("utf-8"),
+                "table.parquet": table,
+            }
+            timeout = int(float(s.execution["budget_minutes"]) * 60)
+            got = await _sandbox(app_state, files, timeout)
+    except Exception as error:  # noqa: BLE001 - a run that cannot start is recorded, not raised
+        logger.warning(
+            "execution run %s failed before the sandbox: %s", job_id, type(error).__name__,
+            exc_info=True,
+        )  # fmt: skip
+        got = f"the rows could not be read ({type(error).__name__})"
+        read_facts, plan, files = {}, {}, {}
+    if isinstance(got, str):
+        failure = (
+            "No sandbox is available: start Docker with the data stage's image, then run again."
+            if got == UNAVAILABLE
+            else f"The run stopped: {got}."
+        )
+        await _write(
+            app_state,
+            workspace_id,
+            DONE,
+            {
+                **base,
+                "summary": f"{design} on the {part} rows did not run.",
+                "failure": failure,
+                "data": read_facts,
+            },
+            user_id,
+        )
+        return
+    facts, scores = got
+    result = read(
+        protocol, design=design, member=member["member"], part=part, facts=facts, scores=scores
+    )
+    checked = check.report(
+        protocol, facts, scores, run_source=member["run_source"], sent=sent, attempt=1
+    )
+    payload = {
+        **base,
+        "summary": f"{design} ran on the {part} rows: {len(result.items)} result(s) frozen.",
+        "result": result.model_dump(mode="json"),
+        "result_sha256": result.digest(),
+        "check": {
+            "status": checked.status,
+            "problems": [p.model_dump(mode="json") for p in checked.problems],
+            "leakage": [i.model_dump(mode="json") for i in checked.leakage],
+        },
+        "environment": scores.get("environment"),
+        "code": {
+            name: check.sha256(body) for name, body in files.items() if name != "table.parquet"
+        },
+        "plan_sha256": check.sha256(json.dumps(plan, sort_keys=True)),
+        "data": read_facts,
+        "seconds": round((datetime.now(UTC) - started).total_seconds(), 2),
+    }
+    await _write(app_state, workspace_id, DONE, payload, user_id)
+
+
+async def start_runs(
+    app_state, workspace: Workspace, part: Part, designs: list[str] | None, *, user_id: UUID
+) -> list[dict[str, Any]]:
+    """Start the runs of ``part`` for ``designs`` (every design that has one, when None). A run
+    already frozen is not run again: a correction is a deviation, then a new family."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        family = state.family
+        if family is None:
+            raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
+        wanted = designs or [d for d in family.protocols if part in family.parts(d)]
+        if part == "sealed":
+            if state.seal is None:
+                raise APIError(409, "SEAL_CLOSED", "Open the sealed rows first, with the reason")
+            refused = [d for d in wanted if d not in family.confirms]
+            if refused:
+                raise APIError(
+                    409,
+                    "NOT_A_CONFIRMATION",
+                    f"{', '.join(refused)} do not confirm on the sealed rows",
+                )
+        await runs.ensure_open(db, app_state, held, actor_user_id=user_id, title="Execution")
+        started = []
+        for design in wanted:
+            family.member(design)
+            key = (design, part)
+            done = state.done.get(key)
+            if key in state.running or (done is not None and "failure" not in done):
+                continue
+            job_id = str(uuid4())
+            await append_record(
+                db,
+                workspace.id,
+                kind=STARTED,
+                actor_kind="user",
+                actor_user_id=user_id,
+                payload={
+                    "family": family.ref,
+                    "design": design,
+                    "part": part,
+                    "job_id": job_id,
+                    "summary": f"Started {design} on the {part} rows.",
+                },
+            )
+            started.append({"design": design, "part": part, "job_id": job_id})
+    for job in started:
+        task = asyncio.create_task(
+            _execute(
+                app_state, workspace.id, family, job["design"], job["part"], job["job_id"], user_id
+            )
+        )
+        _tasks[job["job_id"]] = task
+        task.add_done_callback(lambda t, j=job["job_id"]: _tasks.pop(j, None))
+    return started
+
+
+async def settle() -> None:
+    """Wait for every run started in this process (tests, shutdown)."""
+    while _tasks:
+        await asyncio.gather(*list(_tasks.values()), return_exceptions=True)
+
+
+# ---- the seal, the deviations, the reading -----------------------------------------------------
+
+
+def _seal_id(family: Family) -> str:
+    sealed = family.data.get("sealed") or {}
+    return sealed.get("id") or f"sha256:{family.data['clean_sha256']}"
+
+
+async def open_seal(
+    app_state, workspace: Workspace, reason: str, *, user_id: UUID
+) -> dict[str, Any]:
+    """Open the sealed rows once for the family, then run every design that confirms on them.
+    Refused before every such design ran on its development rows with its code checked: a seal
+    is not spent on a plan that cannot run."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        family = state.family
+        if family is None:
+            raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
+        if not family.confirms:
+            raise APIError(409, "NOTHING_TO_CONFIRM", "No design of this family confirms")
+        if state.seal is not None:
+            return state.seal
+        unready = [
+            d
+            for d in family.confirms
+            if "result" not in state.done.get((d, "development"), {})
+            or state.done[(d, "development")]["check"]["status"] != "passed"
+        ]
+        if unready:
+            raise APIError(
+                409,
+                "NOT_READY",
+                f"Run {', '.join(unready)} on the development rows, with the code check passed, "
+                "before the seal is opened: it opens once",
+            )
+        seal_id = _seal_id(family)
+        sealed = family.data.get("sealed") or {}
+        before = (
+            bool(sealed.get("spent"))
+            or await db.scalar(
+                select(StudyRecord.id)
+                .where(
+                    StudyRecord.study_id == workspace.project_id,
+                    StudyRecord.kind.in_((SEAL, "explore.confirmation_opened")),
+                    StudyRecord.payload["seal_id"].as_string() == seal_id,
+                )
+                .limit(1)
+            )
+            is not None
+        )
+        await append_record(
+            db,
+            workspace.id,
+            kind=SEAL,
+            actor_kind="user",
+            actor_user_id=user_id,
+            payload={
+                "family": family.ref,
+                "seal_id": seal_id,
+                "designs": family.confirms,
+                "reason": reason.strip(),
+                "opened_before": before,
+                "summary": "The sealed rows were opened for the family's confirmation.",
+            },
+        )
+    await start_runs(app_state, workspace, "sealed", None, user_id=user_id)
+    async with study_reads(app_state, workspace.id) as db:
+        return (await state_of(db, workspace)).seal or {}
+
+
+async def add_deviation(
+    app_state,
+    workspace: Workspace,
+    design: str,
+    what: str,
+    why: str,
+    changes_test: bool,
+    *,
+    user_id: UUID,
+) -> Deviation:
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        if state.family is None:
+            raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
+        state.family.member(design)
+        seen = any(k[0] == design and "result" in v for k, v in state.done.items())
+        deviation = Deviation(
+            design=design,
+            what=what,
+            why=why,
+            after_results=seen,
+            changes_test=changes_test,
+            by=str(user_id),
+            at=datetime.now(UTC).isoformat(),
+        )
+        await append_record(
+            db,
+            workspace.id,
+            kind=DEVIATION,
+            actor_kind="user",
+            actor_user_id=user_id,
+            payload={
+                "family": state.family.ref,
+                "deviation": deviation.model_dump(mode="json"),
+                "summary": f"Deviation from {design}: {what}",
+            },
+        )
+        return deviation
+
+
+def members_of(state: State) -> tuple[list[Member], list[str]]:
+    """Every frozen result with its label, and what could not be computed."""
+    f = state.family
+    assert f is not None
+    found, missing = [], []
+    for design, part in state.needed():
+        done = state.done.get((design, part))
+        protocol = f.protocols[design]
+        if done is None or "failure" in done:
+            missing.append(
+                f"{design} on the {part} rows: {(done or {}).get('failure') or 'not run'}"
+            )
+            continue
+        result = Result.model_validate(done["result"])
+        missing += [f"{design}: {m}" for m in result.not_computed]
+        found.append(
+            Member(
+                design=design,
+                protocol=protocol,
+                result=result,
+                label=label(
+                    protocol,
+                    part,
+                    deviations=[d for d in state.deviations if d.design == design],
+                    code_check=done["check"]["status"],
+                    seal_opened_before=part == "sealed"
+                    and bool((state.seal or {}).get("opened_before")),
+                ),
+            )
+        )
+    return found, missing
+
+
+async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str, Any]:
+    """Read the family together, once every run it needs has ended: frozen."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        if state.family is None:
+            raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
+        if state.reading is not None:
+            return state.reading
+        open_ = [f"{d} ({p})" for d, p in state.needed() if (d, p) not in state.done]
+        if open_:
+            raise APIError(
+                409,
+                "RUNS_OPEN",
+                f"The family is read once every result is in: still open {', '.join(open_)}",
+            )
+        members, missing = members_of(state)
+        readings = read_family(members)
+        body = {
+            "family": state.family.ref,
+            "readings": [r.model_dump(mode="json") for r in readings],
+            "not_computed": missing,
+            "results": {
+                f"{m.design}/{m.result.part}": state.done[(m.design, m.result.part)][
+                    "result_sha256"
+                ]
+                for m in members
+            },
+            "summary": f"The family was read together: {len(readings)} result(s).",
+        }
+        await append_record(
+            db, workspace.id, kind=READ, payload=body, actor_kind="user", actor_user_id=user_id
+        )
+        return body
+
+
+async def conclude(
+    app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID
+) -> dict[str, Any]:
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        if state.reading is None:
+            raise APIError(409, "NOT_READ", "Read the results before writing a conclusion")
+        members = {m["member"] for m in state.family.members}
+        if member not in members:
+            raise APIError(404, "NOT_FOUND", f"No hypothesis {member} in the family")
+        body = {
+            "family": state.family.ref,
+            "member": member,
+            "text": text.strip(),
+            "by": str(user_id),
+            "summary": f"The researcher's conclusion for {member}.",
+        }
+        await append_record(
+            db,
+            workspace.id,
+            kind=CONCLUSION,
+            payload=body,
+            actor_kind="user",
+            actor_user_id=user_id,
+        )
+        return body
+
+
+# ---- the package -------------------------------------------------------------------------------
+
+
+async def _products(db: AsyncSession, workspace: Workspace, state: State) -> list[package.Product]:
+    """Every product of the four Workspaces the family rests on, by the hash it was handed on
+    with, and its hash now."""
+    f = state.family
+    assert f is not None
+    found = [
+        package.Product(
+            stage="data",
+            kind="data.version",
+            title=f"Data version {f.data['clean_version_id']}",
+            sha256=f.data["clean_sha256"],
+            ref={
+                "workspace_id": f.data["workspace_id"],
+                "publication_id": f.data.get("publication_id"),
+            },
+        )
+    ]
+    seen_questions: set[str] = set()
+    for m in f.members:
+        protocol = f.protocols[m["design_id"]]
+        q = protocol.question
+        if q.object_id not in seen_questions and not q.object_id.startswith("input:"):
+            seen_questions.add(q.object_id)
+            row = await objects.creation(db, workspace.project_id, q.object_id, q.version)
+            if row is not None:
+                handed = (row.payload or {}).get("data") or {}
+                digest = handed.get("document_sha256") or check.sha256(
+                    json.dumps(handed, sort_keys=True)
+                )
+                found.append(
+                    package.Product(
+                        stage="question",
+                        kind=str(row.object_kind),
+                        title=q.text,
+                        sha256=digest,
+                        ref={"object_id": q.object_id, "version": q.version},
+                    )
+                )
+        latest = await objects.latest_version(db, workspace.project_id, m["design_id"])
+        now = None
+        if latest is not None and latest != m["version"]:
+            row = await objects.creation(db, workspace.project_id, m["design_id"], latest)
+            now = ((row.payload or {}).get("data") or {}).get("lock_hash") if row else None
+            now = now or f"draft-v{latest}"
+        found.append(
+            package.Product(
+                stage="design",
+                kind="design.protocol",
+                title=m["title"]
+                if m["title"].startswith(f"{m['member']}:")
+                else f"{m['member']}: {m['title']}",
+                sha256=m["lock_hash"],
+                current_sha256=now,
+                ref={"object_id": m["design_id"], "version": m["version"]},
+            )
+        )
+    for (design, part), done in state.done.items():
+        if "result_sha256" in done:
+            found.append(
+                package.Product(
+                    stage="execution",
+                    kind="execution.result",
+                    title=f"{f.member(design)['member']} on the {part} rows",
+                    sha256=done["result_sha256"],
+                    ref={"job_id": done["job_id"]},
+                )
+            )
+    return found
+
+
+async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
+    """The research package, as a committed object holding its files (text, no row of data)."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        f = state.family
+        if f is None or state.reading is None:
+            raise APIError(409, "NOT_READ", "Read the results before assembling the package")
+        products = await _products(db, held, state)
+        from logos_execution_core.family import Reading
+
+        readings = [Reading.model_validate(r) for r in state.reading["readings"]]
+        limitations = [x for r in readings for x in r.reasons if r.level != "confirmation"]
+        text = report.render(
+            title=title,
+            products=products,
+            protocols=f.protocols,
+            readings=readings,
+            deviations=state.deviations,
+            conclusions={k: v["text"] for k, v in state.conclusions.items()},
+            limitations=limitations,
+            not_computed=state.reading["not_computed"],
+        )
+        files: dict[str, bytes] = {
+            "report.md": text.encode("utf-8"),
+            "readings.json": json.dumps(state.reading["readings"], indent=2).encode("utf-8"),
+            "deviations.json": json.dumps(
+                [d.model_dump(mode="json") for d in state.deviations], indent=2
+            ).encode("utf-8"),
+        }
+        if state.seal is not None:  # the one opening of the sealed rows, as the record holds it
+            files["seal.json"] = json.dumps(
+                {k: state.seal.get(k) for k in
+                 ("seal_id", "designs", "reason", "opened_before", "seq", "at")},
+                indent=2,
+            ).encode("utf-8")  # fmt: skip
+        actions = []
+        for (design, part), done in sorted(state.done.items()):
+            if "result" not in done:
+                continue
+            name = f"results/{design}-{part}.json"
+            files[name] = json.dumps(done["result"], indent=2).encode("utf-8")
+            actions.append(
+                package.Action(
+                    id=f"run-{design}-{part}",
+                    name=f"{design} on the {part} rows",
+                    reads=[f"#data-{f.data['clean_sha256'][:16]}", f"protocols/{design}.json"],
+                    ran_with=done["code"],
+                    made=[name],
+                    ended_at=done.get("at", ""),
+                    environment=(done.get("environment") or {}).get("id"),
+                )
+            )
+        for m in f.members:
+            files[f"protocols/{m['design_id']}.json"] = json.dumps(
+                m["protocol"], indent=2, sort_keys=True
+            ).encode("utf-8")
+            files[f"code/{m['design_id']}.py"] = m["run_source"].encode("utf-8")
+        # the platform's harness and scorer, when they are still the bytes every run used
+        used = [done.get("code") or {} for done in state.done.values() if "result" in done]
+        for name, body in check.sandbox_files().items():
+            if used and all(u.get(name) == check.sha256(body) for u in used):
+                files[f"code/platform/{name}"] = body
+        assembled = package.assemble(
+            title=title,
+            description="The research package of one family: four Workspaces, by hash.",
+            created_at=datetime.now(UTC).isoformat(),
+            files=files,
+            products=products,
+            actions=actions,
+        )
+        stale = [p.title for p in products if p.stale]
+        row = await objects.create_object(
+            db,
+            held,
+            object_kind=PACKAGE,
+            status="committed",
+            actor_kind="user",
+            actor_user_id=user_id,
+            object_id=(state.package or {}).get("object_id"),
+            data={
+                "family": f.ref,
+                "title": title,
+                "stale": stale,
+                "files": {k: v.decode("utf-8") for k, v in assembled.items()},
+                "sha256": package.sha256(assembled["SHA256SUMS"]),
+            },
+            summary=f"Research package: {len(assembled)} files"
+            + (f", {len(stale)} stale product(s)" if stale else "")
+            + ".",
+        )
+        return row
+
+
+def zipped(files: dict[str, str]) -> bytes:
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name in sorted(files):
+            info = zipfile.ZipInfo(f"research-package/{name}", date_time=(2026, 1, 1, 0, 0, 0))
+            archive.writestr(info, files[name])
+    return buffer.getvalue()

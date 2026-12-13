@@ -741,14 +741,6 @@
     },
     "ProfileResult": {
       "properties": {
-        "disclosure": {
-          "enum": [
-            "standard",
-            "strict"
-          ],
-          "title": "Disclosure",
-          "type": "string"
-        },
         "n_rows": {
           "minimum": 0,
           "title": "N Rows",
@@ -772,8 +764,7 @@
         "report",
         "variables",
         "n_rows",
-        "split",
-        "disclosure"
+        "split"
       ],
       "title": "ProfileResult",
       "type": "object"
@@ -836,7 +827,6 @@
           "enum": [
             "small_exposure_level",
             "small_estimate_support",
-            "free_code_at_strict_disclosure",
             "code_not_committed",
             "column_absent",
             "split_differs",

@@ -804,14 +804,6 @@
   "$id": "urn:research-contract:ProfileResult",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
-    "disclosure": {
-      "enum": [
-        "standard",
-        "strict"
-      ],
-      "title": "Disclosure",
-      "type": "string"
-    },
     "n_rows": {
       "minimum": 0,
       "title": "N Rows",
@@ -835,8 +827,7 @@
     "report",
     "variables",
     "n_rows",
-    "split",
-    "disclosure"
+    "split"
   ],
   "title": "ProfileResult",
   "type": "object"
