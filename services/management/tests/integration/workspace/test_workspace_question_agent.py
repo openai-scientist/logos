@@ -172,6 +172,37 @@ async def test_question_decision_is_applied_once_to_the_snapshot_previewed(harne
         assert "changed" in sent(s.model, "primary")
 
 
+async def test_a_choice_of_an_earlier_version_is_refused_naming_the_latest(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question", name="Research")
+        base = f"{s.base}/{ws['id']}"
+        proposed = await client.post(
+            f"{base}/question/questions", headers=s.headers,
+            json={"text": "What share of interviews describes renewal barriers?",
+                  "source": "researcher", "kind": "describe", "family": "describe",
+                  "why_it_matters": "Understand the barriers", "done_when": "Estimate the share"},
+        )  # fmt: skip
+        old = proposed.json()["data"]["id"]
+        revised = await client.patch(
+            f"{base}/question/questions/{old}", headers=s.headers,
+            json={"why_it_matters": "Plan the renewal calls"},
+        )  # fmt: skip
+        assert revised.status_code == 201, revised.text
+        new = revised.json()["data"]["id"]
+        harness.app.state.workspace_toolkits = None
+        s.model.extend([
+            [call("question_request_choose", "stale", question_id=old,
+                  reason="Guide the search", selection_level="working")],
+            [assistant_message("Use the latest version.")],
+        ])  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], session["id"], "Select the working question.")
+        assert not [r for r in await records(harness, ws["id"])
+                    if r.kind == "approval.requested"]  # no empty card  # fmt: skip
+        assert f"latest version of this question is {new}" in sent(s.model, "stale")
+
+
 async def test_researcher_can_reopen_a_deferred_hypothesis(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)

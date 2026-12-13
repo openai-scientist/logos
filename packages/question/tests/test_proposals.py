@@ -50,8 +50,12 @@ def test_a_change_of_meaning_loses_the_choice_and_a_new_version_is_based_on_the_
     assert worded.chosen_by == BY and worded.based_on == [first.id] and worded.version == 2
     changed = proposals.revise_question(record, data, worded.id, text="Do hours lower grades?")
     assert changed.chosen_by is None and not changed.main
-    with pytest.raises(ValueError, match="latest version"):
+    with pytest.raises(ValueError, match=f"latest version of this question is {changed.id}"):
         proposals.revise_question(record, data, first.id, text="old")
+    with pytest.raises(ValueError, match=f"latest version of this question is {changed.id}"):
+        proposals.find(record, worded.id)
+    with pytest.raises(ValueError, match="no question q-none"):
+        proposals.find(record, "q-none")
 
 
 def test_threats_are_named_only_where_another_explanation_can_stand():

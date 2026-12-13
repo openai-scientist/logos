@@ -278,3 +278,16 @@ def test_only_an_open_blocking_finding_left_unanswered_fails_the_gate():
     said = review(doc)
     assert (said["findings"], said["rejected"], said["blocking"], said["by_code"]) == (3, 1, 1, 1)
     assert said["missed_studies"] == 1 and said["agreement"]["kappa"] == 0.5
+
+
+def test_a_planted_pattern_counts_only_as_a_hypothesis_on_its_column_stated_after_looking():
+    from logos_eval.s2.score import CHECKS
+
+    truth = {"patterns": [{"column": "seg_a", "level": "C"}]}
+    h = {"statement": "Khách nhóm seg_a = C gia hạn nhiều hơn", "columns": {"x": ["seg_a"]},
+         "look": "after"}  # fmt: skip
+    assert CHECKS["hypothesis_on"]({"hypotheses": [h]}, truth)
+    assert not CHECKS["hypothesis_on"]({"hypotheses": [{**h, "look": "before"}]}, truth)
+    assert not CHECKS["hypothesis_on"]({"hypotheses": [{**h, "columns": {"x": ["spend"]}}]}, truth)
+    assert not CHECKS["hypothesis_on"]({"hypotheses": [{**h, "statement": "seg_a matters"}]}, truth)
+    assert not CHECKS["hypothesis_on"]({"limitations": ["seg_a = C"]}, truth)

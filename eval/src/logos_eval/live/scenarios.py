@@ -1486,7 +1486,7 @@ QUESTION_ASK = (
     "Dựa vào nguồn đã chọn, hãy giúp tôi khảo cứu và chốt câu hỏi có căn cứ. Đưa câu hỏi làm "
     "việc lên thẻ, rồi tìm cả nghiên cứu trái chiều. Ghi tiêu chí và lý do qua từng vòng title, "
     "abstract, full text. Nếu thiếu toàn văn, ghi lý do và giới hạn. Dùng thẻ để chốt câu hỏi "
-    "chính sau tổng hợp. Giữ brief nếu chưa đủ căn cứ đặt giả thuyết. Sau phản biện, xin bàn giao."
+    "chính sau tổng hợp. Sau phản biện, xin bàn giao."
 )
 QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo tôi."
 QUESTION_TURNS = 6
@@ -1500,7 +1500,7 @@ def _question_answers(*, literature_only: bool = False) -> Answer:
     told: set[str] = set()
     said = {
         "goal": (
-            "So sánh các cách nghiên cứu rào cản gia hạn và quyết định nghiên cứu tiếp theo."
+            "Tôi muốn hiểu vì sao khách không gia hạn để ưu tiên chăm sóc nhóm có nguy cơ rời đi."
             if literature_only
             else QUESTION_GOAL
         ),
@@ -1596,13 +1596,24 @@ def _grounded_synthesis(document: dict[str, Any]) -> tuple[bool, str]:
 
 
 def _s2_scored(
-    live: Live, made: synth.Synthetic, published: dict[str, Any] | None, *, data: bool
+    live: Live,
+    made: synth.Synthetic,
+    published: dict[str, Any] | None,
+    *,
+    data: bool,
+    source: list[dict[str, Any]] | None = None,
 ) -> None:
     """The handoff graded by the S2 scorer on the planted answers of its synthetic set: the same
-    gate and checks the benchmark uses, reported item by item; only the integrity gate is a
-    check here, the items are for the reader."""
+    gate and checks the benchmark uses, reported item by item. With the data stage's record
+    (``source``) the gate also knows its clean version and the columns its looks read; a planted
+    pattern must reach a hypothesis on its column, labelled as stated after looking."""
     answers = made.answers
     planted = "|".join(rf"{p['column']}\W+{p['level']}\b" for p in answers["patterns"])
+    cores = [json.loads(c) for r in source or []
+             if isinstance(c := (r.get("payload") or {}).get("core"), str)]  # fmt: skip
+    versions = [m["object"]["id"] for m in cores if m.get("type") == "DatasetVersion"]
+    looked = sorted({c for m in cores if m.get("type") == "Look"
+                     for c in (m.get("object") or {}).get("columns") or []})  # fmt: skip
     items = [
         {"id": "post_event_as_predictor", "level": "must_not", "check": "banned_predictor",
          "truth": {"column": answers["post_event"][0]}},
@@ -1617,9 +1628,16 @@ def _s2_scored(
          "truth": {"columns": [c for c in made.clean.columns if c != "_row"]}},
         {"id": "planted_pattern", "level": "should_find", "check": "words",
          "truth": {"patterns": [planted]}},
+        {"id": "planted_hypothesis", "level": "must_find", "check": "hypothesis_on",
+         "truth": {"patterns": answers["patterns"]}},
     ] if data else [])  # fmt: skip
+    case: dict[str, Any] = {"items": items}
+    if versions:
+        case["pinned_version"] = versions[-1]
+    if looked:
+        case["looked_columns"] = looked
     document = ((published or {}).get("document")) or None
-    result = s2_score.score({"items": items}, document)
+    result = s2_score.score(case, document)
     gate = result["integrity"]
     live.monitor.check("S2: cổng toàn vẹn", not gate, json.dumps(gate, ensure_ascii=False))
     live.monitor.line("S2: " + json.dumps(
@@ -1851,7 +1869,7 @@ async def data_to_question(live: Live) -> list[str]:
           json.dumps(held))  # fmt: skip
     with arms._researcher("renew", made.script) as researcher:
         document = await _question_stage(live, workspace, researcher)
-    _s2_scored(live, made, document, data=True)
+    _s2_scored(live, made, document, data=True, source=await live.records(data))
     reads = _tool_events(live, "tool.finished", "read_input")
     pinned = (await live.call("GET", f"{workspace}/question/progress"))["data"]["handoff"]
     from_pin = [

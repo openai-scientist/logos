@@ -352,11 +352,24 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         return await preview_card(build)
 
+    async def refused_choice(arguments) -> str | None:
+        """A question that is not a current version is refused at once, naming the current one:
+        no card is asked for a choice that cannot hold."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record, _ = await card_state(db, workspace)
+        try:
+            proposals.find(record, str(arguments.get("question_id", "")))
+        except ValueError as error:
+            return str(error)
+        return None
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=True,
         preview=choose_preview,
+        refuses=refused_choice,
         title="Choose the {selection_level} research question",
     )
     async def question_request_choose(
@@ -367,6 +380,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Ask the researcher to select a working question for literature, or the primary
         question after synthesis. Explain why this question serves the stated purpose and what
         it leaves open. The researcher can decline and suggest a different question."""
+        if why := await refused_choice({"question_id": question_id}):
+            raise Refused(why)
         return await apply_card("question_request_choose", lambda r, d, key: proposals.choose(
             r, d, question_id, by=str(context.user_id), reason=reason, level=selection_level,
             approval_key=key,

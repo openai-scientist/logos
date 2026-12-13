@@ -26,9 +26,20 @@ def hypotheses(record: StudyRecord) -> list[Hypothesis]:
 
 
 def find(record: StudyRecord, question_id: str) -> Question:
-    for item in questions(record):
+    current = questions(record)
+    for item in current:
         if item.id == question_id:
             return item
+    by_id = {q.id: q for q in record.items(Question)}
+    for item in current:
+        prior = item
+        while prior.based_on and prior.based_on[0] in by_id:
+            prior = by_id[prior.based_on[0]]
+            if prior.id == question_id:
+                raise ValueError(
+                    f"{question_id} is an earlier version: the latest version of this "
+                    f"question is {item.id}, use that id"
+                )
     raise ValueError(f"no question {question_id}: name the latest version of a question")
 
 
