@@ -63,7 +63,7 @@ async def retrieve(state, db, project_id, ids, question):
                         }
                     )
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-        raise APIError(502, "PAPERS_UNAVAILABLE", "Document retrieval failed") from exc
+        raise client.retrieval_error(exc, "Document retrieval failed") from exc
     while excerpts and len(json.dumps(excerpts, ensure_ascii=False)) > 12000:
         excerpts.pop()
         provenance.pop()

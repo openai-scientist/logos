@@ -92,6 +92,17 @@ def embedding_config() -> dict:
     return config
 
 
+def hf_reason(status: int) -> str:
+    """What a Hugging Face Inference API status means for the admin."""
+    return {
+        401: "the token was refused",
+        403: 'the token may not call Inference Providers; give it the "Make calls to '
+        'Inference Providers" permission',
+        404: "the model was not found or does not serve feature extraction",
+        429: "the token is over its rate limit; try again later",
+    }.get(status, f"HTTP {status}")
+
+
 class HuggingFaceEmbedding:
     """Feature extraction on the Hugging Face Inference API, pooled and normalized to unit length."""
 
@@ -110,8 +121,11 @@ class HuggingFaceEmbedding:
             },
             method="POST",
         )
-        with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed host
-            values = json.loads(response.read())
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed host
+                values = json.loads(response.read())
+        except urllib.error.HTTPError as exc:
+            raise HTTPException(502, f"Hugging Face: {hf_reason(exc.code)}") from exc
         if not isinstance(values, list) or len(values) != len(texts):
             raise ValueError("Unexpected feature-extraction answer")
         return [self._pool(item) for item in values]
@@ -333,12 +347,6 @@ def test_embedding(body: EmbeddingTest | None = None):
                 )
     except HTTPException:
         raise
-    except urllib.error.HTTPError as exc:
-        reason = {401: "the token was refused", 403: "the token may not call Inference Providers; give it the \"Make calls to Inference Providers\" permission",
-                  404: "the model was not found or does not serve feature extraction"}  # fmt: skip
-        raise HTTPException(
-            502, f"Hugging Face: {reason.get(exc.code, f'HTTP {exc.code}')}"
-        ) from exc
     except Exception as exc:
         raise HTTPException(502, "Embedding test failed") from exc
     return {"latency_ms": round((time.monotonic() - started) * 1000), "model": model.model}

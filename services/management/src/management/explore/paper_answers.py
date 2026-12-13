@@ -570,7 +570,7 @@ async def _answer(
             return clarification()
         raise
     except httpx.HTTPError as exc:
-        raise APIError(502, "PAPERS_UNAVAILABLE", "Paper service is unavailable") from exc
+        raise client.retrieval_error(exc, "Paper service is unavailable") from exc
     for chunk in chunks:
         source = snapshot.get(str(chunk.get("file_id")))
         if (

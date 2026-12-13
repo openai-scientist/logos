@@ -99,3 +99,28 @@ async def delete(state: Any, project_id: UUID, file_id: UUID) -> None:
     async with client_for(state) as client:
         response = await client.delete(f"/files/{file_id}", params={"project_id": str(project_id)})
         response.raise_for_status()
+
+
+def retrieval_error(exc: Exception, message: str) -> APIError:
+    """What a failed search of the Papers service means for the person asking. A 409 is an index
+    that needs reindexing or an embedding without its Hugging Face key, not an outage."""
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 409:
+        try:
+            detail = str(exc.response.json().get("detail") or "")
+        except ValueError:
+            detail = ""
+        if "token" in detail.lower():
+            return APIError(
+                409,
+                "EMBEDDING_NOT_CONFIGURED",
+                "Document search needs a Hugging Face key with access to Inference Providers; "
+                "an admin sets it in Models & Providers → Embedding model.",
+            )
+        return APIError(
+            409,
+            "PAPERS_REINDEX_REQUIRED",
+            "These documents were indexed with an embedding model that is no longer used. "
+            "An admin saves the Hugging Face embedding model in Models & Providers "
+            "to reindex them.",
+        )
+    return APIError(502, "PAPERS_UNAVAILABLE", message)

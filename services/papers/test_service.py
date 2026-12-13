@@ -392,3 +392,19 @@ def test_settings_come_from_management_and_vectors_from_hugging_face(monkeypatch
     assert app.embedding_model("org/other", "candidate").api_key == "candidate"
     with pytest.raises(app.HTTPException, match="model id"):
         app.embedding_model("not a model")
+
+
+def test_a_refused_hugging_face_call_names_the_reason(monkeypatch):
+    import urllib.error
+
+    def urlopen(request, timeout):
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr(app.urllib.request, "urlopen", urlopen)
+    model = app.HuggingFaceEmbedding("org/m", "hf-token")
+    with pytest.raises(app.HTTPException, match="Inference Providers") as refused:
+        list(model.query_embed("q"))
+    assert refused.value.status_code == 502
+    monkeypatch.setattr(app, "embedding_model", lambda m=None, k=None: model)
+    with pytest.raises(app.HTTPException, match="Inference Providers"):
+        app.test_embedding()
