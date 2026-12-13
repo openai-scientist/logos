@@ -280,3 +280,19 @@ def test_the_library_is_read_by_the_same_scorer(tmp_path, monkeypatch):
     clean, faulty = runner.rows_of(tmp_path / "r")
     assert clean["detail"]["alarms"] == 1
     assert faulty["detail"]["s1"]["must_find"]["found"] == 0  # its number is missing
+
+
+def test_a_code_handed_on_as_unknown_changes_no_score(raw):
+    # the dataset stage hands on a code taken out as missing for a reason not known as a
+    # limitation with no Finding: it is the next stage's to read, and names no fault here
+    before = scored(raw)
+    handoff = get(raw, "handoff")
+    handoff["limitations"] = [*(handoff.get("limitations") or []), {
+        "id": "code_meaning_unknown-s9", "kind": "code_meaning_unknown",
+        "text": "what 999 stood for in pdays is not known: taken out as missing",
+        "columns": ["pdays"],
+    }]  # fmt: skip
+    put(raw, "handoff", handoff)
+    after = scored(raw)
+    assert after["errors"] == before["errors"]
+    assert after["criteria"] == before["criteria"]
