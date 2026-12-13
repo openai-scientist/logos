@@ -344,6 +344,13 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             [function_call("execution_analyse",
                            {"design": first, "part": "development", "purpose": "one row",
                             "fork": "", "code": ONE_ROW}, call_id="small")],
+            [function_call("execution_draft_conclusion",
+                           {"member": "H1", "text": "The locked rule concluded at the confirmation "
+                            "level, with the interval shown; the forks agree."}, call_id="dr")],
+            [function_call("execution_request",
+                           {"to": "data", "what": "A unit column for the split",
+                            "reason": "Rows may repeat a person; a grouped split needs the unit."},
+                           call_id="rq")],
             [function_call("execution_propose_deviation",
                            {"design": first, "what": "Report the calibration slope too",
                             "reason": "The team asked for calibration beside discrimination.",
@@ -366,7 +373,16 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert {r["member"] for r in outputs["rd"]["readings"]} == {"H1", "H2"}
         assert all(r["rule"] for r in outputs["rd"]["readings"])
         rows = await records(harness, exec_ws["id"])
-        assert any(r.kind == "approval.requested" and r.payload["call_id"] == "dv" for r in rows)
+        asked = next(
+            r for r in rows if r.kind == "approval.requested" and r.payload["call_id"] == "dv"
+        )
+        # the researcher sees what the deviation touches before deciding
+        impact = json.loads(asked.payload["preview"]["execution"])
+        assert impact["after_results"] is True and impact["effect"].startswith("reported only")
+        view = (await client.get(base)).json()["data"]
+        assert view["drafts"]["H1"]["text"].startswith("The locked rule")
+        assert view["requests"][0]["to"] == "data"
+        assert view["conclusions"] == {}  # a draft is never the researcher's conclusion
         before = len((await client.get(base)).json()["data"]["deviations"])
         approved = await client.post(
             f"{s.base}/{exec_ws['id']}/sessions/{sess['id']}/approvals",
@@ -407,6 +423,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "### The other analyses locked beside the main one" in report
         assert "robust standard errors" in report and "Carried out by the assistant" in report
         assert "### Analyses beside the plan (exploration)" in report
+        assert "Asked of the data Workspace and not part of this result" in report
         assert "research-package/analyses/" in "".join(archive.namelist())
         products = json.loads(archive.read("research-package/products.json"))
         assert {p["stage"] for p in products} >= {"data", "design", "execution"}

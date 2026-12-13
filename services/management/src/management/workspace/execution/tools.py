@@ -19,8 +19,9 @@ from logos_execution.forks import variants
 
 from management.core.errors import APIError
 from management.workspace.execution import service
+from management.workspace.execution.service import DRAFTED, REQUEST
 from management.workspace.models import Workspace
-from management.workspace.record import study_reads
+from management.workspace.record import append_record, study_reads, study_writes
 
 
 def _result(data: Any) -> Result:
@@ -171,10 +172,28 @@ def execution_toolkit(context) -> list[ToolSpec]:
             return "give the reason in at least 20 characters: it is printed in the package"
         return None
 
+    async def _deviation_impact(design: str, what: str, reason: str, changes_test: bool) -> Result:
+        """What the deviation touches, shown with its approval: the runs of the design, whether
+        a result was already seen, and what that does to the design's level."""
+        _, state = await _state()
+        f = state.family
+        if f is None or design not in f.protocols:
+            return _result({"design": design, "known": False})
+        seen = any(d == design and "result" in v for (d, _p), v in state.done.items())
+        runs = sorted(f"{d}/{p}" for (d, p) in state.done if d == design)
+        if changes_test and seen:
+            effect = "lowers this design to exploration: a test changed after a result was seen"
+        elif changes_test:
+            effect = "the test changes before any result: the design keeps its level"
+        else:
+            effect = "reported only: no test changes, no level changes"
+        return _result({"design": design, "runs": runs, "after_results": seen, "effect": effect,
+                        "read_already": state.reading is not None})  # fmt: skip
+
     @tool(
         reads_outcome=False, changes_data=False, decision=True,
         title="Đề xuất lệch khỏi kế hoạch của {design}: {what}",
-        refuses=_deviation_refused,
+        refuses=_deviation_refused, preview=_deviation_impact,
     )  # fmt: skip
     async def execution_propose_deviation(
         design: str, what: str, reason: str, changes_test: bool
@@ -223,7 +242,62 @@ def execution_toolkit(context) -> list[ToolSpec]:
             raise Refused(error.message) from error
         return _result({k: done[k] for k in ("seq", "result", "failure", "reproduced", "level")})
 
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False,
+        title="Soạn nháp kết luận cho {member}",
+    )  # fmt: skip
+    async def execution_draft_conclusion(member: str, text: str) -> Result:
+        """Draft the conclusion of one hypothesis for the researcher, once the family is read:
+        what the locked rule concluded, at what level, with the interval, the forks and the
+        limits that bear on it, in plain words. It waits for the researcher, who rewrites it
+        in their own words or not; it is never their conclusion."""
+        workspace, state = await _state()
+        if state.reading is None:
+            raise Refused("the family is not read yet: a conclusion follows the reading")
+        if member not in {m["member"] for m in state.family.members}:
+            raise Refused(f"no hypothesis {member} in the family")
+        if len(text.strip()) < 40:
+            raise Refused("a draft says the conclusion, its level and its interval: 40 characters")
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            await append_record(
+                db, context.workspace_id, kind=DRAFTED,
+                payload={"family": state.family.ref, "member": member, "text": text.strip()[:4000],
+                         "summary": f"A draft conclusion for {member}, for the researcher."},
+                actor_kind="agent", actor_user_id=context.user_id,
+                actor_label=f"{context.role}:{context.model}",
+            )  # fmt: skip
+        return _result({"drafted": member, "waits_for": "the researcher"})
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False,
+        title="Gửi yêu cầu sang {to}: {what}",
+    )  # fmt: skip
+    async def execution_request(to: str, what: str, reason: str) -> Result:
+        """Ask an earlier Workspace for something Execution cannot do itself: ``design`` (a run
+        that cannot converge, a check the plan should have had) or ``data`` (a value that looks
+        wrong, a unit column a split needs). It is recorded and listed in the package; the
+        Workspace asked handles it in its own Workspace, and a change there is a new family."""
+        if to not in ("design", "data"):
+            raise Refused("to is design or data")
+        if len(reason.strip()) < 20:
+            raise Refused("say why in at least 20 characters")
+        _, state = await _state()
+        if state.family is None:
+            raise Refused("no family yet")
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            row = await append_record(
+                db, context.workspace_id, kind=REQUEST,
+                payload={"family": state.family.ref, "to": to, "what": what.strip()[:600],
+                         "why": reason.strip()[:2000],
+                         "summary": f"A request to the {to} Workspace: {what[:80]}"},
+                actor_kind="agent", actor_user_id=context.user_id,
+                actor_label=f"{context.role}:{context.model}",
+            )  # fmt: skip
+        return _result({"requested": to, "seq": row.seq})
+
     return [
+        execution_draft_conclusion,
+        execution_request,
         execution_status,
         execution_reading,
         execution_run,

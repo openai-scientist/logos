@@ -63,6 +63,9 @@ CONCLUSION = "execution.conclusion"
 PACKAGE = "execution.package"
 #: an analysis the assistant wrote beside the locked one (``analyse``)
 ANALYSIS = "execution.analysis"
+#: the assistant's draft of a conclusion, for the researcher; a request to an earlier Workspace
+DRAFTED = "execution.conclusion_drafted"
+REQUEST = "execution.request"
 #: the sandbox slots the runs of every Workspace share in one process
 SLOTS = 4
 #: past a run's time budget, what a run may still take to write its end (reading, scoring, writing)
@@ -162,6 +165,8 @@ class State:
     forks: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
     #: the assistant's analyses, in the order they ran
     analyses: list[dict[str, Any]] = field(default_factory=list)
+    drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    requests: list[dict[str, Any]] = field(default_factory=list)
     seal: dict[str, Any] | None = None
     deviations: list[Deviation] = field(default_factory=list)
     reading: dict[str, Any] | None = None
@@ -217,6 +222,12 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
                 state.package = {**data, "object_id": row.object_id, "version": row.version}
             continue
         if not _mine(body, family):
+            continue
+        if row.kind == DRAFTED:
+            state.drafts[body["member"]] = {**body, "seq": row.seq}
+            continue
+        if row.kind == REQUEST:
+            state.requests.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
             continue
         if row.kind == ANALYSIS:
             state.analyses.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
@@ -913,6 +924,12 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
 
         readings = [Reading.model_validate(r) for r in state.reading["readings"]]
         limitations = [x for r in readings for x in r.reasons if r.level != "confirmation"]
+        # what Execution asked of an earlier Workspace stays open in this package
+        limitations += [
+            f"Asked of the {q['to']} Workspace and not part of this result: {q['what']} "
+            f"({q['why']})"
+            for q in state.requests
+        ]
         text = report.render(
             title=title,
             products=products,

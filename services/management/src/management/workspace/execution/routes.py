@@ -126,6 +126,28 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         "deviations": [d.model_dump(mode="json") for d in state.deviations],
         "reading": state.reading,
         "conclusions": state.conclusions,
+        # the assistant's drafts wait for the researcher; they are never a conclusion
+        "drafts": state.drafts,
+        "analyses": [
+            {
+                k: a.get(k)
+                for k in (
+                    "seq",
+                    "design",
+                    "member",
+                    "part",
+                    "fork",
+                    "purpose",
+                    "result",
+                    "failure",
+                    "reproduced",
+                    "level",
+                    "at",
+                )
+            }
+            for a in state.analyses
+        ],  # fmt: skip
+        "requests": state.requests,
         "package": None
         if state.package is None
         else {k: state.package[k] for k in ("object_id", "version", "title", "stale", "sha256")},
