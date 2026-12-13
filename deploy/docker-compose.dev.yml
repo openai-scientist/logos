@@ -68,6 +68,8 @@ services:
       LOGOS_AGENT_REASONING_EFFORT: ${LOGOS_AGENT_REASONING_EFFORT:-}
       LOGOS_CRITIC_REASONING_EFFORT: ${LOGOS_CRITIC_REASONING_EFFORT:-medium}
       LOGOS_AGENT_API: ${LOGOS_AGENT_API:-}
+      # Project Explore data questions are rolled out per project id; "*" opens them everywhere.
+      EXPLORE_DATA_PROJECT_IDS: ${EXPLORE_DATA_PROJECT_IDS:-*}
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}

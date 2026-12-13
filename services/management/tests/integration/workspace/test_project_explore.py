@@ -954,6 +954,9 @@ async def test_data_rollout_requires_an_explicit_project_id(harness):
         harness.app.state.settings.explore_data_project_ids = str(s.project["id"])
         allowed = await _ask(client, s, session, "Summarize")
         assert allowed.status_code == 201 and len(sent) == 1
+        harness.app.state.settings.explore_data_project_ids = "other, *"
+        everywhere = await _ask(client, s, session, "Summarize")
+        assert everywhere.status_code == 201 and len(sent) == 2
 
 
 @pytest.mark.parametrize(

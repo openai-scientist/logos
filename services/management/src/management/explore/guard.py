@@ -143,8 +143,9 @@ def verify(question, frames, answer, constraints):
 
 
 def require_rollout(settings, project_id):
+    """EXPLORE_DATA_PROJECT_IDS: comma-separated project ids, or "*" for every project."""
     enabled = {value.strip().lower() for value in settings.explore_data_project_ids.split(",")}
-    if str(project_id).lower() not in enabled:
+    if "*" not in enabled and str(project_id).lower() not in enabled:
         raise APIError(
             403, "EXPLORE_DATA_DISABLED", "Data exploration is not enabled for this project."
         )
