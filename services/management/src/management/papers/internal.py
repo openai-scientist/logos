@@ -21,7 +21,11 @@ router = APIRouter(
 )
 
 
-@router.get("/gemini-key")
-async def gemini_key(request: Request, db=Depends(get_db, scope="function")):
-    """The admin's Gemini key for document embeddings; null when none is saved."""
-    return {"api_key": await client.gemini_key(db, request.app.state.secret_box)}
+@router.get("/embedding")
+async def embedding(request: Request, db=Depends(get_db, scope="function")):
+    """The Hugging Face key and the embedding model the admin chose (null: none saved)."""
+    model, _ = await client.embedding_preference(db)
+    return {
+        "api_key": await client.hf_token(db, request.app.state.secret_box),
+        "model": model or client.DEFAULT_MODEL,
+    }

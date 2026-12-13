@@ -11,27 +11,18 @@ import math
 import os
 import tempfile
 import time
+import re
+import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
-from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
-EMBEDDING_PROVIDER = os.environ.get("PAPERS_EMBEDDING_PROVIDER", "local")
-if EMBEDDING_PROVIDER not in ("local", "gemini"):
-    raise RuntimeError("Unsupported PAPERS_EMBEDDING_PROVIDER")
-Provider = Literal["local", "gemini"]
-MODELS = {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"}
-PIPELINES = {
-    provider: f"docling-2.157-ocr0-table-accurate-hybrid512-{model}-384-v1"
-    for provider, model in MODELS.items()
-}
-PIPELINE_VERSION = PIPELINES[EMBEDDING_PROVIDER]
 logger = logging.getLogger("papers")
 
 DOCUMENT_SUFFIXES = {".pdf", ".docx", ".md", ".txt", ".rst", ".tex", ".json", ".yaml", ".yml"}
@@ -54,105 +45,107 @@ def vector(values) -> str:
     return "[" + ",".join(str(float(value)) for value in values) + "]"
 
 
-#: How long a Gemini key read from management is reused before it is read again.
-GEMINI_KEY_TTL_SECONDS = 60
-_gemini_key_cache: tuple[float, str | None] | None = None
+#: Every document is embedded through the Hugging Face Inference API with the admin's token and
+#: model, both read from management. The store keeps 384 dimensions, so only such models fit.
+DIMENSIONS = 384
+DEFAULT_MODEL = "BAAI/bge-small-en-v1.5"
+HF_URL = os.environ.get(
+    "PAPERS_HF_INFERENCE_URL", "https://router.huggingface.co/hf-inference/models"
+).rstrip("/")
+PIPELINE_PREFIX = "docling-2.157-ocr0-table-accurate-hybrid512-hf:"
+PIPELINE_SUFFIX = f"-{DIMENSIONS}-v2"
+MODEL_ID = re.compile(r"^[A-Za-z0-9][\w.-]{0,95}/[\w.-]{1,96}$")
+#: How long the token and model read from management are reused before they are read again.
+SETTINGS_TTL_SECONDS = 60
+_settings_cache: tuple[float, dict] | None = None
 
 
-def _admin_gemini_key() -> str | None:
-    """The key the admin saved in management (PAPERS_MANAGEMENT_URL), read with this service's
-    token. A failed read keeps the last key it had."""
-    global _gemini_key_cache
+def pipeline_for(model: str) -> str:
+    return f"{PIPELINE_PREFIX}{model}{PIPELINE_SUFFIX}"
+
+
+def embedding_config() -> dict:
+    """{"api_key", "model"} as the admin saved them in management (PAPERS_MANAGEMENT_URL). A
+    failed read keeps the last answer it had."""
+    global _settings_cache
     now = time.monotonic()
-    if _gemini_key_cache and now - _gemini_key_cache[0] < GEMINI_KEY_TTL_SECONDS:
-        return _gemini_key_cache[1]
+    if _settings_cache and now - _settings_cache[0] < SETTINGS_TTL_SECONDS:
+        return _settings_cache[1]
     base = os.environ.get("PAPERS_MANAGEMENT_URL", "").strip().rstrip("/")
     if not base:
-        return None
+        return {"api_key": None, "model": DEFAULT_MODEL}
     request = urllib.request.Request(
-        f"{base}/internal/papers/gemini-key",
+        f"{base}/internal/papers/embedding",
         headers={"X-Papers-Token": os.environ.get("PAPERS_SERVICE_TOKEN", "")},
     )
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            key = json.loads(response.read()).get("api_key") or None
+        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310 - internal URL
+            answer = json.loads(response.read())
     except (OSError, ValueError):
-        logger.warning("Could not read the Gemini key from management")
-        return _gemini_key_cache[1] if _gemini_key_cache else None
-    _gemini_key_cache = (now, key)
-    return key
+        logger.warning("Could not read the embedding settings from management")
+        return _settings_cache[1] if _settings_cache else {"api_key": None, "model": DEFAULT_MODEL}
+    config = {
+        "api_key": answer.get("api_key") or None,
+        "model": answer.get("model") or DEFAULT_MODEL,
+    }
+    _settings_cache = (now, config)
+    return config
 
 
-def gemini_key() -> tuple[str | None, str | None]:
-    """The Gemini key and where it comes from: PAPERS_GEMINI_API_KEY ("env") wins over the key
-    the admin saved ("admin")."""
-    env = os.environ.get("PAPERS_GEMINI_API_KEY", "").strip()
-    if env:
-        return env, "env"
-    admin = _admin_gemini_key()
-    return (admin, "admin") if admin else (None, None)
+class HuggingFaceEmbedding:
+    """Feature extraction on the Hugging Face Inference API, pooled and normalized to unit length."""
 
+    def __init__(self, model: str, api_key: str):
+        if not MODEL_ID.match(model):
+            raise HTTPException(422, "Enter a Hugging Face model id such as BAAI/bge-small-en-v1.5")
+        self.model, self.api_key = model, api_key
 
-@lru_cache(maxsize=4)
-def _gemini(api_key: str):
-    return GeminiEmbedding(api_key)
+    def _call(self, texts: list[str]) -> list[list[float]]:
+        request = urllib.request.Request(
+            f"{HF_URL}/{self.model}/pipeline/feature-extraction",
+            data=json.dumps({"inputs": texts}).encode(),
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310 - fixed host
+            values = json.loads(response.read())
+        if not isinstance(values, list) or len(values) != len(texts):
+            raise ValueError("Unexpected feature-extraction answer")
+        return [self._pool(item) for item in values]
 
-
-@lru_cache(maxsize=1)
-def _local():
-    from fastembed import TextEmbedding
-
-    return TextEmbedding(model_name="BAAI/" + MODELS["local"])
-
-
-def embedding_model(provider: Provider, api_key: str | None = None):
-    if provider == "gemini":
-        key = api_key or gemini_key()[0]
-        if not key:
-            raise HTTPException(409, "No Gemini key is configured")
-        return _gemini(key)
-    return _local()
-
-
-def model_for_pipeline(pipeline: str):
-    for provider, version in PIPELINES.items():
-        if version == pipeline:
-            return embedding_model(provider)
-    raise HTTPException(409, "Unknown embedding version. Reindex this document.")
-
-
-class GeminiEmbedding:
-    """Gemini uses the same 384 dimensions as the local store."""
-
-    def __init__(self, api_key: str):
-        from google import genai
-
-        self.client = genai.Client(api_key=api_key)
+    @staticmethod
+    def _pool(item) -> list[float]:
+        # A sentence model answers one vector; a token model answers one per token: mean them.
+        if item and isinstance(item[0], list):
+            item = [sum(column) / len(item) for column in zip(*item, strict=True)]
+        norm = math.sqrt(sum(value * value for value in item)) or 1.0
+        return [value / norm for value in item]
 
     def embed(self, texts, batch_size=32):
-        from google.genai import types
-
         if isinstance(texts, str):
             texts = [texts]
         for offset in range(0, len(texts), batch_size):
-            response = self.client.models.embed_content(
-                model="gemini-embedding-001",
-                contents=texts[offset : offset + batch_size],
-                config=types.EmbedContentConfig(
-                    output_dimensionality=384, task_type="RETRIEVAL_DOCUMENT"
-                ),
-            )
-            yield from (item.values for item in response.embeddings)
+            yield from self._call(list(texts[offset : offset + batch_size]))
 
     def query_embed(self, text):
-        from google.genai import types
+        yield from self._call([text])
 
-        response = self.client.models.embed_content(
-            model="gemini-embedding-001",
-            contents=text,
-            config=types.EmbedContentConfig(output_dimensionality=384, task_type="RETRIEVAL_QUERY"),
-        )
-        yield from (item.values for item in response.embeddings)
+
+def embedding_model(model: str | None = None, api_key: str | None = None):
+    config = embedding_config()
+    key = api_key or config["api_key"]
+    if not key:
+        raise HTTPException(409, "Save a Hugging Face token to index documents")
+    return HuggingFaceEmbedding(model or config["model"], key)
+
+
+def model_for_pipeline(pipeline: str):
+    if pipeline.startswith(PIPELINE_PREFIX) and pipeline.endswith(PIPELINE_SUFFIX):
+        return embedding_model(pipeline[len(PIPELINE_PREFIX) : -len(PIPELINE_SUFFIX)])
+    raise HTTPException(409, "Unknown embedding version. Reindex this document.")
 
 
 def process_one() -> bool:
@@ -307,33 +300,48 @@ app = FastAPI(lifespan=lifespan, dependencies=[Depends(authorize)])
 
 @app.get("/embedding")
 def embedding_settings():
-    _, source = gemini_key()
+    config = embedding_config()
     return {
-        "default": EMBEDDING_PROVIDER,
-        "models": MODELS,
-        "dimensions": 384,
-        "gemini_configured": source is not None,
-        "gemini_key_source": source,
+        "model": config["model"],
+        "dimensions": DIMENSIONS,
+        "token_configured": bool(config["api_key"]),
     }
 
 
 class EmbeddingTest(BaseModel):
-    #: A Gemini key to test before it is saved; the configured one otherwise.
+    #: The model and token to test before they are saved; the configured ones otherwise.
+    model: str | None = None
     api_key: str | None = None
 
 
-@app.post("/embedding/{provider}/test")
-def test_embedding(provider: Provider, body: EmbeddingTest | None = None):
+@app.post("/embedding/test")
+def test_embedding(body: EmbeddingTest | None = None):
+    body = body or EmbeddingTest()
     started = time.monotonic()
+    model = embedding_model(
+        (body.model or "").strip() or None, (body.api_key or "").strip() or None
+    )
     try:
-        model = embedding_model(provider, (body.api_key or "").strip() or None if body else None)
         for values in (model.embed(["Connection test"]), model.query_embed("Connection test")):
             sample = next(iter(values))
-            if len(sample) != 384 or not all(map(math.isfinite, sample)) or not any(sample):
+            if not all(map(math.isfinite, sample)) or not any(sample):
                 raise ValueError("Invalid embedding")
+            if len(sample) != DIMENSIONS:
+                raise HTTPException(
+                    422,
+                    f"{model.model} gives {len(sample)} dimensions; choose a {DIMENSIONS}-dimension model",
+                )
+    except HTTPException:
+        raise
+    except urllib.error.HTTPError as exc:
+        reason = {401: "the token was refused", 403: "the token cannot use this model",
+                  404: "the model was not found or does not serve feature extraction"}  # fmt: skip
+        raise HTTPException(
+            502, f"Hugging Face: {reason.get(exc.code, f'HTTP {exc.code}')}"
+        ) from exc
     except Exception as exc:
         raise HTTPException(502, "Embedding test failed") from exc
-    return {"latency_ms": round((time.monotonic() - started) * 1000)}
+    return {"latency_ms": round((time.monotonic() - started) * 1000), "model": model.model}
 
 
 @app.post("/index", status_code=202)
@@ -342,9 +350,12 @@ async def index(
     file_id: Annotated[UUID, Form()],
     sha256: Annotated[str, Form()],
     file: Annotated[UploadFile, File()],
-    provider: Annotated[Provider | None, Form()] = None,
+    model: Annotated[str | None, Form()] = None,
 ):
-    pipeline = PIPELINES[provider or EMBEDDING_PROVIDER]
+    model = model or embedding_config()["model"]
+    if not MODEL_ID.match(model):
+        raise HTTPException(422, "Unsupported embedding model")
+    pipeline = pipeline_for(model)
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in DOCUMENT_SUFFIXES | TABLE_SUFFIXES:
         raise HTTPException(415, "Unsupported file extension")

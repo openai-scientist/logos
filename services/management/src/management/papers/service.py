@@ -321,3 +321,36 @@ async def remove_paper(
         request_id=request_id,
         details={"project_file_id": str(file.id), "filename": file.original_filename},
     )
+
+
+async def reindex_for_model(db: AsyncSession, model: str) -> int:
+    """Queue every indexed document that another embedding model indexed (or that failed) for
+    reindexing with ``model``. Documents still waiting to be sent use it already. Returns how
+    many were queued; the caller commits."""
+    rows = (
+        await db.scalars(
+            select(PaperIndex)
+            .where(PaperIndex.status.notin_(("queued", "deleting")))
+            .with_for_update()
+        )
+    ).all()
+    queued = 0
+    for row in rows:
+        if row.status != "failed" and client.pipeline_matches(row.pipeline_version, model):
+            continue
+        file = await db.get(ProjectFile, row.project_file_id)
+        if file is None or not index_supported(file):
+            continue
+        if db.bind.dialect.name == "postgresql":
+            await db.execute(
+                text(
+                    "UPDATE papers.jobs SET status='failed', generation=:generation "
+                    "WHERE project_id=:project_id AND file_id=:file_id"
+                ),
+                {"generation": uuid4(), "project_id": row.project_id, "file_id": file.id},
+            )
+        row.status, row.error, row.attempts, row.lease_id = "queued", None, 0, None
+        row.profile_error = None
+        row.sha256, row.next_run_at, row.updated_at = file.sha256, None, datetime.now(UTC)
+        queued += 1
+    return queued

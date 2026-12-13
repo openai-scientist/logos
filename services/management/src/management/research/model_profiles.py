@@ -86,14 +86,8 @@ async def load_integrations(db, box) -> dict[str, SecretStr]:
                 "An admin needs to enter it again.",
             )["value"]
         )
-        for row in await db.scalars(
-            select(IntegrationSecret).where(IntegrationSecret.name != PAPERS_ONLY_SECRET)
-        )
+        for row in await db.scalars(select(IntegrationSecret))
     }
-
-
-#: Kept with the integration secrets but given only to the Papers service (papers.client).
-PAPERS_ONLY_SECRET = "papers_gemini_api_key"
 
 
 async def role_config(db, box, role: str) -> ModelConfig:

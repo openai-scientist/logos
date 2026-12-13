@@ -72,25 +72,32 @@ uses local embeddings by default; changing providers requires reindexing.
 The deploy Compose stack builds PostgreSQL 16 Alpine with pgvector and starts `papers` without a
 public port. Run the existing management migrations before starting the service. Management uses
 `PAPERS_SERVICE_URL` and `PAPERS_SERVICE_TOKEN`; the service uses `PAPERS_DATABASE_URL` (a psycopg
-PostgreSQL URL), the same token, and a persistent `/models` volume. `PAPERS_EMBEDDING_PROVIDER`
-defaults to `local` (BAAI/bge-small-en-v1.5, 384 dimensions); `gemini` requires
-`PAPERS_GEMINI_API_KEY` and sends paper text to that provider. Docling and the local embedding
-model download their cached files on first use. Parse and embed work runs in one background worker
-per service process, and job state and retries are persisted. Scanned PDFs need OCR, which is off;
-display equations can be missing, as in the benchmark. A vector extension must be installed before
-the management migration even when the optional service is disabled.
+PostgreSQL URL), the same token, a persistent `/models` volume (Docling's files) and
+`PAPERS_MANAGEMENT_URL` (default on the stack: management's `/api/v1`), where it reads the embedding
+settings with its token (`GET /internal/papers/embedding`, cached a minute). Docling downloads its
+cached files on first use. Parse and embed work runs in one background worker per service process,
+and job state and retries are persisted. Scanned PDFs need OCR, which is off; display equations
+can be missing, as in the benchmark. A vector extension must be installed before the management
+migration even when the optional service is disabled.
 
-Platform admins can choose the document embedding model in **Models & Providers → Connections → Embedding model**.
-The environment setting applies until an admin saves an override. Saving tests a fixed sample
-for both document and query embeddings and requires a recent sign-in. Both models produce
-384 dimensions. Gemini uses `gemini-embedding-001` and sends document text and search queries
-to Google. Its key stays in the Papers service.
+Documents are embedded on the **Hugging Face Inference API** (feature extraction); nothing runs a
+model on the server and there is no other provider. Platform admins set it in **Models & Providers
+→ Connections → Embedding model**: a Hugging Face model id and the Hugging Face key. The key is the
+platform's `huggingface` integration key (the same one research runs use), so saving one there or
+in this dialog replaces it.
 
-Deploy Papers before Management, then the frontend. A saved choice applies to new indexing
-requests, including explicit reindexing. Each existing index keeps its original pipeline.
-Mixed searches embed the query separately for each pipeline and combine the ranked results.
-Keep the previous model available until its documents have been reindexed. Switching back
-to local still sends queries to Google when searches include Gemini-indexed files.
+| Route | Notes |
+| --- | --- |
+| `GET /api/v1/admin/embedding` | `{provider: "huggingface", model, default_model, suggested_models, version, dimensions: 384, token_configured, token_updated_at}`; `model: null` until an admin saves one (Papers then uses `default_model`). |
+| `POST /api/v1/admin/embedding/test` | Body `{model?, api_key?}`; embeds a sample with that model and key (the saved ones otherwise). 503 `EMBEDDING_UNAVAILABLE` names the reason: refused key, unknown model, or a model that does not give 384 dimensions. |
+| `PUT /api/v1/admin/embedding` | Body `{model, version, api_key?}`; recent sign-in. Tests first, then saves the key (when sent) and the model, and answers `{model, version, latency_ms, reindexing}`. 409 when `version` is stale. |
+
+The store keeps 384 dimensions, so only 384-dimension models fit (for example
+`BAAI/bge-small-en-v1.5`, `sentence-transformers/all-MiniLM-L6-v2`,
+`intfloat/multilingual-e5-small`). Saving queues for reindexing every document indexed with another
+model, and every failed one; until it is reindexed, a document indexed with the earlier local or
+Gemini model cannot be searched (409, reindex). Each document's pipeline version names its model,
+so a search embeds the question with the model that indexed each document.
 
 ## Document classification and confirmation
 

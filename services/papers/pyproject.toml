@@ -7,8 +7,6 @@ dependencies = [
   "llama-index-core==0.14.26",
   "llama-index-readers-docling==0.6.0",
   "llama-index-node-parser-docling==0.6.0",
-  "fastembed==0.7.4",
-  "google-genai>=1,<2",
   "torch",
   "torchvision",
   "psycopg[binary]==3.3.10",

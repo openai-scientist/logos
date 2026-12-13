@@ -40,38 +40,70 @@ async def test_non_admin_forbidden(harness):
         assert (await client.get("/api/v1/admin/embedding")).status_code == 403
 
 
-async def test_embedding_preference_is_probed_and_versioned(harness, monkeypatch):
-    from management.papers.client import embedding_preference
-    from management.research.router import admin_models
+async def test_embedding_uses_a_hugging_face_model_and_the_platform_key(harness):
+    from management.papers.client import embedding_preference, hf_token
+    from management.papers.models import PaperIndex
+    from management.research.model_profiles import load_integrations
 
-    async def service(request, provider=None, api_key=None):
-        if provider == "gemini":
-            raise APIError(503, "EMBEDDING_UNAVAILABLE", "No provider key")
-        if provider == "local":
-            return {"latency_ms": 5}
-        return {
-            "default": "local",
-            "models": {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"},
-            "dimensions": 384,
-            "gemini_configured": False,
-        }
+    tested = []
 
-    monkeypatch.setattr(admin_models, "_embedding_service", service)
+    def papers_service(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        tested.append(body)
+        if body["model"] == "org/wide-model":
+            return httpx.Response(422, json={"detail": "org/wide-model gives 768 dimensions"})
+        return httpx.Response(200, json={"latency_ms": 5, "model": body["model"]})
+
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("papers-token")
+    harness.app.state.papers_transport = httpx.MockTransport(papers_service)
     url = "/api/v1/admin/embedding"
+    internal = "/api/v1/internal/papers/embedding"
     async with harness.client() as client:
         auth = await admin_session(harness, client)
         headers = mutation_headers(auth["csrf_token"])
-        assert (await client.get(url)).json()["data"]["version"] == 0
-        body = {"provider": "gemini", "version": 0}
-        assert (await client.put(url, json=body, headers=headers)).status_code == 503
-        body["provider"] = "local"
-        assert (await client.put(url, json=body, headers=headers)).status_code == 200
-        assert (await client.put(url, json=body, headers=headers)).status_code == 409
-        async with harness.factory() as db:
-            assert await embedding_preference(db) == ("local", 1)
+        info = (await client.get(url)).json()["data"]
+        assert info["model"] is None and info["version"] == 0 and not info["token_configured"]
+        assert info["dimensions"] == 384 and "BAAI/bge-small-en-v1.5" in info["suggested_models"]
         assert (
-            await client.post(url + "/test", json={"provider": "local"}, headers=headers)
-        ).json()["data"]["latency_ms"] == 5
+            await client.put(url, json={"model": "nope", "version": 0}, headers=headers)
+        ).status_code == 422
+
+        wide = await client.put(
+            url,
+            json={"model": "org/wide-model", "version": 0, "api_key": "hf-key"},
+            headers=headers,
+        )
+        assert wide.status_code == 503 and "768 dimensions" in wide.text
+        async with harness.factory() as db:
+            assert await hf_token(db, harness.app.state.secret_box) is None  # nothing saved
+
+        probe = await client.post(url + "/test", json={"model": "org/small"}, headers=headers)
+        assert probe.json()["data"]["latency_ms"] == 5
+        assert tested[-1] == {"model": "org/small", "api_key": None}
+
+        saved = await client.put(
+            url, json={"model": "org/small", "version": 0, "api_key": " hf-key "}, headers=headers
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["data"]["version"] == 1 and "hf-key" not in saved.text
+        assert tested[-1] == {"model": "org/small", "api_key": "hf-key"}
+        stale = await client.put(url, json={"model": "org/small", "version": 0}, headers=headers)
+        assert stale.status_code == 409
+        info = (await client.get(url)).json()["data"]
+        assert info["model"] == "org/small" and info["token_configured"]
+        async with harness.factory() as db:
+            assert await embedding_preference(db) == ("org/small", 1)
+            # The same key serves the research runs as their Hugging Face integration.
+            integrations = await load_integrations(db, harness.app.state.secret_box)
+            assert integrations["huggingface"].get_secret_value() == "hf-key"
+
+        for token in ({}, {"X-Papers-Token": "wrong"}):
+            assert (await client.get(internal, headers=token)).status_code == 401
+        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
+        assert served.json() == {"api_key": "hf-key", "model": "org/small"}
+    async with harness.factory() as db:
+        assert (await db.scalars(select(PaperIndex))).all() == []
 
 
 async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):
@@ -203,71 +235,31 @@ async def test_the_explore_role_is_set_tested_and_read_apart_from_the_research_m
     assert caught.value.code == "MODELS_NOT_CONFIGURED"
 
 
-async def test_the_gemini_key_is_tested_sealed_and_given_only_to_the_papers_service(
-    harness, monkeypatch
-):
-    from management.research.model_profiles import load_integrations
-    from management.research.router import admin_models
+async def test_a_new_embedding_model_queues_documents_indexed_with_another(harness):
+    from management.papers.models import PaperIndex
+    from tests.integration.workspace.helpers import study
+    from tests.integration.workspace.test_explore_document_context import _document
 
-    tested = []
-
-    async def service(request, provider=None, api_key=None):
-        if provider:
-            tested.append((provider, api_key))
-            if api_key == "bad-key":
-                raise APIError(503, "EMBEDDING_UNAVAILABLE", "Embedding test failed")
-            return {"latency_ms": 7}
-        return {
-            "default": "local",
-            "models": {"local": "bge-small-en-v1.5", "gemini": "gemini-embedding-001"},
-            "dimensions": 384,
-            "gemini_configured": True,
-            "gemini_key_source": "admin",
-        }
-
-    monkeypatch.setattr(admin_models, "_embedding_service", service)
+    harness.settings.papers_service_url = "http://papers.test"
     harness.settings.papers_service_token = SecretStr("papers-token")
-    url = "/api/v1/admin/embedding"
-    internal = "/api/v1/internal/papers/gemini-key"
+    harness.app.state.papers_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"latency_ms": 5})
+    )
     async with harness.client() as client:
-        auth = await admin_session(harness, client)
-        headers = mutation_headers(auth["csrf_token"])
-        key_url = url + "/gemini-key"
-        refused = await client.put(key_url, json={"api_key": "bad-key"}, headers=headers)
-        assert refused.status_code == 503
-        assert (await client.get(internal, headers={"X-Papers-Token": "papers-token"})).json() == {
-            "api_key": None
-        }
-        saved = await client.put(key_url, json={"api_key": " gemini-key "}, headers=headers)
-        assert saved.status_code == 200, saved.text
-        assert "gemini-key" not in saved.text
-        assert tested == [("gemini", "bad-key"), ("gemini", "gemini-key")]
-        probe = await client.post(
-            url + "/test", json={"provider": "gemini", "api_key": "other"}, headers=headers
-        )
-        assert probe.status_code == 200 and tested[-1] == ("gemini", "other")
-        info = (await client.get(url)).json()["data"]
-        assert info["gemini_key_source"] == "admin" and info["gemini_key_updated_at"]
-        assert "gemini-key" not in json.dumps(info)
-        listed = (await client.get("/api/v1/admin/integrations")).json()["data"]
-        assert listed == []
-        generic = await client.put(
-            "/api/v1/admin/integrations/papers_gemini_api_key",
-            json={"value": "x"},
-            headers=headers,
-        )
-        assert generic.status_code == 404
-
-        for token in ({}, {"X-Papers-Token": "wrong"}):
-            assert (await client.get(internal, headers=token)).status_code == 401
-        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
-        assert served.json() == {"api_key": "gemini-key"}
+        s = await study(harness, client)
+        old, _ = await _document(harness, client, s, "old.txt", b"old", paper=True)
+        same, _ = await _document(harness, client, s, "same.txt", b"same", paper=True)
         async with harness.factory() as db:
-            assert "papers_gemini_api_key" not in await load_integrations(
-                db, harness.app.state.secret_box
-            )
-
-        removed = await client.delete(key_url, headers=headers)
-        assert removed.json()["data"] == {"configured": False}
-        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
-        assert served.json() == {"api_key": None}
+            rows = {str(r.project_file_id): r for r in (await db.scalars(select(PaperIndex)))}
+            rows[same].pipeline_version = "docling-x-hf:org/small-384-v2"
+            await db.commit()
+        auth = await admin_session(harness, client)
+        saved = await client.put(
+            "/api/v1/admin/embedding",
+            json={"model": "org/small", "version": 0},
+            headers=mutation_headers(auth["csrf_token"]),
+        )
+        assert saved.json()["data"]["reindexing"] == 1
+    async with harness.factory() as db:
+        rows = {str(r.project_file_id): r for r in (await db.scalars(select(PaperIndex)))}
+        assert rows[old].status == "queued" and rows[same].status == "searchable"

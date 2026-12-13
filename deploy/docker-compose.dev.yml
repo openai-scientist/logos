@@ -232,8 +232,6 @@ services:
     environment:
       PAPERS_DATABASE_URL: postgresql://platform:platform-local-only@db:5432/platform
       PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:-local-only-papers-service-key-0123456789}
-      PAPERS_EMBEDDING_PROVIDER: ${PAPERS_EMBEDDING_PROVIDER:-local}
-      PAPERS_GEMINI_API_KEY: ${PAPERS_GEMINI_API_KEY:-}
       PAPERS_MANAGEMENT_URL: ${PAPERS_MANAGEMENT_URL:-http://management:8080/api/v1}
     volumes:
       - papers_models:/models
