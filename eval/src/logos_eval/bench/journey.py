@@ -175,14 +175,18 @@ async def _intake(live: Researcher, case: Json, documents: list[Json]) -> None:
 
 
 async def _link(live: Researcher, data: str, question: str) -> Json:
-    """Asked for, approved on the version read, accepted; the link as each step left it, and
-    the seconds it took (the person decides at once here: what is left is the platform's)."""
+    """The data Run completed (only a completed Run hands on), then the link asked for, approved
+    on the version read, accepted; the link as each step left it, and the seconds it took (the
+    person decides at once here: what is left is the platform's)."""
     began = live.now()
     runs = await live.call("GET", f"{data}/runs")
+    run = next((r for r in runs if r.get("status") == "running"), runs[0])
+    if run.get("status") == "running":
+        await live.call("POST", f"{data}/runs/{run['id']}/finish", json={"status": "completed"})
     links = f"/projects/{live.project}/links"
     body = {"source_workspace_id": live.workspaces[data],
             "target_workspace_id": live.workspaces[question],
-            "run_id": runs[0]["id"], "message": LINK_MESSAGE}  # fmt: skip
+            "run_id": run["id"], "message": LINK_MESSAGE}  # fmt: skip
     asked = await live.call("POST", links, json=body)
     decision = {"version": asked["version"], "decision": "approve"}
     decided = await live.call("POST", f"{links}/{asked['id']}/decision", json=decision)

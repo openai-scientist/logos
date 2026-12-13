@@ -254,6 +254,12 @@ async def work(live: Client, case: Json, fake: bool) -> Json | None:
                 await _turn(live, session, dataset, s2.NEXT.format(question=first["text"]))
                 turns += 1
         reason = await complete(live)
+        if reason is not None and fake and "REVIEW_REQUIRED" in reason:
+            # the scripted agent never reaches the critique phase that starts the review: the
+            # person starts it, so the run proves the path from review to package, not the agent
+            live.refusals.append(reason)
+            await live.call("POST", f"{path}/critique")
+            reason = await complete(live)
         if reason is not None:
             live.refusals.append(reason)
         if reason is None:  # what was published is what the design stage reads
