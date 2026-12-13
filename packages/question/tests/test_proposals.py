@@ -3,7 +3,7 @@ sets the ceiling and the look, and refuses what the data and the cards cannot ca
 
 import pytest
 
-from logos_question import data_view, proposals
+from logos_question import data_view, proposals, synthesis
 from logos_question.objects import Decision
 from tests.test_rules import _record
 
@@ -114,6 +114,31 @@ def _kept_card(record):
         SourceCard(title="Time allocation", quote="hours displace study", quote_checked=True,
                    included=True, reason="on topic", proposed_by=BY)
     )  # fmt: skip
+
+
+def test_hypotheses_can_use_checked_matrix_findings_without_losing_their_citation():
+    record = _record()
+    q = _effect(record, data_view.read(record))
+    card = _kept_card(record)
+    finding = synthesis.add_finding(
+        record, claim="Work hours displace study time", card=card.id, population="Students",
+        study_design="observational", measure="Time", direction="supports", locator="Results",
+        by=BY,
+    )  # fmt: skip
+    made = proposals.new_hypothesis(
+        record, data_view.read(record), question_id=q.id, form="effect",
+        statement="Study time declines as work hours increase", refuted_if="No decline",
+        chain={"theory": "Time allocation", "theory_grounds": [finding.id],
+               "mechanism": "Working hours displace study"},
+        grounds=[finding.id], proposed_by=BY,
+    )  # fmt: skip
+    assert made.grounds == [card.id]
+    assert made.chain.theory_grounds == [card.id]
+    assert finding.id in made.based_on
+    revised = proposals.revise_question(
+        record, data_view.read(record), q.id, text="Another question"
+    )
+    assert all(h.question != revised.id for h in proposals.hypotheses(record))
 
 
 def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect():

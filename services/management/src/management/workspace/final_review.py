@@ -187,13 +187,15 @@ async def review(app_state, workspace_id, user_id, perform):
                 )
 
 
-async def require_review(db, workspace, run):
+async def require_review(db, workspace, run, *, missing_message: str | None = None):
     events = await _events(db, workspace.id, run)
     if _active_attempt(events):
         raise APIError(409, "REVIEW_RUNNING", "Wait for the final review to finish")
     if not any(row.kind == ENDED and row.payload.get("state") in REVIEWED for row in events):
         raise APIError(
-            409, "REVIEW_REQUIRED", "Complete an independent final review before handing off"
+            409,
+            "REVIEW_REQUIRED",
+            missing_message or "Complete an independent final review before handing off",
         )
 
 
@@ -271,8 +273,8 @@ def toolkit(context) -> list[ToolSpec]:
         title="Run the independent final review",
     )
     async def run_final_review() -> Result:
-        """Run the independent review when none ran on this Run (code starts it by itself when
-        the Workspace enters its last phase; this waits for that one while it runs)."""
+        """At Verify or Critique, retry an independent review that did not start. The Run
+        starts review when it reaches the review phase. If a review is running, wait for it."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
         if await _running_review(workspace):
@@ -302,8 +304,8 @@ def toolkit(context) -> list[ToolSpec]:
     )
     async def read_review_feedback() -> Result:
         """Read the independent review before the handoff and recheck what it proposes. Code
-        starts the review in the background when the Workspace enters its last phase: this waits
-        for it while it runs. None: no review ran yet; run it with run_final_review."""
+        starts the review when the Workspace reaches its review phase. This waits for a running
+        review. If none ran yet, continue the work that precedes the review phase."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
         await _running_review(workspace)

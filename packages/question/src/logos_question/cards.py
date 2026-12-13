@@ -12,17 +12,39 @@ from __future__ import annotations
 from logos_data.reads import quoted
 from logos_data.record import StudyRecord
 from logos_question.literature.models import Paper
-from logos_question.objects import FoundPaper, Gap, SourceCard
+from logos_question.objects import FoundPaper, Gap, Protocol, SourceCard
 
 RETRACTED = "the source says the study is retracted"
+
+
+def document_type(raw: str) -> str:
+    """Normalise what the provider reported, retaining the original on the record."""
+    key = "".join(char for char in raw.casefold() if char.isalnum())
+    return {
+        "article": "article",
+        "journalarticle": "journal-article",
+        "review": "review",
+        "systematicreview": "review",
+        "metaanalysis": "review",
+        "preprint": "preprint",
+        "postedcontent": "preprint",
+        "conference": "proceedings-article",
+        "proceedingsarticle": "proceedings-article",
+        "bookchapter": "book-chapter",
+        "book": "book",
+        "dissertation": "thesis",
+    }.get(key, "")
 
 
 def found_paper(paper: Paper) -> FoundPaper:
     """What the record keeps of a paper a source returned."""
     return FoundPaper(
         id=paper.paper_id, title=paper.title, doi=paper.doi, year=paper.year,
+        arxiv_id=paper.arxiv_id,
         abstract=paper.abstract, pub_type=paper.pub_type, retracted=paper.is_retracted,
         providers=list(paper.providers), oa_url=paper.oa_url,
+        authors=[a.name for a in paper.authors],
+        source_records=[r.to_dict() for r in paper.source_records],
     )  # fmt: skip
 
 
@@ -36,6 +58,7 @@ def card(
     text: str | None = None,
     criterion: str = "",
     stance: str = "",
+    evidence_depth: str = "",
 ) -> SourceCard:
     """The card of ``paper``: ``text`` is the full text the researcher added, else the abstract.
     Its kind of work is the one its source gives (``pub_type``), never guessed."""
@@ -49,18 +72,47 @@ def card(
         included=included,
         reason=reason,
         criterion=criterion,
-        doc_type=paper.pub_type,
+        doc_type=document_type(paper.pub_type),
         stance=stance,  # type: ignore[arg-type]
         proposed_by=by,
         paper=paper.id,
+        evidence_depth=evidence_depth or ("abstract" if paper.abstract else ""),
     )
 
 
-def current(record: StudyRecord) -> list[SourceCard]:
-    """The latest version of each card: those no newer one is based on."""
+def latest(record: StudyRecord) -> list[SourceCard]:
+    """The latest extraction for each card lineage, including those awaiting re-screening."""
     items: list[SourceCard] = list(record.items(SourceCard))  # type: ignore[arg-type]
     replaced = {b for c in items for b in c.based_on}
     return [c for c in items if c.id not in replaced]
+
+
+def current(record: StudyRecord) -> list[SourceCard]:
+    """The latest cards that are eligible under the active review."""
+    live = latest(record)
+    protocols = list(record.items(Protocol))
+    if not protocols or not protocols[-1].staged:
+        return live
+    from logos_question import review
+    from logos_question.literature import screening
+
+    protocol = protocols[-1]
+    decisions = screening.decisions(record, protocol.id)
+    compatible = screening.compatible_protocols(record, protocol.id)
+    papers = review.found(record)
+    return [
+        c
+        for c in live
+        if not c.paper
+        or (not c.included and c.protocol_id in compatible)
+        or (
+            c.included
+            and c.paper in papers
+            and not papers[c.paper].retracted
+            and c.criterion in protocol.include
+            and screening.eligible_depth(protocol, decisions, c.paper) is not None
+        )
+    ]
 
 
 def citable(record: StudyRecord) -> list[SourceCard]:

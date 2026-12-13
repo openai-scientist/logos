@@ -2,7 +2,7 @@
 
 The idea of the Hypothesis ("question") stage and what the frontend can build on now. The stage is
 for a researcher new to research. An agent proposes, code checks, and the person decides at a
-few stops. The stage ends in one handoff document for the design stage.
+few stops. The publication can be a research brief or a handoff ready for experiment design.
 
 All routes are under `/api/v1/projects/{project_id}/workspaces/{workspace_id}/question`. The
 Workspace has kind `question`. Responses use the platform's `{success, data}` envelope. Every
@@ -33,6 +33,58 @@ Three principles to keep visible:
    and which version it is. Show "AI đề xuất" (AI proposed) and "bạn chọn" (you chose) apart.
 
 ## Reading the state
+
+For a new research Run, send `question_intake` with `mode`, optional `objective`,
+`documents: [{file_id, sha256?}]`, and `public_sources` on the Run request or the Data →
+Question Link. A Data Link uses `mode: "dsw"`; a Run opened for document research uses
+`"literature_only"`. The server resolves each file's name and SHA-256 and returns them in the
+Link review and Run. PM approval covers that Link version. Accept returns the same Run on retry.
+Changing the intake requires a fresh version for review. The Run detail also carries
+`question_data` with the approved data object, product hash, dataset version, and source Run.
+
+`GET /question/progress` exposes `data.pin_status` (`pass`, `fail`, `na`), `pin_reason` and
+`handoff`. `GET /question/canvas` includes the chosen intake. For the researcher, show the
+version and reason when an input is missing or withdrawn. A newer DSW publication can be
+viewed as an alternative while the active HWS Run still relies on its original input.
+
+Source scope values are `selected_only`, `search_allowed` and `propose_first`. Under
+`propose_first`, search results enter the evidence corpus after the researcher approves
+the proposed papers. New Runs default to `propose_first` when no scope is supplied. Selected
+papers have priority within all three scopes. In a Run with public search, show the selected
+papers and the public search trace together. The agent can consult the accepted DSW publication through `read_input`
+using the reference from the context index and a topic such as `dictionary` or `findings`.
+
+The learner's journey has six phases. Keep `handoff` as the publish action inside Critique &
+Handoff when displaying the backend phase keys. The `working_question_id` on Canvas is the
+working choice. The primary question comes from the decision card or the direct choice route.
+Show `hypothesis_candidates` on Canvas once a working question has been drafted. Each candidate
+has a mechanism, expected observation, distinguishing check, exploratory assurance and Look
+provenance. Learners can see how the candidates change as evidence arrives. The formally testable
+set is the separate `hypotheses` field used by experiment design. Phase progress and formal
+approvals remain visible while the agent reads, analyzes and records drafts across phases.
+Both question and purpose cards have a preview and a stable call ID. A stale approval
+refuses the change and asks for a new preview. After reconnecting, read the agent session status
+and continue the existing turn using the outstanding call IDs.
+
+`GET /question/literature` provides search queries, filters, provider results and errors, the
+protocol and the per-round screening record. Show `source_proposals` alongside the search history
+with their queries, providers and errors. The `admitted_searches` links identify which selections
+entered the evidence corpus. An excluded report does not enter later rounds.
+A report missing full text carries the reason. A systematic protocol requires an assessment for
+each eligible report. Rapid and exploratory protocols can complete within a narrower scope and
+preserve the limitations. The agent can register a selected Project Document as a paper and
+bring it through the same rounds without public search. `POST /question/screening` lets the learner
+revise a decision in the current protocol. The Canvas evidence matrix groups related reports of
+the same study and retains the source passage for each finding. A gap names its evidence and
+corpus version so the learner can revisit it after new searches or screening.
+
+`GET /question/literature/work?limit=20&offset=0` shows the next action for each report and the
+current synthesis coverage. Each report carries the active screening decisions, access to
+full text, checked findings and any reason it could not support extraction. Query and stopping
+rule updates keep screening decisions when criteria and depth stay the same. Changed criteria
+reopen eligibility and preserve the passages already extracted. The published
+`evidence.synthesis.state` is `grounded` or `limited` for a completed staged review. A limited
+brief includes the recorded reason and source restrictions.
 
 Two calls refresh the screen; make both after every turn and every write.
 
@@ -179,11 +231,3 @@ Components worth reusing, with the field that feeds them:
 6. DAG view (a read-only graph first, editing later).
 7. Hypothesis, feasibility and critique panels.
 8. Handoff page.
-
-## Status
-
-- On branch `feat/question-core`. `questions[]` and `hypotheses[]` in `/progress`, and
-  `GET /canvas`, are new and not committed yet.
-- The agent's tool results were withheld by the disclosure check until today's fix
-  (uncommitted). Before it, a live agent could not see the researcher's answers. Build against
-  the routes and the event shapes above; live agent behaviour is being benchmarked now.

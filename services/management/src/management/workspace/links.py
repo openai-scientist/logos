@@ -36,6 +36,7 @@ from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
 from management.workspace import kinds, objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.question import intake
 from management.workspace.record import append_record
 
 LINK = runs.LINK
@@ -210,6 +211,7 @@ def preview(row: StudyRecord) -> dict[str, Any]:
         "dataset": data.get("dataset"),
         "version_number": data.get("version_number"),
         "dataset_version_id": data.get("dataset_version_id"),
+        "dataset_sha256": manifest["result"].get("dataset_sha256") if manifest else None,
         "quality_label": label.get("text"),
         "claim_level": label.get("claim_level"),
         **identity,
@@ -276,6 +278,7 @@ async def request_link(
     items: list[dict] | None,
     message: str,
     actor_user_id: UUID,
+    question_intake: intake.QuestionIntake | None = None,
 ) -> StudyRecord:
     kind = kinds.links().get((source.kind, target.kind))
     if source.project_id != target.project_id or kind is None:
@@ -310,6 +313,12 @@ async def request_link(
         "decision": None,
         "response": None,
     }  # fmt: skip
+    if question_intake is not None:
+        if (source.kind, target.kind, question_intake.mode) != ("data", "question", "dsw"):
+            raise APIError(422, "INVALID_INTAKE", "Use data intake on a Data to Question Link")
+        if len(data["items"]) != 1:
+            raise APIError(422, "INVALID_INTAKE", "Select one data publication for this Run")
+        data["question_intake"] = await intake.snapshot(db, source.project_id, question_intake)
     link_id = str(uuid4())
     row = await _write(
         db, source, target.id, link_id, 1, SUBMITTED, data, actor_user_id=actor_user_id,
@@ -457,6 +466,7 @@ async def revise(
     run_id: str | None,
     items: list[dict] | None,
     actor_user_id: UUID,
+    question_intake: intake.QuestionIntake | None = None,
 ) -> StudyRecord:
     """The requester's revision after a request for changes: another submission, from the same
     or another completed Run of the source, which the PM decides again."""
@@ -475,6 +485,12 @@ async def revise(
     data["source"] = {**data["source"], "run_id": run.id, "run_number": run.number,
                       "run_title": run.data.get("title")}  # fmt: skip
     data["items"] = await _items(db, source, run, kind, items)
+    if question_intake is not None:
+        if (source.kind, target.kind, question_intake.mode) != ("data", "question", "dsw"):
+            raise APIError(422, "INVALID_INTAKE", "Use data intake on a Data to Question Link")
+        data["question_intake"] = await intake.snapshot(db, study_id, question_intake)
+    if "question_intake" in data and len(data["items"]) != 1:
+        raise APIError(422, "INVALID_INTAKE", "Select one data publication for this Run")
     data["message"] = (message or "").strip() or data["message"]
     data["submission"] = int(data.get("submission") or 1) + 1
     data["previous_decision"] = data.pop("decision")
@@ -540,6 +556,8 @@ async def respond(
     runs nothing."""
     row = await current(db, study_id, link_id)
     data = _requester(row, actor_user_id)
+    if row.status == ACCEPTED and accept:
+        return row
     if row.status != APPROVED:
         raise APIError(409, "NOT_APPROVED", f"This request is {STATUS_TEXT[str(row.status)]}")
     source = await _source_of(db, row)
@@ -553,6 +571,10 @@ async def respond(
     }
     summary = "The sender did not run; nothing started in the target Workspace."
     if accept:
+        question_intake = data.get("question_intake")
+        question_data = None
+        if question_intake is not None:
+            await intake.check_documents(db, study_id, question_intake)
         if not receives_snapshot and await runs.open_run(db, target.id) is not None:
             raise APIError(
                 409, "TARGET_RUN_OPEN", "A Run of the target Workspace is open: finish it first"
@@ -586,7 +608,26 @@ async def respond(
                     )
         else:
             for i in decision["approved_items"]:
-                await _approved_record(db, study_id, data, i)
+                publication = await _approved_record(db, study_id, data, i)
+                if question_intake is None:
+                    continue
+                preview = data["items"][0]["preview"]
+                question_data = {
+                    **i,
+                    "workspace_id": str(source.id),
+                    "run_id": data["source"]["run_id"],
+                    "product_sha256": preview.get("product_sha256"),
+                    "dataset_version_id": preview.get("dataset_version_id"),
+                    "dataset_sha256": preview.get("dataset_sha256"),
+                }
+                unavailable = await intake.unavailable_publication(
+                    db,
+                    publication,
+                    products.verified(publication),
+                    question_data,
+                )
+                if unavailable:
+                    raise APIError(409, "HANDOFF_UNAVAILABLE", unavailable)
         held = {p.object_id: p for p in await objects.active_inputs(db, target.id)}
         pins = []
         for i in decision["approved_items"]:
@@ -605,10 +646,12 @@ async def respond(
         if receives_snapshot:
             summary = f"{target.name} received the approved question handoff."
         else:
+            if question_data is not None:
+                question_data["input_id"] = pins[0]
             run = await runs.start_run(
                 db, app_state, target, actor_user_id=actor_user_id,
                 title=f"From {source.name} Run #{data['source']['run_number']:03d}",
-                purpose=data["message"], trigger="link",
+                purpose=(question_intake or {}).get("objective") or data["message"], trigger="link",
                 lineage={"link": {"id": link_id, "version": row.version + 1,
                                   "source_workspace_id": str(source.id),
                                   "source_run_id": data["source"]["run_id"],
@@ -616,6 +659,7 @@ async def respond(
                                   "approved_by": decision["by"],
                                   "decided_on": decision["on_version"]}},
                 conditions=decision["conditions"],
+                question_intake=question_intake, question_data=question_data,
             )  # fmt: skip
             response |= {"target_run_id": run.id, "target_run_number": run.number}
             summary = (f"{target.name} started Run "

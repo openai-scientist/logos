@@ -2,7 +2,7 @@
 name: literature-and-gaps
 when: When you search, screen or read studies; when you name a gap; when the literature disagrees.
 stages: question
-phases: [literature, synthesis]
+phases: [question, literature, synthesis]
 ---
 
 # Studies you can quote, and what they leave open
@@ -11,22 +11,42 @@ phases: [literature, synthesis]
 
 Choose the kind of review by what the answer is for: a scoping look to frame an exploration, a
 rapid review for a decision that cannot wait, a systematic review when the claim must hold up to
-scrutiny. Say which and why; the method follows the purpose, not a form. Search several sources,
-in as many queries as the question needs, look up the papers the researcher named and the
-studies you know by DOI (`question_lookup_papers`), and follow citations from the key studies
-(`question_follow_citations`). Read the methods and results of an open full text
-(`question_read_fulltext`) when the abstract cannot tell you what a study did or found; a quote
-of it is checked like a quote of the abstract. Write the screening criteria before you screen
-(`question_write_protocol`). Every paper a search finds is on the record and keeps a status:
-read the unscreened ones page by page with `question_read_papers` and screen them in batches
-with `question_screen`, each kept or set aside by a line of the criteria and why. How many you
-screen is your judgement: what you leave unscreened is shown and carried as a limitation. A study
-enters the review only as a card made from a record a search returned: never cite a study from
-memory. Quote the passage a claim rests on, word for word; code checks it and an unchecked card is
-never cited. A retracted study is set aside. Keep the good studies that go against the expected
-answer too. Name a gap with `question_add_gap`, on the cards it rests on.
+scrutiny. Explain the choice, the source scope and the stopping rule in `question_write_protocol`.
+Use selected academic papers first. Read the approved Project Documents and bring each relevant
+paper into the corpus with `question_register_document`. Give these papers priority in screening
+and reading. Use public search to supplement and test them when the Run permits it. Look up
+named papers by DOI and follow citations within that scope.
+Run a deliberate counterevidence search with `purpose="counterevidence"` and name the claim it
+could overturn. Explain briefly what each search tests and what it found.
+
+Use `question_read_papers` and `question_screen_round` for title, abstract and full text in order,
+with the criterion ID and reason for each decision. Pass the current round to
+`question_read_papers` so it shows only eligible reports that still need that decision.
+Use `question_review_work` to resume and find the most useful work. Batch decisions and read the
+next unresolved reports after saving them. Use `question_read_fulltext` for eligible
+reports. Record why the text is unavailable when it cannot be read. A systematic review assesses
+every eligible report in its corpus. A rapid review may assess a narrower group and report the
+remainder. While reading, use `question_extract_finding` to save the passage and finding together.
+Check relevance against the working question's population, unit of analysis, outcome, and
+comparison or study design. A source can help explain the context without directly supporting
+the claim. Compare the relevance coverage with what was actually read and extracted. If a search
+finds mostly out-of-scope papers, narrow it using the missing measurement or population, or follow
+citations from the closest study. Keep relevant null findings and competing explanations visible.
+Keep the abstract-only limitation where applicable. For studies addressing the same claim,
+reuse the wording of that claim in the matrix and record how each result bears on it. Preserve
+credible studies that disagree. Extract readable evidence before launching additional searches
+for the same question. Keep eligibility criteria while refining queries. If criteria must
+change, use the saved decisions to recheck already read sources before opening new searches.
+If an eligible reading has no result that addresses the question, use
+`question_limit_extraction` with the specific limitation of that report.
 
 ## Gaps
+
+Compare findings from independent studies with `question_compare_evidence`. Copy each finding
+ID exactly as returned by extraction or review work. Give the shared
+research question or measure, explain differences in designs and estimates, and say what check
+would resolve the uncertainty. An observational estimate and an assigned-treatment estimate
+can be compared while their claims stay distinct.
 
 A gap is what the literature has not answered. Name its kind and cite the cards it rests on:
 
@@ -36,8 +56,10 @@ A gap is what the literature has not answered. Name its kind and cite the cards 
 - **measurement**: the concept was measured badly or differently;
 - **new**: nobody asked; cite the studies your search screened and found off target.
 
-Ask the researcher which gap is worth the study and why it matters to them; record it as the
-`gap` decision.
+For each gap, answer what is known, who established it, what remains unresolved, what evidence
+shows it is unresolved, and how this research could contribute. Tie the gap to the search scope
+and current evidence matrix. If the evidence does not support a gap, record the review scope
+and its limits. Ask the researcher which defensible gap is worth pursuing.
 
 ## Studies from another context
 

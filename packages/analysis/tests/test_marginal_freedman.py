@@ -155,3 +155,20 @@ def test_the_p_value_is_uniform_on_null_tables():
     found = np.array([freedman_lane(_null_analysis(s), k=99, seed=s).p_value for s in range(400)])
     assert 0.02 <= np.mean(found <= 0.05) <= 0.085
     assert 0.42 <= np.mean(found <= 0.5) <= 0.58
+
+
+@pytest.mark.parametrize("name", ["ame_factor", "ame_zero_one"])
+def test_a_plan_asking_the_standardized_risk_difference_gets_the_marginal_effect(name):
+    """A design plan that adjusts a comparison of two groups estimates the standardized risk
+    difference: its program asks the logistic regression for the average marginal effect (the
+    R reference above), and a program that does not ask still gets the log odds ratio."""
+    from logos_analysis.registry import estimate
+
+    expected = REFERENCE["expected"][name]
+    found = estimate(_analysis(name, metric="standardized_risk_difference"))
+    assert found.metric == "standardized_risk_difference"
+    assert found.value == pytest.approx(expected["estimate"], abs=1e-6)
+    assert found.ci_low == pytest.approx(expected["ci_low"], abs=1e-6)
+    assert found.ci_high == pytest.approx(expected["ci_high"], abs=1e-6)
+    assert found.n_used == expected["n"]
+    assert estimate(_analysis(name)).metric == "log_odds_ratio"

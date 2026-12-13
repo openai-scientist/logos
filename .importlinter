@@ -19,6 +19,7 @@ root_packages =
     logos_exec
     logos_data
     logos_question
+    logos_design
 
 [importlinter:contract:projects-independent]
 name = Services and stages never import each other (they talk over HTTP)
@@ -226,3 +227,27 @@ forbidden_modules =
     management.workspace.data
 ; the kernel's own reach into the data package is tracked by the kind contract test
 allow_indirect_imports = True
+; The experiment design core is pure: the same inputs give the same Protocol. It reads the data
+; stage's handoff as plain facts the platform hands it, never the data package itself.
+[importlinter:contract:design-is-a-leaf]
+name = The experiment design core imports no service, stage or other package
+type = forbidden
+source_modules =
+    logos_design
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_experiment_design
+    logos_dataset
+    logos_writing
+    logos_oversight
+    logos_engine
+    logos_contract
+    logos_tables
+    logos_analysis
+    logos_discovery
+    logos_connectors
+    logos_recompute
+    logos_agent
+    logos_exec
+    logos_data

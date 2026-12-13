@@ -451,8 +451,9 @@ async def test_a_critic_on_the_assistants_own_model_is_not_independent(harness: 
 
 
 def _docker():
-    import docker
     from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    import docker
 
     return DockerSandboxClient(docker.from_env()), DockerSandboxClientOptions(
         image=image(), network_mode="none"

@@ -124,14 +124,18 @@ async def pins(db: AsyncSession, workspace_id: UUID) -> list[tuple[Workspace, in
     """The Workspaces this one pins an input of, each with where the pin ends in its record (the
     record that made the version pinned; None when that record is not found)."""
     out = []
-    for item in await objects.active_inputs(db, workspace_id):
+    from management.workspace.question import intake
+
+    workspace = await db.get(Workspace, workspace_id)
+    for item in await intake.inputs(db, workspace):
         if item.source_workspace_id is None:
             continue
         source = await db.get(Workspace, item.source_workspace_id)
         if source is None:
             continue
         made = await objects.creation(db, source.project_id, item.object_id, item.version)
-        out.append((source, None if made is None else made.seq))
+        if made is not None:
+            out.append((source, made.seq))
     return out
 
 

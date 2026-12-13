@@ -135,6 +135,9 @@ class Run:
             "datasets": started.get("datasets") or ended.get("datasets") or [],
             "datasets_at_end": ended.get("datasets"),
             "plan": started.get("plan"),
+            **({"question_intake": started["question_intake"],
+                "question_data": started.get("question_data")}
+               if "question_intake" in started else {}),
             "lineage": started.get("lineage", {}),
             "conditions": started.get("conditions", []),
             "environment": started.get("environment", {}),
@@ -361,6 +364,8 @@ async def start_run(
     conditions: list[str] | None = None,
     datasets: list[dict[str, Any]] | None = None,
     plan: dict[str, Any] | None = None,
+    question_intake: dict[str, Any] | None = None,
+    question_data: dict[str, Any] | None = None,
 ) -> Run:
     """Open the next Run of ``workspace``, in ``db``'s transaction (under the Workspace's write
     lock). Refused while another Run is open: a Workspace's Runs follow one another.
@@ -374,8 +379,24 @@ async def start_run(
     runs = await runs_of(db, workspace.id)
     if any(r.finished is None for r in runs):
         raise APIError(409, "RUN_OPEN", "A Run of this Workspace is open: finish it first")
+    if workspace.kind == "question" and question_intake is None and runs:
+        previous = runs[-1].data
+        if "question_intake" in previous:
+            if trigger == "link":
+                raise APIError(422, "QUESTION_INTAKE_REQUIRED", "Select the sources for this Link")
+            question_intake = previous["question_intake"]
+            question_data = previous.get("question_data")
     title = " ".join(str(title).split())[:120] or "Run"
     inputs, sources = await _inputs(db, workspace)
+    if question_intake is not None:
+        inputs = [i for i in inputs if question_data and i["input_id"] == question_data["input_id"]]
+        sources = [
+            s
+            for s in sources
+            if any(
+                s["object_id"] == i["object_id"] and s["version"] == i["version"] for i in inputs
+            )
+        ]
     if conditions is None:
         conditions, bound = await _binding_links(db, workspace, inputs)
         if bound:
@@ -392,6 +413,11 @@ async def start_run(
         "conditions": list(dict.fromkeys(conditions or [])),
         "environment": environment_of(app_state),
         **({"plan": plan} if plan else {}),
+        **(
+            {"question_intake": question_intake, "question_data": question_data}
+            if question_intake is not None
+            else {}
+        ),
     }
     run_id = str(uuid4())
     row = await append_record(
@@ -439,6 +465,25 @@ def instructions_for(run: Run | None) -> str | None:
         f"## The current Run\n\nThis work is Run #{run.number:03d} of this Workspace, titled "
         f'"{title}" (the title of the Run, not the name of the Workspace).'
     ]
+    selection = run.data.get("question_intake")
+    if selection:
+        if selection["mode"] == "literature_only":
+            lines.append(
+                "This is a literature-only Run. There is no pinned dataset. Use the selected "
+                "documents and permitted literature to frame the question."
+            )
+        elif not run.data.get("question_data"):
+            lines.append(
+                "The Run expects a DSW input and has no accepted data publication. Record the "
+                "integrity limit. Use the selected sources for research you can support."
+            )
+        public_sources = {
+            "selected_only": "Use only the sources selected in the intake.",
+            "search_allowed": "You may search public literature.",
+            "propose_first": "Ask for approval before admitting proposed public papers.",
+        }
+        if policy := public_sources.get(selection.get("public_sources")):
+            lines.append(policy)
     link = (run.data.get("lineage") or {}).get("link")
     if link:
         lines.append(
@@ -462,7 +507,7 @@ def instructions_for(run: Run | None) -> str | None:
             f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
             "next one: say what was done and what is left, and end the turn."
         )
-    return "\n\n".join(lines) if link or conditions or until else None
+    return "\n\n".join(lines) if selection or link or conditions or until else None
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------
@@ -609,6 +654,7 @@ async def ensure_finishable(db: AsyncSession, workspace: Workspace, run: Run) ->
 class PreparedCompletion:
     publish: Callable[..., Awaitable[None]]
     dataset_id: UUID | None = None
+    review_required_message: str | None = None
 
 
 async def finish_run(

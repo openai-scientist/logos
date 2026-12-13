@@ -13,6 +13,7 @@ from typing import Any
 from logos_data.objects import (
     Column,
     DatasetVersion,
+    Feature,
     Finding,
     Look,
     Pattern,
@@ -59,7 +60,17 @@ def facts(record: StudyRecord) -> dict[str, Any]:
         # one shape for both: ``source`` is the pattern or the look that raised the question
         "candidates": [
             *(
-                {"text": p.question, "source": p.id, "columns": list(p.columns), "looks": p.looks}  # type: ignore[attr-defined]
+                {
+                    "text": p.question,
+                    "source": p.id,
+                    "columns": list(p.columns),
+                    "looks": p.looks,
+                    "description": p.description,
+                    "rows": p.size,
+                    "claim": p.claim,
+                    "reads_outcome": p.reads_outcome,
+                    "correction": p.correction,
+                }  # type: ignore[attr-defined]
                 for p in record.items(Pattern)
                 if p.question  # type: ignore[attr-defined]
             ),
@@ -69,6 +80,31 @@ def facts(record: StudyRecord) -> dict[str, Any]:
             ),
         ],
         "known_before": {a.column: a.known_before for a in record.items(TimingAnswer)},  # type: ignore[attr-defined]
+        "timing": [
+            a.model_dump(mode="json", include={"id", "column", "known_before", "reason", "by"})
+            for a in {a.column: a for a in record.items(TimingAnswer)}.values()  # type: ignore[attr-defined]
+        ],
+        "features": [
+            f.model_dump(
+                mode="json",
+                include={
+                    "id",
+                    "name",
+                    "kind",
+                    "formula",
+                    "columns",
+                    "reason",
+                    "learning",
+                    "after_outcome",
+                    "looks",
+                    "claim",
+                    "correction",
+                    "state",
+                },
+            )
+            for f in {f.name: f for f in record.items(Feature)}.values()
+            if f.state != "rejected"
+        ],
         "distinct": {c.name: c.distinct for c in columns if c.distinct is not None},  # type: ignore[attr-defined]
         "seal": None
         if seal is None

@@ -598,11 +598,32 @@ def _diagnose_logistic(analysis: Analysis) -> list[DiagnosticResult]:
     ]
 
 
+#: The metric a plan asks of a logistic regression to read its average marginal effect: the risk
+#: difference standardized over the analysed rows (g-computation), not the conditional odds ratio.
+STANDARDIZED_RD = "standardized_risk_difference"
+
+
 @family(AnalysisFamily.logistic_regression, p_kind="symmetric", diagnose=_diagnose_logistic)
 def logistic_regression(analysis: Analysis) -> Estimate:
     """The log odds ratio of the event level per exposure step, with Wald interval and test. Rows
     of a repeated unit use standard errors clustered by unit (CR1). The rows of a covariate level
-    that holds one outcome level are left out (``informative_rows``); ``n_used`` counts the rest."""
+    that holds one outcome level are left out (``informative_rows``); ``n_used`` counts the rest.
+    A row whose ``metric`` is ``standardized_risk_difference`` asks for the average marginal effect
+    of the exposure instead (``marginal.average_marginal_effect``): the standardized risk
+    difference with its delta-method interval, on the same fitted model."""
+    if analysis.row.metric == STANDARDIZED_RD:
+        from logos_analysis.marginal import average_marginal_effect
+
+        effect = average_marginal_effect(analysis)
+        return _wald_estimate(
+            STANDARDIZED_RD,
+            effect.value,
+            effect.se,
+            effect.p_value,
+            analysis,
+            effect.n_used,
+            min_cell=_smallest_cell(informative_rows(analysis), by_outcome=True),
+        )
     _, result = _logit(analysis)
     return _wald_estimate(
         "log_odds_ratio",

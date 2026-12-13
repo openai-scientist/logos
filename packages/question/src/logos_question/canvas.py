@@ -15,7 +15,15 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import cards, framing, phases, proposals
+from logos_question import (
+    cards,
+    framing,
+    hypothesis_candidates,
+    phases,
+    proposals,
+    review,
+    synthesis,
+)
 from logos_question.data_view import DataView
 from logos_question.objects import Decision, Gap
 
@@ -50,7 +58,7 @@ def _chosen_gap(record: StudyRecord, gaps: list[Gap]) -> Gap | None:
 
 
 def graph(record: StudyRecord) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    gaps: list[Gap] = phases.latest(list(record.items(Gap)))  # type: ignore[arg-type]
+    gaps = synthesis.gaps(record)
     kept = cards.citable(record)
     questions = proposals.questions(record)
     hypotheses = proposals.hypotheses(record)
@@ -170,4 +178,14 @@ def pieces(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
 def canvas(record: StudyRecord, data: DataView | None) -> dict[str, Any]:
     """The run screen's ``MapContent``: ``stage``, ``nodes``, ``edges`` and ``pieces``."""
     nodes, edges = graph(record)
-    return {"stage": "map", "nodes": nodes, "edges": edges, "pieces": pieces(record, data)}
+    working = proposals.working_question(record)
+    return {
+        "stage": "map",
+        "nodes": nodes,
+        "edges": edges,
+        "pieces": pieces(record, data),
+        "working_question_id": working.id if working else None,
+        "hypothesis_candidates": hypothesis_candidates.view(record),
+        "evidence_matrix": synthesis.matrix(record),
+        "review_scope": (note.model_dump() if (note := review.scoped(record)) else None),
+    }

@@ -1,0 +1,255 @@
+"""The Design Input Standard: what is missing, what a design starts from, and what steps 2, 5 and 7
+read from it (the causal diagram, the published effects, the rivals' checks)."""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+import pytest
+from fixtures import SHA, gpa_data
+from pydantic import ValidationError
+
+from logos_design import fill
+from logos_design.fill import Aggregates
+from logos_design.inputs import (
+    DesignInput,
+    assess,
+    prefilled,
+    question_of,
+    required_gaps,
+    schema,
+    tightened,
+)
+
+AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
+
+
+def _col(name: str, role: str, measured: str = "before_time_zero", **kw: Any) -> dict[str, Any]:
+    return {
+        "name": name,
+        "meaning": f"the {name}",
+        "kind": "numeric",
+        "role": role,
+        "measured": measured,
+        **kw,
+    }
+
+
+def gpa_input(**hypothesis: Any) -> dict[str, Any]:
+    h = {
+        "id": "H1",
+        "statement": "Students working more than 15 hours a week have a lower final GPA.",
+        "question_type": "compare_groups",
+        "claim": "associational",
+        "population": {"text": "First-year students of one university, 2024"},
+        "outcome": {"column": "gpa_cuoi_nam", "horizon": "end of the year"},
+        "contrast": {
+            "kind": "groups",
+            "groups": {
+                "a": [{"column": "gio_lam", "op": ">", "value": 15}],
+                "b": [{"column": "gio_lam", "op": "==", "value": 0}],
+                "a_label": "Working more than 15 h",
+                "b_label": "Not working",
+            },
+            "text": "Working more than 15 hours against not working",
+        },
+        "direction": "decrease",
+        "prediction": "The mean GPA of students who work more than 15 hours is lower.",
+        "falsification": "An interval wholly within ±0.15 grade points.",
+        "summary_measure": "mean_difference",
+        "confounders": [
+            {"name": "thu_nhap_gd", "measured": True, "reason": "Family income drives both"},
+            {"name": "nganh", "measured": True, "reason": "Some majors leave more free time"},
+        ],
+        "mediators": ["gio_tu_hoc"],
+        "diagram": {
+            "nodes": [
+                {"name": n, "measured": True}
+                for n in ("gio_lam", "gpa_cuoi_nam", "thu_nhap_gd", "nganh", "gio_tu_hoc")
+            ],
+            "edges": [
+                ["thu_nhap_gd", "gio_lam"],
+                ["thu_nhap_gd", "gpa_cuoi_nam"],
+                ["nganh", "gio_lam"],
+                ["nganh", "gpa_cuoi_nam"],
+                ["gio_lam", "gio_tu_hoc"],
+                ["gio_tu_hoc", "gpa_cuoi_nam"],
+            ],
+        },
+        "rivals": [
+            {
+                "statement": "Students who work were already weaker",
+                "check": {"kind": "adjust_for", "column": "gpa_nam_truoc"},
+            },
+            {"statement": "Workers skip exams", "check": {"kind": "none"}},
+        ],
+        "prior_evidence": [
+            {"source": "doi:10.1000/x", "metric": "mean_difference", "low": 0.1, "high": 0.3}
+        ],
+        "sesoi_suggestion": {"value": 0.15, "basis": "literature", "source": "doi:10.1000/x"},
+        "origin": {"kind": "theory"},
+        **hypothesis,
+    }
+    return {
+        "schema": "logos.design-input/1.0",
+        "produced_by": "hypothesis stage",
+        "produced_at": "2026-12-09T10:00:00Z",
+        "data": {
+            "workspace_id": "ws-data",
+            "clean_version_id": "cv-3",
+            "sha256": SHA,
+            "rows": 1200,
+            "source": "Survey of first-year students, 2024; consent on file",
+            "unit": "one student",
+            "one_row_per_unit": True,
+            "time_zero": "the start of the school year",
+            "dictionary": [
+                _col("gpa_cuoi_nam", "outcome", "at_outcome"),
+                _col("gio_lam", "exposure"),
+                _col("thu_nhap_gd", "covariate"),
+                _col("gio_tu_hoc", "covariate", "after_time_zero"),
+                _col("nganh", "covariate", kind="categorical"),
+                _col("nam_hoc", "covariate"),
+                _col("gpa_nam_truoc", "covariate"),
+            ],
+        },
+        "hypotheses": [h],
+        "researcher": {
+            "prior_knowledge": "The column list and the published descriptor; no relation.",
+            "intended_use": "The student office decides whether to cap work hours.",
+        },
+    }
+
+
+def _design(doc: dict[str, Any]):
+    parsed = DesignInput.model_validate(doc)
+    question = question_of(parsed, "H1")
+    data = tightened(gpa_data(), parsed)
+    decisions, proposals = prefilled(parsed, "H1", ["mean_difference"])
+    return parsed, question, data, decisions, proposals
+
+
+def test_the_schema_is_json_schema_with_the_four_parts():
+    found = schema()
+    assert {"data", "hypotheses", "researcher", "constraints"} <= set(found["properties"])
+
+
+def test_a_malformed_input_is_refused_by_the_model():
+    doc = gpa_input()
+    doc["data"]["sha256"] = "not-a-hash"
+    with pytest.raises(ValidationError):
+        DesignInput.model_validate(doc)
+
+
+def test_a_complete_input_has_no_required_gap():
+    parsed = DesignInput.model_validate(gpa_input())
+    assert required_gaps(parsed, "H1") == []
+    assert [g.field for g in assess(parsed, "H1")] == []
+
+
+def test_missing_parts_are_named_with_their_step_and_method():
+    doc = gpa_input(diagram=None, confounders=[], prior_evidence=[], rivals=[])
+    doc["hypotheses"][0]["outcome"]["column"] = "gpa_unknown"
+    parsed = DesignInput.model_validate(doc)
+    gaps = {g.field: g for g in assess(parsed, "H1")}
+    assert gaps["hypotheses.outcome"].level == "required"
+    assert (
+        gaps["hypotheses.diagram"].step == "S2" and "Tennant" in gaps["hypotheses.diagram"].method
+    )
+    assert gaps["hypotheses.prior_evidence"].step == "S5"
+    assert gaps["hypotheses.rivals"].step == "S7"
+
+
+def test_the_input_starts_the_design_with_the_researchers_words_and_suggestions_as_proposals():
+    _, question, data, decisions, proposals = _design(gpa_input())
+    assert question.external and question.hypothesis is not None
+    assert decisions.population == "First-year students of one university, 2024"
+    assert decisions.known_before and decisions.sesoi is None  # the number stays a proposal
+    assert decisions.sesoi_basis == "literature"
+    assert {v.column for v in decisions.variables} == {"thu_nhap_gd", "nganh", "gio_tu_hoc"}
+    assert proposals[0]["field"] == "sesoi" and proposals[0]["value"] == 0.15
+    late = next(c for c in data.columns if c.name == "gio_tu_hoc")
+    assert late.measured_after_outcome  # the input only tightens
+
+
+def test_a_valid_adjustment_set_holds_against_the_diagram():
+    _, question, data, decisions, _ = _design(gpa_input())
+    filled = fill(question, data, decisions.model_copy(update={"sesoi": 0.15}), aggregates=AGG)
+    check = filled.protocol.dag_check
+    assert check is not None and check.valid, check
+    assert set(check.adjustment) == {"thu_nhap_gd", "nganh"}
+    assert not any(p.code == "EX-ED-30" for p in filled.problems)
+
+
+def test_an_adjustment_that_leaves_a_backdoor_open_is_blocked_at_confirmation():
+    _, question, data, decisions, _ = _design(gpa_input())
+    without = [v for v in decisions.variables if v.column != "nganh"]
+    filled = fill(
+        question,
+        data,
+        decisions.model_copy(update={"sesoi": 0.15, "variables": without, "level": "confirmation"}),
+        aggregates=AGG,
+    )
+    check = filled.protocol.dag_check
+    assert check is not None and not check.valid
+    found = [p for p in filled.problems if p.code == "EX-ED-30"]
+    assert found and found[0].blocking and "nganh" in check.problems[0]
+
+
+def test_a_rival_with_a_check_becomes_a_robustness_fork():
+    _, question, data, decisions, _ = _design(gpa_input())
+    p = fill(question, data, decisions, aggregates=AGG).protocol
+    testable, untestable = p.rivals
+    assert testable.testable and not untestable.testable
+    fork = next(f for f in p.forks if f.source == "rival")
+    assert "gpa_nam_truoc" in fork.change
+
+
+def test_the_margins_considered_carry_their_sources():
+    _, question, data, decisions, _ = _design(gpa_input())
+    p = fill(question, data, decisions.model_copy(update={"sesoi": 0.15}), aggregates=AGG).protocol
+    kinds = {m.kind: m for m in p.margins}
+    assert kinds["literature_low"].value == 0.1 and kinds["literature_high"].value == 0.3
+    assert kinds["suggested"].source.startswith("literature")
+    assert kinds["researcher"].value == 0.15
+    assert kinds["detectable"].value == p.diagnosis.detectable  # type: ignore[union-attr]
+
+
+def test_the_estimand_carries_the_direction_and_the_falsification():
+    _, question, data, decisions, _ = _design(gpa_input())
+    e = fill(question, data, decisions, aggregates=AGG).protocol.estimand
+    assert e is not None and e.direction == "decrease" and "±0.15" in (e.falsification or "")
+
+
+def test_a_hypothesis_from_exploration_without_a_seal_is_flagged():
+    doc = copy.deepcopy(gpa_input(origin={"kind": "exploration"}))
+    gaps = {g.field for g in assess(DesignInput.model_validate(doc), "H1")}
+    assert {"hypotheses.origin.looks", "data.sealed"} <= gaps
+
+
+def test_a_rival_check_on_a_column_known_after_the_outcome_is_refused():
+    doc = gpa_input(
+        rivals=[
+            {
+                "statement": "Students who study less work more",
+                "check": {"kind": "adjust_for", "column": "gio_tu_hoc"},
+            }
+        ]
+    )
+    parsed, question, data, decisions, _ = _design(doc)
+    assert "hypotheses.rivals.check" in {g.field for g in assess(parsed, "H1")}
+    p = fill(question, data, decisions, aggregates=AGG).protocol
+    (rival,) = p.rivals
+    assert not rival.testable and "gio_tu_hoc" in rival.how
+    assert not any(f.source == "rival" for f in p.forks)
+
+
+def test_the_time_of_the_outcome_and_repeated_units_are_asked():
+    """The skeptic's finding on a live run: the outcome had no time and the rows no unit."""
+    doc = gpa_input()
+    doc["hypotheses"][0]["outcome"].pop("horizon")
+    doc["data"].pop("one_row_per_unit")
+    gaps = {g.field: g for g in assess(DesignInput.model_validate(doc), "H1")}
+    assert gaps["hypotheses.outcome.horizon"].level == "recommended"
+    assert gaps["data.unit_keys"].step == "S3"

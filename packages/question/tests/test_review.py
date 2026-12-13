@@ -4,8 +4,10 @@ appraisal of every kept study a person confirms."""
 import pytest
 
 from logos_data.record import MemoryRecord
-from logos_question import review
-from logos_question.objects import FoundPaper, SourceCard
+from logos_question import cards, phases, review, synthesis
+from logos_question.handoff import HandoffRefused, handoff
+from logos_question.literature import screening
+from logos_question.objects import FoundPaper, ProposedSources, Question, SourceCard
 
 AGENT, PERSON = "agent:question", "person:dat"
 
@@ -56,6 +58,348 @@ def _found(*ids):
     return [FoundPaper(id=i, title=f"Study {i}", abstract="Working students") for i in ids]
 
 
+def _eligible(record, paper="p1"):
+    for round_name in ("title", "abstract"):
+        result = screening.batch(
+            record, round_name=round_name, by=AGENT,
+            items=[{"paper_id": paper, "outcome": "pass", "criterion": "include_1",
+                    "reason": "Studies working students"}],
+        )  # fmt: skip
+        assert not result["refused"]
+
+
+def test_query_edit_keeps_screening_and_citations_but_criteria_changes_reopen_them():
+    record = MemoryRecord()
+    original = review.write_protocol(
+        record, include=["students"], queries=["hours"], by=PERSON, staged=True, kind="scoping"
+    )
+    review.log_search(record, queries=["hours"], found=1, records=_found("p1"), errors=[], by=AGENT)
+    _eligible(record)
+    source = review.screen(record, _card(criterion="students", paper="p1"))
+    finding = synthesis.add_finding(
+        record, claim="Work and grades are related", card=source.id, population="Students",
+        study_design="observational", measure="Grades", direction="supports", locator="Abstract",
+        by=AGENT,
+    )  # fmt: skip
+
+    extended = review.write_protocol(
+        record, include=["students"], queries=["hours", "work"], by=AGENT, staged=True,
+        kind="scoping", reason="Search for contrary evidence",
+    )  # fmt: skip
+    assert extended.id != original.id
+    assert screening.progress(record)["stages"]["abstract"]["pass"] == 1
+    assert cards.citable(record) == [source]
+    assert synthesis.matrix(record)["claims"][0]["study_count"] == 1
+    retry = review.write_protocol(
+        record, include=["students"], queries=["hours", "work"], by=AGENT, staged=True,
+        kind="scoping", reason="Already included",
+    )  # fmt: skip
+    assert retry.id == extended.id
+
+    revised = review.write_protocol(
+        record, include=["students"], exclude=["no grades"], queries=["hours", "work"],
+        by=PERSON, staged=True, kind="scoping", reason="Require a grade outcome",
+    )  # fmt: skip
+    assert screening.decisions(record, revised.id) == {}
+    assert screening.progress(record)["revisit"] == ["p1"]
+    assert synthesis.matrix(record)["stale_findings"] == [finding.id]
+    assert list(record.items(SourceCard)) == [source]
+
+    _eligible(record)
+    assert cards.citable(record) == [source]
+    assert synthesis.matrix(record)["claims"][0]["study_count"] == 1
+    excluded = screening.batch(
+        record, round_name="title", by=PERSON,
+        items=[{"paper_id": "p1", "outcome": "exclude", "criterion": "exclude_1",
+                "reason": "Grade measure not present"}],
+    )  # fmt: skip
+    assert not excluded["refused"]
+    assert cards.citable(record) == []
+    assert synthesis.matrix(record)["stale_findings"] == [finding.id]
+
+
+def test_extracts_checked_passages_in_one_step_and_keeps_more_than_one_for_the_report():
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
+    search = review.log_search(
+        record, queries=["hours"], found=1, errors=[], by=AGENT, records=[
+            FoundPaper(id="p1", title="Work", abstract="Grades fell. Attendance was unchanged.")
+        ],
+    )  # fmt: skip
+    _eligible(record)
+    fields = {
+        "paper_id": "p1",
+        "population": "Students",
+        "study_design": "cohort",
+        "direction": "supports",
+        "locator": "Abstract",
+        "by": AGENT,
+        "depth": "abstract",
+    }
+    with pytest.raises(ValueError, match="word for word"):
+        synthesis.extract(record, quote="Grades went up.", claim="Grades", measure="GPA", **fields)
+    assert list(record.items(SourceCard)) == []
+    first = synthesis.extract(record, quote="Grades fell.", claim="Grades", measure="GPA", **fields)
+    assert (
+        synthesis.extract(record, quote="Grades fell.", claim="Grades", measure="GPA", **fields).id
+        == first.id
+    )
+    second = synthesis.extract(
+        record, quote="Attendance was unchanged.", claim="Attendance", measure="Visits", **fields
+    )
+    assert first.card == second.card
+    assert first.source_version == search.id
+    claims = synthesis.matrix(record)["claims"]
+    rows = [claim["studies"][0]["findings"][0] for claim in claims]
+    assert [row["citation"]["quote"] for row in rows] == [
+        "Grades fell.", "Attendance was unchanged.",
+    ]  # fmt: skip
+    assert all(row["citation"]["depth"] == "abstract" for row in rows)
+    assert record.count(type(first)) == 2
+
+
+def test_review_work_prioritizes_selected_reports_and_names_what_still_needs_extraction():
+    from logos_question.literature import work
+
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
+    public, local = _found("public", "selected")
+    local = local.model_copy(update={"providers": ["project_documents"]})
+    review.log_search(
+        record, queries=["hours"], found=2, records=[public, local], errors=[], by=AGENT
+    )
+    for paper in ("public", "selected"):
+        _eligible(record, paper)
+    review.scope_note(record, reason="The corpus is limited to the located abstracts.", by=AGENT)
+    view = work.progress(record)
+    assert [row["paper_id"] for row in view["items"]] == ["selected", "public"]
+    assert [row["next_action"] for row in view["items"]] == ["assess_full_text", "extract"]
+    assert [row["extract_at"] for row in view["items"]] == ["abstract", "abstract"]
+    assert view["coverage"]["state"] == "pending"
+    assert view["coverage"]["ready_for_extraction"] == 2
+    assert work.progress(record, limit=1)["next"] == 1
+
+
+def test_review_records_a_limited_outcome_when_no_report_can_support_extraction():
+    from logos_question.literature import work
+
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
+    review.log_search(record, queries=["students"], found=0, records=[], errors=[], by=AGENT)
+    assert work.progress(record)["coverage"]["state"] == "pending"
+    review.scope_note(record, reason="No reports found in the selected sources.", by=AGENT)
+    assert work.progress(record)["coverage"]["state"] == "limited"
+
+
+def test_an_eligible_abstract_can_be_marked_insufficient_with_a_versioned_reason():
+    from logos_question.literature import work
+
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
+    review.log_search(record, queries=["hours"], found=1, records=_found("p1"), errors=[], by=AGENT)
+    _eligible(record)
+    saved = work.limit_extraction(
+        record, paper_id="p1", reason="The abstract names no measure or results.", by=AGENT
+    )
+    assert (
+        work.limit_extraction(
+            record, paper_id="p1", reason="The abstract names no measure or results.", by=AGENT
+        )
+        == saved
+    )
+    review.scope_note(
+        record, reason="The eligible abstract contains no extractable result.", by=AGENT
+    )
+    result = work.progress(record)
+    assert result["coverage"]["state"] == "limited"
+    assert result["items"][0]["extraction_limit"]["id"] == saved.id
+    assert result["coverage"]["ready_for_extraction"] == 0
+
+
+def test_scope_note_cannot_bypass_a_readable_report_at_handoff():
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
+    record.append(Question(text="What is known about working students?", source="researcher",
+                           kind="describe", family="describe", ceiling="describe", main=True,
+                           chosen_by=PERSON, proposed_by=AGENT))  # fmt: skip
+    review.log_search(record, queries=["hours"], found=1, records=_found("p1"), errors=[], by=AGENT)
+    _eligible(record)
+    screening.batch(
+        record, round_name="full_text", by=AGENT,
+        items=[{"paper_id": "p1", "outcome": "unavailable", "criterion": "include_1",
+                "reason": "No open copy indexed"}],
+    )  # fmt: skip
+    note = "The review covers a single selected abstract. It does not establish a gap."
+    review.scope_note(record, reason=note, by=AGENT)
+    check = next(p for p in phases.progress(record, None) if p["key"] == "synthesis")
+    assert not check["ready"]
+    with pytest.raises(HandoffRefused, match="extraction"):
+        handoff(record)
+    synthesis.extract(
+        record, paper_id="p1", depth="abstract", quote="Working students",
+        claim="The students' work was examined", population="Students", study_design="Unclear",
+        measure="Work", direction="supports", locator="Abstract", by=AGENT,
+    )  # fmt: skip
+    review.scope_note(record, reason=note, by=AGENT)
+    package = handoff(record)
+    assert package["evidence"]["synthesis"]["state"] == "grounded"
+    assert package["evidence"]["gaps"] == []
+
+
+def test_a_review_with_two_independent_findings_needs_a_visible_comparison():
+    from logos_question import evidence_comparison
+    from logos_question.literature import work
+
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
+    review.log_search(
+        record, queries=["hours"], found=2, records=_found("p1", "p2"), errors=[], by=AGENT
+    )
+    found = []
+    for paper, direction in (("p1", "supports"), ("p2", "null")):
+        _eligible(record, paper)
+        found.append(synthesis.extract(
+            record, paper_id=paper, depth="abstract", quote="Working students", claim=paper,
+            population="Students", study_design="cohort", measure="GPA", direction=direction,
+            locator="Abstract", by=AGENT,
+        ))  # fmt: skip
+    assert work.progress(record)["coverage"]["needs_comparison"]
+    assert work.progress(record)["coverage"]["state"] == "pending"
+    item = evidence_comparison.record_comparison(record, evidence_comparison.ComparisonInput(
+        focus="Work and GPA", findings=[f.id for f in found], relationship="different_results",
+        differences="The first reports an association. The second reports a null result.",
+        limits="The abstracts do not establish the reason for the difference.",
+        next_step="Compare the workload and grading definitions before interpreting the estimates.",
+    ), by=AGENT)  # fmt: skip
+    comparison = synthesis.matrix(record)["comparisons"][0]
+    assert comparison["id"] == item.id
+    assert work.progress(record)["coverage"]["state"] == "grounded"
+
+
+def test_matrix_counts_linked_reports_once_and_gap_names_its_corpus():
+    from logos_question.objects import Gap, GapJustification
+
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON)
+    review.log_search(
+        record, queries=["students"], found=3, records=_found("p1", "p2", "p3"),
+        errors=[], by=AGENT,
+    )  # fmt: skip
+    synthesis.group_reports(record, reports=["p1", "p2"], reason="Same cohort ID", by=PERSON)
+    evidence = []
+    for paper, direction in (("p1", "supports"), ("p2", "supports"), ("p3", "against")):
+        source = review.screen(record, _card(criterion="students", paper=paper))
+        finding = synthesis.add_finding(
+            record,
+            claim="Work is related to grades",
+            card=source.id,
+            population="Students",
+            study_design="cohort",
+            measure="Term grades",
+            direction=direction,
+            locator="Results",
+            by=AGENT,
+        )
+        evidence.append((source, finding))
+    (claim,) = synthesis.matrix(record)["claims"]
+    assert claim["study_count"] == 2
+    assert [len(study["findings"]) for study in claim["studies"]] == [2, 1]
+    gap = Gap(
+        kind="conflict",
+        text="Different results",
+        scope="Cohort reports",
+        proposed_by=AGENT,
+        based_on=[s.id for s, _ in evidence],
+        corpus=review.corpus_basis(record),
+        justification=GapJustification(
+            known="Two cohorts report different directions",
+            established_by=[evidence[0][0].id],
+            open_problem="Can setting explain the difference?",
+            supporting_evidence=[f.id for _, f in evidence],
+            contribution="Compare cohorts under the same definition",
+        ),
+    )
+    assert synthesis.gap_issues(record, gap) == []
+    review.log_search(record, queries=["new scope"], found=0, records=[], errors=[], by=AGENT)
+    assert any("corp" in issue.lower() for issue in synthesis.gap_issues(record, gap))
+
+
+def test_literature_progress_survives_a_partial_batch_and_a_missing_full_text():
+    from logos_question.literature import screening
+
+    record = MemoryRecord()
+    protocol = review.write_protocol(
+        record,
+        include=["working students"],
+        by=PERSON,
+        kind="systematic",
+        stopping_rule="Screen every unique report in scope.",
+        staged=True,
+    )
+    review.log_search(
+        record, queries=["students"], found=2, records=_found("p1", "p2"), errors=[], by=AGENT
+    )
+    choices = [
+        {
+            "paper_id": "p1",
+            "outcome": "pending",
+            "criterion": "include_1",
+            "reason": "Title is too broad.",
+        },
+        {
+            "paper_id": "missing",
+            "outcome": "exclude",
+            "criterion": "include_1",
+            "reason": "Outside scope.",
+        },
+    ]
+    first = screening.batch(record, round_name="title", items=choices, by=AGENT)
+    retry = screening.batch(record, round_name="title", items=choices, by=AGENT)
+    assert first == retry
+    assert first["refused"][0]["paper_id"] == "missing"
+    screening.batch(
+        record,
+        round_name="abstract",
+        items=[
+            {
+                **choices[0],
+                "outcome": "pass",
+                "reason": "Abstract fits the criterion.",
+            }
+        ],
+        by=AGENT,
+    )
+    screening.batch(
+        record,
+        round_name="full_text",
+        items=[
+            {
+                **choices[0],
+                "outcome": "unavailable",
+                "reason": "No accessible copy.",
+            }
+        ],
+        by=AGENT,
+    )
+    progress = screening.progress(record)
+    assert progress["stages"]["title"]["pending"] == 1
+    assert progress["stages"]["full_text"]["unavailable"] == 1
+    assert progress["stages"]["title"]["not_started"] == 1
+    with pytest.raises(ValueError, match="full text"):
+        review.screen(record, _card(criterion="working students", paper="p1"))
+    changed = review.write_protocol(
+        record,
+        include=["working students in year one"],
+        by=PERSON,
+        reason="Narrow the eligible population.",
+        staged=True,
+    )
+    updated = screening.progress(record)
+    assert updated["protocol_id"] == changed.id
+    assert updated["revisit"] == ["p1"]
+    assert {d["protocol_id"] for d in updated["history"]} == {protocol.id}
+
+
 def test_every_paper_found_keeps_a_status_on_the_record():
     record = MemoryRecord()
     review.write_protocol(record, include=["students"], exclude=["no grades"], by=PERSON)
@@ -98,3 +442,112 @@ def test_a_study_screened_again_has_only_its_latest_card():
     other = review.screen(record, _card(criterion="students", title="Other study"))
     assert again.based_on == [first.id]
     assert {c.id for c in current(record)} == {again.id, other.id}
+
+
+def test_same_search_preserves_metadata_updates_and_never_erases_retraction():
+    record = MemoryRecord()
+    original = _found("p1")[0]
+    updated = original.model_copy(update={"retracted": True, "abstract": "Updated abstract"})
+
+    def search(paper, query="work"):
+        return review.log_search(
+            record,
+            queries=[query],
+            found=1,
+            records=[paper],
+            errors=[],
+            by=AGENT,
+            trace={"purpose": "coverage"},
+        )
+
+    first = search(original)
+    changed = search(updated)
+    assert changed.id != first.id
+    assert search(updated).id == changed.id
+    assert review.found(record)["p1"].abstract == "Updated abstract"
+    search(original, query="different source omitted flag")
+    assert review.found(record)["p1"].retracted is True
+
+
+def test_distinct_non_latin_selected_titles_are_preserved():
+    from logos_question.literature.models import make_paper_id
+
+    record = MemoryRecord()
+    titles = ["睡眠と成績", "運動と成績"]
+    papers = [FoundPaper(id=make_paper_id("", "", title), title=title) for title in titles]
+    for paper in papers:
+        review.log_search(
+            record,
+            queries=[paper.title],
+            found=1,
+            records=[paper],
+            errors=[],
+            by=AGENT,
+            trace={"purpose": "selected_document"},
+        )
+    assert {paper.title for paper in review.found(record).values()} == set(titles)
+
+
+def test_public_source_proposals_are_visible_without_counting_as_approved_evidence():
+    record = MemoryRecord()
+    papers = _found("p1")
+    proposed = record.append(
+        ProposedSources(
+            queries=["null results"],
+            records=papers,
+            found=1,
+            errors=["provider unavailable"],
+            sources=["openalex"],
+            trace={"purpose": "counterevidence"},
+        )
+    )
+    (visible,) = review.source_proposals(record)
+    assert visible["queries"] == ["null results"]
+    assert visible["trace"]["purpose"] == "counterevidence"
+    assert visible["errors"] == ["provider unavailable"] and "records" not in visible
+    assert visible["admitted_searches"] == []
+    assert review.found(record) == {} and review.prisma(record)["identified"] == 0
+    search = review.log_search(
+        record,
+        queries=proposed.queries,
+        found=1,
+        records=papers,
+        errors=[],
+        by=AGENT,
+        proposal=proposed.id,
+    )
+    assert review.source_proposals(record)[0]["admitted_searches"] == [search.id]
+    assert review.prisma(record)["identified"] == 1
+
+
+def test_findings_added_to_a_checked_card_retain_the_exact_source_version():
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True)
+    source = review.log_search(
+        record, queries=["work"], found=1, records=_found("p1"), errors=[], by=AGENT
+    )
+    _eligible(record)
+    card = review.screen(
+        record,
+        cards.card(
+            _found("p1")[0],
+            included=True,
+            reason="Studies work",
+            by=AGENT,
+            quote="Working students",
+            criterion="students",
+        ),
+    )
+    made = synthesis.add_finding(
+        record,
+        claim="The study investigates work",
+        card=card.id,
+        population="Students",
+        study_design="Survey",
+        measure="Work",
+        direction="supports",
+        locator="Abstract",
+        by=AGENT,
+    )
+    assert made.source_version == source.id and made.passage == "Working students"
+    assert made.based_on == [card.id, source.id]

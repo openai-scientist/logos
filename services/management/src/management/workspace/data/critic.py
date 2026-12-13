@@ -77,7 +77,6 @@ from management.core.errors import APIError
 from management.workspace import answer_check, objects
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
-from management.workspace.data.agent import skill_source
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
@@ -91,6 +90,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
+from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,

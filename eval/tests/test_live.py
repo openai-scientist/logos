@@ -11,6 +11,7 @@ from email.parser import BytesParser
 import httpx
 import pandas as pd
 import pytest
+from httpx_sse import ServerSentEvent
 
 from logos_eval.live import __main__ as cli
 from logos_eval.live import replay, scenarios, tables
@@ -616,6 +617,30 @@ def test_a_dropped_event_stream_is_opened_again_from_the_last_event_and_the_turn
     assert server.opened == [None, "7"]  # opened again from the last event it saw
 
 
+def test_resuming_a_turn_counts_only_its_new_usage(tmp_path):
+    async def events(*payloads):
+        for payload in payloads:
+            yield ServerSentEvent(event="record", data=json.dumps({"payload": payload}))
+
+    async def go():
+        meter = Meter()
+        monitor = Monitor(tmp_path, 12, meter)
+        async with httpx.AsyncClient(
+            base_url="http://platform.test",
+            transport=httpx.MockTransport(lambda _: httpx.Response(404)),
+        ) as client:
+            live = Live(client, meter, monitor, logs=str, tamper=print)
+            first = _event("usage", requests=1, input_tokens=100, output_tokens=10)
+            with pytest.raises(RuntimeError, match="closed before the turn finished"):
+                await live._follow(events(first), meter.turn(), "s", "data", "t1", [])
+            later = _event("usage", requests=2, input_tokens=180, output_tokens=14)
+            done = _event("turn.finished", status="done")
+            await live._follow(events(later, done), meter.turn(), "s", "data", "t1", [])
+        assert (meter.tokens["input"], meter.tokens["output"]) == (180, 14)
+
+    asyncio.run(go())
+
+
 def test_continue_is_sent_only_as_many_times_as_the_scenario_allows(tmp_path):
     server = Unfinished(short=99)
     ran, _, text = _say(tmp_path, server)
@@ -806,3 +831,59 @@ def test_the_looks_at_the_outcome_are_told_apart_by_the_seal_they_came_before_or
 def test_the_late_seal_case_is_registered_after_the_handed_on_one():
     names = [s.__name__ for s in scenarios.SCENARIOS.values()]  # by_cause keeps the name
     assert names[-2:] == ["data_to_question", "late_seal_to_question"]
+
+
+@pytest.mark.parametrize(
+    ("synthesis", "matrix", "passes"),
+    [
+        ({"state": "grounded"}, {"claims": []}, False),
+        (
+            {"state": "grounded"},
+            {
+                "claims": [
+                    {
+                        "studies": [
+                            {
+                                "findings": [
+                                    {
+                                        "citation": {
+                                            "quote": "Four participants changed their use",
+                                            "source_version": "text-1",
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            },
+            True,
+        ),
+        ({"state": "limited", "scope_note": "Full text is unavailable"}, {}, False),
+        (
+            {"state": "grounded"},
+            {
+                "claims": [
+                    {
+                        "studies": [
+                            {
+                                "findings": [
+                                    {"citation": {"quote": "Four participants changed their use"}}
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            },
+            False,
+        ),
+    ],
+)
+def test_expected_evidence_does_not_pass_on_a_publication_or_scope_note_alone(
+    synthesis,
+    matrix,
+    passes,
+):
+    document = {"evidence": {"synthesis": synthesis, "matrix": matrix}}
+    verified, _ = scenarios._grounded_synthesis(document)
+    assert verified is passes

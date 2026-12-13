@@ -30,7 +30,18 @@ from agents.exceptions import AgentsException
 from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec, tool
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
-from logos_question import cards, data_view, framing, independent, phases, proposals, review
+from logos_question import (
+    cards,
+    data_view,
+    framing,
+    hypothesis_candidates,
+    independent,
+    phases,
+    proposals,
+    review,
+    synthesis,
+)
+from logos_question.literature import screening
 from logos_question.objects import (
     BlindReview,
     BlindScreen,
@@ -168,8 +179,10 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
         "questions": [q.model_dump(mode="json") for q in questions],
         "stop": stopped.model_dump(mode="json") if (stopped := phases.stopped_of(record)) else None,
         "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
+        "hypothesis_candidates": hypothesis_candidates.view(record),
         "sources": [c.model_dump(mode="json") for c in cards.current(record)],
-        "gaps": [g.model_dump(mode="json") for g in record.items(Gap)],
+        "gaps": [g.model_dump(mode="json") for g in synthesis.gaps(record)],
+        "evidence_matrix": synthesis.matrix(record),
         "appraisals": [a.model_dump(mode="json") for a in review.appraisals(record).values()],
         "purpose": purpose.model_dump(mode="json") if purpose else None,
         "protocol": protocol.model_dump(mode="json") if protocol else None,
@@ -244,10 +257,16 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         model=name or "none",
     )
 
-    def runtime(tools: list[ToolSpec], instructions: str, trace: _ReviewRecord) -> Runtime:
+    def runtime(
+        tools: list[ToolSpec],
+        instructions: str,
+        trace: _ReviewRecord,
+        *,
+        blind: bool = False,
+    ) -> Runtime:
         return Runtime(
             model=critic,
-            tools=[*tools, *context_toolkit(context)],
+            tools=[*tools, *context_toolkit(context, blind=blind)],
             instructions=instructions,
             record=trace,
             disclosure=OpenDisclosure(),
@@ -272,7 +291,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"))
     trace = _ReviewRecord(context)
     status, output = await _ran(
-        runtime(notes.tools(app_state), BLIND_INSTRUCTIONS, trace),
+        runtime(notes.tools(app_state), BLIND_INSTRUCTIONS, trace, blind=True),
         "Analyse this study blind, then lock your analysis by ending your turn.",
     )
     if status != "done" or "critic_read_brief" not in trace.seen:
@@ -287,7 +306,6 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         held = await store.load(db, workspace)
         held.append(blind)
         await store.flush(db, workspace, held, actor)
-        record = held
     counted = independent.counted(record, blind, on)
     agreement = independent.agreement(record, blind)
 
@@ -372,6 +390,7 @@ class _BlindNotes:
         self.screened: dict[str, BlindScreen] = {}
         protocol = review.protocol(record)
         self.criteria = [] if protocol is None else [*protocol.include, *protocol.exclude]
+        self.criterion_ids = screening.criteria(protocol) if protocol else {}
         self.sample = independent.sample(record, phases.review_basis(record, include_stop=True))
 
     def lock(self, model: str, basis: str) -> BlindReview:
@@ -426,6 +445,11 @@ class _BlindNotes:
             with their abstracts, framed as text from outside."""
             if not queries:
                 raise Refused("name at least one query")
+            if (notes.record.question_intake or {}).get("public_sources") in (
+                "selected_only",
+                "propose_first",
+            ):
+                raise Refused("Review the sources admitted to this Run's corpus.")
             report = await literature_of(app_state).search(list(queries), limit=max(1, limit))
             notes.searches += list(queries)
             found = notes._kept(report)
@@ -441,6 +465,11 @@ class _BlindNotes:
         async def critic_follow_citations(paper_ids: list[str], directions: list[str]) -> Result:
             """The papers that papers of your searches cite (``references``) or that cite them
             (``cited_by``), framed."""
+            if (notes.record.question_intake or {}).get("public_sources") in (
+                "selected_only",
+                "propose_first",
+            ):
+                raise Refused("Review the sources admitted to this Run's corpus.")
             chase = getattr(literature_of(app_state), "chase", None)
             seeds = [
                 (i, notes.papers[i].doi)
@@ -465,19 +494,22 @@ class _BlindNotes:
             """A sample of the papers the review screened, without its decisions, and its
             criteria: screen each one yourself with critic_screen."""
             papers = notes._shown(notes.sample)
-            return Result({"criteria": notes.criteria, "papers": papers})
+            return Result(
+                {"criteria": notes.criteria, "criterion_ids": notes.criterion_ids, "papers": papers}
+            )
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen a paper")
         async def critic_screen(
             paper_id: str, included: bool, criterion: str, reason: str
         ) -> Result:
-            """Your screening of a paper of the sample: kept or set aside, by which line of the
-            criteria, and why."""
+            """Your screening of a sample paper: kept or set aside, with a criterion ID or the
+            text of the criterion, and why."""
             if paper_id not in {p.id for p in notes.sample}:
                 raise Refused(
                     "screen only the papers of critic_screening_sample: "
                     f"{sorted(p.id for p in notes.sample)}"
                 )
+            criterion = notes.criterion_ids.get(criterion, criterion)
             if notes.criteria and criterion not in notes.criteria:
                 raise Refused(f"name the line that applies, one of {notes.criteria}")
             if not reason.strip():
