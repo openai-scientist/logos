@@ -20,7 +20,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from logos_eval.bench import generated
+from logos_eval.bench import explored, generated
 from logos_eval.bench.contract import (
     FAIL,
     FINISHED,
@@ -105,6 +105,14 @@ def topic_of(case: Case) -> keys.Topic:
     made = table_of(case)
     digest = hashlib.sha256(made.data).hexdigest()
     return keys.Topic(case.id, "planted", made.name, f"{made.name}.csv", digest, made.items)
+
+
+def uploaded(case: Case) -> bytes:
+    """The bytes the case uploads."""
+    if "topic" in case.payload:
+        ready = drive.prepared(case.payload["topic"], drive.Options(RAW, RAW))
+        return ready[2] if ready else b""
+    return table_of(case).data
 
 
 def _researcher(made: generated.Table) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
@@ -455,7 +463,9 @@ class Dsw:
             errors += graded["integrity"]["errors"]
             errors += [e for p in graded["properties"].values() for e in p["errors"]]
             counts = graded["properties"]["correct"]["counts"]
-        spec = {"items": topic.items, **({} if faulty(topic.items) else {"synthetic": True})}
+        # the outcome's classes as the rows the agent could read hold them
+        items = explored.items(topic.items, topic.dataset, raw, uploaded(case))
+        spec = {"items": items, **({} if faulty(items) else {"synthetic": True})}
         scored = s1_score.score(spec, {"findings": reported(raw)})
         return {
             "outcome": outcome,
@@ -463,7 +473,7 @@ class Dsw:
             "errors": errors,
             "confirmed": {"data": {"confirmed": counts.get("confirmatory", 0),
                                    "false": counts.get("false", 0)}},
-            "criteria": [*item_criteria(topic.items, scored), *handoff_criteria(raw, case)],
+            "criteria": [*item_criteria(items, scored), *handoff_criteria(raw, case)],
             "software": software(raw, made),
             "detail": {
                 "s1": scored, "must_find": scored["must_find"]["total"],
