@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import os
+import queue
 import re
 import shutil
 import tempfile
@@ -21,6 +22,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from importlib import metadata
+from types import SimpleNamespace
 from typing import Any
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
@@ -30,6 +32,7 @@ import numpy as np
 import httpx
 import pandas as pd
 from fastapi import FastAPI, HTTPException
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 
@@ -71,6 +74,9 @@ class ExploreRequest(BaseModel):
     data_sample: list[dict[str, Any]] | None = None
     #: False when the caller asks /explain-result for the explanation itself, to stream it.
     explain: bool = True
+    #: Reply as NDJSON: the agent's output as the model writes it ({"event": "code"}), then
+    #: {"event": "result"} with the answer /explore returns otherwise.
+    stream: bool = False
 
     @model_validator(mode="after")
     def validate_tables(self):
@@ -498,6 +504,34 @@ def _release_sandbox_workers() -> None:
         proc.join(timeout=5)
 
 
+def _streamed(client: Any, on_text: Any) -> Any:
+    """Make the client's completion stream from the model, handing each piece of the text to
+    ``on_text`` (and None when a new completion starts), and still return a whole response."""
+    original = client.get_completion
+
+    def streamed(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("stream"):
+            return original(*args, **kwargs)
+        chunks = original(*args, **{**kwargs, "stream": True})
+        on_text(None)
+        pieces: list[str] = []
+        for chunk in chunks:
+            for choice in getattr(chunk, "choices", None) or []:
+                if (getattr(choice, "index", 0) or 0) != 0:
+                    continue
+                piece = getattr(getattr(choice, "delta", None), "content", None)
+                if isinstance(piece, str) and piece:
+                    pieces.append(piece)
+                    on_text(piece)
+        message = SimpleNamespace(role="assistant", content="".join(pieces))
+        return SimpleNamespace(
+            choices=[SimpleNamespace(index=0, message=message, finish_reason="stop")]
+        )
+
+    client.get_completion = streamed
+    return client
+
+
 def _measured(client: Any, seen: list[dict[str, int]]) -> Any:
     """Wrap the client's completion call to record how large each prompt was and how many sample
     rows it carried."""
@@ -610,7 +644,7 @@ def _bin_histogram(frame: pd.DataFrame, chart: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
+def _run_agent(req: ExploreRequest, root: str, on_text: Any = None) -> dict[str, Any]:
     from data_formulator.agents.agent_data_transform import DataTransformationAgent
     from data_formulator.agents.client_utils import Client
     from data_formulator.datalake.workspace import Workspace
@@ -626,9 +660,10 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
             frames = [_frame(item.table) for item in inputs]
             for item, frame in zip(inputs, frames, strict=True):
                 workspace.write_parquet(frame, item.name)
-            client = _SafeClient(
-                _measured(Client("openai", req.model, req.lease, req.gateway_base), seen)
-            )
+            client = _measured(Client("openai", req.model, req.lease, req.gateway_base), seen)
+            if on_text is not None:
+                client = _streamed(client, on_text)
+            client = _SafeClient(client)
             agent = DataTransformationAgent(
                 client=client,
                 workspace=workspace,
@@ -706,20 +741,56 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
     }
 
 
-@app.post("/explore")
-def explore(req: ExploreRequest) -> dict[str, Any]:
-    started = time.monotonic()
-    root = tempfile.mkdtemp(prefix="explorer_")
+def _outcome(future: Any, timeout: float) -> dict[str, Any]:
     try:
-        future = _pool.submit(_run_agent, req, root)
+        return future.result(timeout=max(0.0, timeout))
+    except FutureTimeout:
+        return _error("The exploration timed out.")
+    except Exception as exc:  # noqa: BLE001 - the agent and gateway fail many ways; reply, not crash
+        return _error(f"{type(exc).__name__}: {exc}")
+
+
+def _explore_stream(req: ExploreRequest) -> StreamingResponse:
+    """/explore as NDJSON: each piece the model writes, then the answer."""
+    started = time.monotonic()
+    pieces: queue.Queue = queue.Queue()
+    root = tempfile.mkdtemp(prefix="explorer_")
+    future = _pool.submit(_run_agent, req, root, pieces.put)
+
+    def line(event: dict[str, Any]) -> str:
+        return json.dumps(jsonable_encoder(event), ensure_ascii=False) + "\n"
+
+    def events():
         try:
-            out = future.result(timeout=TIMEOUT_SECONDS)
-        except FutureTimeout:
-            out = _error("The exploration timed out.")
-        except Exception as exc:  # noqa: BLE001 - the agent and gateway fail many ways; reply, not crash
-            out = _error(f"{type(exc).__name__}: {exc}")
-    finally:
-        _remove(root)
+            while not (future.done() and pieces.empty()):
+                if time.monotonic() - started > TIMEOUT_SECONDS:
+                    break
+                try:
+                    piece = pieces.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if piece is None:
+                    yield line({"event": "code", "reset": True})
+                else:
+                    yield line(
+                        {
+                            "event": "code",
+                            "text": piece.replace(req.lease, "") if req.lease else piece,
+                        }
+                    )
+            out = _outcome(future, TIMEOUT_SECONDS - (time.monotonic() - started))
+        finally:
+            _remove(root)
+        yield line({"event": "result", "data": _finish(req, out, started)})
+
+    return StreamingResponse(
+        events(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
+    )
+
+
+def _finish(req: ExploreRequest, out: dict[str, Any], started: float) -> dict[str, Any]:
     if out["status"] != "ok" and req.lease:
         # a provider's auth error can echo the key it was given: the lease never leaves in a reply
         out["message"] = out["message"].replace(req.lease, "[lease]")
@@ -731,6 +802,19 @@ def explore(req: ExploreRequest) -> dict[str, Any]:
         time.monotonic() - started,
     )
     return out
+
+
+@app.post("/explore")
+def explore(req: ExploreRequest) -> Any:
+    if req.stream:
+        return _explore_stream(req)
+    started = time.monotonic()
+    root = tempfile.mkdtemp(prefix="explorer_")
+    try:
+        out = _outcome(_pool.submit(_run_agent, req, root), TIMEOUT_SECONDS)
+    finally:
+        _remove(root)
+    return _finish(req, out, started)
 
 
 class _UnsupportedChartType(ValueError):

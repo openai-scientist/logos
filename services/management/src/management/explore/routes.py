@@ -577,6 +577,7 @@ async def ask_in_session(
             extra_tables=list(zip(names[1:], reads[1:], strict=True)) or None,
             name=names[0],
             on_text=ask_progress.draft if ask_progress.drafting() else None,
+            on_code=ask_progress.code if ask_progress.drafting() else None,
         )
         if answer.get("status") == "ok" and answer.get("code"):
             ask_progress.emit("code", "Analysis returned executable code")
@@ -651,7 +652,7 @@ async def stream_ask(
         tokens = ask_progress.bind(
             lambda event: queue.put_nowait(("progress", event)),
             disarm,
-            lambda text: queue.put_nowait(("draft", {"text": text})),
+            lambda name, data: queue.put_nowait((name, data)),
         )
         try:
             async with request.app.state.session_factory() as worker_db:

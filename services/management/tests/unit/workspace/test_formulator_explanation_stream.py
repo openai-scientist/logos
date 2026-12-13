@@ -92,3 +92,43 @@ async def test_a_failed_explanation_leaves_the_answer_without_one():
         _state(handler), MODEL, _table(), "Which class?", on_text=lambda _piece: None
     )
     assert answer["status"] == "ok" and answer["explanation"] is None
+
+
+def _ndjson(*events: dict) -> httpx.Response:
+    return httpx.Response(
+        200,
+        text="".join(json.dumps(e) + "\n" for e in events),
+        headers={"content-type": "application/x-ndjson"},
+    )
+
+
+async def test_the_analysis_code_is_streamed_as_the_model_writes_it():
+    asked = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        asked.append(body)
+        return _ndjson(
+            {"event": "code", "reset": True},
+            {"event": "code", "text": "result_df = "},
+            {"event": "code", "text": "df  # key-123"},
+            {"event": "result", "data": {"status": "ok", "rows": ROWS, "row_count": 2}},
+        )
+
+    code: list = []
+    answer = await formulator.ask(
+        _state(handler), MODEL, _table(), "Which class?", on_code=code.append
+    )
+    assert asked[0]["stream"] is True
+    assert code == [None, "result_df = ", "df  # [key]"]
+    assert answer["status"] == "ok" and answer["rows"] == ROWS
+
+
+async def test_a_stream_that_ends_without_an_answer_is_an_error():
+    def handler(request):
+        return _ndjson({"event": "code", "text": "result_df ="})
+
+    answer = await formulator.ask(
+        _state(handler), MODEL, _table(), "Which class?", on_code=lambda _piece: None
+    )
+    assert answer["status"] == "error" and "stopped" in answer["message"]

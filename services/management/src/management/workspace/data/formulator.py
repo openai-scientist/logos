@@ -125,6 +125,30 @@ async def model(db, app_state) -> Model:
     return stage
 
 
+async def _explore_stream(client, url, request, on_code, model):
+    """/explore as NDJSON: each piece of the model's output goes to ``on_code`` as it arrives;
+    returns the response and the answer (None when the explorer did not stream one)."""
+    async with client.stream("POST", url, json=request) as response:
+        if response.status_code != 200 or "ndjson" not in response.headers.get("content-type", ""):
+            await response.aread()
+            return response, None
+        answer = None
+        async for line in response.aiter_lines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if event.get("event") == "code":
+                text = event.get("text")
+                on_code(
+                    None if event.get("reset") else str(text or "").replace(model.api_key, "[key]")
+                )
+            elif event.get("event") == "result" and isinstance(event.get("data"), dict):
+                answer = event["data"]
+        if answer is None:
+            answer = {"status": "error", "message": "Data Formulator stopped before it answered."}
+        return response, answer
+
+
 async def explain(
     app_state,
     model: Model,
@@ -215,13 +239,15 @@ async def ask(
     extra_tables: list[tuple[str, Table]] | None = None,
     name: str = TABLE_NAME,
     on_text: Callable[[str], None] | None = None,
+    on_code: Callable[[str | None], None] | None = None,
 ) -> dict[str, Any]:
     """The explorer's answer to ``question`` over ``read``: status, code, rows, chart and the
     agent's ``dialog`` (to be kept server-side, never returned). A failed or timed-out call is an
     answer with status "error", not an exception. ``parent`` is a follow-up: the parent answer's
     dialog and its result rows (the explorer re-runs the parent's script over ``read``).
     With ``on_text`` the result's explanation is asked for afterwards and handed to it piece by
-    piece as the model writes it (Explore's ask stream)."""
+    piece as the model writes it (Explore's ask stream); with ``on_code`` the analysis model's
+    output (its plan and code) is too, None marking a new attempt."""
     settings = app_state.settings
     request = {
         "table": base64.b64encode(read.parquet).decode(),
@@ -233,6 +259,8 @@ async def ask(
     }
     if on_text is not None:
         request["explain"] = False
+    if on_code is not None:
+        request["stream"] = True
     reads = [read]
     if extra_tables:
         reads.extend(table for _, table in extra_tables)
@@ -253,16 +281,24 @@ async def ask(
             transport=getattr(app_state, "explorer_transport", None),
         ) as client:
             url = f"{settings.explorer_url.rstrip('/')}/explore"
-            response = await client.post(url, json=request)
-        if response.status_code == 409:
-            body = response.json()
-            if body.get("code") == "EXPLORER_BUSY":
-                raise APIError(409, "EXPLORER_BUSY", "Data Formulator is busy; try again later.")
-        body = response.json() if response.is_success else None
-        if isinstance(body, dict):
-            answer = body
-        else:
-            message = f"Data Formulator answered with status {response.status_code}."
+            if on_code is None:
+                response = await client.post(url, json=request)
+            else:
+                response, streamed = await _explore_stream(client, url, request, on_code, model)
+                if streamed is not None:
+                    answer = streamed
+        if answer is None:
+            if response.status_code == 409:
+                body = response.json()
+                if body.get("code") == "EXPLORER_BUSY":
+                    raise APIError(
+                        409, "EXPLORER_BUSY", "Data Formulator is busy; try again later."
+                    )
+            body = response.json() if response.is_success else None
+            if isinstance(body, dict):
+                answer = body
+            else:
+                message = f"Data Formulator answered with status {response.status_code}."
     except httpx.TimeoutException:
         message = "Data Formulator timed out."
     except (httpx.HTTPError, ValueError) as exc:
