@@ -208,7 +208,7 @@ def fake_one(doc_of):
         doc = folder.keep("handoff", doc_of(name))
         records = [{"seq": 1, "kind": "x", "payload": {}, "actor": {"kind": "user"}}]
         folder.keep("records", records)
-        folder.keep("calls", ["sessions", "turns", "choose", "handoff"])
+        folder.keep("calls", ["sessions", "turns", "choose", "finish"])
         folder.keep("setup", ["projects", "files", "workspaces", "intake"])
         folder.keep("usage", {"usd": 0.0})
         folder.keep("run", {"outcome": "package" if doc else "no_package", "models": [],
@@ -268,3 +268,32 @@ def test_the_rubric_answers_in_the_words_of_the_contract():
     from logos_eval.bench import contract
 
     assert (rubric.PASS, rubric.FAIL, rubric.UNKNOWN, rubric.NOT_APPLICABLE) == contract.STATUSES
+
+
+def test_the_researcher_completes_the_run_and_a_refusal_says_why():
+    import asyncio
+
+    from logos_eval.live.platform import Refusal
+
+    class Stub:
+        question = "/projects/p/workspaces/q"
+
+        def __init__(self, runs, refuse=None):
+            self.runs, self.refuse, self.posted = runs, refuse, []
+
+        async def call(self, method, path, **body):
+            if method == "GET":
+                return self.runs
+            self.posted.append((path, body.get("json")))
+            if self.refuse:
+                raise Refusal(*self.refuse)
+
+    done = Stub([{"id": "r0", "status": "completed"}, {"id": "r1", "status": "running"}])
+    assert asyncio.run(drive.complete(done)) is None
+    assert done.posted == [("/projects/p/workspaces/q/runs/r1/finish", {"status": "completed"})]
+    assert asyncio.run(drive.complete(Stub([]))) == "no Run is open"
+    held = Stub([{"id": "r1", "status": "running"}], (409, "REVIEW_REQUIRED: the review runs"))
+    assert asyncio.run(drive.complete(held)) == "REVIEW_REQUIRED: the review runs"
+    with pytest.raises(Refusal):
+        asyncio.run(drive.complete(Stub([{"id": "r1", "status": "running"}], (502, "down"))))
+    assert "finish" in drive.HUMAN_ACTIONS and "handoff" not in drive.HUMAN_ACTIONS

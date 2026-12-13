@@ -29,7 +29,7 @@ from logos_eval.s2.literature import cards
 Json = dict[str, Any]
 #: what a person does in the product, by the last word of the route
 HUMAN_ACTIONS = frozenset(
-    {"sessions", "turns", "approvals", "cancel", "choose", "handoff", "critique"}
+    {"sessions", "turns", "approvals", "cancel", "choose", "finish", "critique"}
 )
 GOLD_REQUEST = (
     "Tôi là người mới nghiên cứu.\n\n- Đề tài: {topic}\n\n{say}\n\nHãy đưa tôi qua stage câu hỏi: "
@@ -199,6 +199,25 @@ async def _scripted_question(live: Client, case: Json) -> None:
         live.scripted = False
 
 
+async def complete(live: Client) -> str | None:
+    """The researcher completes the open Run, which publishes the handoff after the independent
+    review (an agent's approved request to hand on publishes it the same way): None once it
+    completed, else why it was refused (the review still running, a blocker open, nothing
+    chosen)."""
+    found = await live.call("GET", f"{live.question}/runs")
+    running = [r for r in found if r.get("status") == "running"]
+    if not running:
+        return "no Run is open"
+    try:
+        await live.call("POST", f"{live.question}/runs/{running[0]['id']}/finish",
+                        json={"status": "completed"})  # fmt: skip
+    except Refusal as refused:
+        if refused.status >= 500:
+            raise
+        return refused.text[:500]
+    return None
+
+
 async def work(live: Client, case: Json, fake: bool) -> Json | None:
     """The turns until the stage hands on; its document, None when it never did."""
     path = f"{live.question}/question"
@@ -221,15 +240,13 @@ async def work(live: Client, case: Json, fake: bool) -> Json | None:
             if turns < limit:
                 await _turn(live, session, dataset, s2.NEXT.format(question=first["text"]))
                 turns += 1
-        try:
-            return (await live.call("POST", f"{path}/handoff"))["document"]
-        except Refusal as refused:
-            if refused.status >= 500:
-                raise
-            if turns >= limit:
-                return None
-            await _turn(live, session, dataset, s2.REFUSED.format(reason=refused.text[:500]))
-            turns += 1
+        reason = await complete(live)
+        if reason is None:  # what was published is what the design stage reads
+            return await live.call("GET", f"{path}/handoff")
+        if turns >= limit:
+            return None
+        await _turn(live, session, dataset, s2.REFUSED.format(reason=reason))
+        turns += 1
 
 
 # ---- one case --------------------------------------------------------------------------------
