@@ -574,11 +574,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_classify_finding(items: list[ClassifyItem]) -> Result:
         """Classify findings of the checks yourself, many in one call, each from its evidence:
         error (the data is wrong here, or right but in a form an analysis would misread, such as
-        a code among numbers: a step must answer it), signal (it is real and usable as it is),
-        unknown (what you looked at leaves it open: it stays, goes into the multiverse and the
-        limitations; so an unknown cites a run of yours on the rows or a quote of the source
-        that leaves it open, not the finding alone: look before you call it open). Evidence as
-        for data_confirm_role: a finding id, column:<name>, a
+        a code among numbers: a step must answer it), signal (it is real and usable as it is:
+        the values you looked at are what the column's meaning allows and show no sign of an
+        error, even when no document vouches for them; a text with no sign of an order or a
+        structure is a plain category), unknown (what you looked at points both ways: a sign of
+        an error and a sign of a real value alike; it stays, goes into the multiverse and the
+        limitations; so an unknown cites a run of yours on the rows or a quote of the source,
+        not the finding alone, and a silent source is no reason for it). Evidence as for
+        data_confirm_role: a finding id, column:<name>, a
         document's sha256 with a word-for-word quote, a run id of yours, answer:<call_id> of
         the researcher, or "message" with a "quote" of what the researcher wrote, word for word.
         An item without evidence or reason is refused alone. Findings that one
