@@ -5,8 +5,10 @@ assistant's: a fork of the plan code does not run (a data limit, a rival's check
 to treat missing values), an error analysis, a calibration, a subgroup. The assistant writes the
 code; the platform runs it in the sandbox the runs use (the data stage's image, network off), on
 the rows the family may read now: the development rows, and once the seal is open the sealed
-rows after them. The code reads ``table.parquet`` (and ``plan.json``, ``runfn.py``: the locked
-plan and run function) and writes ``result.json``:
+rows after them. The code starts as in a notebook (``PRELUDE``): ``table``, ``plan``, ``y``,
+``runfn`` (the locked run function), ``predictions(config)`` (the locked model fitted on the
+development rows, scoring the sealed ones) and ``save(items, notes)``, which writes
+``result.json``:
 
     {"items": [{"label": str, "estimate": float, "low": float?, "high": float?, "n": int}],
      "notes": str}
@@ -36,6 +38,7 @@ from uuid import UUID
 from fastapi.concurrency import run_in_threadpool
 from logos_data.params import Params
 from logos_design import check
+from logos_execution.forks import variants
 from logos_execution.plan import run_plan
 
 from management.core.errors import APIError
@@ -47,7 +50,57 @@ from management.workspace.record import Actor, append_record, study_reads, study
 
 MAX_ITEMS = 50
 OUTPUT_CHARS = 6000
-NO_RESULT = "the code wrote no result.json: it only looked"
+NO_RESULT = "the code saved no result: it only looked"
+#: What runs the assistant's code: the names it finds ready, so it writes the analysis only.
+PRELUDE = """
+import json
+import numpy as np
+import pandas as pd
+import runfn
+
+plan = json.load(open("plan.json"))
+table = pd.read_parquet("table.parquet")
+y = None
+if plan.get("outcome"):
+    raw = table[plan["outcome"]]
+    if plan.get("kind") == "binary":
+        y = (raw.astype(str) == str(plan["positive_class"])).astype(float).where(raw.notna())
+    else:
+        y = pd.to_numeric(raw, errors="coerce")
+
+
+def predictions(config, seed=None):
+    n = plan.get("train_rows")
+    if not n:
+        raise ValueError("predictions() scores the sealed rows; split development rows yourself")
+    x = table[plan["features"]]
+    seen = y.iloc[:n].notna()
+    target = y.iloc[:n][seen]
+    if plan.get("kind") == "binary":
+        target = target.astype(int)
+    model = runfn.build(config, plan["seed_base"] if seed is None else seed)
+    model.fit(x.iloc[:n][seen], target)
+    rest = x.iloc[n:]
+    p = model.predict_proba(rest)[:, 1] if hasattr(model, "predict_proba") else model.predict(rest)
+    return pd.DataFrame({"y": y.iloc[n:].to_numpy(), "p": p}, index=rest.index)
+
+
+def save(items, notes=""):
+    plain = []
+    for item in items:
+        row = dict(item)
+        for key in ("estimate", "low", "high"):
+            if row.get(key) is not None:
+                row[key] = float(row[key])
+        row["n"] = int(row["n"])
+        plain.append(row)
+    json.dump({"items": plain, "notes": notes}, open("result.json", "w"))
+
+
+names = {"np": np, "pd": pd, "json": json, "plan": plan, "table": table, "y": y, "runfn": runfn,
+         "predictions": predictions, "save": save, "__name__": "__main__"}
+exec(compile(open("analysis.py", encoding="utf-8").read(), "analysis.py", "exec"), names)
+"""
 TIMEOUT_SECONDS = 600
 
 
@@ -98,6 +151,10 @@ def _checked(
             if not math.isfinite(float(value)):
                 raise ValueError(f"{key} is finite")
             numbers[key] = float(value)
+        if ("low" in numbers) != ("high" in numbers):
+            raise ValueError("an interval has both low and high")
+        if "low" in numbers and not numbers["low"] < numbers["high"]:
+            raise ValueError("low and high are a computed interval: leave both out without one")
         out.append({"label": label, "n": n, **numbers})
     notes = str(raw.get("notes") or "")[:2000]
     return {"items": out, "notes": notes if notes in code else ""}
@@ -121,7 +178,7 @@ async def _run_once(
     )
     try:
         async with session:
-            done = await session.exec("python3 analysis.py", timeout=TIMEOUT_SECONDS)
+            done = await session.exec("python3 prelude.py", timeout=TIMEOUT_SECONDS)
             printed = _printed(
                 done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"),
                 scope, columns or [],
@@ -185,6 +242,10 @@ async def analyse(
     member = f.member(design)
     if fork and fork not in {x.id for x in protocol.forks if x.kept}:
         raise APIError(404, "NOT_FOUND", f"{design} locked no fork {fork}")
+    if fork and next((v.kind for v in variants(protocol) if v.id == fork), "agent") != "agent":
+        raise APIError(
+            409, "FORK_IS_CODES", f"the platform carries out {fork} itself: read it in the reading"
+        )  # fmt: skip
     whole, development = await service._rows(
         app_state, protocol, UUID(member["data_workspace_id"]), Actor("user", user_id, "execution")
     )
@@ -193,6 +254,7 @@ async def analyse(
     )
     plan = run_plan(protocol, part, train_rows=train_rows)  # type: ignore[arg-type]
     files = {
+        "prelude.py": PRELUDE.encode("utf-8"),
         "analysis.py": code.encode("utf-8"),
         "table.parquet": table,
         "plan.json": json.dumps(plan).encode("utf-8"),

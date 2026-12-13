@@ -30,5 +30,7 @@ def test_a_label_or_a_note_cannot_carry_a_value_out():
     assert _checked({"items": [ITEM], "notes": "Nguyen, 37"}, 5, code=code)["notes"] == ""
     with pytest.raises(ValueError, match="a label holds only"):
         _checked({"items": [{**ITEM, "label": "share Nguyen"}]}, 5, code=code, words=words)
+    with pytest.raises(ValueError, match="a computed interval"):
+        _checked({"items": [{**ITEM, "low": 0.5, "high": 0.5}]}, 5, code=code)
     with pytest.raises(ValueError, match="fewer than 5"):
         _checked({"items": [{**ITEM, "n": 4}]}, 5, code=code)

@@ -1003,6 +1003,10 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         for (design, part), done in state.done.items():
             if "plan" in done:
                 files[f"plans/{design}-{part}.json"] = json.dumps(done["plan"], indent=2).encode()
+        if state.analyses:  # the names every analysis starts with
+            from management.workspace.execution.analyse import PRELUDE
+
+            files["code/platform/analysis_prelude.py"] = PRELUDE.encode("utf-8")
         for a in state.analyses:
             files[f"analyses/{a['seq']}.json"] = json.dumps(
                 {k: a.get(k) for k in ("design", "member", "part", "fork", "purpose", "result",

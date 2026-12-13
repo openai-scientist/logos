@@ -101,15 +101,10 @@ ROWS = 2000
 #: the assistant's code: the share of the positive class on the sealed rows, with a normal
 #: interval; the n of an item is its rows
 ANALYSIS = """
-import json, math
-import pandas as pd
-t = pd.read_parquet("table.parquet")
-plan = json.load(open("plan.json"))
-yes = t[plan["outcome"]].astype(str) == str(plan["positive_class"])
-p = float(yes.mean()); n = int(len(t)); se = math.sqrt(p * (1 - p) / n)
-items = [{"label": "share positive", "estimate": p, "low": p - 1.96 * se,
-          "high": p + 1.96 * se, "n": n}]
-json.dump({"items": items, "notes": "share positive"}, open("result.json", "w"))
+share, n = float(y.mean()), len(table)
+se = (share * (1 - share) / n) ** 0.5
+save([{"label": "share positive", "estimate": share, "low": share - 1.96 * se,
+       "high": share + 1.96 * se, "n": n}], "share positive")
 """
 ONE_ROW = """
 import json
@@ -459,6 +454,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "Asked of the data Workspace and not part of this result" in report
         assert "An independent reviewer (independent-execution-reviewer) noted, on H1" in report
         assert "research-package/analyses/" in "".join(archive.namelist())
+        assert "research-package/code/platform/analysis_prelude.py" in archive.namelist()
         products = json.loads(archive.read("research-package/products.json"))
         assert {p["stage"] for p in products} >= {"data", "design", "execution"}
         crate = json.loads(archive.read("research-package/ro-crate-metadata.json"))
@@ -512,26 +508,13 @@ TABLES = {"bank": _bank, "bcw": _bcw}
 #: the assistant's analysis in a live run: the class-weighted arm fitted on the development rows,
 #: its predicted risk against the observed share on the sealed rows, by fifth of predicted risk
 CALIBRATION = """
-import json, runfn
-import numpy as np, pandas as pd
-plan = json.load(open("plan.json")); t = pd.read_parquet("table.parquet")
-y = (t[plan["outcome"]].astype(str) == str(plan["positive_class"])).astype(int)
-X = t[plan["features"]] if plan.get("features") else t.drop(columns=[plan["outcome"]])
-n = plan["train_rows"]
 arm = next(c["id"] for c in plan["configs"] if "class_weight" in str(c["arm"]))
-model = runfn.build(arm, plan["seed_base"])
-model.fit(X.iloc[:n], y.iloc[:n])
-p = model.predict_proba(X.iloc[n:])[:, 1]; obs = y.iloc[n:].to_numpy()
-bins = pd.qcut(p, 5, labels=False, duplicates="drop")
+d = predictions(arm)
 items = []
-for b in sorted(set(bins)):
-    k = bins == b
-    items.append({"label": f"fifth {b + 1}: observed share", "estimate": float(obs[k].mean()),
-                  "n": int(k.sum())})
-    items.append({"label": f"fifth {b + 1}: mean predicted", "estimate": float(p[k].mean()),
-                  "n": int(k.sum())})
-json.dump({"items": items, "notes": "class weighting shifts predicted risk"},
-          open("result.json", "w"))
+for k, g in d.groupby(pd.qcut(d.p, 5, labels=False, duplicates="drop")):
+    items.append({"label": f"fifth {k + 1}: observed share", "estimate": g.y.mean(), "n": len(g)})
+    items.append({"label": f"fifth {k + 1}: mean predicted", "estimate": g.p.mean(), "n": len(g)})
+save(items, "the first class-weighted model only")
 """
 
 

@@ -285,7 +285,8 @@ def render(
             "",
             "Written by the assistant after the plan was locked, run in the sandbox on the rows "
             "the family could read; each is a lead, not a conclusion. Its code is in "
-            "`analyses/`, and it was run twice in fresh sandboxes.",
+            "`analyses/`, started by `code/platform/analysis_prelude.py`, and it was run twice in "
+            "fresh sandboxes.",
             "",
             _table(
                 [

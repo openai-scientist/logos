@@ -232,18 +232,26 @@ def execution_toolkit(context) -> list[ToolSpec]:
         """Run your own Python analysis beside the locked one, in the sandbox (network off): a
         fork of the plan that code does not run (name it in ``fork``), an error analysis, a
         calibration, a subgroup. ``part``: development, or sealed once the researcher opened
-        it for a design that confirms there. The code reads table.parquet (the rows, the
-        development rows first), plan.json and runfn.py (the locked plan and run function:
-        ``runfn.build(config_id, seed)`` returns an unfitted estimator; fit only on the
-        training rows, never on the rows you score: on the sealed part those are the first
-        ``plan["train_rows"]`` rows). execution_status gives each design's columns, outcome and
-        config ids (``reads``): the code imports and loads everything itself. What it prints
-        comes back as ``output``: look first when you need to, then write the analysis; a run
-        that failed is yours to correct and run again. It writes
-        result.json, whose estimates are plain numbers and n the rows behind each:
-        {"items": [{"label", "estimate", "low", "high", "n"}], "notes"}. Only aggregates over
-        enough rows leave. It runs twice in fresh sandboxes; the record says whether the numbers
-        were the same. Its result is exploration: it never changes a conclusion."""
+        it for a design that confirms there. The code starts as in a
+        notebook, with these ready: ``np``, ``pd``,
+        ``table`` (the rows, the development rows first), ``plan`` (the locked plan:
+        ``plan["features"]``, ``plan["outcome"]``), ``y`` (the outcome, 1 for the positive
+        class), ``predictions(config_id)`` (on the sealed part: the locked model fitted on the
+        development rows, a frame with ``y`` and ``p`` for each sealed row, indexed as
+        ``table``) and ``save(items, notes)``. End with save: each item is {"label", "estimate",
+        "low", "high", "n"}, n the rows behind it; low and high only
+        when you computed an interval. For example, how well the predicted risk
+        matches what happened:
+
+            d = predictions("C2")
+            for k, g in d.groupby(pd.qcut(d.p, 5, labels=False, duplicates="drop")): ...
+            save(items, "observed minus predicted, by fifth")
+
+        execution_status gives each design's columns and config ids (``reads``). What the code
+        prints comes back as ``output``: look first when you need to. An analysis that gave no
+        result is not done: correct the code and run it again. Only aggregates over enough rows
+        leave. It runs twice in fresh sandboxes; the record says whether the numbers were the
+        same. Its result is exploration: it never changes a conclusion."""
         from management.workspace.execution.analyse import analyse
 
         workspace, _ = await _state()
@@ -255,8 +263,20 @@ def execution_toolkit(context) -> list[ToolSpec]:
             )  # fmt: skip
         except APIError as error:
             raise Refused(error.message) from error
-        keys = ("seq", "result", "failure", "reproduced", "level", "output", "columns", "plan_keys")
-        return _result({k: done[k] for k in keys})
+        if done["result"] is None:
+            done["next"] = "No result yet: correct the code, end it with save(...), run it again."
+        keys = (
+            "next",
+            "seq",
+            "result",
+            "failure",
+            "reproduced",
+            "level",
+            "output",
+            "columns",
+            "plan_keys",
+        )
+        return _result({k: done[k] for k in keys if k in done})
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,
