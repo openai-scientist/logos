@@ -273,7 +273,9 @@ def rescore(suite: Suite, run_folder: Path) -> int:
         error = (old["error"] or "").split("not scored, ")[0].rstrip("; ") or None
         ended = old["outcome"] if error else "crashed"
         write(path, _scored(suite, cases[old["case"]], old["repeat"], run_folder, error, ended))
-    write(run_folder / "run.json", {**head, "hashes": suite.hashes(head["tier"]), "rescored": True})
+    # the commit that ran the model stays; the one whose scorer read the raw is named beside it
+    write(run_folder / "run.json", {**head, "hashes": suite.hashes(head["tier"]),
+                                    "rescored": git("rev-parse", "HEAD") or True})  # fmt: skip
     return len(paths)
 
 

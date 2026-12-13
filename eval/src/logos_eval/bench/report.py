@@ -251,6 +251,8 @@ def page(report: dict[str, Any]) -> str:
     head = report["head"]
     title = html.escape(f"{head['suite']}, {head['tier']}: {report['run']}")
     shown = {n: head[n] for n in ("commit", "config", "hashes", "jobs", "started")}
+    if head.get("rescored"):  # the raw of that commit, read by the scorer of another
+        shown["scored_at"] = head["rescored"]
     parts = [
         f"<h1>{title}</h1>",
         f"<p><strong>{html.escape(report['summary']['decision']['verdict'])}</strong></p>",
