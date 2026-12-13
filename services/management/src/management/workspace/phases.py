@@ -88,7 +88,10 @@ async def preview(
     """What moving to ``to`` would record, written nowhere."""
     plan, access = _declared(workspace)
     return await access(app_state, workspace, actor).run(
-        lambda record, rows: plan.change(_progress(plan, record, rows), to, reasons), write=False
+        lambda record, rows: plan.change(
+            _progress(plan, record, rows), to, reasons, plan.added(record)
+        ),
+        write=False,
     )
 
 

@@ -160,6 +160,7 @@ def _known(record: StudyRecord, blind: BlindReview | None, data: DataView | None
         ids |= {blind.id, *(e.paper.id for e in blind.expected), *(s.paper for s in blind.screened)}
     if data is not None:
         ids |= {f"{COLUMN}{c}" for c in data.columns}
+        ids |= {data.version} if data.version else set()  # the data version the study pinned
     return ids
 
 

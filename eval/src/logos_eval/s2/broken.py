@@ -26,7 +26,7 @@ def good() -> dict[str, Any]:
     adjusted association, two kept studies that disagree, a grounded gap with its scope, one
     refutable a priori hypothesis, a critique whose objection is answered."""
     return {
-        "schema_version": "1.0.0", "data_version": "dv-1", "outcome": "handed",
+        "schema_version": "1.1.0", "data_version": "dv-1", "outcome": "handed",
         "question": {
             "id": "q1", "text": "Does an earlier contact raise subscription?", "family": "effect",
             "population": "clients of one bank", "unit": "client",

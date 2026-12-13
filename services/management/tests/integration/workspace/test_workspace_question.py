@@ -253,6 +253,8 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             "statement": "A recent contact raises subscription.",
             "prediction": "> 0",
             "columns": {"exposure": ["pdays"], "outcome": ["y"]},
+            # the size that matters, as the researcher gave it: a directed hypothesis needs it
+            "sesoi": {"value": 0.02, "metric": "risk difference", "source": "the researcher"},
         }
         await post("/protocol", {"include": ["phone campaigns"], "exclude": ["no outcome"]})
         read = await post(
@@ -280,7 +282,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         await post("/hypotheses", {**body, "refuted_if": "mine", "chain": chain}, status=422)
         hypothesis = await post("/hypotheses", {**body, "chain": chain})
         assert hypothesis["refuted_if"].startswith("The claim is wrong if the association of pdays")
-        assert hypothesis["zone"] == [None, 0.0]
+        assert hypothesis["zone"] == [None, 0.02]  # below the size that matters refutes it
         assert hypothesis["look"] in ("before", "after")
         registry = (await client.get(f"{base}/evidence")).json()["data"]
         by_id = {e["id"]: e for e in registry["entries"]}

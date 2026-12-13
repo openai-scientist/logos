@@ -1958,7 +1958,7 @@ async def question_value(live: Live) -> list[str]:
     source = await live.records(data)
     _s2_scored(live, made, document, data=True, source=source)
     question = await live.records(workspace)
-    gate = (await live.call("GET", f"{workspace}/phases"))["data"]
+    gate = await live.call("GET", f"{workspace}/phases")
     shown = gate.get("phases", gate) if isinstance(gate, dict) else gate
     leads = next((e for p in shown or [] for e in p.get("exit") or [] if e.get("key") == "leads"),
                  None)  # fmt: skip

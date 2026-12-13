@@ -253,6 +253,20 @@ class PhasePlan:
     #: reason for each, which the researcher approves on the card and the handoff carries; an
     #: integrity condition never. False: the minimum holds before any move forward.
     open_with_reasons: bool = False
+    #: a phase is left forward only once it added something to the record (a finding, a
+    #: source, a decision, a direction): no phase passes empty-handed
+    no_empty: bool = False
+
+    def added(self, record: Any) -> list[str]:
+        """The ids of what the record gained in the current phase: every item after the last
+        ``PhaseEntered`` of this plan (from the start before any), moves themselves aside."""
+        out: list[str] = []
+        for item in record.items():
+            if isinstance(item, PhaseEntered) and item.plan == self.name:
+                out = []
+            elif not isinstance(item, (PhaseEntered, PhaseSummary)):
+                out.append(item.id)
+        return out
 
     def current(self, record: Any) -> str:
         """The phase of the last ``PhaseEntered`` of this plan; before any, ``start``."""
@@ -287,7 +301,7 @@ class PhasePlan:
         condition past the minimum not met is carried to the handoff as a limitation."""
         if not summary.strip():
             raise ValueError("a change of phase needs a summary of what was done")
-        plan = self.change(progress, to, reasons)
+        plan = self.change(progress, to, reasons, self.added(record))
         reason = (reason or "").strip() or None
         if plan["back"] and reason is None:
             raise ValueError("going back to an earlier phase needs a reason")
@@ -413,9 +427,12 @@ class PhasePlan:
         progress: Sequence[Mapping[str, Any]],
         to: str,
         reasons: Mapping[str, str] | None = None,
+        added: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """What moving to ``to`` would record, written nowhere: the phase left, the direction,
-        its counts and the exit conditions not met. Going forward goes to the next phase that
+        its counts and the exit conditions not met. ``added``: what the phase added to the
+        record (``added``); a plan with ``no_empty`` refuses to leave forward a phase that
+        added nothing. Going forward goes to the next phase that
         applies, once every minimum condition of the phase left holds: else ``ValueError``
         naming the conditions open. Each condition past the minimum not met is carried to the
         handoff as a limitation; none going back."""
@@ -432,6 +449,11 @@ class PhasePlan:
                 raise ValueError(
                     f"the phases are done in order: {now['name']} goes on to {skipped[0]} next"
                 )
+            if self.no_empty and added is not None and not added:
+                raise ValueError(
+                    f"{now['name']} added nothing to the study yet: no phase is left "
+                    "empty-handed; record what it found, read, decided or ruled out first"
+                )
             if not now["ready"]:
                 self._left_open(now, reasons or {})
         unmet = _open(now)
@@ -446,7 +468,8 @@ class PhasePlan:
             "from": now["key"],
             "to": to,
             "back": back,
-            "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
+            "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS}
+            | ({"added": len(added)} if self.no_empty and added is not None else {}),
             "open": unmet,
             "carried": carried,
         }

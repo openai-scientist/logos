@@ -87,6 +87,45 @@ def test_the_main_question_its_hypotheses_and_the_whole_denominator_are_handed()
     assert {c["family"] for c in document["considered"] if c["kind"] == "question"} == {"effect"}
     assert all(c["form"] for c in document["considered"] if c["kind"] == "hypothesis")
     assert document["requests_back"][0]["asked"] == "add year of study"
+    # with no review run, it is not ready for design, and says why
+    assert document["ready_for_design"] is False
+    assert "no independent critique of the current version" in document["not_ready"]
+    # a hypothesis is handed as a proposal, with what it rests on and what is not known
+    first = document["hypotheses"][0]
+    assert first["status"] == "proposed, not tested"
+    assert first["support"] == [{"id": "sourcecard-1", "from": "literature",
+                                 "title": "Work and grades", "quote": "Work hours"}]  # fmt: skip
+    assert first["uncertainty"] == []  # stated before looking, no direction claimed
+
+
+def test_a_hypothesis_grown_after_a_look_is_handed_with_its_numbers_and_what_is_unknown():
+    from types import SimpleNamespace
+
+    from logos_question.handoff import _standing
+
+    finding = {"id": "finding-v", "kind": "outcome_association", "columns": ["visits", "y"],
+               "counts": {"n_rows": 490}, "part": "exploration", "reads_outcome": True,
+               "statistics": {"p_value": 2e-16, "label": "hypothesis, not tested"}}  # fmt: skip
+    spend = {**finding, "id": "finding-s", "columns": ["spend", "y"],
+             "statistics": {"p_value": 1e-5}}  # fmt: skip
+    record = MemoryRecord()
+    record.facts = {"findings": [finding, spend]}
+    h = SimpleNamespace(grounds=["finding-v"], chain=None, look="after", looked=["visits"],
+                        prediction="< 0", sesoi=None,
+                        columns={"x": ["visits"], "y": ["y"]})  # fmt: skip
+    standing = _standing(record, h, "unseen rows", SimpleNamespace(roles={"y": "outcome"}))
+    # what else the handoff relates to the same outcome is named, to be weighed against it
+    assert any(u.startswith("finding-s: the data handoff also relates spend, y") for u in
+               standing["uncertainty"])  # fmt: skip
+    assert standing["support"][0]["statistics"]["p_value"] == 2e-16
+    unknown = " | ".join(standing["uncertainty"])
+    assert "p 2e-16 on 490 rows of the exploration part" in unknown
+    assert "confirmed only on unseen rows" in unknown and "only its sign" in unknown
+    bare = SimpleNamespace(grounds=[], chain=None, look="before", looked=[], prediction=None,
+                           sesoi=None, columns={})  # fmt: skip
+    assert _standing(record, bare, "the same rows")["uncertainty"] == [
+        "it rests on no data item and no kept study yet"
+    ]
 
 
 def test_a_describe_question_is_handed_with_no_hypothesis():

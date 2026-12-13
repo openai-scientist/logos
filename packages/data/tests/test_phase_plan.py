@@ -190,3 +190,26 @@ def test_a_plan_that_allows_it_leaves_a_minimum_open_with_a_reason_never_an_inte
     rows["a"] = Row({"x": NO, "v": NO}, True)
     with pytest.raises(ValueError, match="integrity condition cannot be left open: v"):
         lenient.change(lenient.progress(rows, "a"), "b", {"x": "a", "v": "b"})
+
+
+def test_a_plan_with_no_empty_leaves_no_phase_forward_until_it_added_something():
+    from dataclasses import replace
+
+    from logos_data.objects import Constraint
+    from logos_data.record import MemoryRecord
+
+    strict = replace(PLAN, no_empty=True)
+    done = strict.progress(_rows(x=passed("ok")), "a")
+    with pytest.raises(ValueError, match="added nothing"):
+        strict.change(done, "b", added=[])
+    assert strict.change(done, "b", added=["decision-1"])["counts"]["added"] == 1
+    assert PLAN.change(done, "b", added=[])["to"] == "b"  # a plan without it is unchanged
+    record = MemoryRecord()
+    with pytest.raises(ValueError, match="added nothing"):
+        strict.move(record, done, "b", by="person:a", summary="nothing")
+    kept = record.append(Constraint(kind="kept", columns=["x"]))
+    strict.move(record, done, "b", by="person:a", summary="kept x")
+    assert strict.added(record) == [] and kept.id not in strict.added(record)
+    with pytest.raises(ValueError, match="added nothing"):  # the next phase starts empty
+        strict.change(strict.progress(_rows(x=passed("ok"), y=passed("ok")), "b"), "c",
+                      added=strict.added(record))  # fmt: skip

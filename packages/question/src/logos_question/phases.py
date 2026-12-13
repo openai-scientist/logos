@@ -753,6 +753,7 @@ PLAN = replace(
         }
     ),
     open_with_reasons=True,
+    no_empty=True,
     guidance=(
         GUIDE
         + " Each exit condition names, in brackets, the criteria of the question-stage standard "
