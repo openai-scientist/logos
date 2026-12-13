@@ -10,6 +10,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -25,6 +26,7 @@ from typing import Any
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import anyio
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -432,6 +434,81 @@ def _measured(client: Any, seen: list[dict[str, int]]) -> Any:
     return client
 
 
+#: The most and fewest bins a histogram answer gets.
+HISTOGRAM_BINS = (5, 30)
+
+
+def _field(value: Any) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("field")
+    return value if isinstance(value, str) and value else None
+
+
+def _nice_width(span: float, bins: int) -> float:
+    """A bin width of 1, 2 or 5 times a power of ten near span / bins."""
+    raw = span / bins
+    power = 10 ** math.floor(math.log10(raw))
+    return next(step * power for step in (1, 2, 5, 10) if step * power >= raw)
+
+
+def _number(value: float) -> str:
+    return f"{value:g}" if value != int(value) else str(int(value))
+
+
+def _is_histogram(chart: dict[str, Any]) -> bool:
+    return bool(re.search(r"histogram", str(chart.get("chart_type") or ""), re.I))
+
+
+def _bin_histogram(frame: pd.DataFrame, chart: dict[str, Any]) -> dict[str, Any] | None:
+    """A histogram answer as counts per bin over every row of ``frame``, and the bar chart of
+    them; None when the chart is not a histogram of one numeric field. Data Formulator leaves
+    histograms unbinned for the chart to bin, but its rows are cut to MAX_ROWS and every row
+    of a table is never shown, so the bins are counted here."""
+    if not _is_histogram(chart):
+        return None
+    encodings = chart.get("encodings") or {}
+    x, color = _field(encodings.get("x")), _field(encodings.get("color"))
+    if x is None or x not in frame.columns or (color and color not in frame.columns):
+        return None
+    values = pd.to_numeric(frame[x], errors="coerce")
+    kept = values.notna()
+    values = values[kept]
+    if values.empty:
+        return None
+    low, high = float(values.min()), float(values.max())
+    auto = len(np.histogram_bin_edges(values, bins="auto")) - 1
+    bins = min(max(auto, HISTOGRAM_BINS[0]), HISTOGRAM_BINS[1])
+    width = _nice_width(high - low, bins) if high > low else 1.0
+    start = math.floor(low / width) * width
+    count = max(1, math.floor((high - start) / width) + 1)
+    edges = [start + i * width for i in range(count + 1)]
+    index = np.minimum(((values - start) // width).astype(int), count - 1)
+    labels = [f"{_number(edges[i])}–{_number(edges[i + 1])}" for i in range(count)]
+    measure = "count" if x != "count" else "rows"
+    groups = frame.loc[kept, color].astype(str) if color else pd.Series("", index=values.index)
+    counted = pd.DataFrame({"bin": index, "group": groups}).value_counts().to_dict()
+    rows = []
+    for group in sorted({g for _, g in counted}) if color else [""]:
+        for i, label in enumerate(labels):
+            row: dict[str, Any] = {x: label}
+            if color:
+                row[color] = group
+            row[measure] = int(counted.get((i, group), 0))
+            rows.append(row)
+    encoded = {"x": x, "y": measure, **({"color": color} if color else {})}
+    return {
+        "rows": rows,
+        "chart": {"chart_type": "Bar Chart", "encodings": encoded, "config": {}},
+        "binned": {
+            "field": x,
+            "width": width,
+            "start": start,
+            "bins": count,
+            "rows": int(kept.sum()),
+        },
+    }
+
+
 def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
     from data_formulator.agents.agent_data_transform import DataTransformationAgent
     from data_formulator.agents.client_utils import Client
@@ -469,6 +546,25 @@ def _run_agent(req: ExploreRequest, root: str) -> dict[str, Any]:
                 result = agent.run(tables, req.question)[0]
             agent_seen = list(seen)
             if result.get("status") == "ok":
+                refined_goal = result.get("refined_goal") or {}
+                chart = refined_goal.get("chart")
+                chart = chart if isinstance(chart, dict) else {}
+                binned = (
+                    _bin_histogram(
+                        workspace.read_data_as_df(result["content"]["virtual"]["table_name"]),
+                        chart,
+                    )
+                    if _is_histogram(chart)
+                    else None
+                )
+                if binned is not None:
+                    result["content"]["rows"] = binned["rows"]
+                    result["content"]["virtual"]["row_count"] = len(binned["rows"])
+                    refined_goal["chart"], refined_goal["binned"] = (
+                        binned["chart"],
+                        binned["binned"],
+                    )
+                    result["refined_goal"] = refined_goal
                 got = result["content"]
                 got_rows = got["rows"][:MAX_ROWS]
                 got_columns = list(got_rows[0]) if got_rows else []

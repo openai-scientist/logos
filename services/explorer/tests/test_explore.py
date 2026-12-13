@@ -175,3 +175,28 @@ def test_lease_is_masked_in_errors(client):
     assert out["status"] == "error"
     assert LEASE not in out["message"]
     assert "[lease]" in out["message"]
+
+
+def test_a_histogram_answer_comes_back_as_counts_per_bin(client, monkeypatch):
+    import pandas as pd
+
+    ages = pd.DataFrame({"age": [20 + i % 60 for i in range(4521)]})
+    FakeWorkspace.read_data_as_df = lambda self, name: CALLS.setdefault("read", name) and ages
+    histogram = {
+        **_result(),
+        "content": {
+            "rows": ages.head(200).to_dict("records"),
+            "virtual": {"row_count": 4521, "table_name": "d-age"},
+        },
+        "refined_goal": {"chart": {"chart_type": "Histogram", "encodings": {"x": "age"}}},
+    }
+    monkeypatch.setattr(FakeAgent, "_ask", lambda self: [histogram])
+    try:
+        out = client.post("/explore", json=_body()).json()
+    finally:
+        del FakeWorkspace.read_data_as_df
+    assert CALLS["read"] == "d-age"
+    assert out["chart"]["chart_type"] == "Bar Chart" and out["columns"] == ["age", "count"]
+    assert out["row_count"] == len(out["rows"]) < 200
+    assert sum(row["count"] for row in out["rows"]) == 4521
+    assert out["refined_goal"]["binned"]["rows"] == 4521
