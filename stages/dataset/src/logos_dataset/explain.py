@@ -257,9 +257,15 @@ def _repeated_configuration(f: Finding) -> tuple[str, str]:
 
 
 def _exact_duplicates(f: Finding) -> tuple[str, str]:
+    alone = f.counts.get("n_only_in_copies")
+    held = (
+        f" {count(alone)} of them hold a value no other row of the table has."
+        if alone is not None
+        else ""
+    )
     return (
         f"{count(f.counts.get('n_duplicates'))} rows repeat an earlier row exactly on every "
-        "column.",
+        f"column.{held}",
         "A copy counts the same case twice; whether it is a copy or two real cases that agree is "
         "for the people who made the file to say.",
     )

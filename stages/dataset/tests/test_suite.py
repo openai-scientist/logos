@@ -237,3 +237,24 @@ def test_rows_recorded_in_another_unit_are_measured_and_a_conversion_clears_them
     frame.loc[300:323, "weight"] = 9_999_999.0
     frame.to_csv(path, index=False)
     assert not [f for f in check(path, MemoryRecord()).findings if f.check == "unit_scale"]
+
+
+def test_copies_that_hold_a_value_no_other_row_has_are_counted(tmp_path):
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame(
+        {
+            "level": rng.choice(["a", "b"], 200),
+            "size": rng.choice(["s", "m"], 200),
+            "weight": rng.normal(70, 10, 200).round(4),
+        }
+    )
+    # five rows copied whole: the weight they hold is theirs alone
+    copied = pd.concat([frame, frame.iloc[:5]], ignore_index=True)
+    (copies,) = _of(_run(tmp_path, copied), "exact_duplicates")
+    assert copies.counts["n_duplicates"] == 5
+    assert copies.counts["n_only_in_copies"] == 5
+    # rows that agree on two labels of two levels each: every value is shared with many rows
+    labels = frame[["level", "size"]]
+    (agree,) = _of(_run(tmp_path, labels, name="labels.csv"), "exact_duplicates")
+    assert agree.counts["n_duplicates"] == 196
+    assert agree.counts["n_only_in_copies"] == 0

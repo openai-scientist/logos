@@ -329,17 +329,25 @@ def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
 
 def _exact_duplicates(view: View, based_on: list[str]) -> list[Finding]:
     columns = view.features
-    copies = int(view.raw[columns].duplicated().sum())
+    rows = view.raw[columns]
+    repeated = rows.duplicated()
+    copies = int(repeated.sum())
     kind = "exact_duplicates" if copies else CLEAR
-    return [
-        make(
-            "exact_duplicates",
-            kind,
-            columns,
-            counts={"n_rows": len(view.raw), "n_duplicates": copies},
-            based_on=based_on,
-        )
-    ]
+    counts = {"n_rows": len(view.raw), "n_duplicates": copies}
+    if copies:
+        counts["n_only_in_copies"] = _only_in_copies(rows, repeated)
+    return [make("exact_duplicates", kind, columns, counts=counts, based_on=based_on)]
+
+
+def _only_in_copies(rows: pd.DataFrame, repeated: pd.Series) -> int:
+    """The repeated rows that hold, in some column, a value no row outside their group of copies
+    holds: two cases agreeing on every column by chance rarely share a value nobody else has."""
+    group = rows.groupby(list(rows.columns), dropna=False, sort=False)[rows.columns[0]]
+    size = group.transform("size")
+    alone = pd.Series(False, index=rows.index)
+    for column in rows.columns:
+        alone |= rows.groupby(column, dropna=False, sort=False)[column].transform("size") == size
+    return int((repeated & alone).sum())
 
 
 def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]:

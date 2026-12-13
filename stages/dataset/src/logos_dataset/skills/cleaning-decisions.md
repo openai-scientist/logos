@@ -52,7 +52,9 @@ proposal's alternative is the other reading, and it goes into the multiverse and
   `{"factor": 0.001, "above": 1000}` for grams among kilograms.
 - Exact duplicate rows: `drop_duplicates` when the documents or the unit say one row is one
   case, or when the rows are equal on every column including a reference that is otherwise
-  unique (measured). Repeated units (one patient, many visits) are structure, not duplicates.
+  unique (measured). A value held by the copies and by no other row (`n_only_in_copies`) is such
+  a reference: two cases agree on it by chance only rarely. Repeated units (one patient, many
+  visits) are structure, not duplicates.
 - A value outside what is possible (an age of 200, a negative count): an error; set it missing.
   A value that is only rare is not an error: keep it, and say so.
 - `clip` at a fixed bound from the domain or the documents, never at a percentile of the data.
