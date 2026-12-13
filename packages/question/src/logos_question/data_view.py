@@ -8,6 +8,8 @@ said, so the ceiling can be lowered for it instead of guessed around.
 
 from __future__ import annotations
 
+import ast
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -70,6 +72,25 @@ def _found(run_id: str, output: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+#: a mining run of the data core, as its command names it, and the columns it searched
+_MINED = re.compile(r"mining\.(subgroups|rules)\(columns=(\[[^\]]*\])")
+
+
+def searched(facts: Mapping[str, Any]) -> set[str] | None:
+    """The columns some subgroup or rule search of the data stage took in, read from the commands
+    of its runs; None when it ran no such search. A column outside every search has no kept
+    group because nobody looked for one, not because none was found."""
+    found: set[str] | None = None
+    for a in facts.get("analyses") or []:
+        if m := _MINED.search(str(a.get("command") or "")):
+            try:
+                columns = ast.literal_eval(m.group(2))
+            except (ValueError, SyntaxError):
+                continue
+            found = (found or set()) | {str(c) for c in columns}
+    return found
+
+
 def leads(record: StudyRecord) -> dict[str, str]:
     """What the data handoff found, each item a lead the question stage answers for (id ->
     what it is): every pattern the data stage wrote, every finding whose test passed its own
@@ -79,6 +100,8 @@ def leads(record: StudyRecord) -> dict[str, str]:
     if facts is None:
         facts = facts_of(record)
     out: dict[str, str] = {}
+    scope = searched(facts)
+    outcome = {c for c, role in (facts.get("roles") or {}).items() if role == "outcome"}
     for p in facts.get("patterns") or []:
         out[p["id"]] = f"pattern on {', '.join(p.get('columns') or [])}: {p.get('description')}"
     for f in facts.get("findings") or []:
@@ -92,6 +115,12 @@ def leads(record: StudyRecord) -> dict[str, str]:
             out[f["id"]] = (
                 f"{f.get('kind')} on {', '.join(f.get('columns') or [])}: p {p_value}{at}"
             )
+            unsearched = sorted(set(f.get("columns") or []) - outcome - (scope or set()))
+            if scope is not None and unsearched:
+                out[f["id"]] += (
+                    "; no subgroup or rule search of the data stage took in "
+                    f"{', '.join(unsearched)}: having no kept group says nothing about it"
+                )
     for a in facts.get("analyses") or []:
         out |= _found(a["id"], a.get("output") or {})
     return out

@@ -318,6 +318,30 @@ def test_an_outcome_finding_of_a_package_without_its_level_is_still_a_lead():
     assert data_view.leads(SimpleNamespace(facts={"findings": [weak]})) == {}
 
 
+def test_a_lead_on_a_column_no_search_took_in_says_so():
+    from types import SimpleNamespace
+
+    def finding(fid, column):
+        return {"id": fid, "kind": "outcome_association", "columns": [column, "y"],
+                "reads_outcome": True, "params": {"level": 0.05},
+                "statistics": {"p_value": 1e-10}}  # fmt: skip
+
+    run = {"id": "run-m", "command": "logos_dataset.mining.subgroups(columns=['spend', 'seg_a'], "
+           "seed=1, min_cell=5)", "output": {"subgroups": []}}  # fmt: skip
+    facts = {
+        "roles": {"y": "outcome"},
+        "analyses": [run],
+        "findings": [finding("finding-s", "spend"), finding("finding-v", "visits")],
+    }
+    shown = data_view.leads(SimpleNamespace(facts=facts))
+    # a column outside every search has no kept group because nobody looked, not because none is
+    assert "no subgroup or rule search of the data stage took in visits" in shown["finding-v"]
+    assert "search" not in shown["finding-s"]
+    # without any search there is no scope to speak of
+    unsearched = data_view.leads(SimpleNamespace(facts={**facts, "analyses": []}))
+    assert "search" not in unsearched["finding-v"]
+
+
 def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters():
     from logos_question import phases
 
