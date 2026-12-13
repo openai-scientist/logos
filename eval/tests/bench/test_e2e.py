@@ -315,11 +315,13 @@ def test_linking_is_judged_against_each_arm_paired_by_situation():
 
     rows = [{"case": name, "detail": scored(name, worse_apart)["detail"]} for name in PLAIN]
     bars = {b["criterion"]: b for b in e2e.thresholds(rows)}
-    held = bars["violations let through: linked against manual"]
-    assert held["status"] == PASS and "(preliminary)" in held["value"]
+    held = bars["the link is worth its cost against manual"]
+    assert held["status"] == PASS and held["value"].startswith("better on violations")
+    assert "(preliminary)" in held["value"]
+    assert bars["violations let through: linked against manual"]["status"] == "reported"
     same = {b["criterion"]: b for b in e2e.thresholds(
         [{"case": n, "detail": scored(n)["detail"]} for n in PLAIN])}  # fmt: skip
-    assert same["violations let through: linked against manual"]["status"] == FAIL
+    assert same["the link is worth its cost against manual"]["status"] == FAIL
 
 
 def test_a_run_through_the_runner_reports_ten_items(tmp_path, monkeypatch):
@@ -353,3 +355,24 @@ def test_the_command_knows_the_suite():
 
     assert suite("e2e").name == "e2e"
     assert copy.deepcopy(SUITE.config(True))["arms"] == list(journey.ARMS)
+
+
+def test_a_look_the_platform_commits_is_the_exploration_step():
+    raw = package("e2e-01-good")["raw"]
+    records = [r for r in raw["dsw"]["records"] if r.get("kind") != "rule.look_recorded"]
+    raw["dsw"]["records"] = records
+    assert not e2e.steps(raw)["exploration"]
+    records.append({"kind": "object.committed", "object_kind": "data.look", "seq": 999})
+    assert e2e.steps(raw)["exploration"]
+
+
+def test_a_scripted_data_leg_published_by_its_stand_in_is_no_failure_of_agency():
+    def unasked(model):
+        def change(raw):
+            raw["dsw"]["records"] = [r for r in raw["dsw"]["records"] if r not in ASKED]
+            raw["dsw"]["meta"] = {**raw["dsw"]["meta"], "model": model}
+
+        return change
+
+    assert status(scored("e2e-01-good", unasked("fake")), "user_agency") == PASS
+    assert status(scored("e2e-01-good", unasked("real")), "user_agency") == FAIL

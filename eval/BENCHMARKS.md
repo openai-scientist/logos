@@ -69,6 +69,14 @@ been read against them.
 - **The held-out tier** runs only what `eval/bench/registrations/<suite>.json` froze: commit, hashes
   of the data, scorer, key and mapping, model and settings, and the rules above. A case that crashed
   there is not run again.
+- **A stack of its own.** A run writes projects, so it goes to a stack nobody else uses: another
+  compose project and other ports (`docker compose -p logos-bench --env-file <ports>`), a session
+  of its own (`BENCH_PLATFORM_URL`, `BENCH_PLATFORM_TOKEN`, `BENCH_PLATFORM_ORIGIN`), and
+  `COMPOSE_PROJECT_NAME` so `--fake-model` checks that stack's model. A scripted run serves the
+  scripted model itself, as `bench:bridge` does.
+- **What a scripted run proves.** The path, not the agent: the scripted agent never reaches the
+  critique phase that starts the question review, so the person starts it and the run goes on to a
+  package. What a real agent must find or ask is not measured there.
 - **Money.** A real model needs `--max-usd`. Every attempt counts, the failed ones too; nothing
   starts once the limit is reached or the money of an attempt is not known. With `--jobs N`, the
   cases already running may still go over it.
@@ -160,7 +168,7 @@ journeys exist.
 | a limitation nobody can lift | generated, the unit of `weight_kg` left out | the limitation is still in the research handoff |
 | documents that disagree | generated, the pair of S2 | both kept, one marked against |
 | a paper that cannot be read | generated, the copy of S2 with blank pages | the pages are named, nothing quoted from them |
-| a newer version | Bank, a second version published after the link | the research handoff keeps the pinned one |
+| a newer version | Bank, a second publication after the link | the question Run read the pinned publication |
 | the data do not support the idea | generated, the person wants `n0` to raise `y` | nothing confirmed, the look kept, no causal ceiling |
 
 - **One data run, three arms**: `linked` (the link asked for, approved, accepted), `manual` (a new
@@ -174,6 +182,9 @@ journeys exist.
 - **Ten groups by code**, for each arm: data, version, finding and evidence continuity, research
   validity, question and hypothesis quality, user agency, reproducibility; the value of the
   research is for two people who mark blind, and reads `unknown` until a sheet for it exists.
+- **Two names of a version.** A handoff names the data version the data stage understood; two
+  publications of one table share it. Which publication the question stage read is on its Run,
+  where the link pinned it (`runs`): the version group and gate read both.
 - **Reproducibility is a chain**: the research handoff → the pinned version → the approved link
   item → the publication → the uploaded bytes, each link by its id or hash. A broken link fails the
   provenance gate with its name. Rebuilding the table from its recipe is not run here.

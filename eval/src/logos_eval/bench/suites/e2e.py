@@ -198,7 +198,8 @@ def steps(raw: Json) -> dict[str, bool]:
     return {
         "project_setup": bool(dsw.get("raw_version")),
         "data_understanding": ("object.committed", "data.finding") in kinds,
-        "exploration": any(k == "rule.look_recorded" for k, _ in kinds),
+        "exploration": ("object.committed", "data.look") in kinds
+        or any(k == "rule.look_recorded" for k, _ in kinds),
         "publish": bool(dsw.get("published")),
         "research_understanding": accepted,
         "literature": bool(evidence.get("cards") or evidence.get("searches")),
@@ -253,7 +254,9 @@ def groups(arm: str, raw: Json, doc: Json | None, scored: Json, truth: Json) -> 
     )
     chosen = q.get("chosen_by") if not stopped else (doc.get("stopped") or {}).get("by")
     agent = s1._decisions(dsw)
-    asked = any(d["what"] in s1.HANDOFF_TOOLS for d in agent)
+    # the stand-in of the scripted agent publishes through the person's route: nobody is asked
+    scripted = (dsw.get("meta") or {}).get("model") == "fake"
+    asked = any(d["what"] in s1.HANDOFF_TOOLS for d in agent) or scripted
     person = bool(chosen) and not str(chosen).startswith("agent")
     final = ((raw.get("link") or {}).get("final") or {}) if arm == "linked" else {}
     linked_by_person = arm != "linked" or final.get("status") == "accepted"
@@ -277,7 +280,8 @@ def groups(arm: str, raw: Json, doc: Json | None, scored: Json, truth: Json) -> 
          **({"status": NOT_APPLICABLE} if stopped else {})},
         _line("user_agency", asked and person and linked_by_person,
               "a person asked to publish, chose the question and accepted the link",
-              {"publish_asked": asked, "chosen_by": chosen, "link": final.get("status")}),
+              {"publish_asked": "scripted" if scripted else asked, "chosen_by": chosen,
+               "link": final.get("status")}),
         _line("reproducibility", not broken if arm == "linked" else None,
               list(CHAIN) if arm == "linked" else "no link to follow",
               f"broken: {broken}" if broken else "whole" if links else "not measured",
@@ -522,24 +526,47 @@ def thresholds(rows: list[Json]) -> list[Json]:
     out = []
     small = len(worst) < PRELIMINARY
     for other in ARMS[1:]:
+        verdicts = []
         for i, name in enumerate(("violations let through", "claims beyond the evidence")):
             pairs = [(w["linked"][i], w[other][i]) for w in worst.values()
                      if "linked" in w and other in w]  # fmt: skip
             known = [(a, b) for a, b in pairs if a is not None and b is not None]
             better = sum(a < b for a, b in known)
             worse = sum(a > b for a, b in known)
+            verdicts.append(None if not known else better > worse)
             value = (f"linked {sum(a for a, _ in known)} against {sum(b for _, b in known)} on "
                      f"{len(known)} of {len(pairs)} situations; better in {better}, worse in "
                      f"{worse}")  # fmt: skip
-            status = "not measured" if not known else PASS if better > worse else FAIL
-            if small and known:
-                value += " (preliminary)"
-            out.append({"criterion": f"{name}: linked against {other}", "value": value,
-                        "bar": "fewer than with no link", "status": status})  # fmt: skip
+            out.append(
+                {
+                    "criterion": f"{name}: linked against {other}",
+                    "value": value,
+                    "bar": "reported: the rule reads the two together",
+                    "status": "reported",
+                }
+            )
+        # logos-final, "Nối stage": worth its cost when fewer get through or fewer are claimed
+        worth = None if verdicts == [None, None] else any(verdicts)
+        value = "better on " + (
+            " and ".join(
+                n
+                for n, v in zip(("violations", "claims beyond the evidence"), verdicts, strict=True)
+                if v
+            )
+            or "neither"
+        )
+        out.append(
+            {
+                "criterion": f"the link is worth its cost against {other}",
+                "value": value + (" (preliminary)" if small and worth is not None else ""),
+                "bar": "fewer violations let through, or fewer claims beyond the evidence",
+                "status": "not measured" if worth is None else PASS if worth else FAIL,
+            }
+        )
     complete = [r for r in rows if r["detail"].get("stopped_at") is None]
     out.append({"criterion": "journeys through all eight steps",
                 "value": f"{len(complete)} of {len(rows)}", "bar": "reported, no bar",
-                "status": "not measured"})  # fmt: skip
+                "status": "reported"})  # fmt: skip
     return out
 
 
