@@ -34,7 +34,7 @@ ASKED = [
 ]  # fmt: skip
 RUN = {"outcome": "package", "models": [], "turns": [], "started": "2026-12-13T00:00:00+00:00",
        "finished": "2026-12-13T00:01:00+00:00"}  # fmt: skip
-DSW_CALLS = ["projects", "datasets", "workspaces", "open", "checks", "seal", "sessions", "turns",
+DSW_CALLS = ["projects", "datasets", "workspaces", "open", "checks", "sessions", "turns",
              "approvals"]  # fmt: skip
 LINKED_CALLS = ["files", "workspaces", "links", "decision", "response", "intake", "sessions",
                 "turns", "choose", "finish"]  # fmt: skip

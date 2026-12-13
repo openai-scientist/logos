@@ -322,16 +322,23 @@ def _sorted_by_outcome(f: Finding) -> tuple[str, str]:
 
 def _outcome_profile(f: Finding) -> tuple[str, str]:
     shares = f.statistics.get("shares")
+    copies = ""
+    if f.counts.get("n_copy_groups"):
+        copies = (
+            f" Of {count(f.counts['n_copy_groups'])} groups of rows equal on every other column, "
+            f"{count(f.counts.get('n_copy_groups_apart'))} hold more than one value of it."
+        )
     if shares:
         parts = ", ".join(f"{k} {share(v)}" for k, v in shares.items())
         return (
-            f"{f.columns[0]} on {count(f.counts.get('n_filled'))} rows: {parts}.",
+            f"{f.columns[0]} on {count(f.counts.get('n_filled'))} rows: {parts}.{copies}",
             "The share of each class sets what a model must beat: always answering the largest "
             "class is already right that often.",
         )
     q = f.statistics.get("quantiles_0_25_50_75_100") or [None] * 5
     return (
-        f"{f.columns[0]} runs from {q[0]} to {q[4]}, half of its rows between {q[1]} and {q[3]}.",
+        f"{f.columns[0]} runs from {q[0]} to {q[4]}, half of its rows between {q[1]} "
+        f"and {q[3]}.{copies}",
         "Its spread is the yardstick of any error a model makes on it.",
     )
 

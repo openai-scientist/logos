@@ -896,6 +896,7 @@ def _outcome_profile(
         statistics = {SHARES: shares, "classes": len(levels), "positive": positive}
         if positive is not None:
             statistics["positive_share"] = shares.get(positive)
+    counts |= _outcomes_of_copies(view, rows)
     return [
         make(
             "outcome_profile",
@@ -908,6 +909,18 @@ def _outcome_profile(
             based_on=based_on,
         )
     ]
+
+
+def _outcomes_of_copies(view: View, rows: pd.DataFrame) -> dict[str, int]:
+    """Over the rows the gate gave: the groups of rows equal on every other column, and those
+    whose rows do not agree on the outcome. Empty with no copy among them."""
+    features = view.raw.loc[rows.index, view.features]
+    copied = features.duplicated(keep=False)
+    if not copied.any():
+        return {}
+    group = features[copied].groupby(list(features.columns), dropna=False, sort=False).ngroup()
+    answers = view.raw.loc[group.index, view.outcome].groupby(group).nunique(dropna=False)
+    return {"n_copy_groups": len(answers), "n_copy_groups_apart": int((answers > 1).sum())}
 
 
 def _outcome_relation(

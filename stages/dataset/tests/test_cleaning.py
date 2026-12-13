@@ -424,6 +424,29 @@ def test_a_finding_the_rerun_cannot_see_is_not_fixed_by_a_step_that_claims_it(tm
     assert not result.clean and not result.label.startswith("Clean"), result.label
 
 
+def test_a_check_that_says_nothing_once_its_finding_is_answered_fixed_it(tmp_path):
+    """These checks name only the columns they find something on: the rerun's silence on a column a
+    step changed for the finding is its answer."""
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"dose": rng.normal(50, 5, 400).round(2), "x": rng.normal(size=400)})
+    frame.loc[[3, 90, 200], "dose"] = -9999.0
+    path = tmp_path / "doses.csv"
+    frame.to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record)
+    (version,) = record.items(DatasetVersion)
+    cleaning = Cleaning(record, version)
+    far = _finding(cleaning, "extreme_values", "dose")
+    step = cleaning.propose(
+        "to_missing", ["dose"], {"values": [-9999], "reason": "unknown"},
+        reason="the codebook says -9999 is not recorded", by="ana", findings=[far],
+    )  # fmt: skip
+    cleaning.approve(step.id, "binh")
+    result = verify(cleaning, cleaning.head())
+    (treated,) = [c for c in result.conditions if c["name"] == "findings"]
+    assert far in treated["fixed_ids"] and treated["not_rechecked"] == []
+
+
 @pytest.mark.parametrize("kind", ["text_case", "label_variant"])
 def test_an_agent_finding_its_own_step_treats_on_its_column_counts_as_treated(tmp_path, kind):
     record, version = checked_bank(tmp_path)

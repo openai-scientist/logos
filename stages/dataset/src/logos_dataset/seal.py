@@ -120,16 +120,17 @@ def seal_of(record: StudyRecord, version: DatasetVersion, frame: pd.DataFrame) -
 def unit_limitation(
     seal: Seal, findings: list[Finding], version: DatasetVersion
 ) -> Limitation | None:
-    """The limitation of a random seal over rows that repeat a unit: rows of one unit end on both
-    sides, so the confirmation part is not independent of the exploration part."""
+    """The limitation of a random seal over rows that may repeat a unit: if a candidate is one, its
+    rows end on both sides, and the confirmation part is not independent of the exploration
+    part. Whether it is one is not known here, and the text says so."""
     units = sorted({f.columns[0] for f in findings if f.kind == "unit_candidate" and f.columns})
     if seal.method != "random" or not units:
         return None
     return Limitation(
         kind=UNITS_SPLIT,
         text=(
-            f"a random seal over rows that repeat a unit ({', '.join(units)}): rows of one unit "
-            "are on both sides; seal by_group on the unit to confirm"
+            f"a random seal over rows that share values of {', '.join(units)}: if one names "
+            "a unit, rows of one unit are on both sides, and confirming needs a seal by_group on it"
         ),
         columns=units,
         based_on=[version.id, seal.id],

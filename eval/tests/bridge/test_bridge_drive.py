@@ -121,14 +121,15 @@ def test_the_flow_keeps_every_response_and_makes_a_package(topics, tmp_path):
     assert package["data"]["sha256"] == hashlib.sha256(sent).hexdigest()
 
 
-def test_the_workspace_is_opened_sealed_and_asked_as_the_topic_says(topics, tmp_path):
+def test_the_workspace_is_opened_as_a_run_does_and_the_agent_decides_the_seal(topics, tmp_path):
     platform = Replay()
     go(topics[:1], tmp_path, platform)
     assert platform.asked("open") == [
         {"version_id": "dv-intake", "purpose": "predict_or_test", "outcome": "y"}
     ]
-    assert platform.asked("checks") == [{"dataset_version_id": "dv-intake", "outcome": "y"}]
-    assert platform.asked("seal") == [{"method": "random", "fraction": 0.2}]
+    # as a Run does: checks that read the outcome here would look at it before any seal
+    assert platform.asked("checks") == [{"dataset_version_id": "dv-intake"}]
+    assert platform.asked("seal") == []
     assert "Dự đoán y" in platform.asked("turns")[0]["text"]
     assert DOCUMENT in platform.asked("turns")[0]["text"]
 
@@ -152,7 +153,7 @@ def test_what_the_scripted_agent_does_is_not_the_harness(topics, tmp_path):
 
 
 def test_a_topic_that_breaks_leaves_its_raw_and_the_next_one_starts(topics, tmp_path):
-    down = Replay(seal=lambda r: httpx.Response(500, text="down"))
+    down = Replay(checks=lambda r: httpx.Response(500, text="down"))
     code, lines, run = go(topics, tmp_path, down)
     assert code == 1
     assert [line.split(",")[0] for line in lines] == ["one 1: crashed", "two 1: crashed"]
@@ -183,7 +184,7 @@ def test_an_agent_that_never_asks_to_publish_leaves_no_package(topics, tmp_path)
 
 
 def test_the_same_run_goes_on_where_it_stopped(topics, tmp_path):
-    go(topics[:1], tmp_path, Replay(seal=lambda r: httpx.Response(500)))
+    go(topics[:1], tmp_path, Replay(checks=lambda r: httpx.Response(500)))
     code, lines, run = go(topics, tmp_path, Replay())
     assert code == 0
     # what failed runs again and its money stays counted

@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from logos_data.record import MemoryRecord
+from logos_dataset.explain import finding as explain
 from logos_dataset.layers import ingest
 from logos_dataset.study import check
 
@@ -71,7 +72,19 @@ def test_each_planted_problem_gives_its_finding(tmp_path):
     assert order.reads_outcome and order.statistics["value"] > 0.5
     (outcome,) = _of(checked, "outcome_profile")
     assert outcome.counts["levels"] == {"no": 425, "yes": 175}
+    assert (outcome.counts["n_copy_groups"], outcome.counts["n_copy_groups_apart"]) == (5, 0)
     assert outcome.statistics["positive_share"] == pytest.approx(175 / 600, abs=1e-6)
+
+
+def test_copies_that_do_not_agree_on_the_outcome_are_counted_behind_the_gate(tmp_path):
+    rng = np.random.default_rng(8)
+    frame = pd.DataFrame({"x": rng.normal(size=300), "y": rng.choice(["no", "yes"], 300)})
+    copies = frame.iloc[:6].copy()
+    copies.loc[copies.index[:2], "y"] = copies["y"].iloc[:2].map({"no": "yes", "yes": "no"})
+    checked = _run(tmp_path, pd.concat([frame, copies]), outcome="y", seal_text="none")
+    (outcome,) = _of(checked, "outcome_profile")
+    assert (outcome.counts["n_copy_groups"], outcome.counts["n_copy_groups_apart"]) == (6, 2)
+    assert "6 groups of rows equal on every other column, 2 hold" in explain(outcome).see
 
 
 def test_a_mix_measured_at_several_ages_is_a_repeated_configuration(tmp_path):

@@ -140,7 +140,8 @@ MINIMUM: dict[str, tuple[str, ...]] = {
 #: and each look is recorded in the look ledger and lowers the claim when it is early.
 TOOLS: dict[str, tuple[str, ...]] = {
     "choose": ("data_choose", "data_intake"),
-    "intake": ("data_seal",),
+    # the order of the rows decides which seal fits, so it may be settled here already
+    "intake": ("data_seal", "data_declare_time_order"),
     "understand": (
         "data_propose_meaning", "data_extract_from_document", "data_settle_context",
         "data_confirm_role", "data_settle_timing", "data_declare_one_row_per_case",

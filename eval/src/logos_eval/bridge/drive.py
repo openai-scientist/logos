@@ -2,8 +2,9 @@
 returned: one JSON file per response under ``<run>/raw/<topic>.<repeat>/``, written as it arrives.
 Nothing is judged here; ``project`` reads these files.
 
-The harness is the researcher and nothing more: it opens the table, seals, sends the request,
-answers and approves. To verify the work and ask for the publication is the agent's; a run whose
+The harness is the researcher and nothing more: it opens the table, runs the checks as a Run does
+(with no outcome, so nothing looks at it before the seal), sends the request, answers and approves.
+To decide the seal, to verify the work and ask for the publication is the agent's; a run whose
 agent asks for none ends with no package. Every write the harness makes is kept (``calls``).
 
 A topic that fails leaves what it had and a package ``crashed`` or ``timeout``, and the next one
@@ -43,7 +44,6 @@ DEVELOPMENT, CONFIRM = ROUNDS
 PURPOSE = "predict_or_test"
 #: the request of S1 for a table that belongs to no research topic
 PLAIN_TOPIC = ("Dự đoán {outcome}", "5-fold cross-validation")
-SEALED = {"method": "random", "fraction": 0.2}
 #: (dataset, approval request) -> the decision of the simulated researcher
 Decider = Callable[[str, dict[str, Any]], dict[str, Any]]
 
@@ -91,6 +91,11 @@ class FakePerf(FakeLive, Recorded):
     scripted agent's, not the harness's."""
 
     async def say(self, workspace: str, session: str, dataset: str, text: str) -> bool:
+        self.scripted = True
+        try:
+            await self.job(workspace, "seal", method="random", fraction=0.2)
+        finally:
+            self.scripted = False
         if not await super().say(workspace, session, dataset, text):
             return False
         self.scripted = True
@@ -244,7 +249,7 @@ async def _study(
     folder: Folder,
 ) -> str:  # fmt: skip
     """The whole flow; returns how it ended."""
-    column, positive = outcome
+    column, _ = outcome
     keep = folder.keep
     await live.new_project()
     keep("settings", await live.call("GET", f"/projects/{live.project}/settings"))
@@ -257,9 +262,7 @@ async def _study(
     keep("intake", intake)
     workspace = await live.workspace(shown)
     await live.open(workspace, intake["id"], PURPOSE, column)
-    named = {"outcome": column, **({"positive": positive} if positive else {})}
-    await live.job(workspace, "checks", dataset_version_id=intake["id"], **named)
-    await live.job(workspace, "seal", **SEALED)
+    await live.job(workspace, "checks", dataset_version_id=intake["id"])
     session = await live.session(workspace, "auto")
     await live.say(workspace, session, topic.dataset, text)
     what, seen, passed = live.monitor.checks[-1]

@@ -472,10 +472,21 @@ def _limitations(
     ]
     if coded:
         columns = sorted({c for f in coded for c in f.columns[:1]})
+        # a value classified as real information stays a limitation, but is not called a code
+        real = [f for f in coded if f.status == "signal"]
+        open_codes = [f for f in coded if f.status != "signal"]
+        said = [
+            f"{len(some)} {words} {', '.join(sorted({f.columns[0] for f in some}))}"
+            for some, words in (
+                (open_codes, "codes still among the values of"),
+                (real, "possible codes classified as real information and kept in"),
+            )
+            if some
+        ]
         found.append(
             {
                 "code": "codes_among_values",
-                "text": f"{len(coded)} codes still among the values of {', '.join(columns)}",
+                "text": "; ".join(said),
                 "findings": [f.id for f in coded],
                 "columns": columns,
             }
