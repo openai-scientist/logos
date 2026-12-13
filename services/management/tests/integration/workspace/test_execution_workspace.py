@@ -335,6 +335,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # waits for the researcher, and is recorded only once approved
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         sess = await agent_session(client, s, exec_ws["id"])
+        read_now = (await client.get(base)).json()["data"]["reading"]["readings"]
         s.model.extend([
             [function_call("execution_status", {}, call_id="st")],
             [function_call("execution_reading", {"key": ""}, call_id="rd")],
@@ -348,7 +349,13 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
                             "fork": "", "code": ONE_ROW}, call_id="small")],
             [function_call("execution_draft_conclusion",
                            {"member": "H1", "text": "The locked rule concluded at the confirmation "
-                            "level, with the interval shown; the forks agree."}, call_id="dr")],
+                            "level, with the interval shown; the forks agree.",
+                            "readings": []}, call_id="part")],
+            [function_call("execution_draft_conclusion",
+                           {"member": "H1", "text": "The locked rule concluded at the confirmation "
+                            "level, with the interval shown; the forks agree.",
+                            "readings": [r["key"] for r in read_now if r["member"] == "H1"]},
+                           call_id="dr")],
             [function_call("execution_request",
                            {"to": "data", "what": "A unit column for the split",
                             "reason": "Rows may repeat a person; a grouped split needs the unit."},
@@ -360,11 +367,15 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             [assistant_message("The family is read; one change waits for you.")],
         ])  # fmt: skip
         await turn(harness, client, s, exec_ws["id"], sess["id"], "What do these results mean?")
-        outputs = {
-            item["call_id"]: json.loads(json.loads(item["output"])["execution"])
+        raw = {
+            item["call_id"]: item["output"]
             for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         }  # fmt: skip
+        # a draft that leaves out a result of its hypothesis is refused
+        assert "leaves out results of H1" in raw.pop("part")
+        outputs = {k: json.loads(json.loads(v)["execution"]) for k, v in raw.items()}
+        assert outputs["st"]["family"]["members"][0]["reads"]["outcome"]
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
         forks = {x["id"]: x for x in outputs["st"]["family"]["members"][0]["forks"]}
         assert forks["robust_standard_errors"]["by"] == "assistant"
@@ -647,7 +658,7 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             held = await db.get(Workspace, UUID(exec_ws["id"]))
         analysed = await analyse(
             harness.app.state, held, design=view["id"], part="sealed",
-            purpose="Calibration of the class-weighted arm by decile", code=CALIBRATION,
+            purpose="Calibration of the class-weighted arm by fifth", code=CALIBRATION,
             fork=None, user_id=UUID(user), actor_label="assistant:live",
         )  # fmt: skip
         assert analysed["failure"] is None and analysed["reproduced"] is True, analysed
@@ -666,7 +677,9 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             )
             await turn(harness, client, s, exec_ws["id"], sess["id"], ask)
             agent = (await client.get(base)).json()["data"]
-            assert agent["analyses"], "the assistant ran no analysis"
+            # its own, not the one this test ran before it
+            own = [a for a in agent["analyses"] if a["seq"] > analysed["seq"]]
+            assert any(a["result"] for a in own), own
             assert agent["drafts"], "the assistant drafted no conclusion"
         await client.post(
             f"{base}/conclusions",

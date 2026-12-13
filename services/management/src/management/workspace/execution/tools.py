@@ -16,6 +16,7 @@ from typing import Any
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_execution.forks import variants
+from logos_execution.plan import run_plan
 
 from management.core.errors import APIError
 from management.workspace.execution import service
@@ -29,6 +30,14 @@ def _result(data: Any) -> Result:
     allowed word."""
     text = json.dumps(data, ensure_ascii=False, default=str)
     return Result({"execution": text}, words=["execution", text])
+
+
+def _reads(protocol) -> dict[str, Any]:
+    """What an analysis of this design finds in the sandbox, by name: the columns of
+    table.parquet and the plan's values its code needs."""
+    plan = run_plan(protocol, "development")
+    keys = ("kind", "outcome", "positive_class", "features", "configs", "seed_base")
+    return {k: plan.get(k) for k in keys}
 
 
 def _next(state: service.State) -> str:
@@ -91,6 +100,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
                     "level": m["level"], "primary": m.get("primary", True),
                     "rule": f.protocols[m["design_id"]].analysis.rule.said(),
                     "parts": f.parts(m["design_id"]),
+                    "reads": _reads(f.protocols[m["design_id"]]),
                     "forks": [{
                         "id": v.id, "change": v.change, "by": "assistant" if v.kind == "agent"
                         else "code", "why": v.why,
@@ -225,7 +235,10 @@ def execution_toolkit(context) -> list[ToolSpec]:
         it for a design that confirms there. The code reads table.parquet (the rows, the
         development rows first), plan.json and runfn.py (the locked plan and run function:
         ``runfn.build(config_id, seed)`` returns an unfitted estimator; fit only on the
-        training rows, never on the rows you score), and writes result.json:
+        training rows, never on the rows you score: on the sealed part those are the first
+        ``plan["train_rows"]`` rows). execution_status gives each design's columns, outcome and
+        config ids (``reads``): the code imports and loads everything itself. It writes
+        result.json, whose estimates are plain numbers and n the rows behind each:
         {"items": [{"label", "estimate", "low", "high", "n"}], "notes"}. Only aggregates over
         enough rows leave. It runs twice in fresh sandboxes; the record says whether the numbers
         were the same. Its result is exploration: it never changes a conclusion."""
@@ -247,11 +260,13 @@ def execution_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False, changes_data=False, decision=False,
         title="Soạn nháp kết luận cho {member}",
     )  # fmt: skip
-    async def execution_draft_conclusion(member: str, text: str) -> Result:
+    async def execution_draft_conclusion(member: str, text: str, readings: list[str]) -> Result:
         """Draft the conclusion of one hypothesis for the researcher, once the family is read:
         what the locked rule concluded, at what level, with the interval, the forks and the
-        limits that bear on it, in plain words. It waits for the researcher, who rewrites it
-        in their own words or not; it is never their conclusion."""
+        limits that bear on it, in plain words. ``readings``: the key of every result the text
+        speaks of; each result of the hypothesis on its last part must be there. It waits for
+        the researcher, who rewrites it in their own words or not; it is never their
+        conclusion."""
         workspace, state = await _state()
         if state.reading is None:
             raise Refused("the family is not read yet: a conclusion follows the reading")
@@ -259,6 +274,15 @@ def execution_toolkit(context) -> list[ToolSpec]:
             raise Refused(f"no hypothesis {member} in the family")
         if len(text.strip()) < 40:
             raise Refused("a draft says the conclusion, its level and its interval: 40 characters")
+        left = sorted(
+            r["key"]
+            for r in state.reading["readings"]
+            if r["member"] == member
+            and r["part"] == state.family.parts(r["design"])[-1]
+            and r["key"] not in readings
+        )
+        if left:
+            raise Refused(f"the draft leaves out results of {member}: {', '.join(left)}")
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=DRAFTED,
