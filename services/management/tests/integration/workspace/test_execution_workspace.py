@@ -25,10 +25,13 @@ from uuid import UUID
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
+from logos_dataset.dictionary import propose_meaning
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 
 from management.workspace import objects
+from management.workspace.data import service as data_service
+from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import client_and_options
 from management.workspace.data.sandbox import image as sandbox_image
 from management.workspace.design.run import design_jobs
@@ -113,6 +116,7 @@ ONE_ROW = """
 import json
 json.dump({"items": [{"label": "one", "estimate": 1.0, "n": 1}]}, open("result.json", "w"))
 """
+
 
 async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) -> Path:
     """The package as a reader holds it, with the clean table the platform keeps beside it."""
@@ -580,7 +584,17 @@ async def _data(harness, client, s, name: str) -> dict:
     intake = await _intake(client, s, dataset)
     ws = await _opened(client, s, intake["id"], "predict_or_test", outcome=outcome, name=name)
     seen = await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
+    user = s.session["user"]["id"]
     for column in UNITS[name]:
+        # a meaning first, as the data stage's assistant proposes one, then the role confirmed
+        await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(ws["id"]),
+            lambda r, c=column: propose_meaning(
+                data_service.cleaning(r), column=c, meaning=f"the month's {c}", role="unit",
+                by=user,
+            ),
+            Actor("user", UUID(user), None),
+        )  # fmt: skip
         said = await client.post(f"{s.base}/{ws['id']}/data/dictionary/{column}/confirm",
                                  json={"role": "unit"}, headers=s.headers)  # fmt: skip
         assert said.status_code == 200, said.text
@@ -777,8 +791,9 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             assert line not in body
         events = [r.kind for r in await records(harness, exec_ws["id"])]
         (OUT / f"execution-{name}.json").write_text(
-            json.dumps({"state": state, "readings": readings, "events": events,
-                        "agent": agent}, indent=2),  # fmt: skip
+            json.dumps(
+                {"state": state, "readings": readings, "events": events, "agent": agent}, indent=2
+            ),  # fmt: skip
             encoding="utf-8",
         )
         assert UUID(exec_ws["id"])
