@@ -3,36 +3,32 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
-from logos_contract import JobResult, LocalDatasetRegistered, LocalDatasetRegistration
+from logos_contract import JobResult
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.datasets.dataset_ingest import (
-    dataset_is_local,
-    media_type_for,
-    register_local_version,
-)
+from management.datasets.dataset_ingest import media_type_for
 from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers
 from management.research.jobs import envelope, service
 from management.research.models import ResearchRun, StageRun
-from management.runners.models import Runner
-from management.runners.service import RunnerCaller, require_local_runner, require_runner_caller
+from management.runners.service import require_cloud_worker
 
 # Seconds between two looks at the queue while a claim call waits.
 CLAIM_POLL_SECONDS = 0.5
 
 
-router = APIRouter(prefix="/internal/runner", tags=["runner"])
+router = APIRouter(
+    prefix="/internal/runner", tags=["runner"], dependencies=[Depends(require_cloud_worker)]
+)
 
 
 @router.post("/jobs/claim")
-async def claim(request: Request, caller: RunnerCaller = Depends(require_runner_caller)):
-    """The caller's next job as `{job_id, request}`, or 204 when none came within the long-poll
-    time. A local runner gets the jobs of its own datasets; the cloud worker, those of stored
-    files."""
+async def claim(request: Request):
+    """The cloud worker's next job as `{job_id, request}`, or 204 when none came within the
+    long-poll time."""
     settings = request.app.state.settings
     loop = asyncio.get_running_loop()
     deadline = loop.time() + settings.job_long_poll_seconds
@@ -40,7 +36,7 @@ async def claim(request: Request, caller: RunnerCaller = Depends(require_runner_
         # A short session per look: none stays open while the call waits.
         async with request.app.state.session_factory() as db:
             job = await service.claim_next(
-                db, settings.job_claim_margin_seconds, settings.job_max_claims, caller.runner_id
+                db, settings.job_claim_margin_seconds, settings.job_max_claims
             )
             # Commit also when none is handed out: jobs finished as failed stay finished.
             payload = {"job_id": str(job.id), "request": job.request} if job is not None else None
@@ -58,10 +54,9 @@ async def result(
     job_id: UUID,
     body: JobResult,
     request: Request,
-    caller: RunnerCaller = Depends(require_runner_caller),
     db=Depends(get_db, scope="function"),
 ) -> dict[str, str]:
-    job = await service.get_job_of_runner(db, job_id, caller.runner_id, lock=True)
+    job = await service.get_stored_job(db, job_id, lock=True)
     if envelope.is_confirm(job.request):
         # The result of a confirm bundle goes into the envelope; the job keeps a receipt only.
         service.require_claimed(job)
@@ -81,16 +76,13 @@ async def result(
 async def dataset(
     job_id: UUID,
     request: Request,
-    caller: RunnerCaller = Depends(require_runner_caller),
     db=Depends(get_db, scope="function"),
 ):
     """The stored file of the dataset version of a job that is running."""
-    job = await service.get_job_of_runner(db, job_id, caller.runner_id)
+    job = await service.get_stored_job(db, job_id)
     version = await db.scalar(
         select(DatasetVersion).where(DatasetVersion.id == job.dataset_version_id)
     )
-    if version is not None and version.storage == "local":
-        raise dataset_is_local()
     if job.state != "running":
         raise APIError(409, "JOB_NOT_RUNNING", "Only a claimed job can read its dataset")
     project_id = await db.scalar(
@@ -111,29 +103,4 @@ async def dataset(
             **attachment_headers(version.original_filename),
             "Content-Length": str(version.size_bytes),
         },
-    )
-
-
-@router.post("/datasets", status_code=201)
-async def register_dataset(
-    body: LocalDatasetRegistration,
-    request: Request,
-    caller: RunnerCaller = Depends(require_local_runner),
-    db=Depends(get_db, scope="function"),
-) -> LocalDatasetRegistered:
-    """A local runner tells the Platform about a file that stays on its machine: a new dataset in
-    the runner's project, or a new version of one of that project's datasets."""
-    runner = await db.get(Runner, caller.runner_id)
-    dataset, version = await register_local_version(
-        db,
-        project_id=runner.project_id,
-        user_id=runner.created_by_user_id,
-        runner_id=runner.id,
-        registration=body,
-        request_id=getattr(request.state, "request_id", None),
-    )
-    return LocalDatasetRegistered(
-        dataset_id=str(dataset.id),
-        dataset_version_id=str(version.id),
-        version_number=version.version_number,
     )

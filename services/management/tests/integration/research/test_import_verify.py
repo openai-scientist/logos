@@ -217,7 +217,7 @@ async def test_a_refusal_says_where_the_work_can_continue(pipeline):
     unrecorded = await _post(harness, stage, license=None)
 
     for response in (forbidden, unrecorded):
-        assert "local runner" in response.json()["message"]
+        assert "upload" in response.json()["message"]
 
 
 async def test_unrecorded_terms_are_refused_until_the_researcher_confirms_them(pipeline):

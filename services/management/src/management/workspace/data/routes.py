@@ -202,7 +202,7 @@ async def submit_checks(
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
         name = TABLE_NAME
     else:
-        if version.storage != "platform" or not version.storage_key:
+        if not version.storage_key:
             raise APIError(
                 422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform"
             )

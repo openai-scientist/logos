@@ -1,70 +1,19 @@
-import json
-
-import httpx
 import pytest
-from logos_contract import JobRequest, LocalDatasetRegistered
-from logos_contract import paths as wire
+from logos_contract import JobRequest
 from logos_contract.jobs import ProfileAsk, ProfileOptions
 
-from logos_runner.datasets import DatasetList, LocalDataset
 from logos_runner.firewall import VALUES_WITHHELD, FirewallError, check
 from logos_runner.profile import profile
-from logos_runner.worker import Worker
-from tests.helpers import FILENAME, N_ROWS
-
-VERSION = "00000000-0000-0000-0000-000000000001"
-JOB_ID = "11111111-2222-3333-4444-555555555555"
-TOKEN = "runner-token"
+from tests.helpers import FILENAME, N_ROWS, VERSION, FakePlatform
 
 
-def ask_request(sha256, disclosure="standard", variables=()) -> JobRequest:
+def ask_request(sha256, variables=()) -> JobRequest:
     return JobRequest(
         kind="profile",
         dataset_version_id=VERSION,
         snapshot_sha256=sha256,
         profile=ProfileAsk(options=ProfileOptions(), filename=FILENAME, variables=list(variables)),
-        disclosure=disclosure,
     )
-
-
-class LocalPlatform:
-    def __init__(self, request: JobRequest):
-        self.body = {"job_id": JOB_ID, "request": request.model_dump(mode="json", by_alias=True)}
-        self.queued = True
-        self.bodies: list[bytes] = []
-        self.results: list[dict] = []
-        self.auth: set[str | None] = set()
-
-    def handle(self, http: httpx.Request) -> httpx.Response:
-        self.auth.add(http.headers.get("Authorization"))
-        self.bodies.append(http.content)
-        if http.url.path == wire.RUNNER_CLAIM:
-            if not self.queued:
-                return httpx.Response(204)
-            self.queued = False
-            return httpx.Response(200, json=self.body)
-        if http.url.path == wire.RUNNER_RESULT.format(job_id=JOB_ID):
-            self.results.append(json.loads(http.content))
-            return httpx.Response(200, json={"job_id": JOB_ID, "state": "finished"})
-        if http.url.path == wire.RUNNER_DATASETS:
-            registered = LocalDatasetRegistered(
-                dataset_id="d1", dataset_version_id=VERSION, version_number=1
-            )
-            return httpx.Response(200, json=registered.model_dump())
-        return httpx.Response(404)
-
-    def client(self) -> httpx.Client:
-        return httpx.Client(
-            base_url="http://platform",
-            headers={"Authorization": f"Bearer {TOKEN}"},
-            transport=httpx.MockTransport(self.handle),
-        )
-
-
-def local_worker(platform, tmp_path, path, sha256, disclosure="standard") -> Worker:
-    datasets = DatasetList(tmp_path / "home")
-    datasets.add(VERSION, LocalDataset(str(path), sha256, disclosure))
-    return Worker(platform.client(), datasets)
 
 
 def test_profile_reads_the_file_and_builds_the_split(dataset):
@@ -79,10 +28,10 @@ def test_profile_reads_the_file_and_builds_the_split(dataset):
     assert low < high
 
 
-def test_standard_local_top_codes_the_extremes(dataset, tmp_path):
+def test_a_posted_profile_top_codes_the_extremes(dataset):
     path, sha256, _ = dataset
-    platform = LocalPlatform(ask_request(sha256))
-    assert local_worker(platform, tmp_path, path, sha256).run_once()
+    platform = FakePlatform(ask_request(sha256), path)
+    assert platform.worker().run_once()
     (posted,) = platform.results
     age = next(v for v in posted["profile"]["variables"] if v["name"] == "age")
     assert "top_coded" in age["flags"]
@@ -90,21 +39,6 @@ def test_standard_local_top_codes_the_extremes(dataset, tmp_path):
     true_age = next(v for v in plain.profile.variables if v.name == "age")
     assert age["summary"]["min"] > true_age.summary.min
     assert age["summary"]["max"] < true_age.summary.max
-    assert platform.auth == {f"Bearer {TOKEN}"}
-
-
-def test_strict_local_rounds_counts_and_hides_quantiles(dataset, tmp_path):
-    path, sha256, _ = dataset
-    platform = LocalPlatform(ask_request(sha256, "strict"))
-    local_worker(platform, tmp_path, path, sha256, "strict").run_once()
-    posted = platform.results[0]["profile"]
-    assert posted["n_rows"] % 10 == 0
-    assert len([g for g in posted["report"]["gaps"] if g.startswith("Strict")]) == 3
-    for v in posted["variables"]:
-        s = v["summary"]
-        assert all(s[k] is None for k in ("min", "p25", "median", "p75", "max"))
-        assert s["n_valid"] % 10 == 0 and s["n_missing"] % 10 == 0
-        assert all(x["count"] is None or x["count"] % 10 == 0 for x in v["values"])
 
 
 def test_the_firewall_refuses_values_of_a_free_text_variable(dataset):

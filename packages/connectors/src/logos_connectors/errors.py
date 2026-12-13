@@ -34,12 +34,12 @@ REASON_MESSAGES = {
         "The downloaded file is not the file the source published. Nothing was stored"
     ),
     "licence_not_redistributable": (
-        "The terms of this dataset forbid copying it to shared storage. "
-        "Read it with a local runner instead, where the data stays on your own machine"
+        "The terms of this dataset forbid copying it to shared storage. If you hold a copy you "
+        "may use, upload that file to the project yourself"
     ),
     "licence_unconfirmed": (
         "The terms of this dataset are not recorded. Confirm that they allow redistribution, "
-        "or read it with a local runner instead"
+        "or upload a copy you may use to the project yourself"
     ),
 }
 

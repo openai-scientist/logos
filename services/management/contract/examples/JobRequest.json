@@ -1,7 +1,6 @@
 {
   "bundle": null,
   "dataset_version_id": "d1",
-  "disclosure": "standard",
   "kind": "table",
   "limits": {
     "max_seconds": 1800

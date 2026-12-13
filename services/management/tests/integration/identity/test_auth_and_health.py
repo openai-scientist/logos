@@ -324,7 +324,6 @@ async def test_actions_that_move_authority_or_delete_ask_for_a_recent_sign_in(
         ("PUT", f"{project}/members/{some}", {"role": "reviewer"}),
         ("DELETE", f"{project}/members/{some}", None),
         ("POST", f"{project}/transfer-ownership", {"new_owner_user_id": some}),
-        ("POST", f"{project}/runners", {"name": "lab"}),
         (
             "POST",
             f"{project}/connections",

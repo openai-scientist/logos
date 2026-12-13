@@ -133,15 +133,12 @@ async def _snapshot(db, app_state, run) -> DatasetSnapshot:
 async def checked(db, app_state, run) -> tuple[DatasetVersion, DatasetSnapshot]:
     """The run's Platform-held dataset version and its accepted snapshot with a decided split.
 
-    409 when the run has no Platform-held dataset or no accepted split; the file of a local
-    dataset never reaches the Platform."""
+    409 when the run has no stored dataset file or no accepted split."""
     if run.dataset_version_id is None:
         raise APIError(409, "NO_DATASET", "This run has no dataset.")
     version = await db.get(DatasetVersion, run.dataset_version_id)
-    if version is None or version.storage != "platform" or version.storage_key is None:
-        raise APIError(
-            409, "DATASET_IS_LOCAL", "The file of this dataset stays on the researcher's machine."
-        )
+    if version is None or version.storage_key is None:
+        raise APIError(409, "NO_DATASET", "This run has no stored dataset file.")
     return version, await _snapshot(db, app_state, run)
 
 

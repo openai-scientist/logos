@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 
+import httpx
 import numpy as np
 import pandas as pd
+from logos_contract import paths as wire
 from logos_contract.artifacts import (
     DataCard,
     DataSource,
@@ -15,7 +18,10 @@ from logos_contract.artifacts import (
     ValueLabel,
     Variable,
 )
+from logos_contract.paths import SERVICE_KEY_HEADER
 from logos_tables.split import exploration_mask, mask_sha256
+
+from logos_runner.worker import Worker
 
 N_ROWS = 800
 TRUE_EFFECT = 6.0
@@ -81,3 +87,42 @@ def make_card(
         ],
         split=split,
     )
+
+
+JOB_ID = "11111111-2222-3333-4444-555555555555"
+VERSION = "00000000-0000-0000-0000-000000000001"
+SERVICE_KEY = "runner-service-key"
+
+
+class FakePlatform:
+    """The Platform's runner routes for one queued job: the claim, the job's stored file and the
+    result; then no job (204). It records the service key each call carried."""
+
+    def __init__(self, request, path: Path | None = None):
+        self.body = {"job_id": JOB_ID, "request": request.model_dump(mode="json", by_alias=True)}
+        self.path = path
+        self.queued = True
+        self.results: list[dict] = []
+        self.keys: set[str | None] = set()
+
+    def handle(self, http: httpx.Request) -> httpx.Response:
+        self.keys.add(http.headers.get(SERVICE_KEY_HEADER))
+        if http.url.path == wire.RUNNER_CLAIM:
+            if not self.queued:
+                return httpx.Response(204)
+            self.queued = False
+            return httpx.Response(200, json=self.body)
+        if http.url.path == wire.RUNNER_DATASET.format(job_id=JOB_ID) and self.path is not None:
+            return httpx.Response(200, content=self.path.read_bytes())
+        if http.url.path == wire.RUNNER_RESULT.format(job_id=JOB_ID):
+            self.results.append(json.loads(http.content))
+            return httpx.Response(200, json={"job_id": JOB_ID, "state": "finished"})
+        return httpx.Response(404)
+
+    def worker(self) -> Worker:
+        client = httpx.Client(
+            base_url="http://platform",
+            headers={SERVICE_KEY_HEADER: SERVICE_KEY},
+            transport=httpx.MockTransport(self.handle),
+        )
+        return Worker(client)

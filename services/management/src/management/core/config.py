@@ -195,7 +195,7 @@ class Settings(BaseSettings):
     envelope_max_commits: int = Field(default=3, ge=1)
     # How long one claim call waits for a job before it answers that there is none.
     job_long_poll_seconds: int = Field(default=25, ge=0, le=120)
-    # A local runner that has not called the Platform for this long counts as offline.
+    # The cloud worker that has not called the Platform for this long counts as offline.
     runner_offline_after_seconds: int = Field(default=90, ge=1)
     # Bounded and redacted technical events use a 14-day proposed retention by default.
     monitoring_event_retention_days: int = Field(default=14, ge=1, le=365)

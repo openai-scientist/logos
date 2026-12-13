@@ -11,7 +11,7 @@ from sqlalchemy import or_, select
 from management.audit.service import record_audit
 from management.core.engine_auth import require_engine_service
 from management.core.errors import APIError
-from management.datasets.dataset_ingest import dataset_is_local, media_type_for
+from management.datasets.dataset_ingest import media_type_for
 from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.db.session import get_db
@@ -365,8 +365,6 @@ async def download_dataset(
     if project_id is None:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     await ensure_data_use(db, project_id, version.dataset_id)
-    if version.storage == "local":
-        raise dataset_is_local()
     store = request.app.state.file_store
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")

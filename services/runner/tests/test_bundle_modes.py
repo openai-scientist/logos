@@ -22,10 +22,9 @@ from logos_runner.bundle import _result, bundle
 from logos_runner.environment import computation_id
 from logos_runner.firewall import FirewallError, check, message_vocabulary
 from logos_runner.worker import Worker
-from tests.helpers import survey, write_csv
+from tests.helpers import VERSION, survey, write_csv
 from tests.test_bundle import FRACTIONS, read, run_digest
 from tests.test_harness_diagnostics import harness
-from tests.test_worker import VERSION
 
 CODE = "def analyze(frame):\n    return {}\n"
 CODE_SHA256 = hashlib.sha256(CODE.encode()).hexdigest()

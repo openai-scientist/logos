@@ -8,8 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.research.jobs.models import RunnerJob
-from management.runners.models import Runner
-from management.runners.service import cloud_worker_online, is_online
+from management.runners.service import cloud_worker_online
 
 
 async def get_job(db: AsyncSession, job_id: UUID, *, lock: bool = False) -> RunnerJob:
@@ -22,16 +21,13 @@ async def get_job(db: AsyncSession, job_id: UUID, *, lock: bool = False) -> Runn
     return job
 
 
-async def get_job_of_runner(
-    db: AsyncSession, job_id: UUID, runner_id: UUID | None, *, lock: bool = False
-) -> RunnerJob:
-    """The job, for the caller it belongs to: the local runner that holds the dataset file, or
-    (`runner_id` None) the cloud worker for a Platform-stored file. Any other caller gets 404."""
+async def get_stored_job(db: AsyncSession, job_id: UUID, *, lock: bool = False) -> RunnerJob:
+    """The job of a Platform-stored file, for the cloud worker; any other job gets 404."""
     job = await get_job(db, job_id, lock=lock)
-    owner = await db.scalar(
-        select(DatasetVersion.runner_id).where(DatasetVersion.id == job.dataset_version_id)
+    stored = await db.scalar(
+        select(DatasetVersion.storage_key).where(DatasetVersion.id == job.dataset_version_id)
     )
-    if owner != runner_id:
+    if stored is None:
         raise APIError(404, "JOB_NOT_FOUND", "Job was not found")
     return job
 
@@ -65,19 +61,12 @@ def _stale(job: RunnerJob, now: datetime, margin_seconds: int) -> bool:
 CLAIM_SCAN = 100
 
 
-async def claim_next(
-    db: AsyncSession, margin_seconds: int, max_claims: int, runner_id: UUID | None = None
-) -> RunnerJob | None:
-    """The oldest job of the caller that is queued, or running past its time limit plus the
-    margin; it becomes running. The caller is a local runner, which gets the jobs of its own
-    datasets, or (`runner_id` None) the cloud worker, which gets those of Platform-stored files.
-    A stale job that was already claimed `max_claims` times is finished as failed."""
+async def claim_next(db: AsyncSession, margin_seconds: int, max_claims: int) -> RunnerJob | None:
+    """The oldest job of a Platform-stored file that is queued, or running past its time limit
+    plus the margin; it becomes running. A stale job that was already claimed `max_claims` times
+    is finished as failed."""
     now = datetime.now(UTC)
-    mine = (
-        DatasetVersion.storage == "platform"
-        if runner_id is None
-        else DatasetVersion.runner_id == runner_id
-    )
+    mine = DatasetVersion.storage_key.is_not(None)
 
     def pick(*where, limit: int):
         return (
@@ -135,20 +124,11 @@ def finish(job: RunnerJob, result: JobResult) -> None:
 
 
 async def job_state(db: AsyncSession, job: RunnerJob, offline_after_seconds: int) -> JobState:
-    """A queued job says `runner_offline` while nobody online can run it: for a local dataset its
-    runner is revoked or has not called the Platform for `offline_after_seconds`; for a stored file
-    the cloud worker has not called for that long (or never did)."""
+    """A queued job says `runner_offline` while the cloud worker has not called the Platform for
+    `offline_after_seconds` (or never did)."""
     waiting = None
-    if job.state == "queued":
-        runner_id = await db.scalar(
-            select(DatasetVersion.runner_id).where(DatasetVersion.id == job.dataset_version_id)
-        )
-        if runner_id is not None:
-            runner = await db.get(Runner, runner_id)
-            if runner is None or not is_online(runner, offline_after_seconds):
-                waiting = "runner_offline"
-        elif not await cloud_worker_online(db, offline_after_seconds):
-            waiting = "runner_offline"
+    if job.state == "queued" and not await cloud_worker_online(db, offline_after_seconds):
+        waiting = "runner_offline"
     return JobState(
         job_id=str(job.id),
         state=job.state,

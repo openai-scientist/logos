@@ -188,8 +188,7 @@ from management.research.stage_runs import (
     sync_run_status,
 )
 from management.research.writing_bank.frame import frame_required, run_frame
-from management.runners.models import Runner
-from management.runners.service import cloud_worker_online, is_online
+from management.runners.service import cloud_worker_online
 
 logger = logging.getLogger(__name__)
 
@@ -351,8 +350,6 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
             "source_type": version.source_type,
             "name": dataset.name,
             "description": dataset.description,
-            "storage": version.storage,
-            "disclosure": version.disclosure,
             **connection_provenance(version.source_type, version.source_details),
             **public_provenance(version.source_type, version.source_details),
         },
@@ -379,8 +376,6 @@ async def first_stage_inputs(db, app_state, run) -> Inputs:
     if extras:
         params[EXTRA_SOURCES_PARAM] = [extra.model_dump(mode="json") for extra in extras]
     document_refs = [_document_ref(app_state, engine_key, d) for d in documents]
-    if version.storage == "local":  # the data file stays on the runner's machine
-        return Inputs(params=params, artifacts=document_refs)
     refs = [dataset_ref(app_state, engine_key, version, primary=True)]
     if validation is not None:
         refs.append(dataset_ref(app_state, engine_key, validation, primary=False))
@@ -1579,7 +1574,6 @@ async def accept_stage(
                 dataset_version_id=str(version.id),
                 snapshot_sha256=version.sha256,
                 card_sha256=card.sha256,
-                storage=version.storage,
                 **connection_provenance(version.source_type, version.source_details),
             ),
         )
@@ -2404,8 +2398,7 @@ async def _extra_input_refs(
         and parse_schema_id(PLATFORM_DATASET) in accepted
     ):
         version = await db.get(DatasetVersion, run.dataset_version_id)
-        if version.storage == "platform":
-            refs.append(dataset_ref(app_state, next_config.engine, version, primary=False))
+        refs.append(dataset_ref(app_state, next_config.engine, version, primary=False))
         if run.validation_dataset_version_id is not None:
             validation = await db.get(DatasetVersion, run.validation_dataset_version_id)
             refs.append(dataset_ref(app_state, next_config.engine, validation, primary=False))
@@ -3403,22 +3396,12 @@ async def _sweep_candidates(app_state):
 
 
 async def _dataset_runner_online(app_state, run_id) -> bool:
-    """True when whoever computes the run's dataset called the Platform recently: its local
-    runner, or the cloud worker for a stored file."""
+    """True when the cloud worker, which computes the run's stored dataset, called the Platform
+    recently."""
     after = app_state.settings.runner_offline_after_seconds
     async with app_state.session_factory() as db:
-        runner = await db.scalar(
-            select(Runner)
-            .join(DatasetVersion, DatasetVersion.runner_id == Runner.id)
-            .join(ResearchRun, ResearchRun.dataset_version_id == DatasetVersion.id)
-            .where(ResearchRun.id == run_id)
-        )
-        if runner is not None:
-            return is_online(runner, after)
         stored = await db.scalar(
-            select(DatasetVersion.id)
-            .join(ResearchRun, ResearchRun.dataset_version_id == DatasetVersion.id)
-            .where(ResearchRun.id == run_id, DatasetVersion.runner_id.is_(None))
+            select(ResearchRun.dataset_version_id).where(ResearchRun.id == run_id)
         )
         return stored is not None and await cloud_worker_online(db, after)
 
@@ -3466,7 +3449,7 @@ async def detect_lost_engine_runs(app_state) -> None:
     - The engine is ahead of the Platform (events the callbacks never delivered): replay them.
       An engine run that ended without its terminal event fails or completes the stage.
     - An interrupted engine run that the replay shows: resume it.
-    - An engine run paused because its local runner is offline: resume it once that runner
+    - An engine run paused because the cloud worker is offline: resume it once the worker
       called the Platform again.
     - Nothing new for `STALL_AFTER` while the engine works: record `stage.stalled` once.
 

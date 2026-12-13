@@ -48,7 +48,7 @@ from logos_tables.split import (
 from pydantic import ValidationError
 
 from logos_runner import __version__
-from logos_runner.datasets import file_sha256
+from logos_runner.digest import file_sha256
 from logos_runner.firewall import known_module, message_vocabulary, scrub_message
 
 _ERROR_TYPES = frozenset(typing.get_args(BundleErrorType))
@@ -89,8 +89,6 @@ def bundle(request: JobRequest, path: Path, sandbox: Sandbox) -> JobResult:
     ask = request.bundle
     if file_sha256(path) != request.snapshot_sha256:
         return JobResult(status="snapshot_changed", runner_version=__version__)
-    if request.disclosure == "strict":  # free code cannot round what it returns
-        return _not_computed("disclosure", "free_code_at_strict_disclosure")
     purpose = ask.purpose
     if purpose == "confirm" and (
         ask.commit_sha256 is None

@@ -45,7 +45,6 @@ from management.datasets.dataset_ingest import (
     UploadOutcome,
     append_version,
     create_dataset_with_version,
-    dataset_is_local,
     media_type_for,
     name_exists,
     name_taken,
@@ -664,11 +663,7 @@ async def bulk_download_datasets(
     left_out: list[str] = []
     for dataset in datasets:
         version = latest.get(dataset.id)
-        if (
-            version is None
-            or version.storage == "local"
-            or not await store.exists(version.storage_key)
-        ):
+        if version is None or not await store.exists(version.storage_key):
             left_out.append(dataset.name)
         else:
             files.append((dataset, version))
@@ -951,8 +946,6 @@ async def download_dataset_version(
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     _require_raw(version)
-    if version.storage == "local":
-        raise dataset_is_local()
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     record_audit(
@@ -1036,8 +1029,6 @@ async def preview_dataset_version(
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     _require_raw(version)
-    if version.storage == "local":
-        raise dataset_is_local()
     data = await effective_section(db, project_id, "data")
     if not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")

@@ -52,7 +52,6 @@ def dataset_block(snapshot: str) -> dict:
         "dataset_version_id": str(uuid4()),
         "snapshot_sha256": snapshot,
         "card_sha256": "9" * 64,
-        "storage": "platform",
     }
 
 

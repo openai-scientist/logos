@@ -117,7 +117,6 @@ class CaseDataset(ContractModel):
     dataset_version_id: str
     snapshot_sha256: str
     card_sha256: str
-    storage: Literal["platform", "local"]
     #: Where the rows were read from when the dataset came through a connection: the kind of the
     #: connection, when it was read (UTC, ISO 8601) and what was read. Never the text of a query.
     connection_kind: str | None = None
