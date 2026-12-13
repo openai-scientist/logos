@@ -2020,10 +2020,42 @@ def _concrete() -> Topic:
     )  # fmt: skip
 
 
+BANK_REQUEST = (
+    "Mục đích: tôi muốn nghiên cứu cách mã hóa các biến phân loại (job, education, month, ...) "
+    "ảnh hưởng thế nào tới mô hình dự đoán khách gửi tiết kiệm (cột y). Tài liệu mô tả đã tải "
+    "lên. Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố."
+)
+
+
+def _bank() -> Topic:
+    path = s1_file("bank", "bank-additional-full.csv")
+    name, document = tables.document(path) or ("none", "")
+    s2 = json.loads((Path(__file__).parents[3] / "s2" / "answers.mvp.json").read_text("utf-8"))
+    case = s2["cases"]["C04"]
+    s1, _ = load_answers()
+    return Topic(
+        "bank", "ngân hàng", "y", BANK_REQUEST,
+        {"goal": "Tôi muốn biết nên mã hóa biến phân loại thế nào để mô hình dự đoán khách gửi "
+                 "tiết kiệm (y = yes) tốt hơn, để chọn cách làm cho chiến dịch gọi điện sau.",
+         "sensitive": "Không có dữ liệu nhạy cảm đặc biệt; có tuổi, nghề, tình trạng hôn nhân.",
+         "domain": "Các cuộc gọi tiếp thị gửi tiết kiệm của một ngân hàng Bồ Đào Nha, "
+                   "2008-2010."},
+        document, tables.csv_bytes(path),
+        frozen=case["items"],
+        key={"s2_case": case, "s1_items": s1["datasets"]["bank"]["items"], "document": name},
+    )  # fmt: skip
+
+
 async def question_value(live: Live) -> list[str]:
     """The question stage on the data stage's handoff of the synthetic customers, graded for its
     value; see ``_question_value``."""
     return await _question_value(live, _renew())
+
+
+async def question_value_bank(live: Live) -> list[str]:
+    """The same on Bank Marketing, the data stage's main table: graded on the frozen S2 case
+    C04, a comparison of methods rather than one exposure on one outcome."""
+    return await _question_value(live, _bank())
 
 
 async def question_value_concrete(live: Live) -> list[str]:
@@ -2100,6 +2132,7 @@ SCENARIOS: dict[int, Scenario] = {
             late_seal_to_question,
             question_value,
             question_value_concrete,
+            question_value_bank,
         ),
         start=1,
     )
