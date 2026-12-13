@@ -9,7 +9,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import select
 
-from management.explore import paper_answers, reports
+from management.explore import paper_answers, reports, titles
 from management.papers.models import PaperIndex
 from tests.helpers.projects import PROJECTS, create_project
 from tests.integration.workspace.helpers import study
@@ -108,7 +108,11 @@ async def test_mixed_paper_document_citations_and_history(harness, monkeypatch):
             )
         return "The study describes age [1]. The codebook defines age in years [2]."
 
+    async def generated(_state, question, _names):
+        return "Age in the Study Sources"
+
     monkeypatch.setattr(paper_answers, "complete", complete)
+    monkeypatch.setattr(titles, "generate", generated)
     async with harness.client() as client:
         s = await study(harness, client)
         paper, sha1 = await _document(harness, client, s, "study.txt", b"Study age", paper=True)
@@ -145,6 +149,13 @@ async def test_mixed_paper_document_citations_and_history(harness, monkeypatch):
         }
         history = (await client.get(path + f"/steps/{item['id']}")).json()["data"]
         assert history["paper_answer"]["citations"] == citations
+        # An answered paper question names its session like a data answer does.
+        for _ in range(100):
+            session = (await client.get(path)).json()["data"]["session"]
+            if session["title_source"] == "auto":
+                break
+            await asyncio.sleep(0.01)
+        assert session["title"] == "Age in the Study Sources"
         doc_citation = next(c for c in citations if c["project_file_id"] == doc)
         confirmed = await client.post(
             path + f"/steps/{item['id']}/citations/{doc_citation['n']}/confirm", headers=s.headers

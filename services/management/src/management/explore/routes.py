@@ -483,7 +483,9 @@ async def ask_in_session(
             if key is not None and _running.get(key) is task:
                 _running.pop(key, None)
             await db.commit()
-            return ok(service.step_item(step))
+            result = service.step_item(step)
+            await titles.start_for_step(request.app.state, step.id)
+            return ok(result)
         except asyncio.CancelledError:
             await db.rollback()
             raise APIError(409, "ASK_CANCELLED", "Ask was cancelled") from None
