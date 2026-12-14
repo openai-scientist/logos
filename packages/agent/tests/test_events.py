@@ -413,6 +413,26 @@ async def test_a_failed_tool_leaves_its_error_type_and_where_it_was_raised_never
     assert "secret" not in logged
 
 
+async def test_a_tool_with_a_why_of_its_own_is_given_it():
+    heard = []
+
+    @tool(reads_outcome=False, changes_data=False, decision=False)
+    def keep_aside(method: str, why: str = "") -> Result:
+        """Keep rows aside."""
+        heard.append((method, why))
+        return Result({"n": 1})
+
+    call = {"method": "random", "why": "donors were drawn at random"}
+    model = ScriptedModel(
+        [[function_call("keep_aside", call, call_id="c1")], [assistant_message("ok")]]
+    )
+    record = MemoryRecord()
+    await make(model, [keep_aside], record=record).run("keep rows aside")
+    assert heard == [("random", "donors were drawn at random")]
+    (started,) = record.of_type("tool.started")
+    assert started["why"] == call["why"] and started["arguments"] == {"method": "random"}
+
+
 def _card_preview(subject: str) -> Result:
     if subject == "stale":
         raise Refused("no question stale: name the latest version (current: q2)")

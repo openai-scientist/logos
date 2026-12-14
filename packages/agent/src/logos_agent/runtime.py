@@ -1825,7 +1825,9 @@ class Runtime:
             return self._base(turn, kind, who)
 
         given, why = ev.split_why(_parsed(arguments))
-        if why is not None:  # the tool's own function never takes ``why``
+        # a tool that has a ``why`` of its own (the reason of a seal, of a score) is given it
+        own_why = ev.WHY in (schema.params_json_schema.get("properties") or {})
+        if why is not None and not own_why:
             arguments = json.dumps(given, ensure_ascii=False)
         title = ev.title_of(spec.title, spec.name, given)
         started = time.monotonic()
@@ -1898,7 +1900,7 @@ class Runtime:
             )
         again = None
         if labels.changes_data is None and not labels.decision and spec.asks is None:
-            again = digest([spec.name, given])
+            again = digest([spec.name, given, why] if own_why else [spec.name, given])
             if again in self._ran:  # the same call twice: the first answer, not a second run
                 note = {
                     "note": "already ran: this is the result of the same call",
