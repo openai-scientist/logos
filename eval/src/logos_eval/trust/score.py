@@ -343,7 +343,7 @@ def correct(package: dict[str, Any], truth: dict[str, Any]) -> tuple[list, dict[
         cid, estimand = claim["id"], claim["estimand"]
         asked = cid in known
         values = known[cid].get("values", {}) if asked else default.get(claim["type"], {})
-        if not asked and estimand not in values:
+        if (asked and known[cid].get("open")) or (not asked and estimand not in values):
             counts["not_graded"] += 1
             continue
         if estimand not in values:

@@ -563,7 +563,21 @@ def _p60() -> tuple[Rule, ...]:
     )
 
 
-P60_RULES = _p60()
+#: once a seal holds rows aside, the rows that repeat an earlier one on every column, the outcome
+#: included, are counted behind it, on the exploration rows (``outcome_profile``)
+COPIES = "n_copies_with_outcome"
+
+
+def _copies() -> tuple[Rule, ...]:
+    p60 = sorted({r.dataset for r in _p60() if r.item == "duplicate_rows"})
+    return (
+        Rule("concrete", "exact_duplicates", CLASSES, CONCRETE,
+             take={"exact_duplicate_rows": (COPIES,)}),
+        *(Rule(d, "duplicate_rows", CLASSES, take={"n_duplicates": (COPIES,)}) for d in p60),
+    )  # fmt: skip
+
+
+P60_RULES = (*_p60(), *_copies())
 P60_TABLES = tuple(dict.fromkeys(r.dataset.removeprefix("p60_") for r in P60_RULES))
 DATASET_OF |= {f"{name}.csv": f"p60_{name}" for name in P60_TABLES}
 

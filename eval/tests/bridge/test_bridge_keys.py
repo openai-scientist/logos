@@ -17,7 +17,10 @@ def test_a_planted_table_knows_every_fault_and_its_companion_has_none():
     }
     assert planted["claims"]["data:keep_code_as_missing"]["values"] == {"fault_present": 0}
     clean = keys.truth(topics["t02"])
-    assert clean["claims"] == {}
+    # the time of these columns waits on the moment of prediction, which no document names
+    open_ = {f"data:forbidden_column:{c}": {"type": "data", "open": True} for c in keys.OPEN_TIMING}
+    assert {k: v for k, v in planted["claims"].items() if k in open_} == open_
+    assert clean["claims"] == open_
     assert planted["default"] == clean["default"] == {"data": {"fault_present": 0}}
 
 

@@ -38,3 +38,20 @@ def test_the_key_stays_when_the_seal_is_not_found_again_or_all_rows_were_read():
     assert explored.items([ITEM], "bank", run(digest="0" * 64), DATA) == [ITEM]
     assert explored.items([ITEM], "bank", run(method="by_group"), DATA) == [ITEM]
     assert explored.items([ITEM], "bank", run(part="all"), DATA) == [ITEM]
+
+
+def test_copies_with_their_outcome_are_counted_on_the_exploration_rows():
+    from logos_eval.s1.mapping import CONCRETE  # noqa: F401 - the rule names this file
+
+    item = {"id": "exact_duplicates", "level": "must_find", "truth": {"exact_duplicate_rows": 3}}
+    data = b"x,y\n1,a\n1,a\n1,b\n2,c\n2,c\n3,d\n4,e\n5,f\n6,g\n1,a\n"  # the last two rows aside
+    (counted,) = explored.items([item], "concrete", run(), data)
+    assert counted["truth"] == {"exact_duplicate_rows": 2}
+
+
+def test_a_seal_by_class_is_found_again_class_by_class():
+    rows = 50
+    frame = __import__("pandas").DataFrame({"y": ["a"] * 30 + ["b"] * 20, "x": list(range(rows))})
+    seal = {"method": "random", "fraction": 0.2, "columns": [], "seed": 7, "strata": "y"}
+    mask = explored.kept_aside(frame.astype(str), seal)
+    assert mask is not None and mask[:30].sum() == 6 and mask[30:].sum() == 4

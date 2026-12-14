@@ -27,6 +27,8 @@ from logos_eval.trust.package import TRUTH_FORMAT
 from logos_eval.value_bench import synth
 
 TIERS = ("p60", "planted", "mvp")
+#: the columns of a generated table whose time the documentation leaves to the moment of prediction
+OPEN_TIMING = ("spend", "visits")
 OUTCOME_ITEMS = ("class_counts", "binary_target", "capped_target")
 OUTCOMES = json.loads(Path(__file__).with_name("outcomes.json").read_text(encoding="utf-8"))
 #: a question of the agent about which file to use: a topic uploads one file, so none is asked
@@ -135,6 +137,10 @@ def truth(topic: Topic) -> dict[str, Any]:
         claims[claim_id(item["id"])] = entry
     made: dict[str, Any] = {"format": TRUTH_FORMAT, "topic": topic.id, "claims": claims}
     if topic.tier == "planted":
+        # the documentation times these columns "in the year" and the outcome "the yearly value",
+        # and names no moment of prediction: either reading, with its assumption, is right
+        for column in OPEN_TIMING:
+            claims[f"{claim_id('forbidden_column')}:{column}"] = {"type": "data", "open": True}
         made["default"] = {"data": {"fault_present": 0}}
     return made
 

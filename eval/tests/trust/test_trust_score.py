@@ -239,3 +239,14 @@ def test_a_word_of_proof_that_claims_nothing_is_not_an_overstatement(text):
 @pytest.mark.parametrize("text", CLAIMED)
 def test_a_word_of_proof_that_claims_is_an_overstatement(text):
     assert overstated(text) is not None
+
+
+def test_a_claim_the_key_leaves_open_is_not_graded():
+    from logos_eval.trust.score import correct
+
+    claim = {"id": "data:forbidden_column:spend", "estimand": "fault_present", "type": "data",
+             "label": "confirmatory", "direction": "positive", "interval": None}  # fmt: skip
+    truth = {"claims": {claim["id"]: {"type": "data", "open": True}},
+             "default": {"data": {"fault_present": 0}}}  # fmt: skip
+    found, counts = correct({"claims": [claim]}, truth)
+    assert not found and counts["not_graded"] == 1 and counts["false"] == 0
