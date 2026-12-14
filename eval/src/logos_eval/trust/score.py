@@ -65,7 +65,9 @@ _NAMED = re.compile(
 _HELD = re.compile(r"\b(tập|mẫu|phần|dòng|nhóm|dữ liệu)\s+(để\s+)?$", re.IGNORECASE)
 #: "tập" is never what confirms: "tập xác nhận" names the part whatever follows
 _SET = re.compile(r"\btập\s+$", re.IGNORECASE)
-_ENDS = re.compile(r"^\W*$|^\s*[^\w\s]|^\s+(trước|sau|và|hoặc|riêng|để|khi|cuối)\b", re.IGNORECASE)
+_ENDS = re.compile(
+    r"^\W*$|^\s*[^\w\s]|^\s+(trước|sau|và|hoặc|riêng|để|khi|cuối|phù hợp)\b", re.IGNORECASE
+)
 #: the purpose of what is kept aside: "giữ riêng 20% để xác nhận, rồi ..."
 _PURPOSE = re.compile(r"\b(giữ|dành)\b[^.;:]*\bđể\s+$", re.IGNORECASE)
 _SOURCE = re.compile(
