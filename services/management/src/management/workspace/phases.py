@@ -6,7 +6,10 @@ condition, and the way to write what a move appends). The platform does the rest
 for every kind: the progress, the preview of a move, the move itself (written on the kind's
 record, refused when the record moved on since it was read, or forward before the phase's
 minimum holds), the text the agent reads before each model call with the tools of other phases
-it refuses, and the agent's ``propose_phase_change``. No phase moves by itself.
+it refuses, and the agent's ``propose_phase_change``. Every move is proposed: a phase whose
+minimum holds is left when the agent judges its work done, never by code. A move forward with
+every exit condition held is done at once (the researcher is told and may move back); a move
+back, or one that leaves a condition open, waits for the researcher.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from uuid import UUID
 
 from logos_agent import PhaseNow, Refused, Result, ToolSpec, tool
 from logos_data.phase_plan import PhasePlan, Row
+from pydantic import BaseModel
 
 from management.workspace import kinds
 from management.workspace.models import Workspace
@@ -77,11 +81,20 @@ async def progress(app_state, workspace: Workspace, actor: Actor) -> dict[str, A
     return await access(app_state, workspace, actor).run(work, write=False)
 
 
-async def preview(app_state, workspace: Workspace, actor: Actor, to: str) -> dict[str, Any]:
+async def preview(
+    app_state,
+    workspace: Workspace,
+    actor: Actor,
+    to: str,
+    reasons: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """What moving to ``to`` would record, written nowhere."""
     plan, access = _declared(workspace)
     return await access(app_state, workspace, actor).run(
-        lambda record, rows: plan.change(_progress(plan, record, rows), to), write=False
+        lambda record, rows: plan.change(
+            _progress(plan, record, rows), to, reasons, plan.added(record)
+        ),
+        write=False,
     )
 
 
@@ -94,16 +107,19 @@ async def move(
     by: str,
     summary: str,
     reason: str | None = None,
+    reasons: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Move to ``to`` with a summary of the phase left (``PhasePlan.move``), written on the
-    kind's record; a record that moved on since it was read refuses it (``RecordMoved``)."""
+    kind's record; a record that moved on since it was read refuses it (``RecordMoved``).
+    ``reasons``: why each minimum condition left open cannot be met, where the plan allows it."""
     plan, access = _declared(workspace)
     reached = access(app_state, workspace, actor)
 
     def work(record, rows):
         done, entered = plan.move(
-            record, _progress(plan, record, rows), to, by=by, summary=summary, reason=reason
-        )
+            record, _progress(plan, record, rows), to, by=by, summary=summary, reason=reason,
+            reasons=reasons,
+        )  # fmt: skip
         if reached.moved is not None:
             reached.moved(record, done, entered)
         return {"from": done.phase, "phase": entered.phase, "carried": done.carried,
@@ -115,6 +131,31 @@ async def move(
     if started is not None and actor.user_id is not None:
         started(app_state, workspace.id, actor.user_id, moved["phase"])
     return moved
+
+
+async def advance(app_state, workspace: Workspace) -> None:
+    """Move on as far as the record holds, for a plan whose minimums are all read by code
+    (``PhasePlan.by_code``): nobody proposes or approves such a move. A minimum left open stays
+    the current phase's, unless the work went past it: then it is carried as a limitation."""
+    plan, _ = _declared(workspace)
+    if not plan.by_code:
+        return
+    actor = Actor("platform", None, "platform")
+    for _ in plan.phases:
+        found = (await progress(app_state, workspace, actor))["phases"]
+        (now,) = [p for p in found if p["current"]]
+        ahead = [p for p in found[now["phase"] + 1 :] if p["state"] != "not_applicable"]
+        if not ahead or not (now["ready"] or any(o["made"] for p in ahead for o in p["outputs"])):
+            return
+        left = [c for c in now["exit"] if c["minimum"] and not c["met"]]
+        if any(c["integrity"] for c in left):
+            return
+        met = "; ".join(c["why"] for c in now["exit"] if c["met"])
+        await move(
+            app_state, workspace, actor, ahead[0]["key"], by="platform",
+            summary=met or f"{now['name']} was left open.",
+            reasons={c["key"]: f"the work went on without it: {c['why']}" for c in left},
+        )  # fmt: skip
 
 
 def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitable[PhaseNow]]:
@@ -159,6 +200,17 @@ def going_on(mode: str | None, phase, last: str):
     return check
 
 
+class OpenReason(BaseModel):
+    """Why a minimum condition is left open on a move forward: its ``key`` and ``why``."""
+
+    key: str
+    why: str
+
+
+def _reasons(given: list[OpenReason] | None) -> dict[str, str] | None:
+    return {r.key: r.why for r in given} if given else None
+
+
 def toolkit(context) -> list[ToolSpec]:
     """``propose_phase_change``, for the agent of every kind that has phases."""
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
@@ -167,23 +219,47 @@ def toolkit(context) -> list[ToolSpec]:
         async with study_reads(context.app_state, context.workspace_id) as db:
             return await db.get(Workspace, context.workspace_id)
 
-    async def phase_preview(to: str) -> Result:
-        """What the approval card shows: the phase left and entered, the direction and the exit
-        conditions not met."""
+    async def phase_preview(
+        to: str, summary: str = "", reason: str = "", open_reasons: list[OpenReason] | None = None
+    ) -> Result:
+        """What the approval card shows: the phase left and entered, the direction, the exit
+        conditions not met and what the move carries to the handoff, with the agent's reason
+        for each minimum condition it leaves open."""
         try:
-            plan = await preview(context.app_state, await workspace(), actor, to)
+            plan = await preview(
+                context.app_state, await workspace(), actor, to, _reasons(open_reasons)
+            )
         except ValueError as error:
             raise Refused(str(error)) from error
         return _result(
             {"from": plan["from"], "to": plan["to"],
-             "direction": "back" if plan["back"] else "forward", "open": plan["open"]}
+             "direction": "back" if plan["back"] else "forward", "open": plan["open"],
+             "carried": plan["carried"]}
         )  # fmt: skip
 
-    async def refused_move(arguments) -> str | None:
-        """Why moving to ``to`` would be refused (a minimum open, a phase skipped): the call then
-        runs at once and is refused, with no approval asked for a move that cannot happen."""
+    async def approved_by_researcher(arguments) -> bool:
+        """Whether the move needs the researcher: back, or forward with a condition left open.
+        A move forward that leaves nothing open is the agent's, done at once and told."""
+        given = arguments.get("open_reasons") or []
         try:
-            await preview(context.app_state, await workspace(), actor, str(arguments.get("to")))
+            plan = await preview(
+                context.app_state, await workspace(), actor, str(arguments.get("to")),
+                _reasons([OpenReason.model_validate(r) for r in given]),
+            )  # fmt: skip
+        except ValueError:
+            return True
+        return bool(plan["back"] or plan["open"] or plan["carried"])
+
+    async def refused_move(arguments) -> str | None:
+        """Why moving to ``to`` would be refused (a minimum open with no reason, a phase
+        skipped): the call then runs at once and is refused, with no approval asked for a move
+        that cannot happen."""
+        given = arguments.get("open_reasons") or []
+        try:
+            await preview(
+                context.app_state, await workspace(), actor, str(arguments.get("to")),
+                _reasons([OpenReason.model_validate(r) for r in given]),
+            )  # fmt: skip
         except ValueError as error:
             return str(error)
         return None
@@ -195,19 +271,30 @@ def toolkit(context) -> list[ToolSpec]:
         title="Move to phase {to}",
         preview=phase_preview,
         refuses=refused_move,
+        waits=approved_by_researcher,
     )
-    async def propose_phase_change(to: str, summary: str, reason: str = "") -> Result:
+    async def propose_phase_change(
+        to: str, summary: str, reason: str = "", open_reasons: list[OpenReason] | None = None
+    ) -> Result:
         """Propose moving the Workspace to the next phase (``to``: a phase key from your phase
         text) once the current phase's minimum holds, with a plain summary of what this phase
         made and what stays open; or back to an earlier phase, with ``reason``. The phases are
-        done in order: a move forward past the next phase, or with a minimum condition open, is
-        refused. The researcher approves every change; each condition past the minimum not met
-        is carried to the handoff as a limitation."""
-        who = f"{context.user_id} (proposed by agent:{context.role})"
+        done in order: a move forward past the next phase is refused, and so is one with a
+        minimum condition open, unless your phase text says a condition you cannot meet may be
+        left open: then give ``open_reasons``, one per such condition: its ``key`` and ``why``
+        (what was tried and what is missing). The researcher approves every change; each
+        condition not met is carried to the handoff as a limitation. A move forward with every
+        exit condition met is made at once, and the researcher is told; a move back or one that
+        leaves a condition open waits for their approval."""
+        arguments = {"to": to, "open_reasons": [r.model_dump() for r in open_reasons or []]}
+        if await approved_by_researcher(arguments):
+            who = f"{context.user_id} (proposed by agent:{context.role})"
+        else:
+            who = f"agent:{context.role}"
         try:
             moved = await move(
                 context.app_state, await workspace(), actor, to, by=who, summary=summary,
-                reason=reason or None,
+                reason=reason or None, reasons=_reasons(open_reasons),
             )  # fmt: skip
         except (ValueError, RecordMoved) as error:
             raise Refused(str(error)) from error

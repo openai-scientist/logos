@@ -1,10 +1,11 @@
 # Runner with sandboxd
 
-`docker-compose.runner.yml` runs a runner next to the data and `sandboxd`, the service that starts
-one sandbox container per analysis bundle.
+The Platform's runner (the cloud worker) computes the jobs of Platform-stored files next to
+`sandboxd`, the service that starts one sandbox container per analysis bundle. Both run in
+`deploy/docker-compose.dev.yml`.
 
-- The runner has no docker socket. It reads the data folder read-only, keeps its dataset list in
-  the `runner-home` volume, and sends each bundle to `sandboxd` with the shared `SANDBOX_KEY`.
+- The runner has no docker socket. It reads each job's stored file from the Platform for the
+  length of the job and sends each bundle to `sandboxd` with the shared `SANDBOX_KEY`.
 - `sandboxd` holds the socket and nothing else. It sits only on an `internal: true` network,
   publishes no port, and serves one route, `POST /run`, behind the key and a 256 MiB body cap.
   The body is the input tar, streamed into the container's stdin. The image, the runtime, the
@@ -17,9 +18,8 @@ one sandbox container per analysis bundle.
   slot, up to `SANDBOXD_QUEUE_SECONDS` (default 300), then gets 429. The runner asks again with a
   growing pause, three tries in all, then reports `sandbox_unavailable`, never an analysis
   failure. Each running container holds `SANDBOXD_MEMORY`, so slots x memory must fit the host.
-- The runner computes `RUNNER_CONCURRENCY` jobs at once (default 4). `RUNNER_MODE=cloud` with
-  `RUNNER_SERVICE_KEY` (the Platform's `RUNNER_SERVICE_KEY`) serves the jobs of Platform-stored
-  files instead of a registered local file, reading each file from the Platform for its job.
+- The runner computes `RUNNER_CONCURRENCY` jobs at once (default 4) with `RUNNER_SERVICE_KEY`
+  (the Platform's `RUNNER_SERVICE_KEY`).
 - Each bundle runs with no network, a read-only root, user 65534, no capabilities, no new
   privileges, capped memory (no swap), processes, open files and `/tmp`, and a wall-clock limit.
   No host folder is mounted: the inputs go in on stdin and the result comes back on stdout.

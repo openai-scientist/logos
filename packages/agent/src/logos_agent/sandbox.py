@@ -38,12 +38,20 @@ SHELL_TOOL = "exec_command"
 SUCCEEDED = "succeeded"
 WITHHELD = "withheld"
 TIMEOUT = "timeout"
-TIMEOUT_TEXT = "the command did not end in time"
+#: How long one command may run. A command runs to its end or is stopped (there is no session to
+#: come back to), so this is a limit of the platform, not the model's wait for output.
+COMMAND_SECONDS = 180
+TIMEOUT_TEXT = f"the command did not end within {COMMAND_SECONDS} seconds"
 TIMEOUT_ALTERNATIVE = "run a smaller piece of work per call"
+#: The most characters of what a command printed that the model gets, its start and its end: every
+#: later call of the session sends them again.
+PRINTED_START, PRINTED_END = 15_000, 5_000
 EXIT_CODE = "exit_code"
 CHECK_FAILED = "check_failed"
 _EXIT = re.compile(r"^Process exited with code (-?\d+)$", re.M)
 _HEADER = "\nOutput:\n"
+#: One to three lines printed four times or more in a row: a library's warning, once per worker.
+_REPEATED = re.compile(r"((?:[^\n]*\n){1,3}?)(\1{3,})")
 _EXCEPTION = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Warning|Interrupt|Exit))\b", re.M)
 _QUOTED = (re.compile(r"'([^'\n]{1,200})'"), re.compile(r'"([^"\n]{1,200})"'))
 
@@ -108,6 +116,24 @@ def _last_json(text: str) -> Any:
     return None
 
 
+def _readable(printed: str) -> str:
+    """What a command printed, the lines it repeats given once with their count, and of a text
+    still too long its start and its end, saying how much is left out."""
+
+    def once(found: re.Match[str]) -> str:
+        lines, again = found.group(1), len(found.group(2)) // len(found.group(1))
+        return f"{lines}[the same again, {again} times]\n"
+
+    text = _REPEATED.sub(once, printed)
+    left_out = len(text) - PRINTED_START - PRINTED_END
+    if left_out <= 0:
+        return text
+    return (
+        f"{text[:PRINTED_START]}\n[{left_out} characters left out: print a summary instead]\n"
+        f"{text[-PRINTED_END:]}"
+    )
+
+
 def judge(text: Any, command: str, disclosure: ExecDisclosure, words: frozenset[str]) -> ShellRun:
     """How a command ended and what of its output may be shown, from ``exec_command``'s text."""
     text = text if isinstance(text, str) else str(text)
@@ -122,12 +148,12 @@ def judge(text: Any, command: str, disclosure: ExecDisclosure, words: frozenset[
         name = errors[-1].rsplit(".", 1)[-1] if errors else None
         reason = f"exit code {exit_code}" + (f", {name}" if name else "")
         if disclosure.open:  # the model may see the data: it reads its own traceback
-            return ShellRun(command, "failed", "shown", exit_code, {"text": printed}, EXIT_CODE,
-                            reason)  # fmt: skip
+            return ShellRun(command, "failed", "shown", exit_code, {"text": _readable(printed)},
+                            EXIT_CODE, reason)  # fmt: skip
         return ShellRun(command, "failed", WITHHELD, exit_code, None, EXIT_CODE, reason)
     payload = _last_json(printed)
     if disclosure.open and payload is None:
-        return ShellRun(command, SUCCEEDED, "shown", 0, {"text": printed})
+        return ShellRun(command, SUCCEEDED, "shown", 0, {"text": _readable(printed)})
     codes: list[str]
     if payload is None:
         shown, codes = None, [NO_JSON]
@@ -253,7 +279,9 @@ def shell_guardrail(
 
 
 class _Once(ExecCommandTool):
-    """``exec_command`` that does not run a call whose answer the guardrail already has."""
+    """``exec_command`` that does not run a call whose answer the guardrail already has. Every
+    command gets ``COMMAND_SECONDS``: the SDK's wait for output is the time limit of a one-shot
+    run, and the model does not choose it."""
 
     guardrail: Any = None
 
@@ -261,6 +289,13 @@ class _Once(ExecCommandTool):
         key = call_key(raw_input, self.guardrail.state())
         if key in self.guardrail.ran:
             return ""  # the guardrail answers with the first result
+        try:
+            asked = json.loads(raw_input)
+        except ValueError:
+            return await super()._invoke(ctx, raw_input)  # the SDK says what is wrong with it
+        if isinstance(asked, dict):
+            asked["yield_time_ms"] = COMMAND_SECONDS * 1000
+            raw_input = json.dumps(asked)
         return await super()._invoke(ctx, raw_input)
 
 
@@ -294,7 +329,11 @@ def shell(
             needs_approval=needs_approval,
         )
         tool.guardrail = guardrail
-        tool.params_json_schema = with_why(tool.params_json_schema)
+        schema = dict(tool.params_json_schema)
+        schema["properties"] = {
+            k: v for k, v in schema.get("properties", {}).items() if k != "yield_time_ms"
+        }
+        tool.params_json_schema = with_why(schema)
         if description:
             tool.description = description
         tool.tool_output_guardrails = [guardrail]

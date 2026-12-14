@@ -8,6 +8,7 @@ codes; no route returns a row of data."""
 from __future__ import annotations
 
 import json
+import sys
 from uuid import UUID
 
 import pytest
@@ -118,7 +119,18 @@ def _base(s, ws) -> str:
 
 def _local_sandbox(harness: Harness) -> None:
     """The SDK's local sandbox stands in for Docker: the same harness, scorer and run function,
-    run as the sandbox runs them, in a folder of its own."""
+    run as the sandbox runs them, in a folder of its own. The SDK has no local sandbox on
+    Windows: there the Docker sandbox the platform uses runs them, or the test is skipped."""
+    if sys.platform == "win32":
+        from types import SimpleNamespace
+
+        from management.workspace.data.sandbox import client_and_options
+
+        found = client_and_options(SimpleNamespace())
+        if found is None:
+            pytest.skip("no local sandbox on Windows and no Docker sandbox image")
+        harness.app.state.workspace_sandbox = lambda: found
+        return
     from agents.sandbox.sandboxes.unix_local import (
         UnixLocalSandboxClient,
         UnixLocalSandboxClientOptions,
@@ -1947,6 +1959,8 @@ async def test_a_plan_changed_while_the_agents_read_it_is_read_again(
 async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness):
     """A comparison of groups hands Execution a registered program: the dry run runs that very
     program on the twin, through Execution's registry, and keeps only whether it computes."""
+    from management.workspace.design.toolkit import design_toolkit
+
     async with harness.client() as client:
         s = await study(harness, client)
         data_ws = await _published_data(harness, client, s)
@@ -1979,3 +1993,67 @@ async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness)
         steps = [r.payload["step"] for r in await records(harness, design_ws["id"])
                  if r.kind == "design.dry_run_step"]  # fmt: skip
         assert "program" in steps
+
+        harness.app.state.workspace_toolkits = {"design": design_toolkit}
+        s.model.extend(
+            [
+                [function_call("design_read", {"design_id": view["id"]}, call_id="read-run")],
+                [assistant_message("I read the design and its dry run.")],
+            ]
+        )
+        asked = await client.post(
+            f"{url}/ask", json={"text": "What counts as an event?"}, headers=s.headers
+        )
+        assert asked.status_code == 202, asked.text
+        await settle(harness)
+        (output,) = [
+            item["output"]
+            for item in s.model.calls[-1].input
+            if isinstance(item, dict)
+            and item.get("call_id") == "read-run"
+            and item["type"] == "function_call_output"
+        ]
+        context = json.loads(json.loads(output)["design"])
+        assert context["outcome"] == {"column": "y", "kind": "binary", "positive_class": "yes"}
+        assert context["dry_run"]["data"] == {
+            "part": "exploration part",
+            "rows": 240,
+            "sealed_rows_untouched": 60,
+            "outcome_shuffled": True,
+        }
+
+
+async def test_a_question_without_a_hypothesis_is_designed_on_what_answers_it(harness: Harness):
+    """A question handed on with no hypothesis is designed as itself: it predicts nothing, and
+    what answers it stands where a prediction would; a prediction on a question is refused."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        data_ws = await _published_data(harness, client, s)
+        design_ws = await workspace(client, s, kind="design", name="Design")
+        first = (await _design(client, s, design_ws, data_ws)).json()["data"]
+        stored = next(
+            r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"]
+        )
+        data = stored.payload["data"]["data"]
+        doc = _design_input(data_ws["id"], data["clean_version_id"], data["clean_sha256"], id="Q1")
+        question = doc["hypotheses"][0]
+        question.pop("prediction")
+        question.pop("falsification")
+        question |= {
+            "kind": "question",
+            "statement": "How much more often do older clients say yes?",
+            "answered_when": "The difference in the share of yes is known within ten points.",
+        }
+        made = await client.post(
+            f"{_base(s, design_ws)}/from-input",
+            json={"title": "Question", "hypothesis_id": "Q1", "input": doc}, headers=s.headers,
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        estimand = made.json()["data"]["protocol"]["estimand"]
+        assert estimand["answered_when"].startswith("The difference in the share")
+        question["prediction"] = "Older clients say yes more often."
+        refused = await client.post(
+            f"{_base(s, design_ws)}/from-input",
+            json={"title": "Question", "hypothesis_id": "Q1", "input": doc}, headers=s.headers,
+        )  # fmt: skip
+        assert refused.status_code == 422, refused.text

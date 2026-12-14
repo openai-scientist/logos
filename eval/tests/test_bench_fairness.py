@@ -15,7 +15,7 @@ from logos_eval.s1.run import render, run_system
 from logos_eval.s1.score import score
 from logos_eval.value_bench import arms, decide, run, sets, synth
 
-KEY_SHA256 = "f1cf78db53dfd11aa6b605212dd2409aae87ec02c1ce9efb0c9a9d566cd2bc7a"
+KEY_SHA256 = "74e67d5df2035835b1f34f0a7ca733419def90dbef8f8e38c75794811f3fe8c3"
 STAMP = {"tier": "toy", "commit": "c", "scorer_sha256": "s", "answers_sha256": "a"}
 
 

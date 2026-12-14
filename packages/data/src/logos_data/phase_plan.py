@@ -39,10 +39,17 @@ GUIDE = (
     "The phases are steps done one after the other: work on the current phase, and finish it "
     "before the next. Read, look and compute freely in any phase, so you reason on everything "
     "the engines found; every look is recorded. Only the tools that write another phase's "
-    "outputs or decisions are refused here. When every minimum exit "
-    "condition holds, propose the next phase with `propose_phase_change` and a plain summary of "
-    "what was done: the researcher approves every change, and a condition past the minimum not "
-    "met is carried to the handoff as a limitation. A move forward with a minimum condition "
+    "outputs or decisions are refused here. A phase is done when it has carried out its "
+    "responsibility, not when its minimum holds: the minimum is what a move needs, the other "
+    "exit conditions are its work too. Work every exit condition as far as the evidence and "
+    "your tools allow, then propose the next phase with `propose_phase_change` and a plain "
+    "summary of what the phase produced and, for each condition still open, what was tried and "
+    "why more work now would not change it. A move forward with every exit condition met is made "
+    "at once and the researcher is told; a move back, or one that leaves a condition open, waits "
+    "for their approval, and an open condition is carried to the handoff as a limitation. Spend "
+    "the time on the research itself: test what the checks raise with your own code on the "
+    "exploration rows, compare the readings, and let the evidence decide. A move forward with a "
+    "minimum condition "
     "open is refused: do the work, or ask the researcher what you need. If the researcher asks "
     "for the work of another phase, say which phase it belongs to and propose moving there "
     "(going back needs a reason). No phase changes by itself."
@@ -247,6 +254,29 @@ class PhasePlan:
     #: the phase before any move, from the record (the data Workspace: intake once it holds a
     #: data version); None: the first phase
     start: Callable[[Any], str] | None = None
+    cross_phase_tools: frozenset[str] = frozenset()
+    guidance: str = GUIDE
+    #: a minimum condition that cannot be met may be left open on the move forward, with a
+    #: reason for each, which the researcher approves on the card and the handoff carries; an
+    #: integrity condition never. False: the minimum holds before any move forward.
+    open_with_reasons: bool = False
+    #: a phase is left forward only once it added something to the record (a finding, a
+    #: source, a decision, a direction): no phase passes empty-handed
+    no_empty: bool = False
+    #: every minimum is read from the record alone, so the platform moves on by itself once it
+    #: holds: nobody proposes or approves a move, and the agent has no tool for one
+    by_code: bool = False
+
+    def added(self, record: Any) -> list[str]:
+        """The ids of what the record gained in the current phase: every item after the last
+        ``PhaseEntered`` of this plan (from the start before any), moves themselves aside."""
+        out: list[str] = []
+        for item in record.items():
+            if isinstance(item, PhaseEntered) and item.plan == self.name:
+                out = []
+            elif not isinstance(item, (PhaseEntered, PhaseSummary)):
+                out.append(item.id)
+        return out
 
     def current(self, record: Any) -> str:
         """The phase of the last ``PhaseEntered`` of this plan; before any, ``start``."""
@@ -273,6 +303,7 @@ class PhasePlan:
         by: str,
         summary: str,
         reason: str | None = None,
+        reasons: Mapping[str, str] | None = None,
     ) -> tuple[PhaseSummary, PhaseEntered]:
         """Move to ``to``: a ``PhaseSummary`` of the phase left (the words of who moved, with the
         counts and the open conditions code adds), then a ``PhaseEntered``. Going back needs a
@@ -280,7 +311,7 @@ class PhasePlan:
         condition past the minimum not met is carried to the handoff as a limitation."""
         if not summary.strip():
             raise ValueError("a change of phase needs a summary of what was done")
-        plan = self.change(progress, to)
+        plan = self.change(progress, to, reasons, self.added(record))
         reason = (reason or "").strip() or None
         if plan["back"] and reason is None:
             raise ValueError("going back to an earlier phase needs a reason")
@@ -323,7 +354,7 @@ class PhasePlan:
             f"{here.name}. Finish it and propose the next phase, or propose going back with a "
             "reason."
             for name, names in owners.items()
-            if name not in here.tools
+            if name not in here.tools and name not in self.cross_phase_tools
         }
 
     def progress(self, rows: Mapping[str, Row], now: str) -> list[dict[str, Any]]:
@@ -349,9 +380,7 @@ class PhasePlan:
                 state = "done"
             else:
                 state = "in_progress"
-            ready = not row.applicable or all(
-                criteria[e.key].met for e in phase.exits if e.minimum
-            )
+            ready = not row.applicable or all(criteria[e.key].met for e in phase.exits if e.minimum)
             out.append(
                 {
                     "phase": number,
@@ -403,9 +432,17 @@ class PhasePlan:
             )
         return out
 
-    def change(self, progress: Sequence[Mapping[str, Any]], to: str) -> dict[str, Any]:
+    def change(
+        self,
+        progress: Sequence[Mapping[str, Any]],
+        to: str,
+        reasons: Mapping[str, str] | None = None,
+        added: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
         """What moving to ``to`` would record, written nowhere: the phase left, the direction,
-        its counts and the exit conditions not met. Going forward goes to the next phase that
+        its counts and the exit conditions not met. ``added``: what the phase added to the
+        record (``added``); a plan with ``no_empty`` refuses to leave forward a phase that
+        added nothing. Going forward goes to the next phase that
         applies, once every minimum condition of the phase left holds: else ``ValueError``
         naming the conditions open. Each condition past the minimum not met is carried to the
         handoff as a limitation; none going back."""
@@ -422,20 +459,50 @@ class PhasePlan:
                 raise ValueError(
                     f"the phases are done in order: {now['name']} goes on to {skipped[0]} next"
                 )
-            if not now["ready"]:
+            if self.no_empty and added is not None and not added:
                 raise ValueError(
-                    f"{now['name']} is not done: its minimum is open: "
-                    + "; ".join(_open(now, minimum=True))
+                    f"{now['name']} added nothing to the study yet: no phase is left "
+                    "empty-handed; record what it found, read, decided or ruled out first"
                 )
+            if not now["ready"]:
+                self._left_open(now, reasons or {})
         unmet = _open(now)
+        carried = [] if back else _open(now, minimum=False)
+        if not back and not now["ready"]:
+            carried = [
+                f"{now['name']}: {c['text']} (left open: {(reasons or {})[c['key']].strip()})"
+                for c in now["exit"]
+                if c["minimum"] and not c["met"]
+            ] + carried
         return {
             "from": now["key"],
             "to": to,
             "back": back,
-            "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS},
+            "counts": {k: v for k, v in now.items() if k not in _NOT_COUNTS}
+            | ({"added": len(added)} if self.no_empty and added is not None else {}),
             "open": unmet,
-            "carried": [] if back else _open(now, minimum=False),
+            "carried": carried,
         }
+
+    def _left_open(self, now: Mapping[str, Any], reasons: Mapping[str, str]) -> None:
+        """Whether the minimum of ``now`` may be left open: never in a plan that does not allow
+        it, never an integrity condition, and only with a reason for each condition open."""
+        opened = [c for c in now["exit"] if c["minimum"] and not c["met"]]
+        listed = "; ".join(_open(now, minimum=True))
+        if not self.open_with_reasons:
+            raise ValueError(f"{now['name']} is not done: its minimum is open: {listed}")
+        if held := [c["key"] for c in opened if c["integrity"]]:
+            raise ValueError(
+                f"{now['name']} is not done: an integrity condition cannot be left open: "
+                + ", ".join(held)
+            )
+        if missing := [c for c in opened if not str(reasons.get(c["key"], "")).strip()]:
+            raise ValueError(
+                f"{now['name']} is not done: its minimum is open: {listed}. Do the work, or give "
+                "a reason for each condition you cannot meet (open_reasons, by key: "
+                + ", ".join(c["key"] for c in missing)
+                + "): what was tried and what is missing; the researcher decides on the card"
+            )
 
     def now_text(
         self, progress: Sequence[Mapping[str, Any]], open_before: Sequence[str] = ()
@@ -455,8 +522,25 @@ class PhasePlan:
         lines = [
             f"## Current phase: {now['phase'] + 1} of {len(progress)}, {now['name']} "
             f"({now['key']}), {now['state']}, decision {now['decision']}, "
-            + ("minimum met: you may propose the next phase" if now["ready"]
-               else "minimum open: finish it before the next phase"),
+            + (
+                (
+                    "minimum met; finish the open conditions below as far as the evidence "
+                    "allows before you propose the next phase"
+                    if any(not c["met"] for c in now["exit"])
+                    else "every condition met: propose the next phase"
+                )
+                if now["ready"]
+                else "minimum open: finish it before the next phase"
+                + (
+                    ", or propose the move with a reason for each condition you cannot meet"
+                    if self.open_with_reasons
+                    else ""
+                )
+            )
+            if not self.by_code
+            else f"## Current phase: {now['phase'] + 1} of {len(progress)}, {now['name']} "
+            f"({now['key']}), {now['state']}; the platform moves on by itself once its minimum "
+            "holds",
             f"Why it matters: {now['value']}",
             f"Who does what: code {roles['code']}; you {roles['agent']}; the researcher "
             f"{roles['researcher']}.",
@@ -469,8 +553,9 @@ class PhasePlan:
             lines.append("Open from earlier phases: " + "; ".join(open_before))
         lines.append(
             "The phases, in order: "
-            + ", ".join(f"{p['phase'] + 1}. {p['name']} ({p['key']}, {p['state']})"
-                        for p in progress)  # fmt: skip
+            + ", ".join(
+                f"{p['phase'] + 1}. {p['name']} ({p['key']}, {p['state']})" for p in progress
+            )  # fmt: skip
         )
-        lines.append(GUIDE)
+        lines.append(self.guidance)
         return "\n\n".join(lines)

@@ -369,6 +369,85 @@ def scale_shifts(
     return found
 
 
+def scaled_rows(
+    frame: pd.DataFrame,
+    numeric: Sequence[str],
+    declared: Mapping[str, Sequence[str]],
+    distance: float,
+    min_cell: int,
+    max_columns: int,
+    *,
+    p: Params | None = None,
+) -> list[dict[str, Any]]:
+    """Rows of a positive numeric column recorded in another unit, with no column that names
+    them: the values more than ``distance`` robust spreads of the column's logarithm above (or
+    below) its median, when at least ``min_cell`` rows and ``min_cell`` distinct values sit there
+    (one repeated value is a code, not a unit), the ratio of their median to the rest's lies
+    within ``scale_tolerance`` of a power of ten, and once divided by it their median falls in
+    the middle half of the rest (between its quartiles): grams among kilograms, thousands among
+    units. ``bound`` lies between the two groups, for a conversion of the values past it;
+    ``power`` is the factor; ``edges``: the last value of the rest and the first of the moved rows,
+    with no row between; ``back_median``: the moved rows' median brought back by ``power``,
+    within ``quartiles``, those of the rest."""
+    p = p or Params()
+    found: list[dict[str, Any]] = []
+    for column in list(numeric)[:max_columns]:
+        if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
+            continue
+        numbers = _without_codes(frame[column], _declared_numbers(declared.get(column, [])), p)
+        positive = numbers[numbers > 0]
+        if len(positive) < p.near_copy_rows:
+            continue
+        logs = np.log10(positive)
+        far = _far(logs, distance)
+        for side, rows in (
+            ("above", far & (logs > logs.median())),
+            ("below", far & (logs < logs.median())),
+        ):
+            moved, rest = positive[rows], positive[~far]
+            if len(moved) < min_cell or moved.nunique() < min_cell or len(rest) < min_cell:
+                continue
+            high, low = (moved, rest) if side == "above" else (rest, moved)
+            power = _power(float(high.median() / low.median()), p)
+            if power is None:
+                continue
+            back = (
+                float(moved.median()) / power if side == "above" else float(moved.median()) * power
+            )
+            q1, q3 = (float(q) for q in rest.quantile([0.25, 0.75]))
+            if not q1 <= back <= q3:
+                continue
+            # another unit leaves a gap; a tail of real values goes on: the gap between the two
+            # groups is the widest of the column, or they are one tail
+            ordered = np.sort(logs.to_numpy())
+            steps = np.diff(ordered)
+            # the step from the last of the rest to the first of the moved rows, read in place
+            edge = float(np.log10(rest.max() if side == "above" else moved.max()))
+            at = int(np.searchsorted(ordered, edge, side="right")) - 1
+            if steps[at] < steps.max():
+                continue
+            # the last value of the rest and the first of the moved rows: no row lies between
+            edges = (
+                (float(rest.max()), float(moved.min()))
+                if side == "above"
+                else (float(rest.min()), float(moved.max()))
+            )
+            found.append(
+                {
+                    "column": str(column),
+                    "side": side,
+                    "n_rows": int(len(moved)),
+                    "n_filled": int(len(numbers)),
+                    "power": power,
+                    "bound": float(f"{math.sqrt(edges[0] * edges[1]):.6g}"),
+                    "edges": [float(f"{e:.6g}") for e in edges],
+                    "back_median": float(f"{back:.6g}"),
+                    "quartiles": [float(f"{q1:.6g}"), float(f"{q3:.6g}")],
+                }
+            )
+    return found
+
+
 def _level_medians(numbers: pd.Series, order: pd.Series, p: Params) -> pd.Series:
     """The median of each value of ``order`` with enough filled rows, in the order of its values."""
     groups = numbers.groupby(order.loc[numbers.index])

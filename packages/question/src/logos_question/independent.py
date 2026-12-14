@@ -9,7 +9,7 @@ assistant's work. Code then decides what can be decided without a model:
 
 - a finding that cites nothing, or an id that is not on the record nor in the blind analysis, is
   rejected with why (kept, never in the way);
-- a ``support`` finding cites the card whose passage does not hold the claim;
+- a ``support`` finding cites the kept card or the data item whose support it disputes;
 - a ``claim`` finding reads what the ceiling rules say of its question (``code``);
 - a blocking finding says what clears it (``clear_when``), or it does not block;
 - each study the reviewer expected and the review does not hold is a ``missed_study`` finding
@@ -21,12 +21,13 @@ assistant's work. Code then decides what can be decided without a model:
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable
 
 from logos_data.record import StudyRecord
 from logos_question import review, rules
 from logos_question.cards import current as current_cards
-from logos_question.data_view import DataView
+from logos_question.data_view import DataView, evidence_ids
 from logos_question.objects import (
     Agreement,
     BlindReview,
@@ -120,11 +121,20 @@ def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Obje
         held = found.get(paper.id) or next(
             (p for p in found.values() if review._same_study(p, paper)), None
         )
-        where = (
-            "a search of the review found it but it was never screened"
-            if held is not None and status.get(held.id) == review.NOT_SCREENED
-            else "no search of the review found it"
-        )
+        rounds = [] if held is None else review.rounds_of(record, held.id)
+        if held is None:
+            where = "no search of the review found it"
+        elif status.get(held.id) == review.EXCLUDED:
+            where = "the review found it and set it aside" + (
+                f" (screened at {', '.join(rounds)})" if rounds else ""
+            )
+        elif rounds:
+            where = (
+                f"the review found it and passed it at {', '.join(rounds)}, but took no evidence "
+                "from it"
+            )
+        else:
+            where = "a search of the review found it but it was never screened"
         cited = f"{paper.title}" + (f" (doi {paper.doi})" if paper.doi else "")
         out.append(Objection(
             subject=_subject(record, on), check="missed_study",
@@ -151,14 +161,22 @@ def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Obje
 
 def _known(record: StudyRecord, blind: BlindReview | None, data: DataView | None) -> set[str]:
     """Every id a finding may cite: the record's items, the blind analysis and what it names,
-    the found papers, and the data's columns as ``column:<name>``."""
+    the found papers, the items and leads of the data handoff, and the data's columns as
+    ``column:<name>``."""
     ids = {item.id for item in record.items()}  # type: ignore[attr-defined]
     ids |= set(review.found(record))
+    ids |= set(evidence_ids(record))
     if blind is not None:
         ids |= {blind.id, *(e.paper.id for e in blind.expected), *(s.paper for s in blind.screened)}
     if data is not None:
         ids |= {f"{COLUMN}{c}" for c in data.columns}
+        ids |= {data.version} if data.version else set()  # the data version the study pinned
     return ids
+
+
+#: The addresses the context tools hand out and ``context_read`` reads back: a document, a
+#: decision or limitation of the record by its seq, an input pinned to the Run.
+CONTEXT_REF = re.compile(r"(record:\d+|doc:[0-9a-f]+|input:[0-9a-f-]{36}(@\d+)?)")
 
 
 def adjudicate(
@@ -171,17 +189,23 @@ def adjudicate(
     """Each finding of the reviewer as code judges what it can check (see the module)."""
     known = _known(record, blind, data)
     cards = {c.id for c in current_cards(record)}
+    # a support finding may rest on a kept card or on what the data handoff computed
+    supports = cards | set(evidence_ids(record))
     questions = {q.id: q for q in record.items(Question)}  # type: ignore[attr-defined]
     out: list[Objection] = []
     for finding in findings:
         why = ""
-        unknown = [e for e in finding.evidence if e not in known]
+        unknown = [e for e in finding.evidence
+                   if e not in known and not CONTEXT_REF.fullmatch(e)]  # fmt: skip
+        # a reference code cannot find (an absence named "gap:none", a column of data the study
+        # does not hold) is set aside, not the finding: what it cites on the record still stands
+        evidence = [e for e in finding.evidence if e not in unknown]
         if not finding.evidence:
             why = "it cites no evidence on the record"
-        elif unknown:
+        elif not evidence:
             why = f"it cites what is neither on the record nor in the blind analysis: {unknown}"
-        elif finding.check == "support" and not set(finding.evidence) & cards:
-            why = "a support finding cites the card whose passage does not hold the claim"
+        elif finding.check == "support" and not set(evidence) & supports:
+            why = "a support finding cites neither a kept card nor a data item of the handoff"
         code = finding.code
         if finding.check == "claim" and finding.subject in questions:
             problems = rules.ceiling_problems(questions[finding.subject], data)
@@ -190,9 +214,11 @@ def adjudicate(
                 if problems
                 else "the ceiling rules find no claim above what the design allows"
             )
+        if unknown and evidence:
+            code = "; ".join(filter(None, [code, f"set aside as not on the record: {unknown}"]))
         blocking = finding.blocking and bool(finding.clear_when.strip()) and not why
         out.append(finding.model_copy(update={
             "status": "rejected" if why else "open", "rejected_why": why, "code": code,
-            "blocking": blocking,
+            "blocking": blocking, "evidence": evidence or list(finding.evidence),
         }))  # fmt: skip
     return out

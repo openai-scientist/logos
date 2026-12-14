@@ -135,6 +135,10 @@ def turn_block(
         status = "failed"
     stream = sum(end - begin for begin, end in spans)
     calls = _calls(usages)
+    # the turn's work as the platform measured it, its waits for the person apart: a resumed
+    # turn's usage holds its earlier runs too, so the last one that says it counts
+    worked = [u["timing"]["worked_ms"] for u in usages
+              if (u.get("timing") or {}).get("worked_ms") is not None]  # fmt: skip
     return {
         "id": turn_id,
         "status": status,
@@ -143,6 +147,7 @@ def turn_block(
         "t_first_token": first_token,
         "t_finished": finished,
         "wait_human_s": waited,
+        "worked_s": worked[-1] / 1000 if worked else None,
         "tools": tools,
         "tokens_in": new_in,
         "tokens_out": new_out,

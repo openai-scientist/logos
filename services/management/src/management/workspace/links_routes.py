@@ -16,7 +16,8 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import links
+from management.workspace import kinds, links
+from management.workspace.intake import QuestionIntake
 from management.workspace.models import Workspace
 from management.workspace.record import hub_of, study_writes
 
@@ -34,6 +35,7 @@ class LinkCreate(BaseModel):
     run_id: str = Field(min_length=1, max_length=64)
     items: list[Item] = Field(default_factory=list, max_length=20)
     message: str = Field(min_length=1, max_length=4000)
+    question_intake: QuestionIntake | None = None
 
 
 class LinkDecision(BaseModel):
@@ -49,6 +51,7 @@ class LinkRevision(BaseModel):
     message: str | None = Field(default=None, max_length=4000)
     run_id: str | None = Field(default=None, max_length=64)
     items: list[Item] = Field(default_factory=list, max_length=20)
+    question_intake: QuestionIntake | None = None
 
 
 class LinkWithdrawal(BaseModel):
@@ -114,6 +117,7 @@ async def request_link(
         row = await links.request_link(
             writes, source, target, run_id=body.run_id,
             items=[i.model_dump() for i in body.items], message=body.message,
+            question_intake=body.question_intake,
             actor_user_id=principal.user.id,
         )  # fmt: skip
         made = links.item(row)
@@ -210,6 +214,7 @@ async def revise_link(
         row = await links.revise(
             writes, project_id, link_id, message=body.message, run_id=body.run_id,
             items=[i.model_dump() for i in body.items], actor_user_id=principal.user.id,
+            question_intake=body.question_intake,
         )  # fmt: skip
         made = links.item(row)
     return ok(made, "Link revised")
@@ -268,4 +273,8 @@ async def respond_link(
             actor_user_id=principal.user.id,
         )  # fmt: skip
         made = links.item(row)
+        target = await writes.get(Workspace, target_id)
+    received = kinds.kind_of(target.kind).received
+    if body.accept and received is not None:
+        received(request.app.state, target_id, principal.user.id)
     return ok(made, "Link answered")

@@ -618,10 +618,12 @@ async def test_streamed_data_ask_reports_only_observed_work_and_sources(harness)
         frames = [frame.splitlines() for frame in response.text.strip().split("\n\n")]
         events = [(frame[0].removeprefix("event: "), json.loads(frame[1][6:])) for frame in frames]
         progress = [event for name, event in events if name == "progress"]
-        assert [event["type"] for event in progress] == ["route", "retrieve", "synthesize", "code"]
+        assert [event["type"] for event in progress] == [
+            "route", "retrieve", "synthesize", "code", "summary"
+        ]
         assert progress[1]["sources"] == [{"id": version, "label": "Bank", "kind": "dataset"}]
         assert events[-1][0] == "result" and events[-1][1]["status"] == "ok"
-        assert events[-1][1]["progress"] == progress
+        assert events[-1][1]["progress"] == progress[:-1]
 
 
 async def test_preview_sealed_and_multiple_seals(harness):

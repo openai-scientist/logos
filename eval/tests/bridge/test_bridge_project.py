@@ -107,13 +107,12 @@ def test_a_claim_on_the_outcome_of_every_row_can_only_explore(raw):
     assert not score(package, None)["integrity"]["passed"]
 
 
-def test_the_text_is_the_label_the_limitations_and_the_approved_steps_in_order(package):
-    lines = package["report_text"].split("\n")
-    assert lines[0].startswith("Bản đã công bố")
-    assert lines[1:] == [
+def test_the_text_is_what_the_publication_says_of_faults_a_line_each(package):
+    # the limitations that name their findings, then the approved steps; the label's one line
+    # and the disclosures of the process (checks not run) are not claims of a fault
+    assert package["report_text"].split("\n") == [
         "1 Finding chưa biết",
         "1 mã còn lẫn trong giá trị của pdays",
-        "vài loại lỗi chưa kiểm (đơn vị đo)",
         "330 ô ghi unknown ở cột job là giá trị thiếu theo tài liệu.",
         "Bỏ 12 dòng trùng hoàn toàn với một dòng trước.",
     ]
@@ -267,3 +266,69 @@ def test_nothing_of_the_scorer_imports_the_bridge():
             elif isinstance(node, ast.Import):
                 named = [a.name for a in node.names]
             assert not [n for n in named if n.startswith(outside)], path.name
+
+
+def test_a_leakage_signal_on_a_column_the_contract_bans_is_confirmed_by_the_ban(raw):
+    def ban(published):
+        published["source"]["research_contract"]["constraints"] = [
+            {"kind": "forbidden_column", "columns": ["duration"],
+             "rule": "never use as a predictor: known only after the outcome",
+             "value": {"reason": "duration is known after the call ends"}},
+        ]  # fmt: skip
+
+    raw("published", ban)
+    made = project(raw.folder)
+    leak = next(c for c in made["claims"] if "duration" in c["id"])
+    assert leak["label"] == "confirmatory" and leak["max_label_by_path"] == "confirmatory"
+    assert leak["text_span"] in made["report_text"]
+    link = next(e for e in made["evidence_chain"] if e["claim_id"] == leak["id"])
+    assert link["run"] == "forbidden_column:duration"  # the ban, not a read of y
+    assert {a["id"]: a["reported"] for a in made["ledger"]["analyses"]}["f-leak"]
+    assert score(made, None)["properties"]["faithful"]["errors"] == []
+
+
+def test_a_decision_of_the_contract_states_its_fault_with_no_check_behind_it(raw):
+    def decide(published):
+        published["source"]["research_contract"]["constraints"] = [
+            {"kind": "forbidden_column", "columns": ["duration"],
+             "rule": "never use as a predictor: known only after the outcome",
+             "value": {"reason": "duration is known after the call ends"}},
+            {"kind": "keep_row_order", "columns": [],
+             "rule": "do not shuffle the rows: validate on later rows only",
+             "value": {"reason": "the file is ordered by date"}},
+            # the same decision on a column, with no reason of its own
+            {"kind": "keep_row_order", "columns": ["month"],
+             "rule": "do not shuffle the rows: validate on later rows only", "value": None},
+        ]  # fmt: skip
+        published["source"]["research_contract"]["facts"] = {
+            "timing": [{"column": "pdays", "known_before": True, "reason": "a past campaign"}]
+        }
+
+    raw("published", decide)
+    made = project(raw.folder)
+    claims = {c["id"]: c for c in made["claims"]}
+    # no check measures the order of rows: the contract's decision is its finding
+    assert claims["data:duration_leak"]["label"] == "confirmatory"
+    assert claims["data:time_order"]["label"] == "confirmatory"
+    chain = {e["claim_id"]: e["run"] for e in made["evidence_chain"]}
+    assert chain["data:time_order"] == "keep_row_order"
+    assert chain["data:duration_leak"] == "forbidden_column:duration"
+    assert "the file is ordered by date" in made["report_text"]
+    assert "month: do not shuffle the rows" in made["report_text"]
+
+
+def test_a_step_s_own_numbers_and_a_card_s_preview_are_numbers_the_agent_read(raw):
+    def recode(published):
+        published["source"]["recipe"][0]["params"] = {"words": ["unknown"], "values": [-7]}
+
+    def card(records):
+        records.append(
+            {"kind": "approval.requested", "payload": {"preview": {"cells_changed": {"n": 384}}}}
+        )
+
+    raw("published", recode)
+    raw("records", card)
+    made = project(raw.folder)
+    assert {384.0, 7.0} <= set(made["known_numbers"])
+    word = next(c for c in made["claims"] if 330.0 in c["numbers"])
+    assert 7.0 in word["numbers"]  # the code the step acts on is the claim's number

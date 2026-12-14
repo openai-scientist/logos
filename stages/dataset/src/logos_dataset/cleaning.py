@@ -56,16 +56,23 @@ from logos_data.objects import (
     Stored,
 )
 from logos_data.params import SUITE_VERSION, Params
-from logos_data.reads import current, latest, lineage  # noqa: F401 - read here by the stage
+from logos_data.reads import current, latest, lineage, roles_of  # noqa: F401 - read by the stage
 from logos_data.record import StudyRecord
-from logos_dataset.coverage import columns_in_use, coverage, set_aside, suite_checks
+from logos_dataset.coverage import CATALOGUE as ERROR_KINDS
+from logos_dataset.coverage import (
+    COVERS,
+    columns_in_use,
+    coverage,
+    set_aside,
+    suite_checks,
+)
 from logos_dataset.impact import finding_change, findings_of, frame_change, impact
 from logos_dataset.layers import frame_sha256
 from logos_dataset.mislabels import LabelIssues, label_issues
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.profile import view_of
 from logos_dataset.rebuild import recipe_sha256, tier1
-from logos_dataset.seal import UNSEALED, SealGate, rows_digest, seal_mask, seal_of
+from logos_dataset.seal import UNSEALED, SealGate, rows_digest, seal_mask, seal_of, units_now
 from logos_dataset.steps import (
     CATALOGUE,
     CODE,
@@ -232,6 +239,21 @@ class Cleaning:
                 "column's role as the outcome"
             )
         return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
+
+    def declare_positive(self, level: str) -> Constraint:
+        """The level of the outcome counted as positive (the event of interest), as the
+        researcher or the documents name it: written as a text, never checked against the
+        outcome's cells, which would be a look at them."""
+        if self.outcome is None:
+            raise CleaningError(
+                "declare the outcome first: the positive class is one of its levels"
+            )
+        if not level.strip():
+            raise CleaningError("name the level counted as positive")
+        return self._append(  # type: ignore[return-value]
+            Constraint(kind="positive_class", columns=[self.outcome], value=level.strip(),
+                       based_on=[self.version.id])
+        )  # fmt: skip
 
     def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
         """Declare ``column`` an outcome, as the check's declaration does: the outcome when none
@@ -452,10 +474,14 @@ class Cleaning:
         statistics: dict[str, Any] | None = None,
         reads_outcome: bool = False,
         reason: str | None = None,
+        covers: str | None = None,
     ) -> Finding:
         """A finding of the agent, backed by evidence on this data version (an ``Evidence``, a
         run that ended ok or a finding of the library). A number it states (``counts``,
-        ``statistics``, ``reason``) that the evidence does not give is warned about."""
+        ``statistics``, ``reason``) that the evidence does not give is warned about. ``covers``:
+        the kind of error of the coverage card its check looked for (``ERROR_KINDS``)."""
+        if covers is not None and covers not in ERROR_KINDS:
+            raise CleaningError(f"no kind of error {covers}: one of {', '.join(ERROR_KINDS)}")
         ids = [evidence_id] if isinstance(evidence_id, str) else list(evidence_id)
         evidence = self._evidences(ids)
         absent = [c for c in columns if c not in self.frame.columns]
@@ -472,6 +498,7 @@ class Cleaning:
             check=f"agent:{name}",
             check_version=AGENT_CHECK_VERSION,
             kind=kind,
+            params={COVERS: covers} if covers else {},
             columns=columns,
             counts=counts or {},
             statistics=statistics or {},
@@ -517,17 +544,20 @@ class Cleaning:
             raise CleaningError("keeping a finding as it is needs the reason")
         finding = self.finding(finding_id)
         columns = [c for c in finding.columns[:1] if c in self.frame.columns]
+        # who decided stays in the record: the text goes on a published label, with no user id
         return self.add_limitation(
-            KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is "
-            f"({by}): {reason.strip()}", columns, about=finding.id,
+            KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is: "
+            f"{reason.strip()}", columns, about=finding.id,
         )  # fmt: skip
 
     def limitations(self) -> list[Limitation]:
-        return [
+        """The limitations of this data version as they hold now (``seal.units_now``)."""
+        own = [
             item  # type: ignore[misc]
             for item in self.record.items(Limitation)
             if self.version.id in item.based_on
         ]
+        return units_now(own, self.findings(), roles_of(self.record, self.version.id))
 
     def find_label_issues(self) -> LabelIssues:
         """Confident learning on the exploration rows (raises ``NotSealed`` before a seal); the

@@ -3,21 +3,25 @@ recorded; nothing is asked again and nothing is guessed.
 
 - **Columns**: every column the question names is in the data version.
 - **Time order**: for an effect or a prediction, each column on the predicting side is known
-  before the outcome, as the researcher answered at the data stage. One known only after cannot
-  cause or predict it; one never answered is not settled, and says where to settle it.
+  before the outcome, as the data stage settled it or, for a column it left open, as this stage did
+  (``data_view.TIMING``). One known only after cannot cause or predict it; one never answered is
+  not settled, and says where to settle it.
 - **Groups**: a categorical group or exposure has, on average, enough rows per level. The data
   stage counts distinct values, not rows per level, so this is an average and says so.
 - **Unseen rows**: a hypothesis stated after its columns were looked at is confirmed only on rows
   nobody looked at, new data or a replication; the check says whether unseen rows remain.
 
 - **Row order**: when the data stage found drift or a change point along the rows, an effect or a
-  prediction waits until a person verifies the order before any split by time.
+  prediction waits until the order is known, from a passage of the data's source the data stage
+  quotes or from a person, before any split by time.
 - **Outcome checks**: when the data stage skipped its checks of the outcome (leakage, the outcome's
   profile...) because no outcome was named, a question with an outcome waits until they run.
 - **Data issues**: what the data stage found on the columns a question names, or on the whole
   table, is carried as a limitation of its handoff (``issues_for``).
 
 Each item is met (True), not met (False) or not known yet (None); only True lets the phase pass.
+Where the researcher does not know a predictor's timing or the row order, the assistant decides
+and says why: its judgement counts here, and the handoff carries it as a judgement to test.
 """
 
 from __future__ import annotations
@@ -56,19 +60,33 @@ def _named(question: Question, hypotheses: list[Hypothesis]) -> set[str]:
 def issues_for(
     question: Question, hypotheses: list[Hypothesis], data: DataView | None
 ) -> list[str]:
-    """What the data stage found that the question must carry, in one line each: findings on
-    the columns it names, and findings about the whole table (order, duplicates) once by kind."""
+    """What the data stage found that the question must carry, one line per kind: the columns
+    it names that the kind was found on, and findings about the whole table (order, duplicates)."""
     if data is None:
         return []
     named, out, seen = _named(question, hypotheses), [], set()
+    by_kind: dict[str, set[str]] = {}
     for issue in data.issues:
-        on = named & set(issue.columns)
-        if on:
-            out.append(f"data stage found {issue.kind} on {', '.join(sorted(on))}")
-        elif issue.kind in TABLE_KINDS and issue.kind not in seen:
+        if on := named & set(issue.columns):
+            by_kind.setdefault(issue.kind, set()).update(on)
+    out += [f"data stage found {kind} on {', '.join(sorted(on))}" for kind, on in by_kind.items()]
+    for issue in data.issues:
+        if issue.kind in by_kind:
+            continue
+        if issue.kind in TABLE_KINDS and issue.kind not in seen:
             seen.add(issue.kind)
             cols = sorted({c for i in data.issues if i.kind == issue.kind for c in i.columns})
             out.append(f"data stage found {issue.kind} in the table ({', '.join(cols[:8])})")
+    for role in TIME_ORDERED.get(question.family, ()):
+        judged: dict[str, list[str]] = {}
+        for column in question.targets.get(role, []):
+            if data.known_before.get(column) and column in data.timing_judged:
+                judged.setdefault(data.timing_judged[column], []).append(column)
+        out += [
+            f"{', '.join(sorted(columns))}: taken as known before the outcome on the assistant's "
+            f"judgement ({why}); design compares the result with and without them"
+            for why, columns in judged.items()
+        ]
     if missing := sorted(OUTCOME_CHECKS & data.skipped):
         out.append(f"data stage skipped {', '.join(missing)}: no outcome was named")
     return list(dict.fromkeys(out))
@@ -96,10 +114,16 @@ def feasibility(
     for role in TIME_ORDERED.get(question.family, ()):
         for column in question.targets.get(role, []):
             known = data.known_before.get(column)
+            why = data.timing_judged.get(column)
             text = {
-                True: f"{column} is known before the outcome",
+                True: f"{column} is known before the outcome"
+                + (f", on the assistant's judgement: {why}" if why else ""),
                 False: f"{column} is known only after the outcome: it cannot cause or predict it",
-                None: f"the time order of {column} is not settled: answer it at the data stage",
+                None: f"the researcher does not know whether {column} is known before the outcome: "
+                "decide it yourself, with your reason (question_record_answer, known false)"
+                if column in data.timing_unknown
+                else f"whether {column} is known before the outcome is not settled: settle it "
+                "from the data's documents, or ask the researcher (stop timing)",
             }[known]
             out.append(_item(f"time:{column}", known, text))
     role = GROUPS.get(question.family)
@@ -118,8 +142,11 @@ def feasibility(
         )
     if question.family in TIME_ORDERED and any(i.kind in ORDER_KINDS for i in data.issues):
         out.append(_item(
-            "order", True if data.order_verified else None,
+            "order",
+            True if data.order_verified or data.order_source or data.order_judged else None,
             "a person verified the row order" if data.order_verified else
+            f"the data's source gives the row order: {data.order_source}" if data.order_source else
+            f"the assistant decided on the row order: {data.order_judged}" if data.order_judged else
             "the data stage found drift or a change point along the rows: a person verifies the "
             "row order (stop row_order) before any split by time",
         ))  # fmt: skip

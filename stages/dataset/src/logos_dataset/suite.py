@@ -42,11 +42,12 @@ from logos_data import leads
 from logos_data.cross_rules import cross_rule_candidates
 from logos_data.fdr import benjamini_hochberg
 from logos_data.masks import MISSING_WORDS, date_format
-from logos_data.numeric_anomalies import NINES, extreme_values, suspect_codes
+from logos_data.numeric_anomalies import NINES, extreme_values, scaled_rows, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
 from logos_data.screening import cells, completeness, distribution, structure
-from logos_dataset import detectors, structured_text
+from logos_data.screening.model import shown_share
+from logos_dataset import detectors, recheck, structured_text
 from logos_dataset.facts import FACTS
 from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
 from logos_dataset.layers import frame_sha256
@@ -225,6 +226,35 @@ def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     ]
 
 
+def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Rows of a measure recorded in another unit (``scaled_rows``): how many, by which power of
+    ten, and the bound past which a conversion (``convert_units``) changes them."""
+    params = {"outlier_distance": p.outlier_distance, "scale_tolerance": p.scale_tolerance}
+    found = scaled_rows(
+        view.typed,
+        _measured_numbers(view),
+        view.declared,
+        p.outlier_distance,
+        p.min_cell,
+        p.max_columns,
+        p=p,
+    )
+    return [
+        make(
+            "unit_scale",
+            "unit_scale",
+            [item["column"]],
+            counts={"n_rows": item["n_filled"], "n_scaled": item["n_rows"]},
+            statistics={
+                k: item[k] for k in ("side", "power", "bound", "edges", "back_median", "quartiles")
+            },
+            params=params,
+            based_on=based_on,
+        )
+        for item in found
+    ]
+
+
 def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     params = {"min_rows": p.cross_min_rows, "violation_max": p.cross_violation_max}
     found = cross_rule_candidates(
@@ -301,17 +331,92 @@ def _missing_words(view: View, based_on: list[str]) -> list[Finding]:
 
 def _exact_duplicates(view: View, based_on: list[str]) -> list[Finding]:
     columns = view.features
-    copies = int(view.raw[columns].duplicated().sum())
+    rows = view.raw[columns]
+    repeated = rows.duplicated()
+    copies = int(repeated.sum())
     kind = "exact_duplicates" if copies else CLEAR
-    return [
-        make(
-            "exact_duplicates",
-            kind,
-            columns,
-            counts={"n_rows": len(view.raw), "n_duplicates": copies},
-            based_on=based_on,
+    counts = {"n_rows": len(view.raw), "n_duplicates": copies}
+    if copies:
+        counts["n_only_in_copies"] = _only_in_copies(rows, repeated)
+    return [make("exact_duplicates", kind, columns, counts=counts, based_on=based_on)]
+
+
+def _only_in_copies(rows: pd.DataFrame, repeated: pd.Series) -> int:
+    """The repeated rows that hold, in some column, a value no row outside their group of copies
+    holds: two cases agreeing on every column by chance rarely share a value nobody else has."""
+    group = rows.groupby(list(rows.columns), dropna=False, sort=False)[rows.columns[0]]
+    size = group.transform("size")
+    alone = pd.Series(False, index=rows.index)
+    for column in rows.columns:
+        alone |= rows.groupby(column, dropna=False, sort=False)[column].transform("size") == size
+    return int((repeated & alone).sum())
+
+
+def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Each text column of at most ``max_levels`` labels with a label written more than one way
+    (" East", "EAST", "east."): its rows in a spelling other than the label's most frequent one.
+    The labels are not named: a rare spelling can single out a row."""
+    read = [c for c in _texts(view) if c not in view.numeric]
+    found = []
+    for column in read:
+        cells = view.raw[column]
+        labels = cells.dropna().astype(str).map(recheck.spelled)
+        if not 0 < labels.nunique() <= p.max_levels:
+            continue
+        rows, groups = recheck.label_variants(cells)
+        if rows:
+            filled = int(labels.ne("").sum())
+            found.append(
+                make(
+                    "label_variants",
+                    "label_variant",
+                    [column],
+                    counts={
+                        "n_rows": filled,
+                        "n_labels": int(labels.nunique()),
+                        "n_spelled_apart": groups,
+                        "n_in_variants": rows,
+                    },  # fmt: skip
+                    statistics={
+                        "name": "variant_share",
+                        "value": shown_share(rows, filled, p.min_cell),
+                    },  # fmt: skip
+                    params={"max_levels": p.max_levels},
+                    based_on=based_on,
+                )
+            )
+    if not found and read:
+        found.append(make("label_variants", CLEAR, read, based_on=based_on))
+    return found
+
+
+def _intake_cells(
+    view: View, version: DatasetVersion, p: Params, based_on: list[str]
+) -> list[Finding]:
+    """Each column with cells an earlier read (the platform's Intake) could not take as values:
+    they are empty in this table, so no check of the cells sees them; they are numbers and words
+    in one column as the file was written."""
+    unreadable = version.reader_options.get("unreadable_by_column") or {}
+    found = []
+    for column, lost in sorted(unreadable.items()):
+        if column not in view.raw.columns or not lost:
+            continue
+        rows = len(view.raw)
+        found.append(
+            make(
+                "intake_cells",
+                "mixed_types",
+                [column],
+                counts={"n_rows": rows, "n_minority": int(lost)},
+                statistics={
+                    "name": "minority_share",
+                    "value": shown_share(int(lost), rows, p.min_cell),
+                    "kept_as": "empty: the Intake's ledger holds the text",
+                },  # fmt: skip
+                based_on=based_on,
+            )
         )
-    ]
+    return found
 
 
 def _scale_spread(view: View, p: Params, based_on: list[str]) -> list[Finding]:
@@ -791,6 +896,7 @@ def _outcome_profile(
         statistics = {SHARES: shares, "classes": len(levels), "positive": positive}
         if positive is not None:
             statistics["positive_share"] = shares.get(positive)
+    counts |= _outcomes_of_copies(view, rows)
     return [
         make(
             "outcome_profile",
@@ -803,6 +909,28 @@ def _outcome_profile(
             based_on=based_on,
         )
     ]
+
+
+#: the outcome beside the features for one comparison: no column of a file has this name
+OUTCOME_CELLS = "\x00outcome"
+
+
+def _outcomes_of_copies(view: View, rows: pd.DataFrame) -> dict[str, int]:
+    """Over the rows the gate gave: the groups of rows equal on every other column, those whose
+    rows do not agree on the outcome, and the rows that repeat an earlier one, outcome included.
+    Empty with no copy among them."""
+    features = view.raw.loc[rows.index, view.features]
+    copied = features.duplicated(keep=False)
+    if not copied.any():
+        return {}
+    group = features[copied].groupby(list(features.columns), dropna=False, sort=False).ngroup()
+    answers = view.raw.loc[group.index, view.outcome].groupby(group).nunique(dropna=False)
+    whole = features[copied].assign(**{OUTCOME_CELLS: view.raw.loc[group.index, view.outcome]})
+    return {
+        "n_copy_groups": len(answers),
+        "n_copy_groups_apart": int((answers > 1).sum()),
+        "n_copies_with_outcome": int(whole.duplicated().sum()),
+    }
 
 
 def _outcome_relation(
@@ -1135,10 +1263,13 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
     found: list[Finding] = _moved(view, list(profile.units), p, based_on)
     found += _guarded("end_codes", lambda: _end_codes(view, p, based_on))
     found += _guarded("extreme_values", lambda: _extremes(view, p, based_on))
+    found += _guarded("unit_scale", lambda: _unit_scale(view, p, based_on))
     found += _guarded("cross_rules", lambda: _cross_rules(view, p, based_on))
     found += _guarded("missing_words", lambda: _missing_words(view, based_on))
     found += _guarded("exact_duplicates", lambda: _exact_duplicates(view, based_on))
     found += _guarded("scale_spread", lambda: _scale_spread(view, p, based_on))
+    found += _guarded("label_variants", lambda: _label_variants(view, p, based_on))
+    found += _guarded("intake_cells", lambda: _intake_cells(view, version, p, based_on))
     found += _guarded(
         "structured_text",
         lambda: structured_text.candidates(view.raw, _texts(view), p, based_on),

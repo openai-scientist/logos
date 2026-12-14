@@ -34,6 +34,9 @@ CHECKS: dict[str, str] = {
     "missing_words": "1",
     "exact_duplicates": "1",
     "scale_spread": "1",
+    "label_variants": "2",  # 2: a stray mark at the ends of a label is a spelling
+    "unit_scale": "1",
+    "intake_cells": "1",
     "sorted_by_outcome": "1",
     "structured_text": "1",
     # after the seal, reading the outcome
@@ -112,6 +115,14 @@ READINGS: dict[str, tuple[tuple[str, ...], str]] = {
         "dataset-context",
     ),
     "sparse_levels": (("a real rare level", "a typing or coding error"), "codes-and-zeros"),
+    "label_variant": (
+        ("other spellings of one answer", "different answers written alike"),
+        "codes-and-zeros",
+    ),
+    "unit_scale": (
+        ("rows recorded in another unit", "real values that far from the rest"),
+        "dataset-context",
+    ),
     "rare_event": (("a real rare event", "a typing or coding error"), "codes-and-zeros"),
     "unit_candidate": (
         ("a unit observed on several rows", "a grouping that is not a unit"),

@@ -11,41 +11,76 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.objects import (
+    CleanVersion,
     Column,
     DatasetVersion,
+    Feature,
     Finding,
     Look,
     Pattern,
     RaisedQuestion,
+    Run,
     TimingAnswer,
 )
 from logos_data.reads import AGENT, confirmed_roles, context_of, roles_of, sealing
 from logos_data.record import StudyRecord
 
 #: The version of this section of the package: a reader refuses a version it does not know.
-#: 2: one shape for the candidates (``source``), and the seal says whether it came late.
+#: 2: one shape for the candidates (``source``), and the seal says whether it came late. Keys
+#: added since (``patterns``, ``analyses``, a finding's ``statistics``) are read when present.
 FACTS_VERSION = 2
+
+
+def _current[T](items: list[T]) -> list[T]:
+    """The latest version of each object: those no other one is based on."""
+    replaced = {b for item in items for b in item.based_on}  # type: ignore[attr-defined]
+    return [item for item in items if item.id not in replaced]  # type: ignore[attr-defined]
 
 
 def facts(record: StudyRecord) -> dict[str, Any]:
     """The data stage's facts at the latest data version of ``record``: its columns and their
     roles (those a person confirmed apart), the context it settled, every look of its ledger,
-    the open questions its patterns and its charts of the outcome raised, the timing answers,
-    the distinct values it counted, its seal, and its current findings (none rejected)."""
+    the open questions its patterns and its charts of the outcome raised, its current patterns,
+    the analyses it ran on that version with what they computed (``analyses``: the output of
+    each Run shown, never rows), the timing answers, the distinct values it counted, its seal,
+    and its current findings (none rejected) with their statistics."""
     versions = list(record.items(DatasetVersion))
     version = versions[-1].id if versions else None
+    cleans = [c for c in record.items(CleanVersion) if c.dataset_version == version]  # type: ignore[attr-defined]
     columns = [c for c in record.items(Column) if version is not None and version in c.based_on]
     context = context_of(record)
     # the seal the package hands on, and whether the outcome was looked at before it
     sealed = sealing(list(record.items()))
     seal = sealed.seal
-    found = list(record.items(Finding))
-    replaced = {b for f in found for b in f.based_on}
-    current = [f for f in found if f.id not in replaced and f.source != "rejected"]  # type: ignore[attr-defined]
+    # a finding of an earlier version of the table (read again since) is not one of this one
+    earlier = {v.id for v in versions[:-1]}
+    current = [
+        f
+        for f in _current(list(record.items(Finding)))
+        if f.source != "rejected" and not earlier & set(f.based_on)  # type: ignore[attr-defined]
+    ]
+    # a check skipped once (no outcome named yet) and run later has the later run's findings
+    ran = [f.check for f in current]  # type: ignore[attr-defined]
+    current = [
+        f
+        for i, f in enumerate(current)
+        if f.kind != "skipped" or f.check not in ran[i + 1 :]  # type: ignore[attr-defined]
+    ]
+    patterns = _current(list(record.items(Pattern)))
+    analyses = [
+        r
+        for r in record.items(Run)
+        if version in r.based_on and r.output_status == "shown" and r.output  # type: ignore[attr-defined]
+    ]
     return {
         "facts_version": FACTS_VERSION,
         "version": version,
         "columns": sorted({c.name for c in columns}),  # type: ignore[attr-defined]
+        # the steps applied to the rows handed on: what a code became, before anyone looks for it
+        "cleaning": [
+            {k: step.get(k) for k in ("kind", "columns", "params")}
+            for step in (cleans[-1].recipe if cleans else [])  # type: ignore[attr-defined]
+        ],
         "roles": roles_of(record, version) if version else {},
         "confirmed": confirmed_roles(record, version) if version else {},
         "context": None
@@ -59,8 +94,18 @@ def facts(record: StudyRecord) -> dict[str, Any]:
         # one shape for both: ``source`` is the pattern or the look that raised the question
         "candidates": [
             *(
-                {"text": p.question, "source": p.id, "columns": list(p.columns), "looks": p.looks}  # type: ignore[attr-defined]
-                for p in record.items(Pattern)
+                {
+                    "text": p.question,
+                    "source": p.id,
+                    "columns": list(p.columns),
+                    "looks": p.looks,
+                    "description": p.description,
+                    "rows": p.size,
+                    "claim": p.claim,
+                    "reads_outcome": p.reads_outcome,
+                    "correction": p.correction,
+                }  # type: ignore[attr-defined]
+                for p in patterns
                 if p.question  # type: ignore[attr-defined]
             ),
             *(
@@ -68,11 +113,73 @@ def facts(record: StudyRecord) -> dict[str, Any]:
                 for q in {q.text: q for q in record.items(RaisedQuestion)}.values()  # type: ignore[attr-defined]
             ),
         ],
+        "patterns": [
+            p.model_dump(
+                mode="json",
+                include={
+                    "id",
+                    "description",
+                    "run",
+                    "columns",
+                    "size",
+                    "question",
+                    "reads_outcome",
+                    "after_outcome",
+                    "runs",
+                    "looks",
+                    "claim",
+                    "correction",
+                },
+            )  # fmt: skip
+            for p in patterns
+        ],
+        "analyses": [
+            {
+                "id": r.id,
+                "command": r.command,  # type: ignore[attr-defined]
+                "reads_outcome": r.reads_outcome,  # type: ignore[attr-defined]
+                "output": r.output,  # type: ignore[attr-defined]
+            }
+            for r in analyses
+        ],
         "known_before": {a.column: a.known_before for a in record.items(TimingAnswer)},  # type: ignore[attr-defined]
+        "timing": [
+            a.model_dump(mode="json", include={"id", "column", "known_before", "reason", "by"})
+            for a in {a.column: a for a in record.items(TimingAnswer)}.values()  # type: ignore[attr-defined]
+        ],
+        "features": [
+            f.model_dump(
+                mode="json",
+                include={
+                    "id",
+                    "name",
+                    "kind",
+                    "formula",
+                    "columns",
+                    "reason",
+                    "learning",
+                    "after_outcome",
+                    "looks",
+                    "claim",
+                    "correction",
+                    "state",
+                },
+            )
+            for f in {f.name: f for f in record.items(Feature)}.values()
+            if f.state != "rejected"
+        ],
         "distinct": {c.name: c.distinct for c in columns if c.distinct is not None},  # type: ignore[attr-defined]
         "seal": None
         if seal is None
         else {
+            # how the part set aside was drawn, so the next stage names one test set by its rule
+            "id": seal.id,
+            "method": seal.method,  # type: ignore[attr-defined]
+            "fraction": seal.fraction,  # type: ignore[attr-defined]
+            "columns": list(seal.columns),  # type: ignore[attr-defined]
+            "strata": seal.strata,  # type: ignore[attr-defined]
+            "label": seal.label,  # type: ignore[attr-defined]
+            "exploration_rows": seal.exploration_rows,  # type: ignore[attr-defined]
             "rows": seal.rows,  # type: ignore[attr-defined]
             "confirmation_rows": seal.confirmation_rows  # type: ignore[attr-defined]
             if seal.label == "confirmatory"  # type: ignore[attr-defined]
@@ -88,6 +195,11 @@ def facts(record: StudyRecord) -> dict[str, Any]:
                 "check": f.check,
                 "columns": list(f.columns),  # type: ignore[attr-defined]
                 "counts": dict(f.counts),
+                "statistics": dict(f.statistics),
+                "params": dict(f.params),
+                "part": f.part,
+                "reads_outcome": f.reads_outcome,
+                "status": f.status,
             }  # type: ignore[attr-defined]
             for f in current
         ],  # fmt: skip

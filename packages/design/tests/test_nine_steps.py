@@ -172,3 +172,31 @@ def test_rivals_are_stated_as_limits_until_a_check_tells_them_apart():
     question = gpa_question(rivals=["Students who work were already weaker"])
     rivals = fill(question, gpa_data(), gpa_decisions(), aggregates=AGG).protocol.rivals
     assert rivals[0].testable is False and "limit" in rivals[0].how
+
+
+def test_a_comparison_of_models_says_one_thing_of_what_it_estimates():
+    """Two reviewers of a live run found the estimand a mean over folds, the estimator the
+    folds' corrected t, and the result one score of the sealed rows: they say the same now."""
+    sealed = fill(bank_question(), bank_data(), bank_decisions(level="confirmation")).protocol
+    assert sealed.analysis.test == "paired_bootstrap_on_sealed"
+    assert sealed.estimand and sealed.estimand.summary.startswith("The difference in average_pre")
+    assert "on the sealed rows" in sealed.estimand.summary
+    assert sealed.estimator and sealed.estimator.source.startswith("Efron")
+    folds = fill(
+        bank_question(),
+        bank_data(constraints=[], sealed=None),
+        bank_decisions(level="exploration"),
+    ).protocol
+    assert folds.analysis.test == "corrected_resampled_t"
+    assert folds.estimand and "corrected for overlapping" in folds.estimand.summary
+    assert folds.estimator and "corrected resampled t-test" in folds.estimator.interval
+
+
+def test_several_comparisons_say_how_their_tests_are_adjusted():
+    """The rule names intervals; its conclusions follow the adjusted tests, and it says so."""
+    question = bank_question(question_type="compare_methods")
+    arms = ["imbalance:none", "imbalance:class_weight", "imbalance:smote"]
+    p = fill(question, bank_data(), bank_decisions(level="confirmation", arms=arms)).protocol
+    assert p.analysis.comparisons > 1 and p.analysis.multiplicity == "holm"
+    assert "Holm's method" in (p.analysis.rule.family or "")
+    assert "imbalance:class_weight" in p.validation.learned_in_fold

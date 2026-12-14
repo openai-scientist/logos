@@ -6,12 +6,12 @@ import ast
 from pathlib import Path
 
 import pytest
-from logos_data.phase_plan import GUIDE, PhasePlan, Row, unknown
+from logos_data.phase_plan import PhasePlan, Row, unknown
 
 from management.workspace import kinds
 
-#: The kinds this round of the contract covers: the data and the question Workspace.
-COVERED = ("data", "question")
+#: The kinds this round of the contract covers: the data, question and Execution Workspaces.
+COVERED = ("data", "question", "execution")
 NOT_YET: dict[str, str] = {}
 
 
@@ -49,19 +49,23 @@ def test_the_kernel_reads_state_readiness_and_the_agent_text_the_same_way(name):
     out = plan.progress(rows, plan.first)
     assert [p["key"] for p in out] == plan.keys
     assert all(c["state"] == "unknown" and not c["met"] for p in out for c in p["exit"])
-    assert GUIDE in plan.now_text(out)
+    assert plan.guidance in plan.now_text(out)
 
 
 #: Where each kind's agent tools are defined.
-TOOL_SOURCES = {"data": "data", "question": "question"}
+TOOL_SOURCES = {"data": "data", "question": "question", "execution": "execution"}
+#: The kernel's tools a phase may own in any kind: the final review a Run hands on through.
+SHARED_TOOLS = ("final_review.py",)
 
 
 def _tool_names(name: str) -> set[str]:
-    """The names of the functions the kind's package defines: its tools among them."""
-    folder = Path(kinds.__file__).parent / TOOL_SOURCES[name]
+    """The names of the functions the kind's package and the shared toolkits define: its tools
+    among them."""
+    root = Path(kinds.__file__).parent
+    paths = [*(root / TOOL_SOURCES[name]).rglob("*.py"), *(root / f for f in SHARED_TOOLS)]
     return {
         node.name
-        for path in folder.rglob("*.py")
+        for path in paths
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
@@ -93,7 +97,7 @@ KNOWN = {
     ("turns", "management.workspace.data.sandbox"),
 }
 KIND_PACKAGES = tuple(
-    f"management.workspace.{k}" for k in ("data", "question", "design", "explore")
+    f"management.workspace.{k}" for k in ("data", "question", "design", "explore", "execution")
 )
 
 

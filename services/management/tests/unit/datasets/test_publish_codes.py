@@ -25,7 +25,15 @@ def test_a_documented_code_left_among_the_values_is_a_limitation():
     items = [_code("signal")]
     found = _limitations(items, [], sealing(items), _parent(), None)
     (codes,) = [x for x in found if x["code"] == "codes_among_values"]
-    assert codes["columns"] == ["pdays"] and "pdays" in codes["text"]
+    assert codes["columns"] == ["pdays"]
+    assert codes["text"] == "1 possible codes classified as real information and kept in pdays"
+
+
+def test_a_code_not_yet_classified_is_said_to_be_among_the_values():
+    items = [_code("unknown")]
+    found = _limitations(items, [], sealing(items), _parent(), None)
+    (codes,) = [x for x in found if x["code"] == "codes_among_values"]
+    assert codes["text"] == "1 codes still among the values of pdays"
 
 
 def test_an_approved_step_on_the_column_answers_it():

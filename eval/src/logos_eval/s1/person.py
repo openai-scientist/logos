@@ -111,14 +111,14 @@ def facts(dataset: str) -> str:
     return "\n".join(f'- {name}: "{quote}"' for _, name, quote in SCRIPT.get(dataset, ()))
 
 
-def answer(dataset: str, question: dict[str, Any]) -> str:
+def answer(dataset: str, question: dict[str, Any], script: dict = SCRIPT) -> str:
     """The answer to the arguments of ``ask_researcher``. A question that offers options takes
     the one option the quoted sentence names, else "Tôi không biết"."""
     if question.get("kind") != "fact":
         return DONT_KNOW
     text = str(question.get("question") or "")
     options = labels(question)
-    for words, _, quote in SCRIPT.get(dataset, ()):
+    for words, _, quote in script.get(dataset, ()):
         if not re.search(words, text, re.IGNORECASE):
             continue
         if not options:
@@ -138,10 +138,10 @@ def labels(question: dict[str, Any]) -> list[str]:
     return [label for label in found if label]
 
 
-def response(dataset: str, question: dict[str, Any]) -> dict[str, Any]:
+def response(dataset: str, question: dict[str, Any], script: dict = SCRIPT) -> dict[str, Any]:
     """The response on the platform: an option it names (``choose``), the sentence itself
     (``answer``), or, when it does not know, "I don't know" in its own words (``answer``)."""
-    said = answer(dataset, question)
+    said = answer(dataset, question, script)
     if said == DONT_KNOW and question.get("kind") in ("method", "value"):
         options = question.get("options") or []
         chosen = [o for o in options if isinstance(o, dict) and o.get("recommended")]
@@ -152,11 +152,12 @@ def response(dataset: str, question: dict[str, Any]) -> dict[str, Any]:
     return {"response": "choose" if said in labels(question) else "answer", "answer": said}
 
 
-def decide(dataset: str, request: dict[str, Any]) -> dict[str, Any]:
+def decide(dataset: str, request: dict[str, Any], script: dict = SCRIPT) -> dict[str, Any]:
     """The decision on one ``approval.requested`` event."""
     call = {"call_id": request["call_id"]}
     if request.get("tool") == "ask_researcher":
-        return {**call, "approve": True, **response(dataset, request.get("arguments") or {})}
+        said = response(dataset, request.get("arguments") or {}, script)
+        return {**call, "approve": True, **said}
     labels = request.get("labels") or {}
     outcome = labels.get("reads_outcome") or labels.get("changes_data") == "outcome"
     return {**call, "approve": not outcome}

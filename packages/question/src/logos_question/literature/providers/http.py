@@ -113,13 +113,17 @@ class RateSpacer:
 
 
 def _retry_after(response: httpx.Response, attempt: int) -> float:
-    header = response.headers.get("Retry-After")
-    if header:
+    """How long the server asks to wait: the longer of ``Retry-After`` and when its quota resets
+    (``X-RateLimit-Reset``, seconds from now or a Unix time), else a doubling backoff."""
+    waits = []
+    for name in ("Retry-After", "X-RateLimit-Reset"):
         try:
-            return float(header)
+            value = float(response.headers.get(name) or "")
         except ValueError:
-            pass
-    return float(2 ** (attempt + 1))
+            continue
+        # a reset given as a Unix time, not as seconds from now
+        waits.append(max(0.0, value - time.time()) if value > 1e9 else value)
+    return max(waits) if waits else float(2 ** (attempt + 1))
 
 
 async def request_with_retry(
@@ -173,7 +177,8 @@ async def request_with_retry(
                     if breaker is not None:
                         breaker.open_for(wait)
                     raise ProviderError(
-                        f"{provider}: {last_error}; Retry-After {wait:.0f}s too long"
+                        f"{provider}: {last_error}; its quota resets in {wait / 3600:.1f} h, "
+                        "so it is not asked again before then"
                     )
                 if breaker is not None and not throttled and breaker.on_failure():
                     raise ProviderError(f"{provider}: {last_error}; circuit breaker opened")

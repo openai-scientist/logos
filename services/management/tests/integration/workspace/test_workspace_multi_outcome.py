@@ -10,6 +10,7 @@ from uuid import UUID
 
 import numpy as np
 import pandas as pd
+from logos_data.objects import Look, Seal
 from logos_dataset.rebuild import build_from_table, table_from_bytes
 
 from management.datasets.models import DatasetVersion
@@ -19,7 +20,7 @@ from management.workspace.data import lifecycle, service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import FEATURES, data_sandbox
 from management.workspace.data.tables import parent_table
-from management.workspace.record import Actor
+from management.workspace.record import Actor, parse
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -106,11 +107,6 @@ async def _two_outcome_workspace(harness, client, purpose: str, *, seal_before_c
     opened = await open_data(client, s, ws, version_id, outcome="y", purpose=purpose)
     assert opened["outcomes"] == ["y"]
     if seal_before_checks:
-        # Materialize the opened version and declare its outcome before any profiling.
-        def prepare(record):
-            service._revising(record).declare_outcome("y")
-
-        await jobs_of(harness.app.state).run(harness.app.state, UUID(ws["id"]), prepare, AGENT)
         sealed = await client.post(
             f"{base}/seal", json={"method": "random", "fraction": 0.2}, headers=s.headers
         )
@@ -127,6 +123,34 @@ async def _parent(harness, version_id: str) -> bytes:
     async with harness.factory() as db:
         version = await db.get(DatasetVersion, UUID(version_id))
         return await parent_table(db, harness.app.state.file_store, version)
+
+
+async def test_an_open_recipe_can_seal_before_the_first_checks(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/data"
+        upload = await upload_dataset(
+            client, s.session, s.project["id"], content=two_outcomes(), filename="two.csv"
+        )
+        version = await intake_of(client, s, upload.json()["data"])
+        await open_data(client, s, ws, version, outcome="y", purpose="predict_or_test")
+        seal = await client.post(
+            f"{base}/seal", json={"method": "random", "fraction": 0.2}, headers=s.headers
+        )
+        await _job(harness, client, base, seal)
+        checks = await client.post(
+            f"{base}/checks",
+            json={"dataset_version_id": version, "outcome": "y"},
+            headers=s.headers,
+        )
+        await _job(harness, client, base, checks)
+        core = [parse(r.payload["core"]) for r in await records(harness, ws["id"])
+                if "core" in r.payload]  # fmt: skip
+        seal = next(item for item in core if isinstance(item, Seal))
+        looks = [item for item in core if isinstance(item, Look)]
+        assert looks and all(core.index(item) > core.index(seal) for item in looks)
+        assert all(item.seal == seal.id and item.rows_read <= N * 0.8 for item in looks)
 
 
 def _hash_with(table: bytes, steps: list[dict], outcomes: list[str]) -> str:

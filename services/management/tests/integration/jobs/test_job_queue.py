@@ -1,4 +1,5 @@
 import io
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -10,6 +11,8 @@ from management.infra.file_store import iter_file
 from management.research.jobs.models import ResearchSeal, RunnerJob
 from management.research.models import ResearchRun
 from management.research.seal import run_split_digest
+from management.runners.models import CloudWorkerSeen
+from management.runners.service import CLOUD_WORKER, mark_cloud_worker_seen
 from tests.helpers.research import open_pipeline
 
 ENGINE_KEY = {"X-Service-Key": "test-service-key"}
@@ -200,15 +203,24 @@ async def test_dataset_streams_only_for_a_running_job(queue):
         assert unknown.status_code == 404
 
 
-async def test_a_job_takes_its_disclosure_from_the_dataset_version(queue):
+async def test_a_queued_job_waits_while_the_cloud_worker_is_offline(queue):
     harness, db, stage, version = queue
     async with harness.client() as client:
-        sent = await submit(client, stage, version, disclosure="strict")
-        assert sent.status_code == 201, sent.text
-        job = await db.get(RunnerJob, UUID(sent.json()["job_id"]))
-    stored = JobRequest.model_validate(job.request)
-    assert stored.disclosure == version.disclosure != "strict"
-    assert stored.dataset_version_id == str(version.id)
+        job_id = (await submit(client, stage, version)).json()["job_id"]
+
+        async def waiting():
+            polled = await client.get(f"{jobs_path(stage)}/{job_id}", headers=ENGINE_KEY)
+            return JobState.model_validate(polled.json()).waiting
+
+        # never called is offline, a recent call is not, a call longer ago than the window is
+        assert await waiting() == "runner_offline"
+        await mark_cloud_worker_seen(db)
+        await db.commit()
+        assert await waiting() is None
+        seen = await db.get(CloudWorkerSeen, CLOUD_WORKER)
+        seen.last_seen_at = datetime.now(UTC) - timedelta(hours=1)
+        await db.commit()
+        assert await waiting() == "runner_offline"
 
 
 async def test_a_bundle_job_takes_its_split_digest_from_the_run_never_from_the_stage(queue):

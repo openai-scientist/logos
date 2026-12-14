@@ -196,10 +196,13 @@ class Platform:
         dataset: str,
         turn_id: str,
         asked: list[dict[str, Any]],
+        *,
+        counted: dict[str, int] | None = None,
+        pending: list[dict[str, Any]] | None = None,
     ) -> None:
-        waiting: list[dict[str, Any]] = []
+        waiting = {request["call_id"]: request for request in pending or []}
         running: dict[str, float] = {}
-        counted: dict[str, int] = {}
+        counted = {} if counted is None else counted
         async for sse in events:
             if sse.event == "session-ended":
                 raise RuntimeError(f"the stream ended the session: {sse.data}")
@@ -228,8 +231,10 @@ class Platform:
                 elif since is not None:
                     turn.tool(event["tool"], turn.clock() - since)
             elif kind == "approval.requested":
-                waiting.append(event)
+                waiting[event["call_id"]] = event
                 asked.append(event)
+            elif kind == "approval.decided":
+                waiting.pop(event["call_id"], None)
             elif kind == "usage":
                 self.meter.usage(_new_tokens(event, counted))
             elif kind == "turn.finished":
@@ -238,8 +243,8 @@ class Platform:
                     if status == "paused":  # the budget paused it: approving goes on
                         self.meter.extra["continues"] = self.meter.extra.get("continues", 0) + 1
                     turn.wait()
-                    decisions = [self.decider(dataset, request) for request in waiting]
-                    waiting = []
+                    decisions = [self.decider(dataset, request) for request in waiting.values()]
+                    waiting.clear()
                     await self.decide(session, decisions)
                     turn.resume()
                     continue

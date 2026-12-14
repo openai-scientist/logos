@@ -201,6 +201,28 @@ async def _read_a_column(harness, client, level):
     return w, column, ledger.json()["data"], finished
 
 
+async def test_data_agent_asks_to_hand_off_with_the_phase_tool_name(harness: Harness):
+    async with harness.client() as client:
+        w = await ready(harness, client, [], mode="auto")
+        await at_phase(harness, w.ws["id"], "handoff")
+        script(harness, w, [
+            [function_call("data_request_handoff", {"revision": 1, "summary": "Checked data."},
+                           call_id="handoff")],
+        ])  # fmt: skip
+        phases = await client.get(f"{w.s.base}/{w.ws['id']}/phases")
+        assert phases.status_code == 200, phases.text
+        handoff = next(p for p in phases.json()["data"]["phases"] if p["key"] == "handoff")
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        requests = [
+            row.payload
+            for row in await records(harness, w.ws["id"])
+            if row.kind == "approval.requested" and row.payload.get("call_id") == "handoff"
+        ]
+        assert [card["tool"] for card in requests] == ["data_request_handoff"]
+        assert requests[0]["tool"] in handoff["tools"]
+        assert "data_request_publish" not in handoff["tools"]
+
+
 async def test_several_objects_are_read_in_one_call_and_each_findings_detail_comes_with_them(
     harness: Harness,
 ):
@@ -360,6 +382,36 @@ async def test_the_researchers_own_words_in_a_message_are_evidence(harness: Harn
     assert right["classified"]["n"] == 1
     kept = [r.payload["data"] for r in rows if r.object_kind == "data.document"]
     assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)
+
+
+@pytest.mark.parametrize("status", ["unknown", "signal"])
+async def test_an_unknown_or_a_signal_cites_what_was_looked_at_not_the_finding_alone(
+    harness: Harness, status
+):
+    said = "previous counts the earlier visits of the client"
+    async with harness.client() as client:
+        w = await ready(harness, client, [])
+        await at_phase(harness, w.ws["id"], "diagnose")
+        found = next(
+            r.payload["data"]["id"]
+            for r in await records(harness, w.ws["id"])
+            if r.object_kind == "data.finding"
+        )
+
+        def classify(call_id, evidence):
+            item = {"finding_id": found, "status": status, "reason": "it may be either",
+                    "evidence_json": json.dumps(evidence)}  # fmt: skip
+            return [function_call("data_classify_finding", {"items": [item]}, call_id=call_id)]
+
+        script(harness, w, [
+            classify("alone", [{"ref": found}]),
+            classify("looked", [{"ref": found}, {"ref": "message", "quote": said}]),
+            [assistant_message("classified")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
+    alone = json.loads(sent(w.s.model, "alone"))
+    assert alone["classified"]["n"] == 0 and "looked at" in alone["why_refused"][0]
+    assert json.loads(sent(w.s.model, "looked"))["classified"]["n"] == 1
 
 
 @needs_docker

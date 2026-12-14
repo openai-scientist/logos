@@ -12,29 +12,40 @@ id with the Workspace's mark; the core line is kept in ``payload.core``.
 
 from __future__ import annotations
 
+import json
 from typing import Any
+from uuid import UUID
 
+from logos_agent import Refused
 from logos_data.objects import PhaseEntered, PhaseSummary, Stored
 from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
+from logos_question import data_view, feasibility
 from logos_question.objects import (
     DataHandoffRef,
     Decision,
     Handed,
     Hypothesis,
     Question,
+    ScreeningDecision,
+    SearchRun,
     Stopped,
 )
-from logos_question.phases import PLAN, handed_of
+from logos_question.phases import PLAN, handed_of, publication_basis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.workspace import kinds, objects, products
+from management.core.errors import APIError
+from management.workspace import intake, kinds, objects, products
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.objects import creation
 from management.workspace.record import (
+    CAUSATION,
     CORE,
     Actor,
     append_record,
+    core_events,
+    core_lines,
     expect,
     object_id,
     parse,
@@ -57,6 +68,10 @@ class QuestionRecord(MemoryRecord):
     whether they come from a pinned package, or from the data Workspace as it stands."""
 
     data_handoff: DataHandoffRef | None = None
+    question_intake: dict[str, Any] | None = None
+    pin_status: str = "na"
+    pin_reason: str | None = None
+    run_id: str | None = None
 
     def __init__(
         self,
@@ -72,11 +87,18 @@ class QuestionRecord(MemoryRecord):
         self.data_workspace = data_workspace
         self.facts = facts
         self.pinned = pinned
+        self.object_ids: dict[str, str] = {}
         #: the sequence of the last research event when it was read (``record.expect``)
         self.head = head
 
     def new_lines(self) -> list[str]:
         return self.lines[self.loaded :]
+
+    def ref(self, item: Stored, workspace_id: UUID) -> dict[str, Any]:
+        selected = self.object_ids.get(item.id)
+        if selected is None:
+            selected = object_id(item.id, UUID(self.run_id) if self.run_id else workspace_id)
+        return objects.ref(object_kind(item), selected, 1)
 
 
 async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | None:
@@ -85,19 +107,21 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
     project's data Workspace when it has exactly one; with several and none pinned, none: which
     one is the researcher's to pin, never the code's to guess."""
     fallback = None
-    for pinned in reversed(await objects.active_inputs(db, workspace.id)):
+    for pinned in reversed(await intake.inputs(db, workspace)):
         if pinned.source_workspace_id is None:
             continue
         source = await db.get(Workspace, pinned.source_workspace_id)
         if source is None or source.kind != "data":
             continue
-        made = await objects.creation(db, workspace.project_id, pinned.object_id, pinned.version)
+        made = await creation(db, workspace.project_id, pinned.object_id, pinned.version)
         if made is not None and made.object_kind == "data.handoff":
             return source
         if fallback is None:
             fallback = source
     if fallback is not None:
         return fallback
+    if await intake.current(db, workspace) is not None:
+        return None
     found = list(
         await db.scalars(
             select(Workspace)
@@ -113,10 +137,10 @@ async def pinned_at(db: AsyncSession, workspace: Workspace, data: Workspace) -> 
     object it pinned from that Workspace (a data handoff); None when it pinned none, and then it
     reads the data Workspace as it stands. A newer version published since is not read: the pin
     says which one the study rests on, and moving it is the researcher's choice."""
-    for pinned in reversed(await objects.active_inputs(db, workspace.id)):
+    for pinned in reversed(await intake.inputs(db, workspace)):
         if pinned.source_workspace_id != data.id:
             continue
-        made = await objects.creation(db, workspace.project_id, pinned.object_id, pinned.version)
+        made = await creation(db, workspace.project_id, pinned.object_id, pinned.version)
         if made is not None:
             return made.seq
     return None
@@ -125,10 +149,10 @@ async def pinned_at(db: AsyncSession, workspace: Workspace, data: Workspace) -> 
 async def _pinned_handoff(
     db: AsyncSession, workspace: Workspace, data: Workspace
 ) -> StudyRecord | None:
-    for pin in reversed(await objects.active_inputs(db, workspace.id)):
+    for pin in reversed(await intake.inputs(db, workspace)):
         if pin.source_workspace_id != data.id:
             continue
-        row = await objects.creation(db, workspace.project_id, pin.object_id, pin.version)
+        row = await creation(db, workspace.project_id, pin.object_id, pin.version)
         if row is not None and row.object_kind == "data.handoff":
             return row
     return None
@@ -149,6 +173,10 @@ async def package_facts(
         contract = payload.get("research_contract", {})
         carried = {
             "readiness": (contract.get("readiness") or {}).get("level"),
+            "outcome": {
+                "column": contract.get("outcome"),
+                "positive_class": contract.get("positive_class"),
+            },
             "data_constraints": contract.get("constraints", []),
             "limitations": contract.get("limitations", []),
             "dictionary": contract.get("dictionary", []),
@@ -184,13 +212,19 @@ async def _product(
     version = prior["product"]["version"] + 1 if prior else 1
     document = item.document or {}
     readiness = document.get("readiness")
+    run = await intake.current(db, workspace)
+    selected_docs = run.data["question_intake"]["documents"] if run else []
     return await products.publication(
         db, workspace,
         ProductDraft(
             product_schema="logos.question-handoff/" + document["schema_version"],
             result={"outcome": "stopped" if document["outcome"] == "stopped" else "produced",
                     "content_sha256": sha256(data), "document_sha256": item.document_sha256},
-            inputs=[item.data_handoff.model_dump()] if item.data_handoff else [],
+            inputs=[
+                *([item.data_handoff.model_dump()] if item.data_handoff else []),
+                *[{"kind": "project_document", "id": d["file_id"], "sha256": d["sha256"]}
+                  for d in selected_docs],
+            ],
             evidence=[{"id": card["id"], "stance": card.get("stance"),
                        "quote_checked": card["quote_checked"]}
                       for card in document["evidence"]["cards"]],
@@ -209,29 +243,151 @@ async def _product(
 async def load(
     db: AsyncSession,
     workspace: Workspace,
-    *,
-    capture_data_handoff: bool = False,
 ) -> QuestionRecord:
+    run = await intake.current(db, workspace)
     data = await data_workspace(db, workspace)
-    facts, pinned = (None, False) if data is None else await package_facts(db, workspace, data)
-    own = await replay(db, workspace.id, KIND_PREFIX)
-    record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
-    if capture_data_handoff and data is not None:
-        made = await _pinned_handoff(db, workspace, data)
-        if made is not None:
-            manifest = products.verified(made)
-            record.data_handoff = DataHandoffRef(
-                workspace_id=str(data.id),
-                object_id=made.object_id,
-                version=made.version,
-                product_sha256=manifest["sha256"] if manifest else None,
+    made = None if data is None else await _pinned_handoff(db, workspace, data)
+    manifest = products.verified(made) if made is not None else None
+    pin_reason = None
+    if run is not None and run.data["question_intake"]["mode"] == "dsw":
+        binding = run.data.get("question_data") or {}
+        if made is None:
+            pin_reason = (
+                "No verified data publication is available for this Run. Accept a Data Link."
             )
+        else:
+            pin_reason = await intake.unavailable_publication(db, made, manifest, binding)
+        if pin_reason:
+            data = None
+    facts, pinned = (None, False) if data is None else await package_facts(db, workspace, data)
+    if run is not None:
+        scoped = list(
+            await db.scalars(
+                core_events(workspace.id, KIND_PREFIX)
+                .where(StudyRecord.seq > run.start_seq)
+                .order_by(StudyRecord.seq.asc())
+            )
+        )
+        own = core_lines(scoped)
+    else:
+        scoped = []
+        own = await replay(db, workspace.id, KIND_PREFIX)
+    record = QuestionRecord(own, data, facts, pinned, await record_head(db, workspace.id))
+    record.run_id = run.id if run else None
+    record.object_ids = {
+        parse(row.payload[CORE]).id: row.object_id
+        for row in scoped
+        if CORE in (row.payload or {}) and row.object_id
+    }
+    record.question_intake = run.data["question_intake"] if run is not None else None
+    record.pin_reason = pin_reason
+    record.pin_status = "fail" if pin_reason else ("pass" if pinned else "na")
+    if data is not None and made is not None:
+        record.data_handoff = DataHandoffRef(
+            workspace_id=str(data.id),
+            object_id=made.object_id,
+            version=made.version,
+            product_sha256=manifest["sha256"] if manifest else None,
+        )
     return record
+
+
+async def read_pinned(
+    db: AsyncSession, workspace: Workspace, object_id, version, topic, query, cursor
+) -> dict | None:
+    """``read_input`` of the data handoff this Workspace pinned: what it says on ``topic``, or
+    None for its publication itself (read as any object). Refused for another handoff."""
+    study = await load(db, workspace)
+    binding = study.data_handoff
+    if binding is None or (binding.object_id, binding.version) != (object_id, version):
+        raise Refused(study.pin_reason or "this data handoff is outside the Run's pin")
+    if topic == "publication":
+        return None
+    return read_facts(study, topic or "overview", query, cursor)
+
+
+def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: int) -> dict:
+    """Page the data publication's recorded observations. Every item stays with its source ref."""
+    facts = record.facts or {}
+    ref = record.data_handoff
+    sections = {
+        "dictionary": facts.get("dictionary", []) + facts.get("timing", []),
+        "profile": [
+            {
+                "column": c,
+                "role": facts.get("roles", {}).get(c),
+                "distinct": facts.get("distinct", {}).get(c),
+                "known_before": facts.get("known_before", {}).get(c),
+            }
+            for c in facts.get("columns", [])
+        ],
+        "findings": facts.get("findings", []),
+        "transformations": facts.get("transformations", []) + facts.get("features", []),
+        "candidates": facts.get("candidates", []),
+        "patterns": facts.get("patterns", []),
+        "analyses": facts.get("analyses", []),
+        "constraints": facts.get("data_constraints", []) + facts.get("limitations", []),
+        "exposure": ([facts["seal"]] if facts.get("seal") else []) + facts.get("looks", []),
+    }
+    publication = {**(facts.get("publication") or {}), **ref.model_dump()}
+    depth = "published" if record.pinned else "legacy_reconstructed"
+    if topic == "overview":
+        view = data_view.read(record, None, record.facts)
+        return {
+            "ref": f"input:{ref.object_id}@{ref.version}",
+            "publication": publication,
+            "topic": topic,
+            "depth": depth,
+            "status": "available",
+            "readiness": facts.get("readiness"),
+            "outcome": facts.get("outcome"),
+            "row_scope": {
+                "total_dataset_rows": view.rows,
+                "held_out_confirmation_rows": view.confirmation_rows,
+                "unseen_confirmation_rows": feasibility.unseen_rows(view),
+            },
+            "topics": {name: len(items) for name, items in sections.items()},
+        }
+    if topic not in sections:
+        raise Refused(f"choose a topic: {', '.join(sections)}")
+    needle = (query or "").strip().casefold()
+    exact = [
+        item
+        for item in sections[topic]
+        if needle
+        and topic in ("dictionary", "profile")
+        and str(item.get("column")).casefold() == needle
+    ]
+    matches = exact or [
+        item
+        for item in sections[topic]
+        if not needle
+        or needle
+        in json.dumps(
+            item.get("column") if topic == "profile" else item, ensure_ascii=False, default=str
+        ).casefold()
+    ]
+    start = max(0, cursor)
+    end = start + 20
+    return {
+        "ref": f"input:{ref.object_id}@{ref.version}",
+        "publication": publication,
+        "topic": topic,
+        "depth": depth,
+        "status": "available" if matches else "missing",
+        "items": matches[start:end],
+        "next_cursor": end if end < len(matches) else None,
+    }
 
 
 async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Handed) -> bool:
     """Check whether an accepted or pending handoff still describes the current study."""
-    record = await load(db, workspace, capture_data_handoff=True)
+    try:
+        record = await load(db, workspace)
+        if record.question_intake:
+            await intake.check_documents(db, workspace.project_id, record.question_intake)
+    except APIError:
+        return False
     current = handed_of(record)
     binding = record.data_handoff
     if binding is not None and snapshot.data_handoff and not snapshot.data_handoff.product_sha256:
@@ -240,8 +396,62 @@ async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Hand
     return current is not None and current.id == snapshot.id and binding == snapshot.data_handoff
 
 
+def handoff_basis(record: QuestionRecord, run_id: str) -> str:
+    return sha256(
+        {
+            "research": publication_basis(record),
+            "run": run_id,
+            "pin": record.data_handoff.model_dump() if record.data_handoff else None,
+            "intake": record.question_intake,
+            "integrity": record.pin_reason,
+        }
+    )
+
+
+async def approved_card(
+    db: AsyncSession,
+    workspace: Workspace,
+    user_id,
+    tool_name: str,
+) -> tuple[str, dict]:
+    """Find the exact approval and preview that authorized the executing tool call."""
+    cause = CAUSATION.get()
+    started = await db.get(StudyRecord, cause) if cause else None
+    if started is None or started.workspace_id != workspace.id:
+        raise Refused("This decision needs a researcher approval card.")
+    call_id = started.payload.get("call_id")
+    rows = list(
+        await db.scalars(
+            select(StudyRecord)
+            .where(
+                StudyRecord.workspace_id == workspace.id,
+                StudyRecord.actor_user_id == user_id,
+                StudyRecord.correlation_id == started.correlation_id,
+                StudyRecord.kind.in_(("approval.requested", "approval.decided")),
+                StudyRecord.payload["call_id"].as_string() == call_id,
+                StudyRecord.payload["tool"].as_string() == tool_name,
+            )
+            .order_by(StudyRecord.seq.asc())
+        )
+    )
+    previewed = next(
+        (r for r in rows if r.kind == "approval.requested" and r.payload.get("preview")), None
+    )
+    latest = next((r for r in reversed(rows) if r.kind == "approval.decided"), None)
+    if previewed is None or latest is None or latest.payload.get("decision") != "approved":
+        raise Refused("This decision needs a researcher approval of its preview.")
+    return str(previewed.id), previewed.payload["preview"]
+
+
 def _summary(item: Stored) -> str:
     match item:
+        case SearchRun():
+            return (
+                f"Searched {'; '.join(item.queries)}. Retrieved {item.found} records "
+                f"and kept {len(item.papers)} distinct reports for screening."
+            )
+        case ScreeningDecision():
+            return f"{item.round}: {item.paper_id} {item.outcome}. {item.reason}"
         case Question():
             chosen = f", chosen by {item.chosen_by}" if item.chosen_by else ""
             return f"Question ({item.family}, ceiling {item.ceiling}{chosen}): {item.text}"
@@ -269,7 +479,7 @@ async def flush(
     refs: dict[str, dict[str, Any]] = {}
     for line in record.lines[: record.loaded]:
         item = parse(line)
-        refs[item.id] = objects.ref(object_kind(item), object_id(item.id, workspace.id), 1)
+        refs[item.id] = record.ref(item, workspace.id)
     actor_args = {
         "actor_kind": actor.kind,
         "actor_user_id": actor.user_id,
@@ -282,7 +492,7 @@ async def flush(
         item = parse(line)
         if item.id in refs:  # the same content again: the object is already on the record
             continue
-        mine = refs[item.id] = objects.ref(object_kind(item), object_id(item.id, workspace.id), 1)
+        mine = refs[item.id] = record.ref(item, workspace.id)
         summary = _summary(item)
         payload = {"summary": summary, "data": item.model_dump(mode="json"), CORE: line}
         if isinstance(item, Handed) and item.document is not None:

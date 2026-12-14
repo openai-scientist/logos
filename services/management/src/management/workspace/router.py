@@ -26,11 +26,12 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import exposure, objects, runs, skill_context
+from management.workspace import exposure, objects, runs, skill_context, tutor
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.data.threads_routes import router as threads_router
 from management.workspace.design.routes import router as design_router
+from management.workspace.execution.routes import router as execution_router
 from management.workspace.explore.routes import router as explore_router
 from management.workspace.kinds import Kind
 from management.workspace.links_routes import router as links_router
@@ -51,6 +52,7 @@ from management.workspace.record import (
     study_writes,
 )
 from management.workspace.runs_routes import router as runs_router
+from management.workspace.screen import Ask
 from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
 
 logger = logging.getLogger("management.workspace")
@@ -62,6 +64,7 @@ router.include_router(lifecycle_router)
 router.include_router(runs_router)
 router.include_router(phases_router)
 router.include_router(links_router)
+router.include_router(execution_router)
 router.include_router(explore_router)
 router.include_router(question_router)
 router.include_router(design_router)
@@ -250,7 +253,8 @@ async def _session(
     if (
         row is None
         or row.workspace_id != workspace.id
-        or (row.design_id is not None and row.created_by != user_id)
+        # a design's conversation and a tutor are the researcher's own
+        or ((row.design_id is not None or row.role == Role.TUTOR) and row.created_by != user_id)
     ):
         raise APIError(404, "NOT_FOUND", "Session was not found")
     return row
@@ -493,6 +497,8 @@ async def open_session(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
     await _writable(db, principal, project_id)
+    if body.role == Role.TUTOR:
+        raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor through the Workspace's ask")
     workspace = await _workspace(db, project_id, workspace_id)
     row = AgentSession(
         workspace_id=workspace.id,
@@ -504,6 +510,23 @@ async def open_session(
     db.add(row)
     await db.flush()
     return ok(session_item(row))
+
+
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/sessions/{session_id}",
+    response_model=ApiResponse[SessionItem],
+)
+async def read_session(
+    project_id: UUID,
+    workspace_id: UUID,
+    session_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[SessionItem]:
+    """Read the owner's session status and current turn after reconnecting."""
+    await require_project_access(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    return ok(session_item(await _session(db, workspace, session_id, principal.user.id)))
 
 
 @router.post(
@@ -526,6 +549,8 @@ async def send_turn(
     session = await _session(db, workspace, session_id, principal.user.id)
     if session.design_id is not None:
         raise APIError(409, "USE_DESIGN_ASK", "Start this session's turn from its design.")
+    if session.role == Role.TUTOR:
+        raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor from the Workspace's ask.")
     await ensure_turn_allowed(request.app.state, db, project_id)
     runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
@@ -551,6 +576,38 @@ async def send_turn(
         turn_id=session.turn_id,
     )
     return ok(TurnStarted(turn_id=session.turn_id))
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/ask",
+    status_code=202,
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def ask_tutor(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: Ask,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A question to the researcher's tutor about this Workspace, with what they have on screen:
+    the conversation goes on in their own session (its memory kept) beside the agent at work,
+    which it does not steer; the answer comes on the Workspace's stream."""
+    await _writable(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    if workspace.kind == "design":
+        raise APIError(409, "USE_DESIGN_ASK", "Ask the design's assistant from the design.")
+    if not tutor.offered(workspace.kind):
+        raise APIError(409, "NO_TUTOR", "This kind of Workspace has no tutor.")
+    await db.commit()
+    app_state = request.app.state
+    session = await tutor.session_for(app_state, workspace, principal.user.id)
+    seen = await tutor.screen_text(app_state, workspace, principal.user.id, body.screen)
+    turn_id = await tutor.start(
+        app_state, workspace, session, principal.user.id, body.text.strip() + seen
+    )
+    return ok({"turn_id": turn_id, "session_id": str(session.id)})
 
 
 async def _check_answers(runtime, state: str, answers: dict[str, Any]) -> None:

@@ -209,12 +209,16 @@ class ToolSpec:
     preview: Callable[..., Any] | None = None
     # a question to the researcher: checks the call's arguments (a reason when the question is
     # not fit to ask, so the call runs at once and the tool refuses it); a fit one waits for an
-    # answer, unless ``waits`` says this one does not (it runs at once and informs)
+    # answer, unless ``waits`` says this one does not (it runs at once and informs). On a
+    # decision, ``waits`` says whether this call needs the researcher's approval: one that does not
+    # runs at once, and the record says the agent made it
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
-    waits: Callable[[Mapping[str, Any]], bool] | None = None
+    waits: Callable[[Mapping[str, Any]], Any] | None = None  # bool, or awaitable of one
     # a reason the call would be refused (None when it would not): such a call changes nothing,
     # so it runs at once and the tool refuses it, with no approval asked of the researcher
     refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
+    # it shows the study as it stands at the call: the same call again runs again
+    current: bool = False
 
 
 @dataclass(frozen=True)
@@ -260,8 +264,9 @@ def tool(
     target: str | None = None,
     preview: Callable[..., Any] | None = None,
     asks: Callable[[Mapping[str, Any]], Any] | None = None,
-    waits: Callable[[Mapping[str, Any]], bool] | None = None,
+    waits: Callable[[Mapping[str, Any]], Any] | None = None,
     refuses: Callable[[Mapping[str, Any]], Any] | None = None,
+    current: bool = False,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
@@ -273,7 +278,8 @@ def tool(
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
     answer with ``answer_of``. ``refuses`` gives the reason a call would be refused: it then runs
-    at once, refused, without asking for approval (see ``ToolSpec.refuses``)."""
+    at once, refused, without asking for approval (see ``ToolSpec.refuses``). ``current``: the
+    result follows the study, so the same call again runs again (see ``ToolSpec.current``)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
         labels = Labels(reads_outcome, _tier(changes_data), decision)
@@ -288,6 +294,7 @@ def tool(
             asks=asks,
             waits=waits,
             refuses=refuses,
+            current=current,
         )
 
     return wrap
@@ -415,21 +422,40 @@ def _model_name(model: Any) -> str:
     return name if isinstance(name, str) else type(model).__name__
 
 
+#: The roles whose work the blind analysis may not see: every agent role but the critic's own.
+WORKING_ROLES = frozenset(str(r) for r in Role if r != Role.CRITIC)
+
+
 def assistant_work(node: Any) -> bool:
-    """Whether ``node`` (a tool's result, or its JSON text) holds an object of the assistant's
-    work: one with ``source = agent`` or ``role = assistant``, at any depth."""
+    """Whether ``node`` (a tool's result, or its JSON text) holds an object of the agent's work:
+    one with ``source = agent`` or the ``role`` of an agent other than the critic, at any
+    depth."""
     if isinstance(node, str):
         try:
             node = json.loads(node)
         except ValueError:
             return False
     if isinstance(node, Mapping):
-        if node.get("source") == "agent" or node.get("role") == "assistant":
+        role = node.get("role")
+        if node.get("source") == "agent" or (isinstance(role, str) and role in WORKING_ROLES):
             return True
         return any(assistant_work(v) for v in node.values() if not isinstance(v, str))
     if isinstance(node, list | tuple):
         return any(assistant_work(v) for v in node if not isinstance(v, str))
     return False
+
+
+def _invalid(error: Exception) -> str:
+    """What was wrong with the arguments, so the model can correct its call: each field and why,
+    never the value it sent."""
+    errors = getattr(error, "errors", None)
+    if not callable(errors):
+        return f"invalid arguments ({type(error).__name__})"
+    fields = [
+        f"{'.'.join(str(p) for p in e.get('loc', ())) or 'arguments'}: {e.get('msg')}"
+        for e in errors(include_input=False, include_url=False)
+    ]
+    return "invalid arguments: " + "; ".join(fields)
 
 
 def _refs(refs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -696,6 +722,8 @@ class _Turn:
     worked: float = 0.0
     provider: dict[str, Any] | None = None  # the provider did not answer: why the turn stopped
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
+    # calls whose preview refused them, with the reason: no card is asked, the call is refused
+    unpreviewable: dict[str, str] = field(default_factory=dict)
     titles: list[str] = field(default_factory=list)
     thoughts: list[Any] = field(default_factory=list)  # reasoning items of the call under way
 
@@ -914,7 +942,8 @@ class Runtime:
         # whether the turn's budget is spent (a bool, or awaitable of one): read before each
         # call of a tool, by the assistant, the critic and any agent under it alike
         self.budget = budget
-        self._ran: dict[str, str] = {}  # a read-only call already made: its hash -> its result
+        self._ran: dict[str, str] = {}  # the last read-only call made: its hash -> its result
+        self._calls = 0  # the calls started on this runtime: a read is kept only if none followed
         # the SDK's Session of this conversation: the next turn gets what the model saw before
         # (every tool result in it passed ``Disclosure``)
         self.session = session
@@ -945,7 +974,7 @@ class Runtime:
         self._hooks = _Ledger(self)
         self.blind = blind
         guarded = [self._guarded(spec) for spec in tools]
-        if self.role != Role.CRITIC:  # the critic does not plan
+        if self.role not in (Role.CRITIC, Role.TUTOR):  # neither the critic nor a tutor plans
             guarded.append(self._plan_tool())
 
         async def instructions_now(_ctx: Any, _agent: Any) -> str:
@@ -1151,6 +1180,7 @@ class Runtime:
         if self._turn is not None:
             raise RuntimeError("a turn is already running on this runtime")
         self.outcome = None
+        self._ran.clear()  # the researcher may have changed the study between two turns
         turn = _Turn(id=turn_id, channel=None)  # type: ignore[arg-type]
         turn.channel = _Channel(self.record, self.delta_window, lambda t: self._base(turn, t))
         self._turn = turn
@@ -1637,6 +1667,20 @@ class Runtime:
         except Exception:
             return None
 
+    async def _preview_refusal(self, spec: ToolSpec, arguments: Mapping[str, Any]) -> str | None:
+        """Why the preview of a call refuses it, else None: other failures still ask."""
+        assert spec.preview is not None
+        try:
+            schema = function_schema(spec.preview, name_override=spec.name)
+            parsed = schema.params_pydantic_model.model_validate(dict(arguments))
+            args, kwargs = schema.to_call_args(parsed)
+            await _settled(spec.preview(*args, **kwargs))
+        except Refused as refused:
+            return refused.reason
+        except Exception:
+            return None
+        return None
+
     async def _decided(
         self,
         turn: _Turn,
@@ -1741,6 +1785,10 @@ class Runtime:
 
     def _guarded(self, spec: ToolSpec, who: tuple[str, str] | None = None) -> FunctionTool:
         schema = function_schema(spec.fn, name_override=spec.name)
+        if ev.WHY in (schema.params_json_schema.get("properties") or {}):
+            # the runtime adds ``why`` to every call and takes it out before the tool runs: a
+            # parameter of that name would never reach the tool
+            raise ValueError(f"tool {spec.name}: {ev.WHY!r} is the runtime's, name it otherwise")
         labels = spec.labels
 
         async def ask_researcher(
@@ -1750,7 +1798,11 @@ class Runtime:
                 return False  # it would be refused: it runs at once and changes nothing
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
                 fit = await _settled(spec.asks(params or {})) is None
-                return fit and (spec.waits is None or spec.waits(params or {}))
+                return fit and (
+                    spec.waits is None or bool(await _settled(spec.waits(params or {})))
+                )
+            if spec.waits is not None and not await _settled(spec.waits(params or {})):
+                return False  # a decision this call does not need approved: made, and told
             if await self._spent(call_id):
                 return True
             evidence = None
@@ -1758,7 +1810,13 @@ class Runtime:
                 evidence = await self._evidenced(spec, params or {})
             if evidence is not None and self._turn is not None:
                 self._turn.evidence[call_id] = evidence
-            return needs_approval(labels, self.mode, evidenced=evidence is not None)
+            asks = needs_approval(labels, self.mode, evidenced=evidence is not None)
+            if asks and spec.preview is not None and self._turn is not None:
+                reason = await self._preview_refusal(spec, ev.split_why(params or {})[0])
+                if reason is not None:  # a card with nothing to show is never put to anyone
+                    self._turn.unpreviewable[call_id] = reason
+                    return False
+            return asks
 
         async def invoke(ctx: ToolContext[Any], arguments: str) -> str:
             turn = self._turn
@@ -1852,6 +1910,9 @@ class Runtime:
         waiting_on = None if self.blocked is None else await _settled(self.blocked(spec.name))
         if waiting_on:
             return await finish("refused", f"refused: {waiting_on}", extra={"reason": "deferred"})
+        if call_id in turn.unpreviewable:
+            reason = turn.unpreviewable.pop(call_id)
+            return await finish("refused", f"refused: {reason}", extra={"reason": "preview"})
         if self.phase_now is not None and spec.name in self.phase_now.refused:
             return await finish(
                 "refused", self.phase_now.refused[spec.name], extra={"reason": "other_phase"}
@@ -1860,13 +1921,10 @@ class Runtime:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
             args, kwargs = schema.to_call_args(parsed)
         except Exception as exc:
-            return await finish(
-                "failed",
-                f"invalid arguments ({type(exc).__name__})",
-                extra={"reason": "invalid_arguments"},
-            )
+            return await finish("failed", _invalid(exc), extra={"reason": "invalid_arguments"})
         again = None
-        if labels.changes_data is None and not labels.decision and spec.asks is None:
+        repeatable = labels.changes_data is None and not labels.decision and spec.asks is None
+        if repeatable and not spec.current:
             again = digest([spec.name, given])
             if again in self._ran:  # the same call twice: the first answer, not a second run
                 note = {
@@ -1878,6 +1936,9 @@ class Runtime:
                 )
         if labels.reads_outcome:
             await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
+        # any call that runs may change what an earlier read showed, even one run beside it
+        self._ran, self._calls = {}, self._calls + 1
+        started = self._calls
         token = _ANSWER.set(turn.answers.get(call_id))
         caller = _CALLER.set((who or (str(self.role), ""))[0])
         try:
@@ -1926,8 +1987,9 @@ class Runtime:
                 refs=refs,
                 extra={"result_sha256": result_sha256},
             )
-        if again is not None and not labels.reads_outcome:
-            self._ran[again] = text
+        # only the call just made answers its twin, and only if no other call started since
+        if again is not None and not labels.reads_outcome and self._calls == started:
+            self._ran = {again: text}
         turn.titles.append(title)
         await self._progress(turn, spec.name)
         return await finish(

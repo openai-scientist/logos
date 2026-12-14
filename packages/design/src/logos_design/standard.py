@@ -63,8 +63,13 @@ class Standard:
     def arms(self) -> list[Arm]:
         return [a for a in (self.arm(k) for k in self.data["arms"]) if a is not None]
 
-    def scheme_why(self, scheme: str) -> str:
-        return self.data["schemes"]["why"][scheme]
+    def scheme_why(self, scheme: str, file_order: bool = False) -> str:
+        """Why ``scheme``; ``file_order``: a rolling scheme on rows whose order is the file's,
+        not a known time (``DataFacts.file_order_only``), where the standard says it."""
+        why = self.data["schemes"]["why"]
+        if file_order and scheme.startswith("rolling") and f"{scheme}_file_order" in why:
+            return why[f"{scheme}_file_order"]
+        return why[scheme]
 
     def locked_why(self, key: str) -> str:
         return self.data["schemes"]["locked"][key]

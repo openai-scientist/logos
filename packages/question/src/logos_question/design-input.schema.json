@@ -288,6 +288,19 @@
           "title": "Unit Keys",
           "type": "array"
         },
+        "one_row_per_unit": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Each unit has exactly one row (no repeated units)",
+          "title": "One Row Per Unit"
+        },
         "time_zero": {
           "anyOf": [
             {
@@ -436,7 +449,33 @@
     },
     "HypothesisSpec": {
       "additionalProperties": false,
+      "description": "One target of the design: a hypothesis, or (``kind=\"question\"``) the question itself when\nthe question stage handed on none, as a describe or measure question does. A question makes\nno prediction and names no refuting result: it says when it is answered (``answered_when``).\nIts design is held to the same plan, seal and record as a hypothesis's.",
+      "else": {
+        "required": [
+          "prediction",
+          "falsification"
+        ]
+      },
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "question"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
       "properties": {
+        "kind": {
+          "default": "hypothesis",
+          "enum": [
+            "hypothesis",
+            "question"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
         "id": {
           "minLength": 1,
           "title": "Id",
@@ -505,16 +544,46 @@
           "type": "string"
         },
         "prediction": {
+          "anyOf": [
+            {
+              "minLength": 3,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "What the hypothesis expects to see",
-          "minLength": 3,
-          "title": "Prediction",
-          "type": "string"
+          "title": "Prediction"
         },
         "falsification": {
+          "anyOf": [
+            {
+              "minLength": 3,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
           "description": "The result that would refute it",
-          "minLength": 3,
-          "title": "Falsification",
-          "type": "string"
+          "title": "Falsification"
+        },
+        "answered_when": {
+          "anyOf": [
+            {
+              "minLength": 3,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A question: when it counts as answered",
+          "title": "Answered When"
         },
         "summary_measure": {
           "anyOf": [
@@ -623,10 +692,27 @@
         "population",
         "contrast",
         "direction",
-        "prediction",
-        "falsification",
         "origin"
       ],
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "prediction"
+              ]
+            },
+            {
+              "required": [
+                "falsification"
+              ]
+            }
+          ]
+        },
+        "required": [
+          "answered_when"
+        ]
+      },
       "title": "HypothesisSpec",
       "type": "object"
     },

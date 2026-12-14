@@ -152,14 +152,24 @@ def design_toolkit(context) -> list[ToolSpec]:
         title="Đọc bản thiết kế {design_id}",
     )
     async def design_read(design_id: str) -> Result:
-        """One design: the researcher's decisions, what the standard filled, every problem with
-        its code, what still blocks the submission, the dry run and the critique."""
+        """Read the saved outcome and its positive class, the researcher's decisions, what the
+        standard filled, the blocking problems, the dry run and the critique."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             _, design = await _load(db, design_id)
         made = _filled(design)
+        data = design.data
+        column = (made.protocol.decisions.outcome if made else None) or data.outcome
+        outcome = {
+            "column": column,
+            "kind": data.outcome_kind if column == data.outcome else None,
+            "positive_class": data.positive_class if column == data.outcome else None,
+        }
         if made is None:
-            return _result({"status": design.status, "decisions": None, "next": "B1"})
+            return _result(
+                {"status": design.status, "outcome": outcome, "decisions": None, "next": "B1"}
+            )
         p = made.protocol
+        dry_data = p.dry_run.provenance.get("data") if p.dry_run else None
         blockers = [
             {"code": x.code, "field": x.field, "message": x.message}
             for x in made.problems
@@ -170,6 +180,7 @@ def design_toolkit(context) -> list[ToolSpec]:
                 "status": design.status,
                 "question": p.question.text,
                 "question_type": p.question_type,
+                "outcome": outcome,
                 "decisions": p.decisions.model_dump(mode="json"),
                 "level": p.level,
                 "matrix": [c.model_dump(mode="json") for c in p.matrix],
@@ -182,6 +193,14 @@ def design_toolkit(context) -> list[ToolSpec]:
                     "status": p.dry_run.status,
                     "problems": [f.model_dump(mode="json") for f in p.dry_run.problems],
                     "configs": [c.model_dump(mode="json") for c in p.dry_run.configs],
+                    "data": None
+                    if not dry_data
+                    else {
+                        "part": dry_data.get("part"),
+                        "rows": dry_data.get("rows"),
+                        "sealed_rows_untouched": dry_data.get("sealed_rows_untouched"),
+                        "outcome_shuffled": dry_data.get("outcome_shuffled_with_seed") is not None,
+                    },
                 },
                 "critique_open": [
                     i.model_dump(mode="json")

@@ -155,8 +155,6 @@ async def test_package_view_uses_stored_combine_without_touching_file_store():
         column_names=["id", "x"],
         source_type="upload",
         source_details=None,
-        storage="platform",
-        disclosure="standard",
         runner_id=None,
         created_by_user_id=uuid4(),
         created_at=datetime.now(UTC),

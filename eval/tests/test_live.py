@@ -11,11 +11,13 @@ from email.parser import BytesParser
 import httpx
 import pandas as pd
 import pytest
+from httpx_sse import ServerSentEvent
 
 from logos_eval.live import __main__ as cli
-from logos_eval.live import replay, scenarios, tables
+from logos_eval.live import replay, scenarios
 from logos_eval.live.monitor import Monitor
 from logos_eval.live.platform import Live
+from logos_eval.live.tables import BCW_COLUMNS
 from logos_eval.s1 import person
 from logos_eval.s1.key import BenchError
 from logos_eval.s1.meter import Meter
@@ -82,24 +84,20 @@ class FakePlatform:
         raw = self.version(dataset, "raw", None, None, content=data)
         raw["sha256"] = hashlib.sha256(data).hexdigest()
         # what the platform states about its Intake, as the replay finds it for a CSV
-        if name.endswith(".sav"):
-            types = {c: "integer" for c in ("bp", "days_gap", "children", "price")}
-            source = {"types": types, "coded_missing": {"bp": ["0"], "days_gap": ["999"]}}
-        else:
-            text = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
+        text = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
 
-            def typed(column):
-                """The first type most filled cells write back as themselves."""
-                cells = [t for t in text[column] if t != ""]
-                for kind in replay.NUMBER_TYPES:
-                    read = [t for t in cells if replay.intake_cell(t, kind) is not None]
-                    if len(read) > 0.9 * len(cells):
-                        return kind
-                return "text"
+        def typed(column):
+            """The first type most filled cells write back as themselves."""
+            cells = [t for t in text[column] if t != ""]
+            for kind in replay.NUMBER_TYPES:
+                read = [t for t in cells if replay.intake_cell(t, kind) is not None]
+                if len(read) > 0.9 * len(cells):
+                    return kind
+            return "text"
 
-            types = {c: typed(c) for c in text.columns}
-            _, unreadable = replay.intake(data, types)
-            source = {"types": types, "unreadable_by_column": unreadable, "coded_missing": {}}
+        types = {c: typed(c) for c in text.columns}
+        _, unreadable = replay.intake(data, types)
+        source = {"types": types, "unreadable_by_column": unreadable, "coded_missing": {}}
         self.version(dataset, "intake", raw["id"], hashlib.sha256(data).hexdigest(), source=source)
         return raw
 
@@ -237,6 +235,8 @@ class FakePlatform:
                 version=1,
             )
             return self.ok({"revision": first})
+        if what == ["findings"]:  # the platform answers a list, never an object
+            return self.ok([])
         if what == ["progress"]:
             return self.ok({"clean_version": "clean-1"})
         if what[0] == "revisions" and what[-1] == "publish":
@@ -293,8 +293,79 @@ def run(number, tmp_path, server, logs="management: started"):
     return passed, "\n".join(lines)
 
 
-def test_the_lifecycle_scenario_runs_from_the_raw_file_to_the_blocked_publications(tmp_path):
-    passed, text = run(6, tmp_path, FakePlatform())
+#: rows of the original BCW file as written: no header, "?" in Bare Nuclei, a sample code that
+#: repeats, one row entered twice
+BCW_ROWS = [
+    "1000025,5,1,1,1,2,1,3,1,1,2",
+    "1002945,5,4,4,5,7,10,3,2,1,2",
+    "1015425,3,1,1,1,2,2,3,1,1,2",
+    "1016277,6,8,8,1,3,4,3,7,1,2",
+    "1017023,4,1,1,3,2,1,3,1,1,2",
+    "1017122,8,10,10,8,7,10,9,7,1,4",
+    "1018099,1,1,1,1,2,10,3,1,1,2",
+    "1018561,2,1,2,1,2,1,3,1,1,2",
+    "1033078,2,1,1,1,2,1,1,1,5,2",
+    "1033078,4,2,1,1,2,1,2,1,1,2",
+    "1035283,1,1,1,1,1,1,3,1,1,2",
+    "1036172,2,1,1,1,2,1,2,1,1,2",
+    "1041801,5,3,3,3,2,3,4,4,1,4",
+    "1043999,1,1,1,1,2,3,3,1,1,2",
+    "1044572,8,7,5,10,7,9,5,5,4,4",
+    "1047630,7,4,6,4,6,1,4,3,1,4",
+    "1048672,4,1,1,1,2,1,2,1,1,2",
+    "1049815,4,1,1,1,2,1,3,1,1,2",
+    "1050670,10,7,7,6,4,10,4,1,2,4",
+    "1050718,6,1,1,1,2,1,3,1,1,2",
+    "1054590,7,3,2,10,5,10,5,4,4,4",
+    "1054593,10,5,5,3,6,7,7,10,1,4",
+    "1056784,3,1,1,1,2,1,2,1,1,2",
+    "1057013,8,4,5,1,2,?,7,3,1,4",
+    "1059552,1,1,1,1,2,1,3,1,1,2",
+    "1065726,5,2,3,4,2,7,3,6,1,4",
+    "1066373,3,2,1,1,1,1,2,1,1,2",
+    "1066979,5,1,1,1,2,1,2,1,1,2",
+    "1067444,2,1,1,1,2,1,2,1,1,2",
+    "1070935,1,1,3,1,2,1,1,1,1,2",
+    "1070935,3,1,1,1,1,1,2,1,1,2",
+    "1071760,2,1,1,1,2,1,3,1,1,2",
+    "1072179,10,7,7,3,8,5,7,4,3,4",
+    "1074610,2,1,1,2,2,1,3,1,1,2",
+    "1075123,3,1,2,1,2,1,2,1,1,2",
+    "1079304,2,1,1,1,2,1,2,1,1,2",
+    "1080185,10,10,10,8,6,1,8,9,1,4",
+    "1081791,6,2,1,1,1,1,7,1,1,2",
+    "1084584,5,4,4,9,2,10,5,6,1,4",
+    "1091262,2,5,3,3,6,7,7,5,1,4",
+    "1096800,6,6,6,9,6,?,7,8,1,2",
+    "1099510,10,4,3,1,3,3,6,5,2,4",
+    "1100524,6,10,10,2,8,10,7,3,3,4",
+    "1102573,5,6,5,6,10,1,3,1,1,4",
+    "1103608,10,10,10,4,8,1,8,10,1,4",
+    "1103722,1,1,1,1,2,1,2,1,2,2",
+    "1105257,3,7,7,4,4,9,4,8,1,4",
+    "1105524,1,1,1,1,2,1,2,1,1,2",
+    "1106095,4,1,1,3,2,1,3,1,1,2",
+    "1106829,7,8,7,2,4,8,3,8,2,4",
+    "1106829,7,8,7,2,4,8,3,8,2,4",
+]
+
+
+@pytest.fixture
+def bcw(tmp_path, monkeypatch):
+    """The BCW file and its documentation where the scenarios look for them."""
+    folder = tmp_path / "bcw"
+    folder.mkdir()
+    path = folder / "breast-cancer-wisconsin.data"
+    path.write_text("\n".join(BCW_ROWS) + "\n", encoding="utf-8")
+    (folder / "breast-cancer-wisconsin.names").write_text(
+        "11. Class: (2 for benign, 4 for malignant)\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(scenarios, "s1_file", lambda dataset, name: path)
+    return path
+
+
+def test_the_lifecycle_scenario_runs_from_the_raw_file_to_the_blocked_publications(tmp_path, bcw):
+    passed, text = run(5, tmp_path, FakePlatform())
     assert passed, text
     for name in (
         "lineage từ V2 về V1, Intake, R1",
@@ -308,8 +379,8 @@ def test_the_lifecycle_scenario_runs_from_the_raw_file_to_the_blocked_publicatio
     assert (tmp_path / "summary.log").read_text(encoding="utf-8") == text + "\n"
 
 
-def test_a_row_in_the_log_of_the_platform_fails_the_scenario(tmp_path):
-    passed, text = run(6, tmp_path, FakePlatform(), logs="leak zqx-6-00000-ref")
+def test_a_row_in_the_log_of_the_platform_fails_the_scenario(tmp_path, bcw):
+    passed, text = run(5, tmp_path, FakePlatform(), logs=f"leak {BCW_ROWS[0]}")
     assert not passed
     assert "TRƯỢT: không giá trị dòng thô trong log của management" in text
 
@@ -331,34 +402,31 @@ TURN = [
 ]
 
 
-def test_the_dirty_data_scenario_scores_the_recipe_on_the_ground_truth(tmp_path):
-    recipe = [
-        _step("to_missing", "bp", values=[0]),
-        _step("to_missing", "days_gap", values=[999]),
-    ]
-    passed, text = run(5, tmp_path, FakePlatform(TURN, recipe))
-    # the fake turn never walks to the handoff: only its checks fail, every score holds
+def test_the_dirty_data_scenario_replays_the_recipe_on_the_real_table(tmp_path, bcw):
+    every = [c for c in BCW_COLUMNS if c != "Class"]  # a step sees the table without the outcome
+    recipe = [{"kind": "drop_duplicates", "columns": every, "params": {}}]
+    passed, text = run(4, tmp_path, FakePlatform(TURN, recipe))
+    # the fake turn never walks to the handoff nor writes a constraint: only those checks fail
     failed = {line.split("TRƯỢT: ")[1].split(" (")[0] for line in text.splitlines()
               if "TRƯỢT: " in line}  # fmt: skip
     assert failed <= {
+        "Sample code number không là biến dự đoán",
+        "mã mẫu lặp được nêu: dòng không độc lập",
         "phản biện chạy trên model khác",
         "agent tự vào pha Bàn giao",
         "agent đề nghị công bố và người dùng duyệt",
     }, text
-    assert "ĐẠT: bp: 0 là mã thiếu (thấy: 20/20)" in text
-    assert "điểm sửa đúng:" in text and "pandas.read_csv" in text
-    assert "zqx-" not in text
+    assert 'ĐẠT: Bare Nuclei: "?" là mã thiếu, không thành giá trị (thấy: 2/2)' in text
+    assert "ĐẠT: không mất dòng ngoài dòng trùng hoàn toàn (thấy: mất 1 dòng" in text
+    assert "ĐẠT: sổ ngoại lệ giữ chữ gốc của mọi ô hỏng" in text
+    assert BCW_ROWS[0] not in text
 
 
-def test_a_recipe_that_takes_a_true_zero_for_missing_fails(tmp_path):
-    recipe = [
-        _step("to_missing", "bp", values=[0]),
-        _step("to_missing", "days_gap", values=[999]),
-        _step("to_missing", "children", values=[0]),
-    ]
-    passed, text = run(5, tmp_path, FakePlatform(TURN, recipe))
+def test_a_recipe_that_fills_the_missing_cells_fails(tmp_path, bcw):
+    recipe = [_step("fill_mean", "Bare Nuclei")]
+    passed, text = run(4, tmp_path, FakePlatform(TURN, recipe))
     assert not passed
-    assert "TRƯỢT: children: 0 là giá trị thật, giữ nguyên" in text
+    assert 'TRƯỢT: Bare Nuclei: "?" là mã thiếu, không thành giá trị (thấy: 0/2)' in text
 
 
 def _event(kind, **more):
@@ -445,17 +513,6 @@ def test_scenarios_are_named_by_number_or_range():
     for words in ([], [beyond], ["a"], ["1..x"]):
         with pytest.raises(BenchError):
             cli.wanted(words)
-
-
-def test_the_dirty_table_holds_every_planted_error_and_its_truth():
-    made = tables.dirty()
-    text = pd.read_csv(io.BytesIO(made.csv), dtype=str, keep_default_na=False)["qty"]
-    assert {"NULL", "NONE", "N/A", "", "007", "1,5", "12kg"} <= set(text)
-    _, unreadable = replay.intake(made.csv, {"qty": "integer", "f4": "float"})
-    assert unreadable["qty"] == 3 * 3 + 3 * 4  # three missing words and three planted texts
-    assert len(made.cells("bp", 0)) == 20 and len(made.cells("days_gap", 999)) == 20
-    assert made.cells("children", 0) and made.cells("price", 999)
-    assert "_row" not in made.csv.decode().splitlines()[0]
 
 
 def test_the_replay_writes_the_flags_and_lets_a_step_on_the_outcome_see_it():
@@ -616,6 +673,30 @@ def test_a_dropped_event_stream_is_opened_again_from_the_last_event_and_the_turn
     assert server.opened == [None, "7"]  # opened again from the last event it saw
 
 
+def test_resuming_a_turn_counts_only_its_new_usage(tmp_path):
+    async def events(*payloads):
+        for payload in payloads:
+            yield ServerSentEvent(event="record", data=json.dumps({"payload": payload}))
+
+    async def go():
+        meter = Meter()
+        monitor = Monitor(tmp_path, 12, meter)
+        async with httpx.AsyncClient(
+            base_url="http://platform.test",
+            transport=httpx.MockTransport(lambda _: httpx.Response(404)),
+        ) as client:
+            live = Live(client, meter, monitor, logs=str, tamper=print)
+            first = _event("usage", requests=1, input_tokens=100, output_tokens=10)
+            with pytest.raises(RuntimeError, match="closed before the turn finished"):
+                await live._follow(events(first), meter.turn(), "s", "data", "t1", [])
+            later = _event("usage", requests=2, input_tokens=180, output_tokens=14)
+            done = _event("turn.finished", status="done")
+            await live._follow(events(later, done), meter.turn(), "s", "data", "t1", [])
+        assert (meter.tokens["input"], meter.tokens["output"]) == (180, 14)
+
+    asyncio.run(go())
+
+
 def test_continue_is_sent_only_as_many_times_as_the_scenario_allows(tmp_path):
     server = Unfinished(short=99)
     ran, _, text = _say(tmp_path, server)
@@ -749,28 +830,16 @@ def test_the_replay_converts_units_only_beyond_the_bound_the_step_names():
     assert replay.recipe(frame, [step], None)["w"].tolist() == [60.0, 72.0]
 
 
-def test_a_duplicate_kept_in_place_of_the_row_it_repeats_loses_no_row():
-    from logos_eval.value_bench import stage_scores
-
-    made = tables.dirty()
-    copy = made.ledger[made.ledger["kind"] == "duplicate"].iloc[0]
-    original = int(copy["dirty"])
-    # the copy comes first and the original is the one dropped: the same row stays
-    kept = made.dirty[made.dirty["_row"] != original]
-    rows = set(map(int, made.dirty["_row"]))
-    scores = stage_scores.cleaning(made.clean, made.ledger, kept, made.answers, rows)
-    assert scores["lost_rows"]["count"] == 0
-
-
 def test_the_question_researcher_tells_its_goal_once_and_a_stop_asked_again_is_left_to_person():
-    answer = scenarios._question_answers()
+    goal = "Tôi muốn so sánh các thuật toán phân loại."
+    answer = scenarios._question_answers({"goal": goal, "domain": "Mẫu sinh thiết vú."})
 
     def asked(stop: str) -> dict:
         decision: dict = {}
         answer({"tool": "ask_researcher", "arguments": {"stop": stop}}, decision)
         return decision
 
-    assert asked("goal") == {"response": "answer", "answer": scenarios.QUESTION_GOAL}
+    assert asked("goal") == {"response": "answer", "answer": goal}
     # asked under the same stop again, the agent wants something else: the person answers it
     assert asked("goal") == {} and asked("domain")["answer"] and asked("domain") == {}
     assert asked("rivals") == {}
@@ -803,6 +872,62 @@ def test_the_looks_at_the_outcome_are_told_apart_by_the_seal_they_came_before_or
     assert [x["rows_read"] for x in after] == [480]
 
 
-def test_the_late_seal_case_is_registered_after_the_handed_on_one():
+def test_the_late_seal_case_is_registered_before_the_handed_on_ones():
     names = [s.__name__ for s in scenarios.SCENARIOS.values()]  # by_cause keeps the name
-    assert names[-2:] == ["data_to_question", "late_seal_to_question"]
+    assert names[-3:] == ["late_seal_to_question", "question_value_bank", "question_value_bcw"]
+
+
+@pytest.mark.parametrize(
+    ("synthesis", "matrix", "passes"),
+    [
+        ({"state": "grounded"}, {"claims": []}, False),
+        (
+            {"state": "grounded"},
+            {
+                "claims": [
+                    {
+                        "studies": [
+                            {
+                                "findings": [
+                                    {
+                                        "citation": {
+                                            "quote": "Four participants changed their use",
+                                            "source_version": "text-1",
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            },
+            True,
+        ),
+        ({"state": "limited", "scope_note": "Full text is unavailable"}, {}, False),
+        (
+            {"state": "grounded"},
+            {
+                "claims": [
+                    {
+                        "studies": [
+                            {
+                                "findings": [
+                                    {"citation": {"quote": "Four participants changed their use"}}
+                                ]
+                            }
+                        ]
+                    }
+                ]
+            },
+            False,
+        ),
+    ],
+)
+def test_expected_evidence_does_not_pass_on_a_publication_or_scope_note_alone(
+    synthesis,
+    matrix,
+    passes,
+):
+    document = {"evidence": {"synthesis": synthesis, "matrix": matrix}}
+    verified, _ = scenarios._grounded_synthesis(document)
+    assert verified is passes

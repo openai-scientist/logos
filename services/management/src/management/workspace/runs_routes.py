@@ -24,10 +24,12 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.workspace import final_review, kinds, runs
+from management.workspace import intake as question_intake
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
 from management.workspace.data.tables import ParentUnreadable, label_of, measure_line
+from management.workspace.intake import QuestionIntake
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import study_writes
 from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
@@ -79,6 +81,7 @@ class RunStart(BaseModel):
     mode: Literal["guided", "together", "auto"] | None = Field(
         default=None, description="The agent session's mode; the latest session's by default."
     )
+    question_intake: QuestionIntake | None = None
 
 
 class RunFinish(BaseModel):
@@ -143,6 +146,8 @@ async def start_run(
     app_state = request.app.state
     await _contributes(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
+    if body.question_intake is not None and workspace.kind != "question":
+        raise APIError(422, "INVALID_INTAKE", "Question intake belongs to a Question Workspace")
     chosen = await _resolve(app_state, db, project_id, workspace, body)
     if body.until:
         await ensure_turn_allowed(app_state, db, project_id)
@@ -160,10 +165,15 @@ async def start_run(
     await db.commit()
     async with study_writes(app_state, workspace_id) as writes:
         held = await _workspace(writes, project_id, workspace_id)
+        intake = (
+            await question_intake.snapshot(writes, project_id, body.question_intake)
+            if body.question_intake is not None
+            else None
+        )
         made = await runs.start_run(
             writes, app_state, held, actor_user_id=principal.user.id, title=body.title,
             purpose=body.purpose, datasets=chosen.described if chosen.opened is None else None,
-            plan=plan or None,
+            plan=plan or None, question_intake=intake,
         )  # fmt: skip
     work: dict[str, Any] = {"opened": False, "checks_job_id": None, "session_id": None,
                             "turn_id": None}  # fmt: skip
@@ -468,7 +478,9 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
                 return run.item()
             await runs.ensure_finishable(writes, held, run)
             if kinds.kind_of(held.kind).review_gates_completion:
-                await final_review.require_review(writes, held, run)
+                await final_review.require_review(
+                    writes, held, run, missing_message=prepared.review_required_message
+                )
             await prepared.publish(writes, held, run, cleanup)
             done = await runs.finish_run(
                 writes,

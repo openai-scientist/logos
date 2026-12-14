@@ -43,7 +43,7 @@ def verified(row: StudyRecord) -> dict[str, Any] | None:
     if manifest is None:
         return None
     if not verify_product(manifest) or manifest["result"].get("content_sha256") != sha256(
-        row.payload["data"]
+        row.payload.get("data")
     ):
         raise APIError(409, "PRODUCT_INTEGRITY", "The published product does not match its hash")
     return manifest

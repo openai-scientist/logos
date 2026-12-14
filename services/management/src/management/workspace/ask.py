@@ -6,8 +6,8 @@ the agent chose is told and does not wait, and the researcher's response is one 
 written as a record of the Workspace (``ask.*``):
 
 - ``choose`` (one of the options) or ``answer`` (Other, their own words): kept as given
-  (``ask.resolved``). "I don't know" is an answer too: the agent applies the recommended option,
-  the safe default, under its own name;
+  (``ask.resolved``). "I don't know" is an answer too: the agent decides on the evidence, under
+  its own name, and says why;
 - ``clarify``: they asked back, the agent answers then asks again (``ask.clarified``);
 - ``defer``: the question stays open and the tools it ``blocks`` wait (``ask.deferred``).
 
@@ -40,11 +40,11 @@ RESOLVED = "ask.resolved"
 CLARIFIED = "ask.clarified"
 METHOD_CHOSEN = "ask.method_chosen"
 #: What the agent does with the researcher's own words: an answer is kept as given, and when it
-#: says they do not know, the recommended option (the safe default) applies under the agent's name.
+#: says they do not know, the agent decides under its own name and says why.
 OWN_WORDS_NEXT = (
     "the researcher answered in their own words: act on them; if they say they do not know (or the "
-    "documents do not say), apply your recommended option yourself, as your decision, and write a "
-    "limitation only where not knowing changes the result"
+    "documents do not say), not knowing is not a no: decide it yourself on the evidence, as your "
+    "decision, say why and what would change it, and go on"
 )
 #: The words of a result of the flow, besides the researcher's own.
 WORDS = ("response", "answer", "chosen", "clarify", "blocked", "next", "method", "choose",
@@ -164,14 +164,6 @@ async def own_words(
             and _text(put.get("question")) == _text(question)
         ):
             return str(r.get("answer") or ""), dict(put.get("arguments") or {})
-    return None
-
-
-def recommended_of(arguments: dict[str, Any]) -> str | None:
-    """The label of the recommended option of a question's arguments: its safe default."""
-    for o in arguments.get("options") or []:
-        if isinstance(o, dict) and o.get("recommended"):
-            return _text(o.get("label")) or None
     return None
 
 

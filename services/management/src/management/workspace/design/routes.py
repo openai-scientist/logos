@@ -48,6 +48,7 @@ from management.workspace.design import (
     critic,
     exports,
     facts,
+    hand_on,
     handoff,
     intake,
     run,
@@ -813,7 +814,11 @@ async def _create_from_input(
     """One design from one hypothesis of a document: the hypothesis pinned as its question, the
     researcher's own words its first decisions, the hypothesis stage's suggestions proposals."""
     hypothesis = doc.hypothesis(hid)
-    data = facts.with_outcome(data, hypothesis.outcome)
+    outcome = hypothesis.outcome
+    declared = doc.data.column(outcome.column) if outcome is not None else None
+    data = facts.with_outcome(
+        data, outcome, declared_binary=bool(declared and declared.kind == "binary")
+    )
     standard = load()
     offered = list(
         standard.metrics(data.outcome_kind).get("offered", [])
@@ -2273,3 +2278,35 @@ async def explain_field(
         raise _refused(error) from error
     await db.commit()
     return ok(why(None if made is None else made.protocol, field[:80]))
+
+
+@router.post(
+    "/families/{family_key}/hand-on", status_code=201, response_model=ApiResponse[dict[str, Any]]
+)
+async def hand_on_family(
+    project_id: UUID,
+    workspace_id: UUID,
+    family_key: str,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Hand a family of locked designs on to Execution (``hand_on``): one object, every member's
+    locked Protocol and run function, the one data version they read. ``family_key``: the
+    family's key, or the id of a design made alone. The link to Execution then goes through the
+    Project Manager like every link, from the Run that made it."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        held = await writes.get(Workspace, workspace.id, with_for_update=True)
+        row = await hand_on.hand_on(
+            writes, request.app.state, held, family_key, actor_user_id=principal.user.id
+        )
+        return ok(
+            {
+                "id": row.object_id,
+                "version": row.version,
+                "kind": row.object_kind,
+                **hand_on.preview(row.payload["data"]),
+            }
+        )

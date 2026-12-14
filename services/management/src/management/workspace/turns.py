@@ -21,7 +21,7 @@ import logging
 import os
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -46,7 +46,7 @@ from logos_agent.events import FINISHED, PLAN_UPDATED, TOOL_STARTED, TURN_FINISH
 from logos_agent.events import VERSION as EVENTS_VERSION
 from logos_agent.framing import RULE as OUTSIDE_TEXT
 from logos_contract.language import DEFAULT_LANGUAGE, language_rule
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from management.core.errors import APIError
 from management.core.telemetry import emit
@@ -54,7 +54,7 @@ from management.infra.secret_box import SecretBoxError
 from management.projects.settings_service import effective_section
 from management.research.models import CredentialVersion, ModelProfile
 from management.workspace import context as context_engine
-from management.workspace import evidence, kinds, objects, products
+from management.workspace import evidence, intake, kinds, objects, products, tutor
 from management.workspace import phases as phase_service
 from management.workspace.ask import blocked_of, with_asked_back
 from management.workspace.data.agent import STUDY_RECORD, agent_toolkit, hanging_of
@@ -68,15 +68,24 @@ from management.workspace.record import (
     CORRELATION,
     Actor,
     append_record,
+    core_id,
     hub_of,
     study_reads,
     study_writes,
+)
+from management.workspace.record import (
+    object_id as record_object_id,
 )
 from management.workspace.runs import instructions_for, open_run, turn_key
 from management.workspace.skill_context import skill_source
 
 logger = logging.getLogger("management.workspace.turns")
 
+#: What every agent of a Workspace is told, the one at work and the tutor alike.
+INSTRUCTIONS_COMMON = (
+    "Use only your tools. You may read this Workspace's objects and the pinned versions of its "
+    "inputs, nothing else. " + OUTSIDE_TEXT
+)
 INSTRUCTIONS = (
     "You are the agent of one Workspace of a research Study. Use only your tools. You may read "
     "this Workspace's objects and the pinned versions of its inputs, nothing else. What you "
@@ -140,10 +149,21 @@ def budget_of(context: "WorkspaceContext") -> Callable[[], Awaitable[bool]]:
     return over
 
 
-def _session_records(query, design_session_id: UUID | None):
-    if design_session_id is None:
-        return query.where(StudyRecord.payload["design_id"].as_string().is_(None))
-    return query.where(StudyRecord.payload["session_id"].as_string() == str(design_session_id))
+def scoped(session: AgentSession) -> bool:
+    """Whether a session keeps to its own records: a design's conversation, or a researcher's
+    tutor. The other sessions of a Workspace share its records, its plan and its Run."""
+    return getattr(session, "design_id", None) is not None or session.role == Role.TUTOR
+
+
+def _session_records(query, own_session_id: UUID | None):
+    """The records of one scoped session, or (None) those of the Workspace's shared sessions."""
+    if own_session_id is None:
+        role = StudyRecord.payload["role"].as_string()
+        return query.where(
+            StudyRecord.payload["design_id"].as_string().is_(None),
+            or_(role.is_(None), role != Role.TUTOR.value),
+        )
+    return query.where(StudyRecord.payload["session_id"].as_string() == str(own_session_id))
 
 
 async def continuation(
@@ -152,7 +172,7 @@ async def continuation(
     text: str,
     running: frozenset[str] = frozenset(),
     *,
-    design_session_id: UUID | None = None,
+    own_session_id: UUID | None = None,
 ) -> str:
     """``text``, or ``text`` after a summary of the turn before when it ended ``incomplete`` or
     was ``interrupted`` (it started, never finished and is not among the ``running`` ones: its
@@ -163,7 +183,7 @@ async def continuation(
         StudyRecord.workspace_id == workspace_id,
         StudyRecord.kind.in_(("turn.started", "turn.finished", "tool.started", "tool.finished")),
     )
-    query = _session_records(query, design_session_id)
+    query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
         rows = (await db.execute(query.order_by(StudyRecord.seq.desc()).limit(400))).all()
     rows.reverse()
@@ -305,8 +325,8 @@ class StudyRecordPort:
         payload = dict(event)
         if self.context.design_id is not None:
             payload["design_id"] = self.context.design_id
-            if self.context.session_id is not None:
-                payload["session_id"] = str(self.context.session_id)
+        if self.context.session_id is not None:
+            payload["session_id"] = str(self.context.session_id)
         async with study_writes(self.context.app_state, self.context.workspace_id) as db:
             row = await append_record(
                 db,
@@ -331,7 +351,12 @@ class StudyRecordPort:
                     db,
                     self.context.workspace_id,
                     kind=EXPOSURE,
-                    payload=exposure(event, self.context.scope, sealed),
+                    payload={
+                        **exposure(event, self.context.scope, sealed),
+                        **(
+                            {"session_id": payload["session_id"]} if "session_id" in payload else {}
+                        ),
+                    },
                     actor_kind="agent",
                     actor_user_id=self.context.user_id,
                     actor_label=f"{event.get('role')}:{event.get('model')}",
@@ -378,10 +403,49 @@ def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
 
 
 def read_input_tool(context: WorkspaceContext) -> ToolSpec:
-    async def one(db, object_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
-        """An object of this Workspace, or the pinned version of one of its inputs, and its
-        ref; ``Refused`` with what may be read instead."""
+    async def one(
+        name: str,
+        topic: str | None,
+        query: str | None,
+        cursor: int,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Resolve context locators without taking the lock twice."""
+        project_doc = (
+            name.startswith(context_engine.DOC) and len(name) == len(context_engine.DOC) + 12
+        )
+        if context.design_id is None and (project_doc or name.startswith(context_engine.RECORD)):
+            if topic is not None:
+                raise Refused("topic applies to the pinned data publication")
+            reader = next(
+                t for t in context_engine.context_toolkit(context) if t.name == "context_read"
+            )
+            result = await reader.fn(name, page=max(1, cursor))
+            return result.data, objects.ref("source", name, None)
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            return await read_object(db, name, topic, query, cursor)
+
+    async def read_object(db, name: str, topic: str | None, query: str | None, cursor: int):
+        object_id = name
+        wanted = None
+        if name.startswith(context_engine.INPUT):
+            object_id, _, number = name.removeprefix(context_engine.INPUT).rpartition("@")
+            if not object_id or not number.isdecimal():
+                raise Refused("use the context input ref, including its version")
+            wanted = int(number)
         version = await objects.latest_version(db, context.study_id, object_id)
+        if version is None and context.kind == "question" and wanted is None:
+            workspace = await db.get(Workspace, context.workspace_id)
+            run = await intake.current(db, workspace)
+            if run is not None and core_id(object_id) == object_id:
+                for scope in (UUID(run.id), workspace.id):
+                    candidate = record_object_id(object_id, scope)
+                    if version := await objects.latest_version(db, context.study_id, candidate):
+                        object_id = candidate
+                        break
+        if version is None and core_id(object_id) == object_id:  # the core id of an object here
+            candidate = record_object_id(object_id, context.workspace_id)
+            if version := await objects.latest_version(db, context.study_id, candidate):
+                object_id = candidate
         if version is None:
             if context.design_id is not None:
                 raise Refused(f"No readable object {object_id!r} in this design session.")
@@ -398,16 +462,19 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
                 "columns have their own tools."
             )
         first = await objects.creation(db, context.study_id, object_id, 1)
+        if first is None:
+            raise Refused("The input's identity could not be read.")
         if context.design_id is not None and (
             (first.object_kind == "design.protocol" and object_id != context.design_id)
             or first.object_kind == "workspace.run"
         ):
             raise Refused("This session is scoped to its open design.")
-        if first.workspace_id != context.workspace_id:
+        if first.workspace_id != context.workspace_id or wanted is not None:
+            workspace = await db.get(Workspace, context.workspace_id)
             pinned = [
                 item
-                for item in await objects.active_inputs(db, context.workspace_id)
-                if item.object_id == object_id
+                for item in await intake.inputs(db, workspace)
+                if item.object_id == object_id and (wanted is None or item.version == wanted)
             ]
             if not pinned:
                 raise Refused(
@@ -416,11 +483,29 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
                 )
             version = pinned[-1].version
         row = await objects.creation(db, context.study_id, object_id, version)
+        if row is None:
+            raise Refused("the selected input version is unavailable")
+        if row.object_kind == "question.proposedsources":
+            raise Refused("Approve the proposed papers before citing them as evidence.")
+        if context.kind == "question" and row.workspace_id == context.workspace_id:
+            workspace = await db.get(Workspace, context.workspace_id)
+            run = await intake.current(db, workspace)
+            if run is not None and not run.holds(row.seq):
+                raise Refused("This object was produced outside the current Research Run.")
         data = row.payload.get("data", {})
         try:
             manifest = products.verified(row)
+            read_pinned = kinds.kind_of(context.kind).read_pinned
+            if read_pinned is not None and row.object_kind == "data.handoff":
+                workspace = await db.get(Workspace, context.workspace_id)
+                facts = await read_pinned(db, workspace, object_id, version, topic, query, cursor)
+                if facts is not None:
+                    return facts, objects.ref(row.object_kind, object_id, version)
+                topic = None
         except APIError as error:
             raise Refused(str(error)) from error
+        if topic is not None:
+            raise Refused("topic applies to the pinned data publication")
         if manifest is not None:
             data = {**data, "product": manifest}
         return data, objects.ref(row.object_kind, object_id, version)
@@ -432,25 +517,33 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         words=["objects", "refused"],
         title="Read object {object_id}",
     )
-    async def read_input(object_id: str, also: list[str] | None = None) -> Result:
-        """Read an object of this Workspace, or the pinned version of one of its inputs. To read
-        several, give the others in ``also``: one call reads them all (each refused one says
-        why)."""
-        async with study_reads(context.app_state, context.workspace_id) as db:
-            if not also:
-                data, ref = await one(db, object_id)
-                return Result(data, refs=[ref])
-            read: dict[str, Any] = {}
-            refused: dict[str, str] = {}
-            refs = []
-            for name in dict.fromkeys([object_id, *also]):
-                try:
-                    data, ref = await one(db, name)
-                except Refused as error:
-                    refused[name] = str(error)
-                    continue
-                read[name] = data
-                refs.append(ref)
+    async def read_input(
+        object_id: str,
+        also: list[str] | None = None,
+        topic: str | None = None,
+        query: str | None = None,
+        cursor: int = 0,
+    ) -> Result:
+        """Read a context ref (doc:, record:, input:…@version) or an object ID. In HWS a pinned
+        DSW publication opens with a compact overview. Read dictionary, profile, findings,
+        analyses, patterns, transformations, candidates, constraints, or exposure by topic.
+        Query narrows the topic and cursor reads its next page. Use topic=publication to read the
+        entire pinned object. Use also to read additional refs, with errors returned for each
+        unavailable item."""
+        if not also:
+            data, ref = await one(object_id, topic, query, cursor)
+            return Result(data, refs=[ref])
+        read: dict[str, Any] = {}
+        refused: dict[str, str] = {}
+        refs = []
+        for name in dict.fromkeys([object_id, *also]):
+            try:
+                data, ref = await one(name, topic if name == object_id else None, query, cursor)
+            except Refused as error:
+                refused[name] = str(error)
+                continue
+            read[name] = data
+            refs.append(ref)
         return Result(
             {"objects": read, **({"refused": refused} if refused else {})},
             refs=refs, words=[*read, *refused, *refused.values()],
@@ -476,13 +569,13 @@ def memory_of(app_state, session_id: UUID) -> SQLAlchemySession:
 
 
 async def plan_of(
-    app_state, workspace_id: UUID, *, design_session_id: UUID | None = None
+    app_state, workspace_id: UUID, *, own_session_id: UUID | None = None
 ) -> list[dict[str, Any]]:
-    """The latest agent task list in the Workspace or in an individual design session."""
+    """The latest agent task list in the Workspace or in a scoped session."""
     query = select(StudyRecord.payload).where(
         StudyRecord.workspace_id == workspace_id, StudyRecord.kind == PLAN_UPDATED
     )
-    query = _session_records(query, design_session_id)
+    query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
         payload = await db.scalar(query.order_by(StudyRecord.seq.desc()).limit(1))
     return list((payload or {}).get("steps") or [])
@@ -525,13 +618,17 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     """``build_runtime``, with the data sandbox when the data Workspace runs its default
     toolkit: the sandbox's tables are read from the Study Record first. The runtime remembers
     the session's conversation and goes on with the Workspace's plan."""
-    design_scoped = getattr(session, "design_id", None) is not None
-    plan = await plan_of(
-        app_state, workspace.id, design_session_id=session.id if design_scoped else None
+    own = scoped(session)
+    tutor = session.role == Role.TUTOR
+    # a tutor keeps no plan: it explains the work, it does not do it
+    plan = (
+        None
+        if tutor
+        else await plan_of(app_state, workspace.id, own_session_id=session.id if own else None)
     )
     async with study_reads(app_state, workspace.id) as db:
         active_run = await open_run(db, workspace.id)
-        run_note = None if design_scoped else instructions_for(active_run)
+        run_note = None if own else instructions_for(active_run)
         in_run = active_run is not None
         scope = await scope_of(db, workspace)
         general = await effective_section(db, workspace.project_id, "general")
@@ -550,7 +647,11 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     skills = await skill_source(app_state, workspace, actor)
     # the manifest of what the agent may read, assembled for this turn (``context``)
     shown = await context_engine.assembled(app_state, workspace.id) if kind.context else None
-    if workspace.kind != "data" or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]:
+    if (
+        tutor
+        or workspace.kind != "data"
+        or _kit(app_state, workspace) is not DEFAULT_TOOLKITS["data"]
+    ):
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown, language=language,
@@ -751,10 +852,33 @@ def build_runtime(
     context = _context(app_state, workspace, session, user_id, model, scope)
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
+    if role == Role.TUTOR:
+        return _tutor_runtime(
+            app_state, workspace, session, user_id, context, tools, model=model, skills=skills,
+            scope=scope, language=language, context_index=context_index,
+            model_settings=model_settings,
+        )  # fmt: skip
+    saved_turn = getattr(session, "run_state", None)
+    if workspace.kind == "data" and saved_turn and "data_request_publish" in saved_turn:
+        handoff = next((t for t in tools if t.name == "data_request_handoff"), None)
+        if handoff is not None:
+            # The SDK restores interrupted approvals by their original tool name.
+            tools.append(replace(handoff, name="data_request_publish"))
     instructions = INSTRUCTIONS
     kind = kinds.kind_of(workspace.kind)
     if kind.instructions and kit is kind.toolkit:
         instructions = f"{instructions}\n\n{kind.instructions}"
+    if workspace.kind == "question" and role != Role.CRITIC:
+        instructions += (
+            "\nFollow the scope of this turn. For a focused request, deliver the requested "
+            "research result and end the turn. For a request to complete the study, keep working "
+            "through the research phases and ask for decisions at the relevant stops. End the "
+            "turn after the researcher approves the handoff and the package is published. "
+            "In a full student journey, after the working question, draft the leading answer "
+            "and its rivals, 2 to 4 in all, from the data and the literature together. Give each "
+            "an observable prediction and a way to distinguish it. Use literature and evidence "
+            "to revise the candidates as you learn."
+        )
     if in_run and role != Role.CRITIC and kind.review_gates_completion:
         from management.workspace import final_review
 
@@ -765,8 +889,16 @@ def build_runtime(
             "runs) before the handoff. Recheck each finding against the source, the data or a "
             "fresh check, and record what you found (record_finding_recheck): fixed, with the "
             "check that shows it; confirmed; or dismissed, with the contrary evidence. The "
-            "reviewer may be wrong, and so may you. Only open blockers stop the handoff; the "
-            "other findings are carried as limitations. A repair does not call for another round."
+            "reviewer may be wrong, and so may you. "
+            + (
+                "The review is there to make the study better, not longer: repair in the study "
+                "what a finding shows wrong and the study can repair, the chosen question's own "
+                "words included (question_request_correct), and carry as a limitation only what "
+                "takes new rows or a decision of a person. "
+                "A handoff ready for design still requires current evidence and review."
+                if workspace.kind == "question"
+                else "Open blockers stop the handoff. Other findings travel as limitations."
+            )
         )
     if (rule := language_rule(language)) is not None:
         instructions = f"{instructions}\n\n{rule}"
@@ -787,9 +919,11 @@ def build_runtime(
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
-        tools += phase_service.toolkit(context)
         phased = kinds.kind_of(workspace.kind).plan
-        if phased is not None:
+        by_code = phased is not None and phased.by_code
+        if not by_code:
+            tools += phase_service.toolkit(context)
+        if phased is not None and workspace.kind != "question" and not by_code:
             settle = phase_service.going_on(session.mode, phase, phased.keys[-1])
 
     if workspace_questions and role != Role.CRITIC:
@@ -836,6 +970,48 @@ def build_runtime(
     return runtime
 
 
+def _tutor_runtime(
+    app_state, workspace: Workspace, session: AgentSession, user_id: UUID, context, tools,
+    *, model, skills, scope, language, context_index, model_settings,
+) -> Runtime:  # fmt: skip
+    """The researcher's tutor (``tutor``): the tools of its kind that write nothing, the phase the
+    study is in, and no plan, Run, question card, settle hook or sandbox of the agent at work."""
+    if workspace.kind == "data" and _kit(app_state, workspace) is DEFAULT_TOOLKITS["data"]:
+        tools = [*tools, *agent_toolkit(context)]
+    kind = kinds.kind_of(workspace.kind)
+    if kind.context:
+        tools = [*tools, *context_engine.context_toolkit(context)]
+    tools = [*tools, tutor.review_tool(context)]
+    instructions = f"{INSTRUCTIONS_COMMON}\n\n{tutor.INSTRUCTIONS}"
+    if kind.context and context_index:
+        instructions = f"{instructions}\n\n{context_index}"
+    if (rule := language_rule(language)) is not None:
+        instructions = f"{instructions}\n\n{rule}"
+    phase = None
+    if kind.phases is not None:
+        actor = Actor("agent", user_id, f"{context.role}:{context.model}")
+        phase = phase_service.reader(app_state, workspace.id, actor)
+    return Runtime(
+        model=model,
+        tools=tutor.tools_of(workspace.kind, tools),
+        instructions=instructions,
+        record=StudyRecordPort(context),
+        disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
+        mode=Mode.TOGETHER,
+        role=Role.TUTOR,
+        skills=skills,
+        claim=claim_of(context),
+        # no budget pause: a paused call would leave a card and the tutor waiting on it; the
+        # budget is checked before each question (``ensure_turn_allowed``)
+        budget=None,
+        session=memory_of(app_state, session.id),
+        model_settings=model_settings
+        if model_settings is not None
+        else settings_for(app_state, Role.TUTOR),
+        phase=phase,
+    )
+
+
 @dataclass
 class _Running:
     task: asyncio.Task
@@ -863,7 +1039,7 @@ class Turns:
         state: str | None = None,
         decisions: Mapping[str, Any] | None = None,
         turn_id: str | None = None,
-        design_scoped: bool = False,
+        own: bool = False,
     ) -> str:
         if self.busy(session_id):
             raise APIError(409, "SESSION_BUSY", "A turn of this session is already running")
@@ -877,7 +1053,7 @@ class Turns:
                 text,
                 turn_id,
                 live,
-                design_session_id=session_id if design_scoped else None,
+                own_session_id=session_id if own else None,
             )
         else:
             events = runtime.resume_stream(state, **(decisions or {}))
@@ -894,10 +1070,10 @@ class Turns:
         turn_id: str,
         live,
         *,
-        design_session_id: UUID | None = None,
+        own_session_id: UUID | None = None,
     ):
         brief = await continuation(
-            app_state, workspace_id, text, live, design_session_id=design_session_id
+            app_state, workspace_id, text, live, own_session_id=own_session_id
         )
         async for event in runtime.stream(brief, turn_id=turn_id):
             yield event
@@ -905,6 +1081,7 @@ class Turns:
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
         hub = hub_of(app_state)
         error: str | None = None
+        session = ended = None
         try:
             async for event in events:
                 if event["type"] == "message.delta":
@@ -918,6 +1095,8 @@ class Turns:
             try:
                 async with study_writes(app_state, workspace_id) as db:
                     session = await db.get(AgentSession, session_id)
+                    workspace = await db.get(Workspace, workspace_id)
+                    ended = kinds.kind_of(workspace.kind).turn_ended if workspace else None
                     if session is not None:
                         if outcome is not None:
                             waiting = outcome.state is not None
@@ -943,6 +1122,8 @@ class Turns:
                 mine = self.running.get(session_id)
                 if mine is not None and mine.task is asyncio.current_task():
                     del self.running[session_id]
+                if ended is not None and session is not None and session.created_by is not None:
+                    ended(app_state, workspace_id, session.created_by)
 
     def set_mode(self, session_id: UUID, mode: Mode) -> bool:
         """The running turn of the session follows ``mode`` from its next tool call."""

@@ -1,10 +1,10 @@
 """What the model may see in a Workspace, and the ledger of what it saw.
 
 The scope comes from the permission of the data, not from a rule of this module: a Workspace whose
-dataset is classified ``public`` or ``internal`` (and whose version a local runner does not hold
-``strict``) is ``open``: tool results and the output of code reach the model as they are. A
-Workspace that reads a dataset of any other level, or one whose data is not known yet, is
-``strict``: results pass ``CellDisclosure`` and code output passes ``ExecDisclosure``. A kind that
+dataset is classified ``public`` or ``internal`` is ``open``: tool results and the output of code
+reach the model as they are. A Workspace that reads a dataset of any other level, or one whose
+data is not known yet, is ``strict``: results pass ``CellDisclosure`` and code output passes
+``ExecDisclosure``. A kind that
 reads no dataset holds no row: it reads its own record, the literature, the project's documents and
 what an upstream Workspace handed on through its exit, so it is ``open``.
 
@@ -63,7 +63,7 @@ async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
     if version is None:
         return STRICT
     level, _ = await classification(db, version.dataset_id)
-    return OPEN if level in OPEN_LEVELS and version.disclosure != "strict" else STRICT
+    return OPEN if level in OPEN_LEVELS else STRICT
 
 
 def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:

@@ -18,6 +18,9 @@ from logos_question import cards
 from logos_question.objects import CausalSketch, Edge, Purpose, Question
 
 SAME_ACTION = "answer A and answer B lead to the same action: the question carries no information"
+#: The stop where the assistant withdraws one of its hypotheses (a duplicate, a draft it no
+#: longer holds), with the reason; the hypothesis stays on the record.
+HYPOTHESIS_WITHDRAWN = "hypothesis_withdrawn"
 
 
 def _norm(text: str) -> str:

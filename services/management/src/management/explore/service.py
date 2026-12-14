@@ -55,8 +55,6 @@ LABEL = "khám phá"
 
 async def unreadable(db: AsyncSession, store: FileStore, version: DatasetVersion) -> str | None:
     """Why a platform-stored version cannot be read now (None when it can)."""
-    if version.storage != "platform":
-        return "PLATFORM_STORAGE_REQUIRED"
     if version.layout == "package":
         resources = await package_resources(db, version.id)
         for resource in resources:
@@ -92,7 +90,6 @@ async def sources(db: AsyncSession, store: FileStore, project_id: UUID) -> list[
                 select(DatasetVersion)
                 .where(
                     DatasetVersion.dataset_id == dataset.id,
-                    DatasetVersion.storage == "platform",
                     DatasetVersion.status != "withdrawn",
                 )
                 .order_by(DatasetVersion.created_at.desc(), DatasetVersion.version_number.desc())
@@ -254,10 +251,6 @@ async def versions_of(
         dataset = None if version is None else await db.get(Dataset, version.dataset_id)
         if version is None or dataset is None or dataset.project_id != project_id:
             raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-        if version.storage != "platform":
-            raise APIError(
-                422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform"
-            )
         found.append((version, dataset))
     return found
 

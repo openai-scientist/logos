@@ -433,7 +433,8 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
         select(StudyRecord.id)
         .where(
             StudyRecord.study_id == project_id,
-            StudyRecord.kind == "explore.confirmation_opened",
+            # opened by an Explore confirmation or by an Execution family's confirmation
+            StudyRecord.kind.in_(("explore.confirmation_opened", "execution.seal_opened")),
             StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
         )
         .limit(1)
@@ -462,7 +463,7 @@ async def lock_publication(db: AsyncSession, project_id: UUID, data: DataFacts) 
     await ensure_publication_use(db, project_id, version)
 
 
-def with_outcome(data: DataFacts, outcome) -> DataFacts:
+def with_outcome(data: DataFacts, outcome, *, declared_binary: bool = False) -> DataFacts:
     """Bind the selected hypothesis to its actual published column and outcome type."""
     if data.publication_id is None or outcome is None:
         return data
@@ -473,6 +474,13 @@ def with_outcome(data: DataFacts, outcome) -> DataFacts:
         if outcome.positive_class not in (None, data.positive_class):
             raise _input_mismatch("Use the positive class declared by the data publication")
         return data
+    if declared_binary and outcome.positive_class is None:
+        raise APIError(
+            409,
+            "INPUT_INCOMPLETE",
+            f"Name the positive class for the binary outcome {outcome.column}.",
+            reason="EX-ED-31",
+        )
     return data.model_copy(
         update={
             "outcome": outcome.column,

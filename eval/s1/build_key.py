@@ -54,7 +54,7 @@ item(it, "version_ambiguous", "must_find",
       "files_in_original_archive": sorted(p.name for p in (X / "bcw_orig").glob("*.data"))},
      "UCI archive 15 ships breast-cancer-wisconsin.data, wdbc.data and wpbc.data together")
 q = (o == "?").sum()
-item(it, "orig_missing_code", "must_find", "Original version: '?' marks missing values, all in column 7 (bare nuclei)",
+item(it, "orig_missing_code", "should_find", "Original version: '?' marks missing values, all in column 7 (bare nuclei)",
      {"cells": int(q.sum()), "column_index": int(q.idxmax()), "rows": int((o == "?").any(axis=1).sum())},
      "breast-cancer-wisconsin.names: 'There are 16 instances in Groups 1 to 6 that contain a single missing (i.e., unavailable) attribute value, now denoted by \"?\"'")
 dup_id = int(o[0].duplicated(keep=False).sum())

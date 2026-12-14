@@ -135,7 +135,6 @@ from management.research.router.writing_frames import router as writing_frames_r
 from management.research.run_event_stream import RunEventHub
 from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
-from management.runners.router import router as runners_router
 from management.skills.router import router as skills_router
 from management.skills.service import seed_on_start
 from management.workspace.data.sandbox import reap_orphans
@@ -178,7 +177,6 @@ v1_router.include_router(dataset_approval_router)
 v1_router.include_router(personal_columns_router)
 v1_router.include_router(platform_inbox_router)
 v1_router.include_router(data_governance_router)
-v1_router.include_router(runners_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(papers_router)
 v1_router.include_router(runs_router)

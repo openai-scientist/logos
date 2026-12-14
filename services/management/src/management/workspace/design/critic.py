@@ -6,7 +6,9 @@ items of a statistical analysis plan, the leakage checklist L1 to L3 and each de
 standard, and notes each problem with ``design_critique_note``. It changes nothing: each note
 waits for the researcher, who fixes it at its step or accepts it as a limit with a reason. A note
 is blocking only when it names a rule of level 1 (the rules code enforces and no deviation may
-change); a number the Protocol does not hold is flagged, not trusted.
+change) that code's own check of the Protocol does not show holding (``holds``): the critic finds
+what to look at, code decides what stops. A note on a rule code saw holding waits for the
+researcher like any other. A number the Protocol does not hold is flagged, not trusted.
 
 With no critic model, or the assistant's own, nothing runs and the design carries "not reviewed
 independently" (EX-ED-15), as the data stage's verification does. The run is traced in the design
@@ -46,6 +48,36 @@ LEVEL_ONE = {
     "rule_before_results": "The decision rule is fixed before any result.",
     "no_leaking_columns": "No forbidden column or column measured after the outcome is used.",
 }
+#: What code checks of each level 1 rule: the dry run's leakage items that read it.
+CHECKED_BY = {
+    "time_order": ("L3.1",),
+    "units_whole": ("L3.2",),
+    "learning_in_folds": ("L1.1", "L1.2"),
+    "no_leaking_columns": ("L2",),
+}
+
+
+def holds(protocol: Protocol, rule: str) -> bool:
+    """Whether code's own check shows ``rule`` holding in ``protocol``: its leakage items of the
+    dry run passed (or do not apply: the data stage declared nothing they read), the matrix has
+    a baseline, the decision rule is written in the Protocol, which is locked before any run."""
+    if rule == "baseline":
+        return any(c.role == "baseline" for c in protocol.matrix)
+    if rule == "rule_before_results":
+        return bool(protocol.analysis.rule.text.strip())
+    found = {x.code: x.status for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
+    return all(found.get(c) in ("pass", "not_applicable") for c in CHECKED_BY[rule])
+
+
+def code_saw(protocol: Protocol, rule: str) -> str:
+    """What code's own check found of ``rule``, said beside a note on it: the reader weighs the
+    critic's doubt against it."""
+    items = {x.code: x for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
+    said = [f"{c} {items[c].status}: {items[c].detail}" for c in CHECKED_BY.get(rule, ())
+            if c in items]  # fmt: skip
+    return "; ".join(said)
+
+
 INSTRUCTIONS = (
     "You are the independent critic of an experiment design for quantitative research on "
     "tabular data, on another model than the assistant who helped design it. You read only the "
@@ -151,15 +183,17 @@ async def run_critic(
         if level_one is not None and level_one not in LEVEL_ONE:
             raise Refused("level_one is one of: " + ", ".join(LEVEL_ONE))
         unsourced = sorted(_numbers(text) - known)
+        saw = code_saw(protocol, level_one) if level_one and holds(protocol, level_one) else ""
         notes.append(
             {
                 "id": f"critic:{len(notes) + 1}",
                 "source": "critic",
                 "ref": ref.strip()[:80] or "Critic",
                 "text": text.strip()[:1200]
-                + (f" (numbers not in the Protocol: {', '.join(unsourced)})" if unsourced else ""),
+                + (f" (numbers not in the Protocol: {', '.join(unsourced)})" if unsourced else "")
+                + (f" (Code's own check: {saw}.)" if saw else ""),
                 "verdict": verdict,
-                "blocking": level_one is not None,
+                "blocking": level_one is not None and not holds(protocol, level_one),
             }
         )
         return Result({"noted": {"n": len(notes)}})

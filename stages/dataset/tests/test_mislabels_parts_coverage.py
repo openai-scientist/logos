@@ -32,6 +32,24 @@ def _flipped(tmp_path, seal_text):
     return record, next(iter(record.items(DatasetVersion))), flipped
 
 
+def test_the_label_check_starts_no_other_process(tmp_path, monkeypatch):
+    """A fork while another thread is inside a parallel matrix product never returns, and takes
+    every thread of the server with it."""
+    import cleanlab.filter
+
+    asked = {}
+    real = cleanlab.filter.find_label_issues
+
+    def seen(**options):
+        asked.update(options)
+        return real(**options)
+
+    monkeypatch.setattr(cleanlab.filter, "find_label_issues", seen)
+    record, version = checked_bank(tmp_path)
+    Cleaning(record, version).find_label_issues()
+    assert asked["n_jobs"] == 1
+
+
 def test_label_issues_before_the_seal_are_refused(tmp_path):
     record, version, _ = _flipped(tmp_path, None)
     looks = record.count(Look)
@@ -90,12 +108,40 @@ def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_pat
     assert set(states.values()) <= {"checked", "not_applicable", "unchecked"}
     assert states["disguised_missing"] == "checked"
     assert states["careless_responding"] == "not_applicable"  # no block of questions
-    assert states["unit_errors"] == "unchecked"  # no check covers it: shown, not dropped
-    assert states["label_errors"] == "unchecked"  # not run yet
+    assert states["unit_errors"] == "checked"  # unit_scale reads every measure
+    assert states["label_errors"] == "unchecked"  # not run yet: shown, not dropped
     checked = next(e for e in card.entries if e["kind"] == "disguised_missing")
     assert checked["checks"] == ["missing_words", "end_codes"]
     reasons = next(e for e in card.entries if e["kind"] == "careless_responding")["reasons"]
     assert reasons == ["no_item_block"]
+
+
+def test_a_kind_the_library_leaves_unchecked_is_checked_by_the_agents_own_run(tmp_path):
+    from logos_dataset.cleaning import CleaningError
+    from logos_dataset.runs import add_run
+
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    run = add_run(
+        record, command="python3 units.py", image="img", status="ok", version_id=version.id,
+        output={"columns_on_two_scales": 0},
+    )  # fmt: skip
+    with pytest.raises(CleaningError, match="no kind of error"):
+        cleaning.add_finding(
+            name="units", kind="unit_scale_screen", columns=[], evidence_id=run.id,
+            reason="no column holds two scales", covers="units",
+        )  # fmt: skip
+    cleaning.add_finding(
+        name="units", kind="unit_scale_screen", columns=[], evidence_id=run.id,
+        reason="no column holds two scales", covers="unit_errors",
+    )  # fmt: skip
+    entry = next(e for e in cleaning.coverage().entries if e["kind"] == "unit_errors")
+    assert entry["state"] == "checked" and entry["checks"] == ["agent:units"]
+    # a finding of the agent that names no kind changes no state of the card
+    others = {
+        e["kind"]: e["state"] for e in cleaning.coverage().entries if e["kind"] != "unit_errors"
+    }
+    assert others["label_errors"] == "unchecked"
 
 
 def test_opening_one_split_spends_the_rows_it_shares_with_another_split_of_the_file(tmp_path):

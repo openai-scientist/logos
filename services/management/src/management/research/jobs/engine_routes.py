@@ -59,10 +59,8 @@ async def submit(
         )
     if why := await scan_rules.refusal(db, engine_key, run, body):
         raise APIError(403, "SCAN_NOT_ALLOWED", why)
-    # The level of disclosure comes from the dataset version, never from the engine's body.
     version = await db.get(DatasetVersion, UUID(body.dataset_version_id))
     await ensure_data_use(db, run.project_id, version.dataset_id)
-    body = body.model_copy(update={"disclosure": version.disclosure})
     if body.table is not None:
         bound = await _bound_to_run(db, request, engine_key, run, body.table)
         body = body.model_copy(update={"table": bound})

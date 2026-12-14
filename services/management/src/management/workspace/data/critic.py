@@ -57,6 +57,7 @@ from logos_agent import (
 from logos_agent.events import NOT_INDEPENDENT
 from logos_agent.sandbox import judge
 from logos_data.objects import (
+    CleanVersion,
     Column,
     Constraint,
     DatasetVersion,
@@ -431,7 +432,8 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
 
     # 1. the blind analysis: its own run, its own sandbox, only what the library and the
     #    researcher made, and the blind guardrail on every result
-    blind_box = await data_sandbox_module.data_sandbox(context)
+    # no table after the recipe: it is the assistant's work
+    blind_box = await data_sandbox_module.data_sandbox(context, clean=False)
     reading = _reading_tools(context, actor)
     runtime = _runtime(
         critic,
@@ -1001,8 +1003,16 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
             work = service.cleaning(record)
             gate = SealGate(work.frame, work.seal, record)
             buffer = io.BytesIO()
-            gate.exploration("critic_replay", work.protected).to_csv(buffer, index=False)
+            rows = gate.exploration("critic_replay", work.protected)
+            rows.to_csv(buffer, index=False)
             files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
+            wanted = tables.get(data_sandbox_module.CLEAN)
+            # the clean version the run read: the recipe may have moved on since
+            for version in reversed(list(record.items(CleanVersion)) if wanted else []):
+                made = data_sandbox_module.clean_rows(work, version, rows)
+                if digest_bytes(made) == wanted:
+                    files[data_sandbox_module.CLEAN] = made
+                    break
         return files
 
     files = await _work_on(context, actor, read)

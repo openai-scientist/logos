@@ -85,8 +85,18 @@ def _twin(
 
 
 async def _sandbox(
-    app_state, files: dict[str, bytes], timeout: int, step=None
+    app_state,
+    files: dict[str, bytes],
+    timeout: int,
+    step=None,
+    *,
+    more: dict | None = None,
+    kept: dict[str, bytes | None] | None = None,
 ) -> tuple[dict, dict] | str:
+    """Run the platform's harness, then its scorer, and read what they wrote. ``more``: scripts
+    run after them, by name, each mapped to the JSON file it writes; what each wrote replaces its
+    entry, or why it did not (a text). A script of ``more`` that fails never fails the run.
+    ``kept``: files of the sandbox to hand back as they are, by name, None when not written."""
     from agents.sandbox import Manifest
     from agents.sandbox.entries import File
 
@@ -130,6 +140,19 @@ async def _sandbox(
                     return f"the platform's {script} stopped ({name})"
             facts = json.loads((await session.read(Path("facts.json"))).read())
             scores = json.loads((await session.read(Path("scores.json"))).read())
+            for name in list(kept or {}):
+                try:
+                    kept[name] = (await session.read(Path(name))).read()
+                except Exception:  # noqa: BLE001 - not written: the caller does without it
+                    kept[name] = None
+            for script, written in list((more or {}).items()):
+                done = await session.exec(f"python3 {script}", timeout=timeout)
+                if done.exit_code != 0:
+                    lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+                    name = (lines[-1] if lines else "").split(":", 1)[0].strip()
+                    more[script] = f"{script} stopped ({name if name.isidentifier() else 'error'})"
+                    continue
+                more[script] = json.loads((await session.read(Path(written))).read())
             return facts, scores
     finally:
         try:
@@ -156,6 +179,7 @@ def program_check(table: pd.DataFrame, protocol: Protocol, design_id: str) -> di
     from logos_analysis.frame import prepare_part, row_variables
     from logos_analysis.program import run_program
     from logos_analysis.registry import Analysis, NotComputedError
+    from logos_tables.masks import number_text
 
     from management.workspace.design.handoff import experiment
 
@@ -174,6 +198,11 @@ def program_check(table: pd.DataFrame, protocol: Protocol, design_id: str) -> di
             complete_on=keep,
             keep=keep,
         )
+        if protocol.data.outcome_kind == "binary" and program.outcome:
+            event_column = program.outcome[0]
+            values = frame[event_column]
+            if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
+                frame[event_column] = values.map(number_text)
         ran = run_program(Analysis(row=program, frame=frame, levels={}, seed=1))
     except NotComputedError as error:
         return {"ok": False, "reason": _NOT_COMPUTED.get(error.reason, error.reason), "rows": 0}

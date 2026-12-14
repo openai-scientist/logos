@@ -133,14 +133,13 @@ _REFUSALS = {
         422,
         "IMPORT_LICENCE_NOT_REDISTRIBUTABLE",
         "The terms of this dataset forbid copying it to shared storage, so it cannot be imported "
-        "here. Read it with a local runner instead, where the file stays on your own machine.",
+        "here. If you hold a copy you may use, upload that file to the project yourself.",
     ),
     "licence_unconfirmed": (
         422,
         "IMPORT_LICENCE_UNCONFIRMED",
         "The terms of this dataset are not recorded. Confirm that you read them and they allow "
-        "redistribution, or read it with a local runner instead, where the file stays on your "
-        "own machine.",
+        "redistribution, or upload a copy you may use to the project yourself.",
     ),
 }
 

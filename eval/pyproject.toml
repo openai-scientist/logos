@@ -21,12 +21,14 @@ dependencies = [
     "httpx>=0.28,<1",
     "httpx-sse>=0.4,<1",
     # the plain agent: the same SDK and Docker sandbox as the system under test
-    "openai-agents[docker]==0.26.2",
+    "openai-agents[docker]==0.27.0",
     # the value experiment: the statistics of the locked procedure, and the official real datasets
     "scipy>=1.13",
     "openml>=0.15",
     # the live run of the data Workspace writes an SPSS file that declares its missing codes
     "pyreadstat>=1.2.8",
+    # the papers of the gold situations, read page by page as the platform reads an upload
+    "pypdf>=5",
 ]
 
 [tool.hatch.build.targets.wheel]

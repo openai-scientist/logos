@@ -13,7 +13,7 @@ is returned as stale, for the Workspace to mark so."""
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -114,15 +114,19 @@ def check(
     allow_unsealed: bool = False,
     header: bool | None = None,
     roles: dict[str, str] | None = None,
+    unreadable: Mapping[str, int] | None = None,
 ) -> Checked:
     """``seal_text`` is ``method[:fraction[:col,col]]``, e.g. ``tail_by_order:0.2``; for
     ``by_group`` and ``by_time`` with no columns, those of the recommendation. With
     ``allow_unsealed`` and no seal, the checks that read the outcome read every row, each read
     recorded as a ``Look`` (the seal is optional, by the Workspace's purpose). ``header``: whether
     a text file's first row names its columns (None guesses). ``roles``: the role of each column;
-    by default those the record holds for the data version (``dictionary.roles_of``)."""
+    by default those the record holds for the data version (``dictionary.roles_of``).
+    ``unreadable``: the cells of each column an earlier read left empty (``layers.ingest``)."""
     p = p or Params()
-    ingested = ingest(path, record, source=source, license=license, header=header)
+    ingested = ingest(
+        path, record, source=source, license=license, header=header, unreadable=unreadable
+    )
     return _checked(
         ingested,
         record,
@@ -187,7 +191,7 @@ def _checked(
             if limited is not None:
                 _append_new(record, [limited])
     if seal is not None:
-        limited = unit_limitation(seal, prof.findings, version)
+        limited = unit_limitation(seal, prof.findings, version, roles)
         if limited is not None:
             _append_new(record, [limited])
     looks_before = record.count(Look)
@@ -220,7 +224,9 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     findings = suite.run(prof, version, gate, positive=positive, p=cleaning.p)
     _append_new(record, findings)
     if cleaning.seal is not None:
-        limited = unit_limitation(cleaning.seal, prof.findings, version)
+        limited = unit_limitation(
+            cleaning.seal, prof.findings, version, roles_of(record, version.id)
+        )
         if limited is not None:
             _append_new(record, [limited])
     made = {f.id for f in findings}

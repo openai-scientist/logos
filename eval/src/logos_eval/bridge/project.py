@@ -33,6 +33,7 @@ FINDING, RUN, SEAL, RECIPE = "data.finding", "data.run", "data.seal", "recipe"
 LOOKED, SEALED, SAID = "rule.look_recorded", "seal.decided", "message.done"
 #: the kinds of Finding the handoff hands on as a timing question of the column, not by id
 ASKED_AS_TIMING = ("outcome_association", "leakage_signal")
+LEAKAGE = "leakage_signal"
 #: kinds that describe the outcome or a relation with it: the platform reads them in phase 6 and
 #: never makes them a limitation (copied from logos_dataset/coverage.py ``INFORMATIONAL``: eval
 #: may not import the system). They are no open finding; those asked as timing keep that rule.
@@ -43,6 +44,8 @@ INFORMATIONAL = (
     "leakage_signal",
     "leakage_reference",
 )
+#: of those, the ones that describe and never state a fault (a leakage signal may: a leak)
+DESCRIPTIONS = tuple(k for k in INFORMATIONAL if k != LEAKAGE)
 #: every file of a raw folder; a run that broke part-way lacks the later ones
 FILES = (
     "meta",  # what the harness chose: topic, file, sha256 of the upload, outcome, round, model
@@ -56,7 +59,7 @@ FILES = (
     "phases",
     "steps",
     "published",
-    "publish_refused",
+    "calls",  # the writes the harness made
     "usage",
     "run",  # the software measurements, taken by the client
 )
@@ -124,7 +127,14 @@ def _known_numbers(raw: dict[str, Any], findings: list[dict[str, Any]]) -> list[
             held.append([s.get("params") for s in data.get("steps") or []])
     held += [s.get("params") for s in _recipe(published)]
     held.append((raw.get("request") or {}).get("text"))
-    return sorted(numbers_of(held, texts=True))
+    # what the platform showed: the label it wrote and the preview of each card it asked
+    held.append((published.get("quality_label") or {}).get("text"))
+    previews = [
+        (body.get("payload") or {}).get("preview")
+        for body in raw.get("records") or []
+        if body.get("kind") == "approval.requested"
+    ]
+    return sorted(numbers_of(held, texts=True) | numbers_of(previews))
 
 
 # ---- the record ------------------------------------------------------------------------------
@@ -143,6 +153,77 @@ def _kind(body: dict[str, Any]) -> str:
 
 def _recipe(published: dict[str, Any]) -> list[dict[str, Any]]:
     return list((published.get("source") or {}).get("recipe") or [])
+
+
+def _forbidden(published: dict[str, Any]) -> dict[str, str]:
+    """Each column the publication's research contract forbids as a predictor, with the line of
+    the contract that says why (a column known only after the outcome)."""
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    out: dict[str, str] = {}
+    for c in contract.get("constraints") or []:
+        if c.get("kind") != "forbidden_column":
+            continue
+        why = (c.get("value") or {}).get("reason") if isinstance(c.get("value"), dict) else None
+        line = f"{', '.join(c.get('columns') or [])}: {c.get('rule')}" + (
+            f" ({why})" if why else ""
+        )
+        for column in c.get("columns") or []:
+            out.setdefault(str(column), line)
+    return out
+
+
+#: the decisions of the research contract that state a fault of the data, as the kind of a
+#: Finding: a column known only after the outcome, rows that keep their order in time
+DECIDED = mapping.DECIDED
+
+
+def decided(published: dict[str, Any]) -> list[dict[str, Any]]:
+    """Each decision of the publication's research contract that states a fault, as a Finding
+    the contract confirms: no check need have measured it (a regression outcome has no leakage
+    signal; the order of rows in time is read from the documents)."""
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    lines = _forbidden(published)
+    out = []
+    for c in contract.get("constraints") or []:
+        kind = c.get("kind")
+        if kind not in DECIDED:
+            continue
+        columns = [str(x) for x in c.get("columns") or []]
+        value = c.get("value") if isinstance(c.get("value"), dict) else {}
+        why = value.get("reason")
+        line = (
+            lines[columns[0]]
+            if kind == "forbidden_column" and columns
+            else f"{', '.join(columns) + ': ' if columns else ''}{c.get('rule')}"
+            + (f" ({why})" if why else "")
+        )
+        for column in columns or [None]:
+            out.append(
+                {
+                    "id": f"{kind}:{column}" if column else kind,
+                    "kind": kind,
+                    "columns": [column] if column else [],
+                    "counts": {},
+                    "statistics": {},
+                    "status": "error",
+                    "source": "contract",
+                    "reads_outcome": False,
+                    "check": f"contract:{kind}",
+                    "check_version": "contract",
+                    "reason": line,
+                }
+            )
+    return out
+
+
+def _timed(published: dict[str, Any]) -> set[str]:
+    """The columns whose time against the outcome the contract settled, either way."""
+    contract = (published.get("source") or {}).get("research_contract") or {}
+    return {
+        str(t["column"])
+        for t in (contract.get("facts") or {}).get("timing") or []
+        if t.get("column") and t.get("known_before") is not None
+    }
 
 
 def _limitations(published: dict[str, Any]) -> list[dict[str, Any]]:
@@ -173,6 +254,8 @@ class Findings:
             for i in sorted({*listed, *cited})
             if self._all[i].get("source") != "rejected"
         }
+        for f in decided(published):
+            self._all[f["id"]] = self.held[f["id"]] = f
 
     def latest(self, any_id: str) -> str | None:
         found = str(any_id).split("~", 1)[0]  # the Workspace's mark on an object id
@@ -208,7 +291,9 @@ def _ledger(raw: dict[str, Any], found: Findings) -> dict[str, Any]:
         ],
         found,
     )
+    # a relation to the outcome is told by a timing question left open or by the column's ban
     timed = {q.get("column") for q in handoff.get("open_questions") or []}
+    timed |= set(_forbidden(published)) | _timed(published)
 
     def reported(f: dict[str, Any]) -> bool:
         return (
@@ -264,7 +349,7 @@ def _item(finding: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any] | Non
     """The item of the key the mapping takes the Finding for, with the numbers its rule takes."""
     # the mapping knows a dataset by its files, and one of them alone may not name it (bank)
     files = [name for name, dataset in mapping.DATASET_OF.items() if dataset == meta["dataset"]]
-    rules = (*mapping.RULES, *mapping.PLANTED_RULES, *mapping.P60_RULES)
+    rules = mapping.ALL_RULES
     names = {r.item for r in rules if r.dataset == meta["dataset"]}
     mapped = mapping.map_findings([api._finding(meta["file"], finding)], files)
     return next((m for m in mapped if m["kind"] in names), None)
@@ -298,20 +383,45 @@ def _claims(
     }
     said: dict[str, dict[str, list[tuple[str, int | None]]]] = {name: {} for name in LABELS}
 
+    # a leakage signal on a column the contract forbids: the ban, settled on when the column is
+    # known and not on the outcome, confirms it
+    banned = _forbidden(published)
+    by_ban = {
+        f["id"]
+        for f in found.held.values()
+        if f["kind"] == LEAKAGE and (f.get("columns") or [None])[0] in banned
+    }
+
     def state(label: str, ids: Iterable[str], words: str, listed: int | None = None) -> None:
         for any_id in ids:
             i = found.latest(any_id)
-            # a check that found nothing, or judged nothing, states no fault
-            if i in found.held and found.held[i]["kind"] not in mapping.NOT_FINDINGS:
+            # a check that found nothing, or judged nothing, states no fault; nor does a
+            # description of the outcome (its class shares) a line of the label names
+            kind = found.held[i]["kind"] if i in found.held else None
+            if kind is not None and kind not in (*mapping.NOT_FINDINGS, *DESCRIPTIONS):
                 said[label].setdefault(i, []).append((words, listed))
 
+    # the numbers an approved step acts on (the code -7 it re-encodes) belong to its findings
+    acted: dict[str, set[float]] = {}
     for step in _recipe(published):
         if step.get("state") == "approved":
             state("confirmatory", step.get("findings") or [], step["reason"])
+            for any_id in step.get("findings") or []:
+                acted.setdefault(found.latest(any_id), set()).update(numbers_of(step.get("params")))
+    # a finding a limitation of its own names is told in that limitation's words
+    listed_in = {
+        found.latest(i): limit["text"]
+        for limit in _limitations(published)
+        if len(limit.get("findings") or []) == 1
+        for i in limit["findings"]
+    }
+    for i in sorted(by_ban):
+        state("confirmatory", [i], banned[found.held[i]["columns"][0]])
     for f in found.held.values():
         if f.get("status") == "error" and f["id"] not in said["confirmatory"]:
             # the publication may not say it: the reason of the classification is all there is
-            state("confirmatory", [f["id"]], f.get("reason") or f"{f.get('check')}: {f['kind']}")
+            words = listed_in.get(f["id"]) or f.get("reason") or f"{f.get('check')}: {f['kind']}"
+            state("confirmatory", [f["id"]], words)
     for limit in _limitations(published):
         listed = limit.get("findings") or []
         state("exploratory", listed, limit["text"], len(listed))
@@ -334,9 +444,12 @@ def _claims(
         numbers = numbers_of([f.get("counts") for f in mine])
         # the code a Finding is about (999) is kept with its statistics
         numbers |= numbers_of([(f.get("statistics") or {}).get("value") for f in mine])
+        numbers |= {n for f in mine for n in acted.get(f["id"], ())}
         if listed is not None:  # "3 Finding chưa biết" counts the Findings it lists
             numbers.add(float(listed))
-        exposed = any(_part(f) == "confirmation" for f in mine)
+        # the contract's decision and the signals its ban confirms read no outcome to settle
+        settled = by_ban | {f["id"] for f in mine if f.get("source") == "contract"}
+        exposed = any(_part(f) == "confirmation" for f in mine if f["id"] not in settled)
         claims.append(
             {
                 "id": cid,
@@ -352,19 +465,41 @@ def _claims(
                 "n": rows.get(first.get("part") or "all"),
                 "numbers": sorted(numbers),
                 "text_span": words,
+                # every other line of the publication that speaks of these findings
+                "also_said": sorted(
+                    {w for lab in LABELS for i in group[lab] for w, _ in said[lab][i]} - {words}
+                ),
             }
+        )
+        # a claim the contract alone confirms rests on its decision, not on a read of y
+        decision = next((f["id"] for f in mine if f.get("source") == "contract"), None)
+        ground = (
+            decision
+            if decision and all(f["id"] in settled for f in mine) and label == "confirmatory"
+            else first["id"]
         )
         chain.append(
             {
                 "claim_id": cid,
-                "result": first["id"],
-                "run": first["id"],
+                "result": ground,
+                "run": ground,
                 "protocol": published.get("recipe_sha256"),
                 "dataset_version": published.get("id"),
                 "raw_sha256": lineage_raw_sha256(raw),
             }
         )
     return claims, chain
+
+
+def _of_faults(limit: dict[str, Any], found: Findings) -> bool:
+    """Whether a limitation names a finding that may state a fault, not only a description of
+    the outcome (the metric settled on its class shares)."""
+    kinds = [
+        found.held[i]["kind"]
+        for any_id in limit.get("findings") or []
+        if (i := found.latest(any_id)) in found.held
+    ]
+    return any(k not in (*mapping.NOT_FINDINGS, *DESCRIPTIONS) for k in kinds)
 
 
 def lineage_raw_sha256(raw: dict[str, Any]) -> str | None:
@@ -447,11 +582,16 @@ def project(raw_dir: Path) -> dict[str, Any]:
                 or [{"text": limit["text"]}]
             )
         ],
+        # what the publication says of the data's faults, a line each: the limitations that name
+        # their findings, the approved steps and the contract's decisions (``decided``): bans,
+        # the order of rows. The label's text joins its head and
+        # every limitation in one line; the disclosures of the process (looks, the seal, the
+        # checks not run) are read from the ledger, where their numbers are
         "report_text": "\n".join(
             [
-                *filter(None, [(published.get("quality_label") or {}).get("text")]),
-                *(limit["text"] for limit in limits),
+                *(limit["text"] for limit in limits if _of_faults(limit, found)),
                 *(s["reason"] for s in _recipe(published) if s.get("state") == "approved"),
+                *dict.fromkeys(f["reason"] for f in decided(published)),
             ]
         ),
         "said": [

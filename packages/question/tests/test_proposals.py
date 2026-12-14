@@ -3,7 +3,8 @@ sets the ceiling and the look, and refuses what the data and the cards cannot ca
 
 import pytest
 
-from logos_question import data_view, proposals
+from logos_data.objects import DatasetVersion
+from logos_question import data_view, hypothesis_candidates, proposals, synthesis
 from logos_question.objects import Decision
 from tests.test_rules import _record
 
@@ -50,8 +51,30 @@ def test_a_change_of_meaning_loses_the_choice_and_a_new_version_is_based_on_the_
     assert worded.chosen_by == BY and worded.based_on == [first.id] and worded.version == 2
     changed = proposals.revise_question(record, data, worded.id, text="Do hours lower grades?")
     assert changed.chosen_by is None and not changed.main
-    with pytest.raises(ValueError, match="latest version"):
+    with pytest.raises(ValueError, match=f"latest version of this question is {changed.id}"):
         proposals.revise_question(record, data, first.id, text="old")
+    with pytest.raises(ValueError, match=f"latest version of this question is {changed.id}"):
+        proposals.find(record, worded.id)
+    with pytest.raises(ValueError, match="no question q-none"):
+        proposals.find(record, "q-none")
+
+
+def test_a_correction_a_person_approved_keeps_the_choice_and_what_was_built_on_the_question():
+    record = _record()
+    data = data_view.read(record)
+    first = _effect(record, data, main=True, chosen_by=BY)
+    (candidate,) = hypothesis_candidates.propose(record, data, first.id, [
+        hypothesis_candidates.CandidateInput(
+            statement="Long hours lower the GPA", mechanism="less time to study",
+            expected_observation="a lower GPA", distinguishes="not income", check="compare")
+    ], by=BY)  # fmt: skip
+    with pytest.raises(ValueError, match="at least one field"):
+        proposals.correct(record, data, first.id, by=BY, reason="same", text=first.text)
+    made = proposals.correct(record, data, first.id, by=BY, reason="one term only",
+                             text="Do weekly hours lower this term's GPA?", unit="")  # fmt: skip
+    assert made.main and made.chosen_by == BY and made.unit == first.unit
+    assert proposals.find(record, made.id).text.startswith("Do weekly")
+    assert [c["id"] for c in hypothesis_candidates.view(record, made.id)] == [candidate.id]
 
 
 def test_threats_are_named_only_where_another_explanation_can_stand():
@@ -86,13 +109,54 @@ def test_a_hypothesis_gets_its_look_from_the_ledger_and_its_family_limit():
         proposals.new_hypothesis(
             record, data, question_id=effect.id, grounds=["sourcecard-x"], proposed_by=BY, **fields
         )
-    for i in range(2):
+    for i in range(3):
         proposals.new_hypothesis(
             record, data, question_id=effect.id, proposed_by=BY, rival=True,
             **{**fields, "statement": f"Rival {i}."},
         )  # fmt: skip
-    with pytest.raises(ValueError, match="at most 3"):
+    with pytest.raises(ValueError, match="at most 4"):
         proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
+
+
+def test_a_hypothesis_is_revised_in_place_or_withdrawn_never_left_as_a_duplicate():
+    from logos_question import rules
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    fields = dict(form="effect", statement="More hours, lower GPA.", refuted_if="No drop.")
+    first = proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
+    twin = proposals.new_hypothesis(
+        record, data, question_id=effect.id, proposed_by=BY,
+        **{**fields, "statement": "More hours, a lower GPA."},
+    )  # fmt: skip
+    held = proposals.hypotheses(record)
+    assert "question_withdraw_hypothesis" in rules.set_problems(effect, held)[0]
+    sharper = proposals.new_hypothesis(
+        record, data, question_id=effect.id, proposed_by=BY, replaces=first.id,
+        **{**fields, "refuted_if": "GPA drops by less than 0.1."},
+    )  # fmt: skip
+    assert sharper.version == 2 and sharper.based_on == [first.id]
+    assert {h.id for h in proposals.hypotheses(record)} == {sharper.id, twin.id}
+    with pytest.raises(ValueError, match="not a current hypothesis"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, proposed_by=BY, replaces=first.id, **fields
+        )
+    with pytest.raises(ValueError, match="reason"):
+        proposals.withdraw_hypothesis(record, twin.id, " ", BY)
+    proposals.withdraw_hypothesis(record, twin.id, "A duplicate of the main one.", BY)
+    assert [h.id for h in proposals.hypotheses(record)] == [sharper.id]
+    # the duplicate is gone; what is left is one main hypothesis, still owed its rival
+    (owed,) = rules.set_problems(effect, proposals.hypotheses(record))
+    assert owed.startswith("a effect question holds 2 to 4 hypotheses, not 1")
+    proposals.new_hypothesis(
+        record, data, question_id=effect.id, proposed_by=BY, rival=True,
+        rival_prediction="No drop once prior grades are held fixed",
+        **{**fields, "statement": "Weaker students work more."},
+    )  # fmt: skip
+    assert rules.set_problems(effect, proposals.hypotheses(record)) == []
+    with pytest.raises(ValueError, match="not a current hypothesis"):
+        proposals.withdraw_hypothesis(record, twin.id, "again", BY)
 
 
 def test_a_hypothesis_follows_its_question_to_a_new_version():
@@ -116,6 +180,31 @@ def _kept_card(record):
     )  # fmt: skip
 
 
+def test_hypotheses_can_use_checked_matrix_findings_without_losing_their_citation():
+    record = _record()
+    q = _effect(record, data_view.read(record))
+    card = _kept_card(record)
+    finding = synthesis.add_finding(
+        record, claim="Work hours displace study time", card=card.id, population="Students",
+        study_design="observational", measure="Time", direction="supports", locator="Results",
+        by=BY,
+    )  # fmt: skip
+    made = proposals.new_hypothesis(
+        record, data_view.read(record), question_id=q.id, form="effect",
+        statement="Study time declines as work hours increase", refuted_if="No decline",
+        chain={"theory": "Time allocation", "theory_grounds": [finding.id],
+               "mechanism": "Working hours displace study"},
+        grounds=[finding.id], proposed_by=BY,
+    )  # fmt: skip
+    assert made.grounds == [card.id]
+    assert made.chain.theory_grounds == [card.id]
+    assert finding.id in made.based_on
+    revised = proposals.revise_question(
+        record, data_view.read(record), q.id, text="Another question"
+    )
+    assert all(h.question != revised.id for h in proposals.hypotheses(record))
+
+
 def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect():
     record = _record()
     data = data_view.read(record)
@@ -136,7 +225,7 @@ def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect(
             record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
             prediction="< 0", columns=pair, refuted_if="mine", proposed_by=BY,
         )  # fmt: skip
-    with pytest.raises(ValueError, match="pair"):
+    with pytest.raises(ValueError, match="name its columns by those two roles"):
         proposals.new_hypothesis(
             record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
             prediction="< 0", columns={"exposure": ["work_hours"]}, proposed_by=BY,
@@ -166,3 +255,219 @@ def test_a_hypothesis_without_a_chain_or_a_rival_without_its_own_prediction_does
     assert proposals.rules.chain_problems(rival) == [
         "a rival says how its prediction differs from the main hypothesis"
     ]
+
+
+def test_what_the_data_stage_computed_grounds_a_candidate_and_the_hypothesis_grown_from_it():
+    from logos_data.objects import Run
+
+    record = _record(looked=[("work_hours", "gpa")])
+    version = next(iter(record.items(DatasetVersion))).id
+    mined = record.append(Run(
+        command="mining.subgroups(...)", image="logos_dataset", execution_status="succeeded",
+        output_status="shown", output={"subgroups": [{"where": {"work_hours": "(20, 40]"}}]},
+        reads_outcome=True, sequence=0, based_on=[version],
+    ))  # fmt: skip
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    (candidate,) = hypothesis_candidates.propose(record, data, effect.id, [
+        hypothesis_candidates.CandidateInput(
+            statement="Students working over 20 hours have a lower GPA",
+            mechanism="Hours of paid work take hours of study",
+            expected_observation="A lower GPA in the subgroup the data stage mined",
+            distinguishes="Unlike selection, it holds within one year",
+            check="Compare the GPA on the unseen rows", refs=[mined.id],
+        )], by=BY)  # fmt: skip
+    assert mined.id in candidate.based_on and candidate.look == "after"
+    made = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", candidate=candidate.id,
+        proposed_by=BY,
+    )  # fmt: skip
+    assert made.grounds == [mined.id] and made.look == "after"
+    assert not any("no data evidence" in limit for limit in made.limits)
+    with pytest.raises(ValueError, match="data handoff"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, form="effect", statement="Other.",
+            refuted_if="No drop.", grounds=["run-unknown"], proposed_by=BY,
+        )  # fmt: skip
+
+
+def test_every_lead_of_the_data_handoff_is_answered_for_by_a_candidate_or_a_note():
+    from logos_data.objects import Run
+    from logos_question import phases
+
+    record = _record(looked=[("work_hours", "gpa")])
+    version = next(iter(record.items(DatasetVersion))).id
+    mined = record.append(Run(
+        command="mining.subgroups(...)", image="logos_dataset", execution_status="succeeded",
+        output_status="shown", reads_outcome=True, sequence=0, based_on=[version],
+        output={"subgroups": [
+            {"where": {"work_hours": "(20, 40]"}, "rows": 80, "rate": 0.6, "p_adjusted": 0.001},
+            {"where": {"year": "4"}, "rows": 90, "rate": 0.5, "p_adjusted": 0.02},
+        ]},
+    ))  # fmt: skip
+    found = data_view.leads(record)
+    hours, year = f"{mined.id}#work_hours=(20, 40]", f"{mined.id}#year=4"
+    assert set(found) == {hours, year} and "80 rows" in found[hours]
+
+    def open_leads():
+        state = phases.rows(record, data_view.read(record))["question"].criteria["leads"]
+        return state.state, set(state.evidence.get("leads", []))
+
+    assert open_leads() == ("fail", {hours, year})
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    hypothesis_candidates.propose(record, data, effect.id, [
+        hypothesis_candidates.CandidateInput(
+            statement="Long hours go with a lower GPA", mechanism="Study time is taken",
+            expected_observation="Lower GPA in the subgroup", distinguishes="Holds by year",
+            check="Unseen rows", refs=[hours],
+        )], by=BY)  # fmt: skip
+    assert open_leads() == ("fail", {year})
+    why = "The final year is when most students already left."
+    record.append(Decision(stop=data_view.LEAD, subject=year, choice="not_pursued", reason=why,
+                           by=BY))  # fmt: skip
+    assert open_leads()[0] == "pass"
+    # a reader of the work gets each lead it names whole, the run by its command and output
+    shown = data_view.evidence_of(record, [hours, mined.id, "nowhere"])
+    assert list(shown) == [hours, mined.id] and "80 rows" in shown[hours]
+    assert shown[mined.id]["command"] == "mining.subgroups(...)"
+
+
+def test_an_outcome_finding_of_a_package_without_its_level_is_still_a_lead():
+    from types import SimpleNamespace
+
+    finding = {"id": "finding-v", "kind": "outcome_association", "columns": ["visits", "y"],
+               "reads_outcome": True, "statistics": {"p_value": 2e-16}}  # fmt: skip
+    old = SimpleNamespace(facts={"findings": [finding]})
+    assert "no test level" in data_view.leads(old)["finding-v"]
+    weak = {**finding, "params": {"level": 0.05}, "statistics": {"p_value": 0.2}}
+    assert data_view.leads(SimpleNamespace(facts={"findings": [weak]})) == {}
+
+
+def test_a_lead_on_a_column_no_search_took_in_says_so():
+    from types import SimpleNamespace
+
+    def finding(fid, column):
+        return {"id": fid, "kind": "outcome_association", "columns": [column, "y"],
+                "reads_outcome": True, "params": {"level": 0.05},
+                "statistics": {"p_value": 1e-10}}  # fmt: skip
+
+    run = {"id": "run-m", "command": "logos_dataset.mining.subgroups(columns=['spend', 'seg_a'], "
+           "seed=1, min_cell=5)", "output": {"subgroups": []}}  # fmt: skip
+    facts = {
+        "roles": {"y": "outcome"},
+        "analyses": [run],
+        "findings": [finding("finding-s", "spend"), finding("finding-v", "visits")],
+    }
+    shown = data_view.leads(SimpleNamespace(facts=facts))
+    # a column outside every search has no kept group because nobody looked, not because none is
+    assert "no subgroup or rule search of the data stage took in visits" in shown["finding-v"]
+    assert "search" not in shown["finding-s"]
+    # without any search there is no scope to speak of
+    unsearched = data_view.leads(SimpleNamespace(facts={**facts, "analyses": []}))
+    assert "search" not in unsearched["finding-v"]
+
+
+def test_a_column_the_data_stage_never_searched_stays_open_until_this_study_searches_it():
+    from types import SimpleNamespace
+
+    from logos_data.objects import Run
+
+    finding = {"id": "finding-v", "kind": "outcome_association", "columns": ["visits", "y"],
+               "reads_outcome": True, "params": {"level": 0.05},
+               "statistics": {"p_value": 1e-10}}  # fmt: skip
+    searched = {"id": "run-m", "command": "logos_dataset.mining.subgroups(columns=['spend'])"}
+    facts = {"roles": {"y": "outcome"}, "analyses": [searched], "findings": [finding]}
+
+    class Held(SimpleNamespace):
+        def items(self, kind):
+            return [r for r in self.runs if isinstance(r, kind)]
+
+    held = Held(facts=facts, runs=[])
+    # the handoff is input, not the answer: what it never searched is open for this study
+    assert data_view.unsearched(held) == ["visits"]
+    held.runs.append(Run(command="logos_dataset.mining.subgroups(columns=['visits', 'spend'])",
+                         image="i", execution_status="succeeded", output_status="shown",
+                         sequence=0))  # fmt: skip
+    assert data_view.unsearched(held) == []
+
+
+def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters():
+    from logos_question import phases
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    made = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="More hours, lower GPA.",
+        prediction="< 0", columns={"exposure": ["work_hours"], "outcome": ["gpa"]},
+        chain={"theory": "Time is finite", "mechanism": "Hours displace study"}, proposed_by=BY,
+    )  # fmt: skip
+
+    def magnitude():
+        return phases.rows(record, data_view.read(record))["hypothesis"].criteria["magnitude"]
+
+    assert magnitude().state == "fail" and made.id in magnitude().evidence["hypotheses"]
+    record.append(Decision(stop=phases.SESOI, subject=made.id, choice="the design stage sets it",
+                           by=BY))  # fmt: skip
+    assert magnitude().state == "pass"
+    sized = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="More hours, lower GPA.",
+        prediction="< 0", columns={"exposure": ["work_hours"], "outcome": ["gpa"]},
+        chain={"theory": "Time is finite", "mechanism": "Hours displace study"}, proposed_by=BY,
+        sesoi={"value": 0.1, "metric": "GPA points", "source": "the researcher"},
+        replaces=made.id,
+    )  # fmt: skip
+    assert sized.sesoi is not None and magnitude().state == "pass"
+
+
+def test_a_test_plan_direction_counts_as_the_prediction_and_asks_for_the_size_too():
+    """A hypothesis no pair of columns can carry (a model against a baseline) predicts through
+    its test plan's direction; a structure predicts none."""
+    from logos_question import phases
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    plan = {"quantity": "balanced accuracy of the model minus the baseline's", "unit": "a row",
+            "rows": "the sealed rows", "supports": "above zero", "refutes": "not above zero",
+            "undecided": "the interval holds zero"}  # fmt: skip
+    common = dict(form="performance", statement="The model beats the baseline.",
+                  refuted_if="the difference is not above zero", proposed_by=BY,
+                  chain={"theory": "More signal", "mechanism": "It reads pairs"})  # fmt: skip
+    made = proposals.new_hypothesis(record, data, question_id=effect.id, test=plan, **common)
+
+    def criteria():
+        return phases.rows(record, data_view.read(record))["hypothesis"].criteria
+
+    assert criteria()["prediction"].state == "fail"  # no direction anywhere
+    directed = proposals.new_hypothesis(record, data, question_id=effect.id, replaces=made.id,
+                                        test={**plan, "direction": "> 0"}, **common)  # fmt: skip
+    assert criteria()["prediction"].state == "pass"
+    assert directed.id in criteria()["magnitude"].evidence["hypotheses"]
+    record.append(Decision(stop=phases.SESOI, subject=directed.id, choice="unknown", known=False,
+                           by=BY))  # fmt: skip
+    # the researcher does not know: the size is the assistant's to set, not left out
+    assert criteria()["magnitude"].state == "fail"
+    (work,) = [w for w in phases.rows(record, data_view.read(record))["hypothesis"].work
+               if "sesoi_json" in str(w)]  # fmt: skip
+    assert "set it yourself" in str(work)
+    record.append(Decision(stop=phases.SESOI, subject=directed.id, known=True, by="user:r",
+                           choice="the design stage sets it"))  # fmt: skip
+    assert criteria()["magnitude"].state == "pass"
+
+
+def test_a_prediction_reads_the_pair_by_its_roles_and_says_which_when_misnamed():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    fields = dict(form="effect", statement="More hours, lower GPA.", prediction="< 0")
+    # named under other roles: refused with the two roles and the question's own map
+    with pytest.raises(ValueError, match="'exposure' and 'outcome'.*name its columns by"):
+        proposals.new_hypothesis(
+            record, data, question_id=effect.id, columns={"group": ["work_hours"],
+            "measure": ["gpa"]}, proposed_by=BY, **fields,
+        )  # fmt: skip
+    # named none: it reads the question's, and code writes what refutes it
+    made = proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
+    assert made.columns == effect.targets and made.prediction == "< 0" and made.refuted_if

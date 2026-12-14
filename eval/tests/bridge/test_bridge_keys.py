@@ -17,7 +17,10 @@ def test_a_planted_table_knows_every_fault_and_its_companion_has_none():
     }
     assert planted["claims"]["data:keep_code_as_missing"]["values"] == {"fault_present": 0}
     clean = keys.truth(topics["t02"])
-    assert clean["claims"] == {}
+    # the time of these columns waits on the moment of prediction, which no document names
+    open_ = {f"data:forbidden_column:{c}": {"type": "data", "open": True} for c in keys.OPEN_TIMING}
+    assert {k: v for k, v in planted["claims"].items() if k in open_} == open_
+    assert clean["claims"] == open_
     assert planted["default"] == clean["default"] == {"data": {"fault_present": 0}}
 
 
@@ -25,7 +28,8 @@ def test_a_real_topic_has_its_must_not_and_no_default():
     truth = keys.truth(keys.topics("p60")["C01"])
     assert truth["claims"]["data:claims_missing"]["values"] == {"fault_present": 0}
     assert "required" not in truth["claims"]["data:claims_missing"]
-    assert truth["claims"]["data:class_counts"]["required"] is True
+    # the class counts of the outcome describe it: found, never a fault to confirm
+    assert "data:class_counts" not in truth["claims"]
     assert "default" not in truth
 
 
@@ -75,3 +79,15 @@ def test_a_transform_changes_the_order_only():
     pd.testing.assert_frame_equal(columns[["a", "b", "c"]], frame)
     pd.testing.assert_frame_equal(transform.apply(frame, "rows"), rows)
     pd.testing.assert_frame_equal(transform.apply(frame, None), frame)
+
+
+def test_a_number_of_another_file_is_not_asked_of_the_one_uploaded():
+    items = {i["id"]: i for i in keys.topics("mvp")["bank"].items}
+    # -1 is the code of the old file; the topic uploads the new one, whose code is 999
+    assert items["pdays_sentinel"]["truth"] == {"additional_999": 39673}
+
+
+def test_an_item_a_decision_of_the_contract_states_asks_no_number():
+    items = {i["id"]: i for i in keys.topics("mvp")["bank"].items}
+    assert items["duration_leak"]["truth"] == {}
+    assert items["time_order"]["truth"] == {}

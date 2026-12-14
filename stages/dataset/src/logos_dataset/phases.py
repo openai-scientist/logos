@@ -57,7 +57,8 @@ ROLES: dict[str, Roles] = {
     "explore": Roles(
         code="computes the views, checks patterns against chance and keeps the look ledger",
         agent="chooses how to look, mines when it fits and writes each observation as a "
-        "hypothesis, never a conclusion",
+        "hypothesis, never a conclusion; tries to break the ones about the outcome with its own "
+        "code",
         researcher="says what they expect before looking and picks what is worth pursuing",
     ),
     "verify": Roles(
@@ -107,13 +108,19 @@ HINTS: dict[str, str] = {
     "context_settled": "Say where the data came from and what it covers.",
     "outcome_decided": "Name the outcome, or say the data has none yet.",
     "checks_ran": "Run the checks over the whole table.",
-    "coverage": "Check every kind of error, or say why one does not apply.",
+    "coverage": "Check every kind of error the card shows unchecked (data_coverage) with code of "
+    "your own when the library has no check for it, and add what your run found with covers set "
+    "to that kind: a kind that does not apply to this table is shown so by your run.",
     "classified": "Classify each finding as an error, a signal or unknown, with its evidence.",
     "decided": "Decide what to do with each error, each code among the values and repeated rows.",
     "none_pending": "Approve or reject the steps waiting for you.",
     "explored": "Explore the data with methods checked against chance.",
     "outcome_looked": "State what you expect before looking at the outcome.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
+    "patterns_challenged": "Hand on what carries the outcome (or that nothing does, with the run "
+    "that shows it), and try to break each pattern about the outcome with your own code: name "
+    "the other explanation that fits best, test it on the exploration rows with their outcome "
+    "(data_load_outcome), and record the pattern again with what came out.",
     "verified": "Verify the current recipe: it must rebuild and its steps hold; what stays "
     "unclean is carried to the handoff as a limitation.",
     "critique": "Have the independent critique run on this version.",
@@ -124,9 +131,9 @@ HINTS: dict[str, str] = {
 #: phases are done in order, and these hold before the next one opens.
 MINIMUM: dict[str, tuple[str, ...]] = {
     "choose": ("data_version",),
-    "intake": ("layer_read", "seal_decided"),
+    "intake": ("layer_read", "seal_decided", "order_read"),
     "understand": ("columns_read", "unit_settled", "outcome_decided", "timing_read"),
-    "survey": ("checks_ran",),
+    "survey": ("checks_ran", "coverage"),
     "diagnose": ("classified",),
     "treat": ("decided", "none_pending"),
     "explore": ("patterns_checked", "metric_settled"),
@@ -140,11 +147,13 @@ MINIMUM: dict[str, tuple[str, ...]] = {
 #: and each look is recorded in the look ledger and lowers the claim when it is early.
 TOOLS: dict[str, tuple[str, ...]] = {
     "choose": ("data_choose", "data_intake"),
-    "intake": ("data_seal",),
+    # the order of the rows decides which seal fits, so it may be settled here already
+    "intake": ("data_seal", "data_declare_time_order"),
     "understand": (
         "data_propose_meaning", "data_extract_from_document", "data_settle_context",
         "data_confirm_role", "data_settle_timing", "data_declare_one_row_per_case",
         "data_declare_unit_unknown", "data_declare_time_order", "data_declare_no_outcome",
+        "data_declare_positive_class",
     ),
     "survey": ("data_add_finding", "data_add_range_check"),
     "diagnose": ("data_add_finding", "data_reject_finding", "data_classify_finding"),
@@ -157,15 +166,18 @@ TOOLS: dict[str, tuple[str, ...]] = {
     "explore": ("data_add_pattern", "data_add_chart", "data_settle_metric"),
     # what the verification finds again is classified, rejected or kept where it is found: none of
     # these changes the recipe, so the study does not go back through Diagnose and Treat for it
-    "verify": ("data_classify_finding", "data_reject_finding", "data_keep_as_is"),
+    "verify": (
+        "data_classify_finding", "data_reject_finding", "data_keep_as_is", "run_final_review",
+    ),
     # a timing question still open is answered before the handoff, or carried as a limitation
-    "handoff": ("data_settle_timing", "data_request_publish"),
+    "handoff": ("data_settle_timing", "data_request_handoff", "run_final_review"),
 }  # fmt: skip
 
 PLAN = PhasePlan(
     name="data",
     # a Workspace that holds a data version starts at its intake; before, at choosing one
     start=lambda record: WITH_DATA if any(True for _ in record.items(DatasetVersion)) else FIRST,
+    cross_phase_tools=frozenset({"data_classify_finding", "data_reject_finding"}),
     phases=tuple(
         Phase(
             key,

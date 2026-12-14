@@ -227,7 +227,7 @@ async def dataset_name(
     )
     if version is None or version.dataset_id != dataset.id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-    if version.kind != "raw" or version.storage != "platform" or version.status != "active":
+    if version.kind != "raw" or version.status != "active":
         raise APIError(
             409, "NAME_SOURCE_UNAVAILABLE", "Use an active raw version stored on the platform"
         )
@@ -251,7 +251,7 @@ async def dataset_name(
     held = (await holdings(db, project_id)).get(str(version.id), Holding())
     if held.sealed or held.outcomes:
         raise APIError(409, "NAME_SEAL_RESTRICTED", "Name suggestions are restricted")
-    if version.kind != "raw" or version.storage != "platform" or version.status != "active":
+    if version.kind != "raw" or version.status != "active":
         raise APIError(409, "NAME_SOURCE_UNAVAILABLE", "Dataset source is unavailable")
     version.name_suggestion = result
     await db.commit()
@@ -355,7 +355,7 @@ async def current_eligibility(db, row, kind):
             return "source_unavailable", None, None
         project_id, user_id = dataset.project_id, row.created_by_user_id
         source = dataset
-        if row.kind != "raw" or row.storage != "platform" or row.status != "active":
+        if row.kind != "raw" or row.status != "active":
             return "source_unavailable", source, project_id
     else:
         project_id, user_id = row.project_id, row.created_by_user_id

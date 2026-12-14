@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from logos_data.record import MemoryRecord
+from logos_dataset.explain import finding as explain
 from logos_dataset.layers import ingest
 from logos_dataset.study import check
 
@@ -71,7 +72,31 @@ def test_each_planted_problem_gives_its_finding(tmp_path):
     assert order.reads_outcome and order.statistics["value"] > 0.5
     (outcome,) = _of(checked, "outcome_profile")
     assert outcome.counts["levels"] == {"no": 425, "yes": 175}
+    assert (outcome.counts["n_copy_groups"], outcome.counts["n_copy_groups_apart"]) == (5, 0)
     assert outcome.statistics["positive_share"] == pytest.approx(175 / 600, abs=1e-6)
+
+
+def test_copies_that_do_not_agree_on_the_outcome_are_counted_behind_the_gate(tmp_path):
+    rng = np.random.default_rng(8)
+    frame = pd.DataFrame({"x": rng.normal(size=300), "y": rng.choice(["no", "yes"], 300)})
+    copies = frame.iloc[:6].copy()
+    copies.loc[copies.index[:2], "y"] = copies["y"].iloc[:2].map({"no": "yes", "yes": "no"})
+    checked = _run(tmp_path, pd.concat([frame, copies]), outcome="y", seal_text="none")
+    (outcome,) = _of(checked, "outcome_profile")
+    assert (outcome.counts["n_copy_groups"], outcome.counts["n_copy_groups_apart"]) == (6, 2)
+    assert outcome.counts["n_copies_with_outcome"] == 4
+    assert "6 groups of rows equal on every other column, 2 hold" in explain(outcome).see
+    assert "4 rows repeat an earlier one on every column, the outcome" in explain(outcome).see
+    (copied,) = _of(checked, "exact_duplicates")
+    assert "every column but the outcome" in explain(copied).see
+
+
+def test_a_stray_mark_is_a_spelling_and_a_sign_with_meaning_is_not():
+    from logos_dataset.recheck import spelled
+
+    assert len({spelled(x) for x in ("north", "north.", "_North", " north ;")}) == 1
+    apart = ("A", "A+", "A-", "<5", ">5", "5", ".5", "-5", "?", ".")
+    assert len({spelled(x) for x in apart}) == len(apart)
 
 
 def test_a_mix_measured_at_several_ages_is_a_repeated_configuration(tmp_path):
@@ -166,3 +191,102 @@ def test_the_same_file_and_settings_give_the_same_version_and_findings(tmp_path)
     assert first.profile.columns[0].based_on == second.profile.columns[0].based_on
     assert first.seal.id == second.seal.id
     assert [f.id for f in first.findings] == [f.id for f in second.findings]
+
+
+def test_a_label_written_several_ways_counts_its_other_spellings(tmp_path):
+    from logos_dataset.recheck import recheck
+
+    frame = _planted()
+    region = np.random.default_rng(5).choice(["east", "west", "north"], len(frame)).astype(object)
+    region[300:309] = " East"
+    region[309:323] = "WEST "
+    frame["region"] = region
+    checked = _run(tmp_path, frame, outcome="y", positive="yes", seal_text="none")
+    (variant,) = _of(checked, "label_variant")
+    assert variant.columns == ["region"]
+    assert variant.counts["n_in_variants"] == 23 and variant.counts["n_spelled_apart"] == 2
+    assert "East" not in str(variant.model_dump())  # no spelling leaves
+    fixed = frame.assign(region=frame["region"].str.strip().str.lower())
+    assert recheck(fixed, variant) == 0  # joined: nothing left to count
+    assert not [
+        f for f in checked.findings if f.kind == "label_variant" and f.columns != ["region"]
+    ]
+
+
+def test_cells_an_intake_left_empty_are_reported_by_their_column(tmp_path):
+    frame = _planted()
+    frame.loc[50:64, "income"] = None  # the Intake could not read these 15 cells ("1.2*")
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    checked = check(path, MemoryRecord(), unreadable={"income": 15, "gone": 2})
+    (lost,) = [f for f in checked.findings if f.check == "intake_cells"]
+    assert (lost.kind, lost.columns) == ("mixed_types", ["income"])
+    assert lost.counts == {"n_rows": len(frame), "n_minority": 15}
+    # the version keeps the cells, so a later run of the suite on it reports them again
+    assert checked.profile and lost.based_on
+    plain = check(path, MemoryRecord())
+    assert not [f for f in plain.findings if f.check == "intake_cells"]
+
+
+def test_digits_written_with_leading_zeros_are_a_code_not_a_measure(tmp_path):
+    frame = _planted()
+    frame["zip"] = [f"{i % 400:05d}" for i in range(len(frame))]
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    checked = check(path, MemoryRecord())
+    (column,) = [c for c in checked.profile.columns if c.name == "zip"]
+    assert column.role_suggested not in ("continuous", "discrete")
+    assert "zip" not in checked.profile.view.numeric
+    flagged = [f for f in checked.findings if f.check in ("mcd", "isolation_forest")]
+    assert all("zip" not in f.columns for f in flagged)
+
+
+def test_rows_recorded_in_another_unit_are_measured_and_a_conversion_clears_them(tmp_path):
+    from logos_dataset.recheck import recheck
+
+    frame = _planted()
+    rng = np.random.default_rng(5)
+    frame["weight"] = rng.normal(70, 8, len(frame)).round(1)
+    frame.loc[300:323, "weight"] *= 1_000_000  # 24 rows in milligrams among kilograms
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    checked = check(path, MemoryRecord())
+    (moved,) = [f for f in checked.findings if f.check == "unit_scale"]
+    assert moved.columns == ["weight"] and moved.counts["n_scaled"] == 24
+    assert moved.statistics["power"] == 1_000_000 and moved.statistics["side"] == "above"
+    # brought back, they sit in the middle half of the rest; no row lies in the gap
+    last, first = moved.statistics["edges"]
+    rest = frame["weight"].drop(range(300, 324))
+    assert last == pytest.approx(rest.max()) and first > last * 100_000
+    assert not ((frame["weight"] > last) & (frame["weight"] < first)).any()
+    q1, q3 = moved.statistics["quartiles"]
+    assert q1 <= moved.statistics["back_median"] <= q3
+    fixed = frame.copy()
+    past = fixed["weight"] > moved.statistics["bound"]
+    fixed.loc[past, "weight"] /= moved.statistics["power"]
+    assert recheck(fixed, moved) == 0
+    # a code repeated on many rows is no unit, and a plain column has nothing to report
+    frame.loc[300:323, "weight"] = 9_999_999.0
+    frame.to_csv(path, index=False)
+    assert not [f for f in check(path, MemoryRecord()).findings if f.check == "unit_scale"]
+
+
+def test_copies_that_hold_a_value_no_other_row_has_are_counted(tmp_path):
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame(
+        {
+            "level": rng.choice(["a", "b"], 200),
+            "size": rng.choice(["s", "m"], 200),
+            "weight": rng.normal(70, 10, 200).round(4),
+        }
+    )
+    # five rows copied whole: the weight they hold is theirs alone
+    copied = pd.concat([frame, frame.iloc[:5]], ignore_index=True)
+    (copies,) = _of(_run(tmp_path, copied), "exact_duplicates")
+    assert copies.counts["n_duplicates"] == 5
+    assert copies.counts["n_only_in_copies"] == 5
+    # rows that agree on two labels of two levels each: every value is shared with many rows
+    labels = frame[["level", "size"]]
+    (agree,) = _of(_run(tmp_path, labels, name="labels.csv"), "exact_duplicates")
+    assert agree.counts["n_duplicates"] == 196
+    assert agree.counts["n_only_in_copies"] == 0

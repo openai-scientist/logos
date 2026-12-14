@@ -155,6 +155,7 @@ def _check(
     seal_text: str | None,
     allow_unsealed: bool = False,
     dataset_name: str | None = None,
+    unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     had_prior_version = any(True for _ in record.items(DatasetVersion))
     with tempfile.TemporaryDirectory() as folder:
@@ -171,6 +172,7 @@ def _check(
             p=params_of(record),
             # the Platform takes only CSV files whose first row names the columns
             header=True,
+            unreadable=unreadable,
         )
     version = latest(record)
     rec = checked.profile.recommendation
@@ -210,10 +212,15 @@ def run_checks(
     positive: str | None,
     allow_unsealed: bool = False,
     dataset_name: str | None = None,
+    unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
     ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
-    outcome read every row, each read recorded as a Look."""
+    outcome read every row, each read recorded as a Look. With no ``outcome`` asked for, the one
+    the Workspace was opened on is set aside: no check takes it for a feature, and the checks
+    that read it wait for the seal."""
+    if outcome is None and record.outcome is not None:
+        outcome, allow_unsealed = record.outcome, False
     source = f"{SOURCE_PREFIX}{platform_version_id}"
     return _check(
         record,
@@ -225,13 +232,19 @@ def run_checks(
         seal_text=None,
         allow_unsealed=allow_unsealed,
         dataset_name=dataset_name,
+        unreadable=unreadable,
     )
 
 
 def declared_outcome(record: WorkspaceRecord) -> str | None:
     """The outcome declared for the latest data version (a constraint of its checks), else the
     one a Workspace opened with a purpose was opened with."""
-    version = latest(record)
+    version = _opened_version(record) if record.opened_from else None
+    if version is None:
+        versions = list(record.items(DatasetVersion))
+        version = versions[-1] if versions else None
+    if version is None:
+        return record.outcome
     for c in record.items(Constraint):
         if version.id in c.based_on and c.kind == "outcome":  # type: ignore[attr-defined]
             return c.columns[0]  # type: ignore[attr-defined,no-any-return]
@@ -246,12 +259,27 @@ def declare_outcome(record: WorkspaceRecord, column: str) -> dict[str, Any]:
     return {"dataset_version": version.id, "outcome": column}
 
 
+def _prepare_seal(record: WorkspaceRecord) -> Cleaning:
+    """Prepare a recipe opened by HTTP before its first look."""
+    work = (
+        _revising(record)
+        if record.steps is not None and _opened_version(record) is None
+        else cleaning(record)
+    )
+    if record.outcome and not any(
+        c.kind == "outcome" and c.columns == [record.outcome] and work.version.id in c.based_on
+        for c in record.items(Constraint)
+    ):
+        work.declare_outcome(record.outcome)
+    return work
+
+
 def seal(
     record: WorkspaceRecord, method: str, fraction: float | None, columns: list[str]
 ) -> dict[str, Any]:
     """Seal the latest data version and run the suite again, its outcome checks now on the
     exploration rows."""
-    version = latest(record)
+    version = _prepare_seal(record).version
     outcome = positive = None
     for c in record.items(Constraint):
         # the first column declared an outcome is the one the seal keeps the classes of
@@ -272,6 +300,8 @@ def seal(
         outcome=outcome,
         positive=positive,
         seal_text=text,
+        # read again with the cells the Intake could not read, or it is another data version
+        unreadable=version.reader_options.get("unreadable_by_column"),
     )
 
 
@@ -516,9 +546,11 @@ def unit_unknown(record: WorkspaceRecord, reason: str) -> dict[str, Any]:
     return dump(declare_unit_unknown(cleaning(record), reason))  # type: ignore[return-value]
 
 
-def time_order(record: WorkspaceRecord, reason: str, by: str) -> dict[str, Any]:
-    """Settle that the rows are in time order: the stages after keep it."""
-    return dump(declare_time_order(cleaning(record), reason, by))  # type: ignore[return-value]
+def time_order(
+    record: WorkspaceRecord, reason: str, by: str, evidence: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Settle that the rows are in time order, on ``evidence``: the stages after keep it."""
+    return dump(declare_time_order(cleaning(record), reason, by, evidence or []))  # type: ignore[return-value]
 
 
 def run_of(record: WorkspaceRecord, run_id: str) -> dict[str, Any] | None:
@@ -647,6 +679,8 @@ COVERAGE_SKILLS = {
     "disguised_missing": "codes-and-zeros",
     "zero_inflation": "codes-and-zeros",
     "sparse_levels": "codes-and-zeros",
+    "label_variants": "codes-and-zeros",
+    "unit_errors": "dataset-context",
     "repeated_units": "unit-of-observation",
     "clustering": "unit-of-observation",
     "leakage": "leakage-and-timing",
@@ -972,6 +1006,15 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
     }
 
 
+def readiness_of(record: WorkspaceRecord) -> dict[str, Any] | None:
+    """The levels the clean version reaches (``handoff``); None while the core holds no data
+    version yet."""
+    work = _work_or_none(record)
+    if work is None:
+        return None
+    return handoff_core.readiness(work, work.head(), purpose_of(record))
+
+
 def purpose_of(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""
@@ -1107,11 +1150,58 @@ def reject_feature(
 def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     if asked.get("run"):
         asked["run"] = core_id(asked["run"])
+    if asked.get("challenge_run"):
+        asked["challenge_run"] = core_id(asked["challenge_run"])
     return shown(exploration(record).add_pattern(by=by, **asked))
 
 
 def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]:
     return shown(exploration(record).correct(core_id(object_id), core_id(run)))
+
+
+def _applied(record: WorkspaceRecord) -> list[dict[str, Any]]:
+    """The steps of the latest clean version, applied to the rows handed on."""
+    from logos_data.objects import CleanVersion
+
+    made = list(record.items(CleanVersion))
+    return list(made[-1].recipe) if made else []
+
+
+def exploration_rows(
+    record: WorkspaceRecord, columns: list[str], comparisons: int
+) -> dict[str, Any]:
+    """The exploration rows of the clean version now, in their order, with ``columns`` and the
+    outcome, read through the seal's gate: one ``Look`` on them, counting ``comparisons``."""
+    from logos_dataset.rebuild import table_bytes
+    from logos_dataset.study import _positive
+
+    from management.workspace.data.sandbox import levels
+
+    work = cleaning(record)
+    if work.outcome is None:
+        raise CleaningError("no outcome is declared for this data version")
+    table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
+    if unknown := [c for c in columns if c not in table.columns]:
+        raise CleaningError(
+            f"not a column of the clean version: {', '.join(unknown)} (the outcome comes with the "
+            "rows)"
+        )
+    gate = SealGate(work.frame, work.seal, record)
+    rows = gate.exploration("question_code", [work.outcome, *columns], comparisons)
+    kept = table.loc[table.index.isin(rows.index), columns]
+    frame = kept.assign(**{work.outcome: work.frame.loc[kept.index, work.outcome]})
+    return {
+        "table": table_bytes(frame),
+        "rows": len(frame),
+        "outcome": work.outcome,
+        "positive": _positive(record, work.version.id),
+        "cleaning": [
+            {k: step.get(k) for k in ("kind", "columns", "params")} for step in _applied(record)
+        ],
+        # what those steps added (a flag for each code they cleared), to read by name
+        "added_columns": sorted(set(map(str, table.columns)) - set(map(str, work.frame.columns))),
+        "words": [*map(str, frame.columns), *levels(frame, work.p.min_cell)],
+    }
 
 
 def mine(
@@ -1233,7 +1323,7 @@ def seal_knowing(
 ) -> dict[str, Any]:
     """The agent's seal: when columns change along the file, a seal that does not keep the order
     needs ``why``, and leaves the limitation that the rows kept aside mix periods."""
-    drift = drifting(cleaning(record))
+    drift = drifting(_prepare_seal(record))
     out_of_order = bool(drift) and method in ("random", "by_group")
     if out_of_order and not why.strip():
         raise CleaningError(

@@ -18,7 +18,7 @@ from logos_dataset.seal import (
     rows_digest,
     seal_mask,
 )
-from logos_dataset.steps import apply_recipe
+from logos_dataset.steps import apply_recipe, code_runner
 
 DROP_COPIES = [
     {"kind": "drop_duplicates", "step_class": "rows", "columns": ["unit", "x"], "params": {}}
@@ -55,6 +55,25 @@ def test_each_published_row_keeps_the_part_of_the_parent_row_it_came_from(tmp_pa
     # computed again on the published table, the part would differ for many rows
     again = confirmation_mask(child, seal.method, seal.fraction, seal.seed, seal.columns)
     assert (again != part).sum() > 0
+
+
+def test_rows_are_followed_through_a_step_written_as_code(tmp_path):
+    parent, seal = _sealed(tmp_path)
+    code = "def step(df):\n    return df.drop(index=[0, 7, 300])\n"
+    recipe = [{"kind": "code", "step_class": "rows", "columns": [], "params": {"code": code}}]
+
+    def sandbox(table, code, parts):
+        space: dict = {}
+        exec(code, space)  # noqa: S102 - the test's own code
+        return [space["step"](table.copy()), *(space["step"](table.loc[p]) for p in parts)]
+
+    with code_runner(sandbox):
+        child, _ = build_from_table(table_bytes(parent), recipe, ["y"])
+    # what the sandbox returned is kept: the part is followed with no sandbox at hand
+    part, facts = published_part(parent, seal, recipe, ["y"], child)
+
+    kept = np.delete(seal_mask(parent, seal), [0, 7, 300])
+    assert np.array_equal(part, kept) and facts["confirmation_rows"] == int(kept.sum())
 
 
 def test_copies_split_across_the_two_parts_are_counted(tmp_path):

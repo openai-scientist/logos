@@ -94,7 +94,9 @@ def label_issues(
             cv=folds,
             method="predict_proba",
         )
-        doubted = find_label_issues(labels=codes, pred_probs=chances)
+        # one process: its pool forks, and a fork waits for ever, holding every thread of the
+        # server, when another thread is inside a parallel matrix product
+        doubted = find_label_issues(labels=codes, pred_probs=chances, n_jobs=1)
     positions = np.flatnonzero(held)[doubted]
     tier1_positions = view.raw.index.get_indexer(rows.index[positions])
     finding = make(

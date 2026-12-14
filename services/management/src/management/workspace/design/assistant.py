@@ -11,7 +11,7 @@
   cause is in the plan, not in the code, it says what to change and stops.
 
 The question the researcher typed is the first line of the turn's text, so the conversation reads
-back from the Study Record as they wrote it; the screen follows after ``SCREEN``."""
+back from the Study Record as they wrote it; the screen follows after ``screen.SCREEN``."""
 
 from __future__ import annotations
 
@@ -22,55 +22,25 @@ from uuid import UUID
 from logos_agent import PhaseNow
 from logos_design.explain import nine
 from logos_design.standard import load
-from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.workspace import runs
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import study_reads, study_writes
+from management.workspace.screen import (  # noqa: F401 - the design's routes take them from here
+    READ_AS_CONTEXT,
+    Ask,
+    Screen,
+    block,
+    researcher_lines,
+    short,
+)
 
 logger = logging.getLogger(__name__)
 
-#: Where the researcher's own words end in a turn's text.
-SCREEN = "\n\n<screen>"
 #: The first words of a turn the platform asked for after a failed dry run.
 FIX = "[dry run failed]"
-
-
-class Focus(BaseModel):
-    """What the researcher asked about from the page (a figure, a part of the plan, a critique
-    item, an agent's proposal)."""
-
-    kind: str = Field(min_length=1, max_length=40)
-    label: str = Field(min_length=1, max_length=200)
-    text: str = Field(default="", max_length=2000)
-
-
-class Unsaved(BaseModel):
-    field: str = Field(min_length=1, max_length=80)
-    saved: str = Field(default="", max_length=300)
-    draft: str = Field(default="", max_length=300)
-
-
-class Screen(BaseModel):
-    """What the researcher has on screen when they ask; every part is short and optional."""
-
-    stage: str = Field(min_length=1, max_length=40)
-    stage_label: str = Field(default="", max_length=120)
-    step: str | None = Field(default=None, max_length=10)
-    tab: str | None = Field(default=None, max_length=60)
-    in_view: list[str] = Field(default_factory=list, max_length=12)
-    shown: list[str] = Field(default_factory=list, max_length=16)
-    focus: Focus | None = None
-    unsaved: list[Unsaved] = Field(default_factory=list, max_length=20)
-    waiting: list[str] = Field(default_factory=list, max_length=8)
-    editable: bool = True
-
-
-class Ask(BaseModel):
-    text: str = Field(min_length=1, max_length=8000)
-    screen: Screen | None = None
 
 
 def prefix(design) -> str:
@@ -78,43 +48,10 @@ def prefix(design) -> str:
     return f'About the design "{design.title}" (id {design.object_id}): '
 
 
-def _short(text: str, n: int = 200) -> str:
-    text = " ".join(str(text).split())
-    return text if len(text) <= n else text[: n - 1] + "…"
-
-
 def screen_block(view: dict[str, Any], screen: Screen | None) -> str:
     """The screen as the agent reads it: what the researcher sees, then what the platform knows of
     the design now. Context, not a request: the agent answers the question, not this."""
-    lines: list[str] = []
-    if screen is not None:
-        where = f'stage "{screen.stage_label or screen.stage}"'
-        if screen.step:
-            where += f" (step {screen.step} of the design)"
-        if screen.tab:
-            where += f', tab "{screen.tab}"'
-        lines.append(f"The researcher is on {where}.")
-        if screen.in_view:
-            lines.append(
-                "On their screen now: " + "; ".join(_short(x, 120) for x in screen.in_view)
-            )
-        if screen.shown:
-            lines.append("The figures it shows: " + "; ".join(_short(x, 160) for x in screen.shown))
-        if screen.focus is not None:
-            f = screen.focus
-            about = f"They asked from the page about {f.kind} “{_short(f.label)}”"
-            lines.append(about + (f": {_short(f.text, 1200)}" if f.text else "."))
-        if screen.unsaved:
-            changed = [
-                f"{u.field}: saved {_short(u.saved, 80) or '(empty)'} → in their form "
-                f"{_short(u.draft, 80) or '(empty)'}"
-                for u in screen.unsaved
-            ]
-            lines.append("Changed in their form, not saved yet: " + "; ".join(changed))
-        if screen.waiting:
-            lines.append("Waiting for them: " + "; ".join(_short(x, 160) for x in screen.waiting))
-        if not screen.editable:
-            lines.append("They may read this design only; they cannot change it.")
+    lines = researcher_lines(screen, step_of="the design")
     protocol = view.get("protocol") or {}
     hypothesis = (view.get("question") or {}).get("hypothesis") or {}
     facts = [f"status {view.get('status')}"]
@@ -143,14 +80,11 @@ def screen_block(view: dict[str, Any], screen: Screen | None) -> str:
     if blockers:
         lines.append(
             "What still stops the submission: "
-            + "; ".join(_short(b["message"], 140) for b in blockers[:5])
+            + "; ".join(short(b["message"], 140) for b in blockers[:5])
             + (f"; and {len(blockers) - 5} more" if len(blockers) > 5 else "")
         )
-    lines.append(
-        "Read this as context: 'this', 'here' and 'it' in the question point at it. Answer the "
-        "question; do not repeat this block. Read the design with its tools for anything more."
-    )
-    return SCREEN + "\n" + "\n".join(lines) + "\n</screen>"
+    lines.append(READ_AS_CONTEXT + " Read the design with its tools for anything more.")
+    return block(lines)
 
 
 def focus_step(view: dict[str, Any], screen: Screen | None) -> str:
@@ -229,11 +163,13 @@ async def start(
     user_id: UUID,
     text: str,
     *,
-    step: str,
-    base_seq: int,
+    step: str | None = None,
+    base_seq: int | None = None,
+    title: str = "Design assistant",
 ) -> str:
     """Start a turn of the session on ``text`` in the background, as the workspace's own route
-    does: within the project's budget, inside a Run."""
+    does: within the project's budget, inside a Run. ``step`` and ``base_seq`` are a design
+    session's: a session of no design goes on with the whole Workspace's record."""
     from management.workspace.turns import (
         ensure_turn_allowed,
         make_runtime,
@@ -259,7 +195,7 @@ async def start(
                 app_state,
                 await writes.get(Workspace, workspace.id, with_for_update=True),
                 actor_user_id=user_id,
-                title="Design assistant",
+                title=title,
             )
     except BaseException:
         async with study_writes(app_state, workspace.id) as writes:
@@ -273,7 +209,7 @@ async def start(
         workspace.id,
         text=text,
         turn_id=session.turn_id,
-        design_scoped=True,
+        own=session.design_id is not None,
     )
     return str(session.turn_id)
 
@@ -281,17 +217,17 @@ async def start(
 def fix_text(design, dry: dict[str, Any], attempt: int, allowed: int) -> str:
     """What the assistant is asked after a failed dry run."""
     failing = [
-        f"{c['id']}: {_short(c.get('error') or 'failed', 300)}"
+        f"{c['id']}: {short(c.get('error') or 'failed', 300)}"
         + (f" (line {c['line']})" if c.get("line") else "")
         for c in dry.get("configs") or []
         if not c.get("ok")
     ]
     leaks = [
-        f"{x['code']} {x['status']}: {_short(x.get('detail') or x.get('text') or '', 200)}"
+        f"{x['code']} {x['status']}: {short(x.get('detail') or x.get('text') or '', 200)}"
         for x in dry.get("leakage") or []
         if x.get("status") in ("fail", "warn")
     ][:5]
-    problems = [_short(p.get("message", ""), 200) for p in dry.get("problems") or []][:5]
+    problems = [short(p.get("message", ""), 200) for p in dry.get("problems") or []][:5]
     parts = [
         f"{FIX} The dry run I started has ended {dry.get('status')} (try {attempt} of {allowed}).",
     ]

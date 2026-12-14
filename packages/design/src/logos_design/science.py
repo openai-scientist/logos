@@ -358,6 +358,7 @@ def subgroup_plan(question: QuestionFacts, d: Decisions, s: Standard) -> Subgrou
 
 def tables(
     question: QuestionFacts,
+    data: DataFacts,
     d: Decisions,
     features: list[str],
     adjust_for: list[str],
@@ -382,7 +383,19 @@ def tables(
             )
 
     if qtype == "compare_groups" and d.groups is not None:
-        add("characteristics_groups", list(adjust_for), [d.groups.a_label, d.groups.b_label, "SMD"])
+        # with nothing adjusted for, a reader still sees whether the groups were alike before
+        groups = {f.column for f in [*d.groups.a, *d.groups.b]}
+        alike = [
+            c.name
+            for c in data.columns
+            if not (c.forbidden or c.measured_after_outcome or c.name in groups)
+            and c.name != (d.outcome or data.outcome)
+        ]
+        add(
+            "characteristics_groups",
+            (list(adjust_for) or alike)[:40],
+            [d.groups.a_label, d.groups.b_label, "SMD"],
+        )
         add("main_groups", ["Main analysis"], ["Estimate", "95% interval", "Conclusion"])
     elif qtype in PREDICTIVE:
         add("characteristics_all", list(features)[:40], ["All rows", "Missing"])
@@ -408,31 +421,30 @@ def tables(
 
 
 def estimator(
-    question: QuestionFacts, data: DataFacts, d: Decisions, adjust_for: list[str], s: Standard
+    question: QuestionFacts,
+    data: DataFacts,
+    d: Decisions,
+    adjust_for: list[str],
+    test: str,
+    s: Standard,
 ) -> Estimator | None:
     """The estimator of the plan's estimand, from the standard's table: a comparison adjusted for
     confounders is standardized (g-computation for a binary outcome, ANCOVA for a continuous one);
-    a crude one compares proportions or means; a comparison of models is cross-validated."""
+    a crude one compares proportions or means; a comparison of models is computed as the plan's
+    ``test`` reads it, over the folds, over time origins or once on the sealed rows."""
     table: dict[str, dict[str, str]] = _table(s, "estimators")
     qtype = question.question_type
     outcome = d.outcome or data.outcome or "the outcome"
     a = d.groups.a_label if d.groups else "the compared"
     b = d.groups.b_label if d.groups else "the reference"
     if qtype == "compare_groups":
-        from logos_design.parts import group_exposure
-
         binary = data.outcome_kind == "binary"
-        found = group_exposure(d.groups) if d.groups is not None else None
-        # the registry compares two sets of levels directly; a threshold, or any adjustment, is a
-        # regression on the 0/1 group (with no covariate it gives the crude difference itself)
         if adjust_for:
             key = "standardized_risk" if binary else "ancova"
-        elif found is not None and found["kind"] == "threshold":
-            key = "crude_risk" if binary else "crude_mean"
         else:
             key = "two_proportions" if binary else "two_means"
     elif qtype in PREDICTIVE:
-        key = "cross_validated"
+        key = test if test in table else "cross_validated"
     else:
         return None
     t = table.get(key)

@@ -175,3 +175,15 @@ def test_numbers_inside_names_are_no_numbers_and_rounding_is_reasonable():
     assert unknown("mean 53.16, or 53,2", {"mean": 53.157}) == []
     assert unknown("mean 53.2", {"mean": 53.3}) == ["53.2"]
     assert unknown("12% of rows", {"share": 0.12}) == []
+
+
+def test_a_finding_judged_an_error_then_rejected_is_no_problem_left(bank):
+    from logos_dataset.worklist import _problems
+
+    record, cleaning = _work(bank)
+    zeros = _library(cleaning)
+    cleaning.classify(zeros.id, "error", "zeros look wrong", "agent")
+    run = _run(record, cleaning.version.id)
+    rejected = cleaning.reject_finding(zeros.id, [run.id], "none beyond the threshold", "agent")
+    assert rejected.status == "error"  # the rejection keeps what was said before it
+    assert rejected.id not in {f.id for f in _problems(cleaning)}

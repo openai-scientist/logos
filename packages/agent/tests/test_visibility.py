@@ -250,6 +250,50 @@ async def test_the_same_call_twice_answers_with_the_first_result_and_runs_once()
     assert "already ran" in sent
 
 
+async def test_a_read_runs_again_once_a_write_came_between_the_two_calls():
+    states = iter(["before", "after"])
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, words=["state", "before", "after"]
+    )
+    def look() -> Result:
+        """Read the study."""
+        return Result({"state": next(states)})
+
+    @tool(reads_outcome=False, changes_data=False, decision=False)
+    def revise() -> Result:
+        """Revise the study."""
+        return Result({})
+
+    model = ScriptedModel([
+        {"output": [function_call("look", {"why": "Look."}, call_id="l1")]},
+        {"output": [function_call("revise", {"why": "Revise."}, call_id="r1")]},
+        {"output": [function_call("look", {"why": "Look."}, call_id="l2")]},
+        {"output": [assistant_message("done")]},
+    ])  # fmt: skip
+    events = await collect(make(model, tools=(look, revise)).stream("look, revise, look"))
+    assert [e.get("repeated") for e in of(events, "tool.finished")] == [None, None, None]
+    assert "after" in json.dumps(model.calls[3].input, default=str)
+
+
+async def test_a_tool_that_shows_the_study_as_it_stands_runs_again_on_the_same_call():
+    states = iter(["before", "after"])
+
+    words = ["state", "before", "after"]
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, words=words, current=True)
+    def preview() -> Result:
+        """Preview the package."""
+        return Result({"state": next(states)})
+
+    call = [{"output": [function_call("preview", {"why": "Look."}, call_id=f"p{i}")]}
+            for i in (1, 2)]  # fmt: skip
+    model = ScriptedModel([*call, {"output": [assistant_message("done")]}])
+    events = await collect(make(model, tools=(preview,)).stream("preview twice"))
+    assert [e.get("repeated") for e in of(events, "tool.finished")] == [None, None]
+    assert "after" in json.dumps(model.calls[2].input, default=str)
+
+
 async def test_the_same_exec_call_twice_does_not_run_the_sandbox_again():
     policy = ExecDisclosure(min_cell=5)
     runs = []

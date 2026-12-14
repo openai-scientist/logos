@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 from agents.testing import assistant_message, function_call
+from logos_agent.runtime import SETTLE_NUDGES
 from logos_data.objects import Run
 from logos_dataset import charts
 
@@ -117,10 +118,18 @@ async def test_a_code_step_runs_in_the_sandbox_shows_its_effect_and_is_only_rebu
         await at_phase(harness, ws["id"], "treat")
         harness.app.state.workspace_sandbox = _docker
         sess = await agent_session(client, s, ws["id"])
-        await _say(harness, client, s, ws, sess, function_call(
-            "data_propose_code_step",
-            {"code": NINES, "reason": "999 không là số ngày", "alternative": "to_missing",
-             "why_not": "muốn thử code"}, call_id="p1"))  # fmt: skip
+        # the step is left proposed, so the runtime reminds the model to ask for it, up to its
+        # limit: the model answers each reminder and the turn ends with the step still proposed
+        s.model.extend([
+            [function_call(
+                "data_propose_code_step",
+                {"code": NINES, "reason": "999 không là số ngày", "alternative": "to_missing",
+                 "why_not": "muốn thử code"}, call_id="p1")],
+            *([assistant_message("xong")] for _ in range(1 + SETTLE_NUDGES)),
+        ])  # fmt: skip
+        await turn(harness, client, s, ws["id"], sess["id"])
+        turns = [r.payload for r in await records(harness, ws["id"]) if r.kind == "turn.finished"]
+        assert turns[-1]["status"] != "failed", turns[-1]
         assert _finished(await records(harness, ws["id"]))["p1"]["status"] == "ran", _received(
             s, "p1"
         )
@@ -301,6 +310,7 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
     criteria = {c["key"]: c["state"] for c in explore["exit"]}
     assert criteria == {
         "explored": "pass", "outcome_looked": "pass", "patterns_checked": "unknown",
+        "patterns_challenged": "unknown",
         "metric_settled": "unknown",  # y is a class: how it is scored is not settled
     }, explore["exit"]  # fmt: skip
     assert explore["decision"] == "open"

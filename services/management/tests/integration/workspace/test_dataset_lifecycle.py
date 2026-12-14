@@ -288,6 +288,16 @@ async def test_a_workspace_opens_from_an_intake_or_a_published_version_never_fro
         assert body["seal_suggestion"]["suggested"] is True and body["warnings"] == []
         again = await _open(client, s, ws, intake["id"])
         assert again.json()["error"]["code"] == "WORKSPACE_ALREADY_OPENED"
+        # the three cells the Intake kept as text are empty in its table: the checks name them
+        await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
+        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
+        lost = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
+        assert [(f["columns"], f["counts"]["n_minority"]) for f in lost] == [(["score"], 3)]
+        # the seal reads the table again: the same data version, so the finding stands
+        await _job(harness, client, s, ws, "seal", {"method": "random", "fraction": 0.2})
+        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
+        still = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
+        assert [f["id"] for f in still] == [f["id"] for f in lost]
 
         explore = await _opened(client, s, intake["id"], name="Explore")
         published = await _published(harness, client, s, explore, 1)
@@ -580,9 +590,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         )
         assert pinned.status_code == 201, pinned.text
         async with harness.factory() as db:
-            loaded = await question_store.load(
-                db, await db.get(Workspace, UUID(question["id"])), capture_data_handoff=True
-            )
+            loaded = await question_store.load(db, await db.get(Workspace, UUID(question["id"])))
             assert loaded.data_handoff.object_id == publication.object_id
             assert loaded.facts["data_constraints"] == manifest["constraints"]
 
@@ -672,6 +680,25 @@ async def test_a_table_rebuilt_to_another_hash_refuses_the_publication(harness: 
         }
 
 
+async def test_a_rebuild_that_did_not_run_is_tried_again_and_is_no_mismatch(monkeypatch):
+    from logos_dataset.rebuild import RebuildError
+
+    from management.workspace.data import lifecycle
+
+    calls = []
+
+    def flaky(table, recipe, hidden):
+        calls.append(table)
+        if len(calls) != 2:
+            raise RebuildError("no container")
+        return {"output_sha256": "a"}
+
+    monkeypatch.setattr(lifecycle, "rebuild_table_elsewhere", flaky)
+    assert await lifecycle._rebuilt(None, b"", [], None) == ({"output_sha256": "a"}, "")
+    calls.extend([b"", b""])
+    assert await lifecycle._rebuilt(None, b"", [], None) == (None, "no container")
+
+
 async def test_an_unreadable_parent_refuses_the_publication(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
@@ -707,8 +734,10 @@ async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publica
             harness, client, s, ws, "checks", {"dataset_version_id": intake["id"], "outcome": "y"}
         )
         state = await _preview(harness, client, s, ws, 1)
-        assert state["claim_level"] == "confirmatory" and state["looks_before_seal"] == 0
-        assert state["seal"]["late"] is False
+        assert state["looks_before_seal"] == 0 and state["seal"]["late"] is False
+        # a seal on time is not enough: the claim is the level the handoff reaches, and an
+        # unverified recipe with its timing questions open reaches no confirmation
+        assert state["claim_level"] == "exploratory"
         revision = await _step(client, s, ws, 1, kind="fill_mean", columns=["income"])
         # a step that learns is handed on to the fold: it never enters the table
         (fill,) = revision["steps"]

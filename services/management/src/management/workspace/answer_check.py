@@ -304,12 +304,21 @@ async def open_text(app_state, workspace_id: UUID) -> str | None:
         if r.kind == ANSWER_CHECKING and (r.payload or {}).get("check_id") not in ended
     ]
     followed = {(r.payload or {}).get("follows_check") for r in rows if r.kind == RESOLVED}
-    open_ones = [
-        r.payload
+    # an answer given after the critic's evidence was shown stands: a contradiction found on it
+    # is carried as a limitation, never asked about a third time
+    again = {
+        ((r.payload or {}).get("question"), (r.payload or {}).get("answer"))
+        for r in rows
+        if r.kind == RESOLVED and (r.payload or {}).get("follows_check")
+    }
+    contradictions = [
+        r.payload or {}
         for r in rows
         if r.kind == ANSWER_CONTRADICTION and (r.payload or {}).get("check_id") not in followed
     ]
-    if not running and not open_ones:
+    open_ones = [p for p in contradictions if (p.get("question"), p.get("answer")) not in again]
+    standing = [p for p in contradictions if (p.get("question"), p.get("answer")) in again]
+    if not running and not open_ones and not standing:
         return None
     lines = ["## The critic's checks of the researcher's answers (read by code from the record)"]
     lines += [f'- still checking: "{p.get("question")}"' for p in running]
@@ -324,5 +333,11 @@ async def open_text(app_state, workspace_id: UUID) -> str | None:
             f" Evidence: {evidence}. Ask the researcher again about the context, in plain words, "
             f'showing this evidence, with follows_check="{p.get("check_id")}"; never change '
             "their answer yourself."
+        )
+    for p in standing:
+        lines.append(
+            f'- the researcher answered "{p.get("answer")}" to "{p.get("question")}" after '
+            f"seeing the critic's evidence; the critic still finds: {p.get('text')}. The answer "
+            "stands as theirs: do not ask it again; carry this as a limitation of the study."
         )
     return "\n".join(lines)

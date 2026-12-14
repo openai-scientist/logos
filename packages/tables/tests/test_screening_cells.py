@@ -24,6 +24,14 @@ def test_a_word_among_the_numbers_of_a_numeric_column_is_a_mixed_type():
     assert "see notes" not in str(found)  # no cell leaves
 
 
+def test_a_few_broken_numbers_under_the_share_are_still_a_mixed_type():
+    # 15 decimal commas in 1530 numbers: under 1%, yet each one is a value the checks drop
+    frame = pd.DataFrame({"x": _numbers(1515) + ["1,2345"] * 15, "level": ["a"] * 1520 + [1] * 10})
+    found = hits("mixed_types", frame, ["x"])
+    assert found["x"]["counts"]["n_minority"] == 15
+    assert "level" not in found  # numbers among words still need their share
+
+
 def test_the_answer_with_these_findings_passes_the_output_firewall():
     frame = pd.DataFrame(
         {

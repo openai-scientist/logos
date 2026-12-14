@@ -3,7 +3,7 @@
 The agent reads what the data stage settled, searches the literature, screens studies into source
 cards (code checks each quote against the text it came from), names the gaps those cards ground,
 and proposes questions and hypotheses. It proposes only: code sets every ceiling and every
-hypothesis's look, and a person chooses the main question (a route, never a tool).
+hypothesis's look, and a person chooses the main question through a decision.
 
 Each tool loads the Workspace's record (the data Workspace's lines and its own), runs the question
 core and writes what the core appended to the question Workspace.
@@ -12,6 +12,7 @@ core and writes what the core appended to the question Workspace.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections import Counter
 from dataclasses import dataclass
@@ -20,22 +21,56 @@ from typing import Any, Literal
 from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.framing import frame, nonce_for
 from logos_agent.questions import Context
-from logos_question import cards, data_view, ethics, framing, phases, proposals, review
-from logos_question.data_view import ATTRIBUTE, ROW_ORDER
-from logos_question.literature import fulltext
-from logos_question.literature.models import LiteraturePort
+from logos_data.objects import Run, Stored
+from logos_data.reads import quoted
+from logos_question import (
+    cards,
+    data_view,
+    ethics,
+    evidence_comparison,
+    framing,
+    hypothesis_candidates,
+    independent,
+    phases,
+    proposals,
+    review,
+    rules,
+    synthesis,
+)
+from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING
+from logos_question.families import Family
+from logos_question.handoff import REQUEST_BACK
+from logos_question.literature import fulltext, screening, trace
+from logos_question.literature import note as paper_note
+from logos_question.literature import work as review_work
+from logos_question.literature.models import LiteraturePort, make_paper_id, utc_now_iso
+from logos_question.literature.note import PaperAppraisal, PaperFinding
 from logos_question.literature.search import build_literature
-from logos_question.objects import Decision, FoundPaper, FullText, Gap, Stance, Stopped
+from logos_question.objects import (
+    Bearing,
+    Decision,
+    FoundPaper,
+    FullText,
+    Gap,
+    GapJustification,
+    GapKind,
+    Prediction,
+    ProposedSources,
+    ScreeningRound,
+    SearchRun,
+    Stance,
+)
 from pydantic import BaseModel
 
-from management.workspace import answer_check, objects
+from management.core.config import get_settings
+from management.workspace import answer_check, intake, objects, runs
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
 from management.workspace.ask import Answered, Asked, AskPlan
 from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
 from management.workspace.question import store
-from management.workspace.record import Actor, RecordMoved, object_id, study_reads, study_writes
+from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
 #: the stances a card may take
 STANCES: tuple[str, ...] = Stance.__args__  # type: ignore[attr-defined]
@@ -49,23 +84,34 @@ STOPS = frozenset(
         phases.GAP,
         phases.THEORY,
         phases.RIVALS,
+        phases.SESOI,
         ethics.ETHICS_REVIEW,
         ATTRIBUTE,
         ROW_ORDER,
+        TIMING,
     }
 )
 
 
 #: Where the question agent looks before it asks what it could find itself.
+#: The stops whose decision is about one named item (a checklist item, a column, a hypothesis),
+#: never the study as a whole.
+NAMED = frozenset({phases.ETHICS, ATTRIBUTE, phases.SESOI, TIMING})
 #: What the agent does with the researcher's own words at a stop.
 RECORD_ANSWER = (
     "the researcher answered in their own words: record it with question_record_answer, known "
-    "false when they say they do not know (your recommended option then applies as your decision)"
+    "false when they say they do not know: then decide it yourself on the evidence (decide, "
+    "because)"
 )
 SOURCES = (
-    "question_read_data: what the data stage settled (meanings, roles, context, findings)",
-    "the pinned data handoff (read_input): the meaning of each column with its quoted source, "
-    "the findings, the limitations and the constraints the data stage left",
+    "the selected Project Documents and academic literature; a literature-only Run starts here",
+    "when a data handoff is pinned, it is the first evidence of a data question: read_input "
+    "gives its overview, then read every page of topic=analyses (what the data stage computed: "
+    "tests, mined subgroups, with their statistics), findings, patterns and candidates before "
+    "you propose candidates, and dictionary for column meaning and timing. A lead the data "
+    "stage computed but did not write up as a pattern is still a lead. When a meaning or time "
+    "window for a named variable is missing, record that precise data need with "
+    "question_record_data_need.",
     "question_search_literature, question_lookup_papers, question_read_papers and "
     "question_read_fulltext, and your source cards: what the studies say, quoted",
     "this Workspace's record: the purpose, the decisions at the stops, the questions",
@@ -93,14 +139,35 @@ def literature_of(app_state) -> LiteraturePort:
     """``app.state.question_literature`` when set (tests), else the open sources."""
     port = getattr(app_state, "question_literature", None)
     if port is None:
-        port = app_state.question_literature = build_literature(SearchSettings())
+        settings = get_settings()
+        keys = {
+            "openalex": settings.logos_openalex_api_key,
+            "semantic_scholar": settings.logos_semantic_scholar_api_key,
+        }
+        port = app_state.question_literature = build_literature(
+            SearchSettings(),
+            api_keys={name: key.get_secret_value() for name, key in keys.items() if key},
+        )
     return port
 
 
 #: How many papers a search shows at once; the rest are read page by page (question_read_papers).
 SHOWN = 30
 #: How many characters of a full text one read gives; the rest is read from ``next``.
-READ_CHARS = 8000
+READ_CHARS = 30_000
+#: How many places of a word in a full text one read shows.
+PLACES = 25
+#: How long one run of the agent's code on the exploration rows may take.
+CODE_SECONDS = 300
+#: Runs a step of the notebook after the steps it continues, in one namespace: the earlier ones are
+#: run again (what is kept is the whole code, so any step is made anew from the rows alone) and
+#: only what the new step prints comes back.
+STEPS = """import contextlib, io
+space = {"__name__": "__main__"}
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    exec(compile(open("earlier.py", encoding="utf-8").read(), "earlier.py", "exec"), space)
+exec(compile(open("step.py", encoding="utf-8").read(), "step.py", "exec"), space)
+"""
 
 
 async def _pdf_text(data: bytes) -> str:
@@ -128,16 +195,13 @@ def _read(paper: FoundPaper, code: str, status: str) -> dict[str, Any]:
             "type": paper.pub_type}  # fmt: skip
 
 
-class Screening(BaseModel):
-    """One study's screening: kept or set aside by a line of the protocol, why, and for a kept one
-    the passage it rests on and its stance."""
+class ChallengeAnswer(BaseModel):
+    """The answer to one point of the latest challenge."""
 
-    paper_id: str
-    included: bool
-    criterion: str
+    index: int
+    verdict: Literal["accepted", "rejected"]
     reason: str
-    quote: str = ""
-    stance: str = ""
+    evidence: list[str]
 
 
 def _json(text: str, what: str) -> Any:
@@ -148,19 +212,28 @@ def _json(text: str, what: str) -> Any:
 
 
 def _strings(value: Any) -> list[str]:
-    """Every text a stored object holds, its keys aside."""
+    """Every text a stored object holds, as a reader sees it: each value, and each field with its
+    name (``timing_answered: false``)."""
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):
-        return [s for v in value.values() for s in _strings(v)]
+        out = []
+        for key, item in value.items():
+            if not isinstance(item, dict | list | tuple):
+                out += [f"{key}: {json.dumps(item, ensure_ascii=False)}", f"{key}: {item}"]
+            out += _strings(item)
+        return out
     if isinstance(value, list | tuple):
         return [s for v in value for s in _strings(v)]
-    return []
+    return [] if value is None else [str(value)]
 
 
 async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
     """Evidence against an answer holds when its quote is found word for word in a project
     document or in a pinned input (the data stage's handoff)."""
+    from management.workspace.turns import read_input_tool
+
+    read = read_input_tool(context).fn
     for item in items:
         ref = str(item.get("ref") or "") if isinstance(item, dict) else ""
         quote = answer_check.plain(item.get("quote") or "") if isinstance(item, dict) else ""
@@ -168,14 +241,26 @@ async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
             raise Refused(f"evidence is a ref with a quote copied word for word: {item}")
         if ref.startswith(context_engine.DOC):
             text = await context_engine.document_text(context.app_state, context.workspace_id, ref)
+        elif ref.startswith(context_engine.RECORD):
+            raise Refused(
+                f"{ref} is what was said in this study, not a source about it: cite a project "
+                "document (doc:...) or the pinned data publication (input:...)"
+            )
         else:
-            async with study_reads(context.app_state, context.workspace_id) as db:
-                pinned = [i for i in await objects.active_inputs(db, context.workspace_id)
-                          if i.object_id == ref]  # fmt: skip
-                if not pinned:
-                    raise Refused(f"{ref} is neither a document nor a pinned input")
-                row = await objects.creation(db, context.study_id, ref, pinned[-1].version)
-            text = "\n".join(_strings((row.payload or {}).get("data", {})))
+            result = await read(
+                ref, topic=item.get("topic"), query=item.get("query"), cursor=item.get("cursor", 0)
+            )
+            if not result.refs or result.refs[0].get("kind") != "data.handoff":
+                raise Refused("cite a project document or the pinned data publication")
+            pages = [result.data]
+            # a quote with no topic is looked for in the whole publication, page after page
+            for topic in [] if item.get("topic") else list(result.data.get("topics") or {}):
+                cursor: int | None = 0
+                while cursor is not None:
+                    page = (await read(ref, topic=topic, query=None, cursor=cursor)).data
+                    pages.append(page)
+                    cursor = page.get("next_cursor")
+            text = "\n".join(s for page in pages for s in _strings(page))
         if quote not in answer_check.plain(text):
             raise Refused(f"the quote is not in {ref} word for word")
 
@@ -188,9 +273,10 @@ def _answer_tools(context, actor: Actor) -> list[ToolSpec]:
 
 #: What the critic of a question Workspace reads to check an answer of fact.
 ANSWER_CHECK = answer_check.Checker(
-    against="the project's documents (context_index, context_read, context_search) and the data "
-    "stage's pinned handoff (read_input): the meaning of each column with its quoted source, the "
-    "findings, the limitations and the constraints",
+    against="the selected documents in context_index (context_read or context_search) and any "
+    "data handoff explicitly listed in that index (read_input with the most relevant topic). "
+    "If the index lists no data "
+    "handoff, check the answer against the selected documents alone",
     evidence='{"ref": <document id, doc:...>, "quote": <word for word>} or {"ref": <pinned input '
     'id>, "quote": <word for word>}',
     tools=_answer_tools,
@@ -210,15 +296,57 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
         async with (study_writes if write else study_reads)(app_state, workspace.id) as db:
             record = await store.load(db, workspace)
             data = data_view.read(record, readiness, record.facts)
+            if record.question_intake is not None:
+                mapped["question_intake"] = record.question_intake
+                mapped["pin_status"] = record.pin_status
+                mapped["pin_reason"] = record.pin_reason
             result = work(record, phases.rows(record, data, mapped))
             if write:
                 await store.flush(db, workspace, record, actor)
             return result
 
     async def note() -> str | None:
-        return await answer_check.open_text(app_state, workspace.id)
+        async with study_reads(app_state, workspace.id) as db:
+            record = await store.load(db, workspace)
+        lines = data_view.settled(record, data_view.read(record, None, record.facts))
+        held = (
+            "## What is settled of this study's data (read by code from the record before each "
+            "call; read the items behind it with read_input)\n" + "\n".join(f"- {x}" for x in lines)
+            if record.facts is not None
+            else ""
+        )
+        checks = await answer_check.open_text(app_state, workspace.id)
+        return "\n\n".join(p for p in (held, checks) if p) or None
 
     return PhaseAccess(run, note=note)
+
+
+class ColumnTiming(BaseModel):
+    """Whether a column is known before the outcome (``question_settle_timing``), with the passage
+    that says so: of a project document or the data handoff, or the researcher's answer."""
+
+    column: str
+    known_before: bool
+    reason: str
+    ref: str
+    quote: str = ""
+
+
+class Weighed(BaseModel):
+    """Another proposed question the chosen one was weighed against (``question_request_choose``):
+    why it lost on the same criteria, with the ids of the record or the data handoff that show
+    it."""
+
+    question_id: str
+    lost_because: str
+    evidence: list[str]
+
+
+class LeadNote(BaseModel):
+    """Why a lead of the data handoff is not pursued (``question_note_leads``)."""
+
+    lead: str
+    why: str
 
 
 def question_toolkit(context) -> list[ToolSpec]:
@@ -242,23 +370,559 @@ def question_toolkit(context) -> list[ToolSpec]:
                 refs = await store.flush(db, workspace, record, actor)
             except RecordMoved as error:
                 raise Refused(str(error)) from error
+            if not refs:
+                items = result if isinstance(result, list) else [result]
+                refs = [
+                    record.ref(item, workspace.id) for item in items if isinstance(item, Stored)
+                ]
             return result, refs
 
-    def ref(item) -> dict[str, Any]:
-        return objects.ref(store.object_kind(item), object_id(item.id, context.workspace_id), 1)
+    async def card_state(db, workspace):
+        current = await runs.open_run(db, workspace.id)
+        if current is None:
+            raise Refused("Open a Research Run to make this decision.")
+        record = await store.load(db, workspace)
+        if record.question_intake:
+            await intake.check_documents(db, workspace.project_id, record.question_intake)
+        return record, store.handoff_basis(record, current.id)
+
+    async def preview_card(build) -> Result:
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record, basis = await card_state(db, workspace)
+            try:
+                data = {"basis": basis, **build(record)}
+            except ValueError as error:  # the decision cannot be made: no card is asked
+                raise Refused(str(error)) from error
+        return Result(data, words=_strings(data))
+
+    async def apply_card(tool_name: str, work) -> Result:
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            key, preview = await store.approved_card(db, workspace, context.user_id, tool_name)
+            record, basis = await card_state(db, workspace)
+            for item in record.items(Decision):
+                if item.approval_key == key:
+                    return Result(
+                        {"id": item.subject, "decision_id": item.id},
+                        refs=[record.ref(item, workspace.id)],
+                    )
+            if preview.get("basis") != basis:
+                raise Refused("The research changed after this card. Request a new decision.")
+            try:
+                subject = work(record, data_view.read(record, None, record.facts), key)
+                refs = await store.flush(
+                    db, workspace, record, Actor("user", context.user_id, None)
+                )
+            except (ValueError, RecordMoved) as error:
+                raise Refused(str(error)) from error
+        return Result({"id": subject.id}, refs=refs)
+
+    async def choose_preview(
+        question_id: str,
+        reason: str,
+        selection_level: proposals.SelectionLevel,
+        weighed: list[Weighed] | None = None,
+    ) -> Result:
+        def build(record):
+            options = proposals.questions(record)
+            selected = proposals.find(record, question_id)
+            current = (
+                proposals.working_question(record)
+                if selection_level == "working"
+                else next(
+                    (q for q in options if q.main and q.chosen_by),
+                    None,
+                )
+            )
+            purpose = framing.purpose(record)
+            return {
+                "current": current.model_dump() if current else None,
+                "proposed": selected.model_dump(),
+                "alternatives": [{"id": q.id, "text": q.text} for q in options if q != selected],
+                "purpose": purpose.model_dump() if purpose else None,
+                "selection_level": selection_level,
+                "reason": reason,
+                "weighed": [w.model_dump() for w in weighed or []],
+            }
+
+        return await preview_card(build)
+
+    async def refused_choice(arguments) -> str | None:
+        """A question that is not a current version is refused at once, naming the current one:
+        no card is asked for a choice that cannot hold."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            record, _ = await card_state(db, workspace)
+        try:
+            chosen = proposals.find(record, str(arguments.get("question_id", "")))
+        except ValueError as error:
+            return str(error)
+        if chosen.source == "researcher":  # the researcher's own question needs no contest
+            return None
+        others = {q.id for q in proposals.questions(record) if q.id != chosen.id}
+        known = independent._known(record, None, data_view.read(record, None, record.facts))
+        try:
+            weighed = [Weighed.model_validate(w) for w in arguments.get("weighed") or []]
+        except ValueError as error:
+            return f"weighed: {error}"
+        if not any(w.question_id in others for w in weighed):
+            return (
+                "weigh the chosen question against at least one other proposed question "
+                "(weighed): propose the strongest alternatives that would also serve the "
+                "purpose, then say on the same criteria why each lost (the signal the data "
+                "handoff shows for its columns, how directly it changes the researcher's "
+                "decision, whether its columns are known before the outcome, what it leaves "
+                "out), citing the ids that show it"
+            )
+        for w in weighed:
+            if w.question_id not in others:
+                return f"{w.question_id} is not another current question"
+            cited = [e for e in w.evidence if e in known or independent.CONTEXT_REF.fullmatch(e)]
+            if not w.lost_because.strip() or not cited:
+                return f"say why {w.question_id} lost, citing ids of the record or the handoff"
+        return None
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        preview=choose_preview,
+        refuses=refused_choice,
+        title="Choose the {selection_level} research question",
+    )
+    async def question_request_choose(
+        question_id: str,
+        reason: str,
+        selection_level: proposals.SelectionLevel,
+        weighed: list[Weighed] | None = None,
+    ) -> Result:
+        """Ask the researcher to select a working question for literature, or the primary
+        question after synthesis. Explain why this question serves the stated purpose and what
+        it leaves open. ``weighed``: the other proposed questions it beat, each with why it lost
+        on the same criteria (the signal the data handoff shows for its columns, how directly
+        its answer changes the researcher's decision, whether its columns are known before the
+        outcome, what it leaves out) and the ids that show it; a question of your own is never
+        offered alone. The researcher can decline and suggest a different question."""
+        weighed = list(weighed or [])
+        arguments = {"question_id": question_id, "weighed": [w.model_dump() for w in weighed]}
+        if why := await refused_choice(arguments):
+            raise Refused(why)
+        contest = "".join(
+            f" Weighed against {w.question_id}: {w.lost_because} ({', '.join(w.evidence)})."
+            for w in weighed
+        )
+        return await apply_card("question_request_choose", lambda r, d, key: proposals.choose(
+            r, d, question_id, by=str(context.user_id), reason=reason + contest,
+            level=selection_level, approval_key=key,
+        ))  # fmt: skip
+
+    def correction(text: str, done_when: str, unit: str, population: str, targets_json: str):
+        return {
+            "text": text.strip(),
+            "done_when": done_when.strip(),
+            "unit": unit.strip(),
+            "population": population.strip(),
+            "targets": _json(targets_json, "targets_json") if targets_json else {},
+        }
+
+    async def correct_preview(
+        question_id: str,
+        reason: str,
+        text: str = "",
+        done_when: str = "",
+        unit: str = "",
+        population: str = "",
+        targets_json: str = "",
+    ) -> Result:
+        given = correction(text, done_when, unit, population, targets_json)
+
+        def build(record):
+            current = proposals.find(record, question_id)
+            if not (current.main and current.chosen_by):
+                raise ValueError("Correct the chosen main question; propose another otherwise.")
+            return {
+                "current": {k: getattr(current, k) for k in given},
+                "proposed": {k: v or getattr(current, k) for k, v in given.items()},
+                "reason": reason,
+            }
+
+        return await preview_card(build)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        preview=correct_preview,
+        title="Correct the chosen research question",
+    )
+    async def question_request_correct(
+        question_id: str,
+        reason: str,
+        text: str = "",
+        done_when: str = "",
+        unit: str = "",
+        population: str = "",
+        targets_json: str = "",
+    ) -> Result:
+        """Ask the researcher to approve a correction of the chosen main question: a method named
+        for what it is not, a scope wider than the rows can show ("later periods" on one later
+        block), columns that belong to the decision and were left out, a completion criterion
+        nobody computes. Give only the fields that change, and in ``reason`` what was wrong and
+        what shows it. The question stays chosen, and its hypotheses and candidates go on with
+        it: give a hypothesis its next version when the correction changes what it says."""
+        given = correction(text, done_when, unit, population, targets_json)
+        return await apply_card("question_request_correct", lambda r, d, key: proposals.correct(
+            r, d, question_id, by=str(context.user_id), reason=reason, approval_key=key, **given,
+        ))  # fmt: skip
+
+    async def refocus_preview(
+        purpose_id: str, use: str, if_a: str, if_b: str, reason: str
+    ) -> Result:
+        def build(record):
+            purpose = framing.purpose(record)
+            if purpose is None or purpose.id != purpose_id:
+                raise ValueError("Read the current research purpose before proposing changes.")
+            return {
+                "current": purpose.model_dump(),
+                "proposed": {"use": use, "if_a": if_a, "if_b": if_b},
+                "reason": reason,
+            }
+
+        return await preview_card(build)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        preview=refocus_preview,
+        title="Change the purpose of the study",
+    )
+    async def question_request_refocus(
+        purpose_id: str,
+        use: str,
+        if_a: str,
+        if_b: str,
+        reason: str,
+    ) -> Result:
+        """Ask the researcher to approve a narrower purpose. Explain which part the available
+        evidence covers, what part stays open, and the consequences of the change."""
+
+        def work(record, _data, key):
+            old = framing.purpose(record)
+            if old is None or old.id != purpose_id:
+                raise ValueError("The purpose changed. Read it again before proposing a refocus.")
+            person = str(context.user_id)
+            made = framing.write_purpose(
+                record, use=use, if_a=if_a, if_b=if_b, users=old.users, by=person
+            )
+            record.append(
+                Decision(
+                    stop="refocus",
+                    subject=made.id,
+                    choice=use,
+                    reason=reason,
+                    by=person,
+                    approval_key=key,
+                    based_on=[old.id],
+                )
+            )
+            return made
+
+        return await apply_card("question_request_refocus", work)
+
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        title="Analyse the pinned data: {method} on {columns}",
+    )
+    async def question_analyse_data(
+        method: Literal["subgroups", "clusters", "components", "rules"], columns: list[str]
+    ) -> Result:
+        """Compute on the exploration rows of the data version this study pinned, with the data
+        stage's own methods, to check or extend what its handoff says: subgroups (groups of rows
+        where the outcome differs from the rest, each tested, Benjamini-Hochberg over all),
+        clusters, components or rules (the outcome never read). The rows held out for
+        confirmation are never read. Every look at the outcome is recorded in this study's look
+        ledger, so a hypothesis on these columns is labelled as stated after looking and can be
+        confirmed only on unseen rows. Nothing is written to the data Workspace. The run's id can
+        ground a candidate or a hypothesis. Refused when no handoff is pinned or the data stage
+        has moved past the pinned version."""
+        from logos_data.objects import Look
+
+        from management.workspace import kinds
+        from management.workspace.record import parse
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            held = await store.load(db, workspace)
+        source, version = held.data_workspace, (held.facts or {}).get("version")
+        if source is None or not held.pinned or version is None:
+            raise Refused("No data handoff is pinned: there are no rows to analyse.")
+
+        mine = kinds.kind_of(source.kind).mine
+        if mine is None:
+            raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+        found, lines = await mine(context.app_state, source.id, version, method, columns, actor)
+        kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
+        run_ids = [item.id for item in kept if isinstance(item, Run)]
+        _, refs = await run(lambda record, _data: [record.append(item) for item in kept])
+        out = {"run": run_ids[-1] if run_ids else None, **found}
+        return Result(out, refs=refs, words=_strings(out))
+
+    @tool(
+        reads_outcome=True,
+        changes_data=False,
+        decision=False,
+        title="Run code on the exploration rows",
+    )
+    async def question_run_code(
+        code: str, columns: list[str], comparisons: int, purpose: str, continues: str = ""
+    ) -> Result:
+        """Your notebook on the exploration rows of the pinned data version: explore with python
+        you write, at any phase, in as many steps as the question needs. Each call is one step.
+        ``continues`` (the run_id of an earlier step) goes on from it with its variables, tables
+        and fitted models still there, so you only write what is new; leave it empty to start
+        afresh.
+
+        Work as a careful analyst would: look at the data before you model it; run the comparison
+        the question asks, beside the simplest baseline on the same rows; follow up what surprises
+        you (a method below the baseline, one fold or period unlike the others, a gain that
+        vanishes) until you know whether it is the data or your code. Methods that do no better
+        than no skill cannot be told apart: find out why first (a predictor left out, a period
+        that shifted), then compare them on a model that predicts. Test what each rival
+        explanation predicts; and size what you found: its interval, and how small a difference
+        the rows held out could tell from noise. Do it before you draft a hypothesis, so it rests
+        on the quantity it predicts.
+
+        ``exploration.parquet`` in the working directory holds ``columns`` (those this step and
+        the ones it continues read, no other) and the outcome, after the data stage's approved
+        steps, in the rows' order; pandas, scikit-learn, scipy and statsmodels are there, no
+        network, five minutes for a step with those before it. Keep the design the study would
+        use: later rows tested on a model fit on earlier ones when the order matters,
+        transformations fit inside the training fold. Leave out a column known only after the
+        outcome. Print one JSON object on the last line, every number under its name.
+
+        ``comparisons``: how many contrasts this step computes, for the look ledger (1 when it
+        only reads). ``purpose``:
+        which question, candidate or challenge point it informs. Each run is a look: a hypothesis
+        on these columns is stated after looking, stays exploratory and is confirmed only on the
+        rows held out, which no code here reads. The run's id grounds a candidate or hypothesis."""
+        from logos_agent.sandbox import feedback, judge
+        from logos_data.objects import Look
+        from logos_dataset.runs import add_run
+
+        from management.workspace import kinds
+        from management.workspace.data import sandbox
+        from management.workspace.exposure import OPEN, scope_of
+        from management.workspace.record import parse
+
+        if not code.strip() or not (columns or continues):
+            raise Refused("give the code and the columns it reads")
+        comparisons = max(1, comparisons)  # reading the columns is one look, whatever it computes
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            held = await store.load(db, workspace)
+            source, version = held.data_workspace, (held.facts or {}).get("version")
+            if source is None or not held.pinned or version is None:
+                raise Refused("No data handoff is pinned: there are no rows to analyse.")
+            # the output answers to the data's own exposure, not to this Workspace's
+            policy = sandbox.disclosure(await scope_of(db, source) == OPEN)
+        rows = kinds.kind_of(source.kind).rows
+        if rows is None:
+            raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+        found = sandbox.client_and_options(context.app_state)
+        if found is None:
+            raise Refused("No sandbox is available: the comparison stays a check for design.")
+        read, earlier = list(dict.fromkeys(columns)), ""
+        if continues:
+            step = next((r for r in held.items(Run) if r.id == continues), None)
+            if step is None or step.execution_status != "succeeded" or version not in step.based_on:
+                raise Refused(
+                    f"{continues} is not a step that ran here on this data version: continue one "
+                    "that succeeded, or start afresh"
+                )
+            earlier = step.command
+            looked = [c for look in held.items(Look) if step.id in look.based_on
+                      for c in look.columns]  # fmt: skip
+            facts = held.facts or {}
+            named = facts.get("outcome")
+            outcomes = {named.get("column") if isinstance(named, dict) else named} | {
+                c for c, role in (facts.get("roles") or {}).items() if role == "outcome"
+            }
+            read = [c for c in dict.fromkeys([*looked, *read]) if c not in outcomes]
+        whole = f"{earlier}\n{code}" if earlier else code
+        given = await rows(context.app_state, source.id, version, read, comparisons, actor)
+        tables = {"exploration.parquet": hashlib.sha256(given["table"]).hexdigest()}
+        before = next(
+            (r for r in held.items(Run) if r.command == whole and r.tables == tables
+             and r.execution_status == "succeeded"), None,
+        )  # fmt: skip
+        if before is not None:
+            return Result({"run_id": before.id, "output": before.output,
+                           "note": "already ran: this is the result of the same code"})  # fmt: skip
+        printed = await sandbox.run_code(
+            found,
+            {
+                "exploration.parquet": given["table"],
+                "earlier.py": earlier.encode("utf-8"),
+                "step.py": code.encode("utf-8"),
+                "run.py": STEPS.encode("utf-8"),
+            },
+            "run.py",
+            CODE_SECONDS,
+        )
+        done = judge(printed, whole, policy, frozenset(given["words"]))
+
+        def keep(record, _data):
+            made = add_run(
+                record, command=whole, image=sandbox.image(), version_id=version, tables=tables,
+                execution_status=done.execution_status, output_status=done.output_status,
+                reason_code=done.reason_code, exit_code=done.exit_code, output=done.output,
+                reads_outcome=True,
+            )  # fmt: skip
+            # the look is this study's own, numbered on its own ledger: two runs are two looks
+            for item in map(parse, given["lines"]):
+                if isinstance(item, Look):
+                    record.append(Look(**{
+                        **item.model_dump(exclude={"id"}), "sequence": record.count(Look),
+                        "based_on": [*item.based_on, made.id],
+                    }))  # fmt: skip
+            return made
+
+        made, refs = await run(keep)
+        out = {
+            **feedback(done, made.id, policy),
+            "rows": given["rows"],
+            "outcome": given["outcome"],
+            "positive_class": given["positive"],
+            # a code the data stage cleared is no longer in the rows: look for its flag instead
+            "already_applied": [data_view.cleaned(step) for step in given["cleaning"]],
+            "columns_it_added": given["added_columns"],
+        }
+        return Result(out, refs=refs, words=_strings(out))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Settle which columns are known before the outcome",
+    )
+    async def question_settle_timing(columns: list[ColumnTiming]) -> Result:
+        """Settle, for each column on the predicting side of your question whose timing the data
+        stage left open (question_read_data lists its answers), whether its value is known before
+        the outcome. Read it from the data's documents or dictionary: ``ref`` is the document
+        (doc:...) or the pinned input, ``quote`` the passage word for word; a passage that says
+        when a group of columns was recorded settles each column of the group. When no source says
+        it, do not leave the column out for that: ask the researcher once for the columns
+        recorded together (ask_researcher, stop timing, the subject their names separated by
+        commas) and give the answer's decision id as ``ref``. When they do not know, the call is
+        yours (question_record_answer, known false,
+        ``decide`` before or after, ``because``), and this tool is not needed. One known only
+        after the outcome cannot predict or cause it: leave it out of the question."""
+        if not columns:
+            raise Refused("name at least one column")
+        answers, quoted_in = [], []
+        for item in columns:
+            if not item.reason.strip():
+                raise Refused(f"{item.column}: say why")
+            (answers if item.ref.startswith("decision-") else quoted_in).append(item)
+        await _answer_holds(context, actor, [{"ref": i.ref, "quote": i.quote} for i in quoted_in])
+
+        def work(record, data):
+            facts = (record.facts or {}).get("known_before", {})
+            said = {d.id: d for d in record.items(Decision) if d.stop == TIMING and d.known}
+            for item in columns:
+                if item.column not in data.columns:
+                    raise ValueError(f"{item.column} is not a column of the data version")
+                if item.column in facts:
+                    raise ValueError(f"the data stage already settled {item.column}")
+            unknown = {d.id for d in record.items(Decision) if d.stop == TIMING and not d.known}
+            for item in answers:
+                if item.ref in unknown:
+                    raise ValueError(
+                        f"{item.ref} says the researcher does not know: {item.column} is yours to "
+                        "decide with question_record_answer (known false, decide before or "
+                        "after, because), not a fact a source settles"
+                    )
+                answer = said.get(item.ref)
+                if (
+                    answer is None
+                    or answer.by == by
+                    or item.column not in data_view.timing_columns(answer.subject)
+                ):
+                    raise ValueError(f"{item.ref} is not the researcher's answer on {item.column}")
+            return [
+                record.append(Decision(
+                    stop=TIMING, subject=item.column,
+                    choice=KNOWN_BEFORE if item.known_before else KNOWN_AFTER,
+                    reason=f"{item.reason.strip()} [{item.ref}]"
+                    + (f": {item.quote.strip()}" if item.quote.strip() else ""),
+                    by=by, based_on=[item.ref] if item in answers else [],
+                ))
+                for item in columns
+            ]  # fmt: skip
+
+        made, refs = await run(work)
+        return Result({"settled": {d.subject: d.choice for d in made}}, refs=refs)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Note the leads not pursued",
+    )
+    async def question_note_leads(notes: list[LeadNote]) -> Result:
+        """Say, for each lead of the data handoff you do not build a candidate on, why it is not
+        pursued: the same pattern as another lead, too small to matter, an artefact of how the
+        data was collected, outside the purpose. ``lead``: its id as question_read_data or the
+        phase text lists it (a pattern or finding id, or ``<run>#<condition>`` for a subgroup or
+        rule a mining run kept, or ``column:<name>`` for a column the handoff ties to the outcome
+        that no search took in, when you do not search it yourself). A lead a candidate rests on
+        needs no note."""
+
+        def work(record, _data):
+            known = data_view.leads(record) | {
+                f"column:{c}": "unsearched column" for c in data_view.unsearched(record)
+            }
+            if bad := sorted({n.lead for n in notes} - known.keys()):
+                raise ValueError(f"not a lead of the data handoff: {bad}")
+            if empty := [n.lead for n in notes if not n.why.strip()]:
+                raise ValueError(f"say why each lead is not pursued: {empty}")
+            return [
+                record.append(
+                    Decision(
+                        stop=data_view.LEAD,
+                        subject=n.lead,
+                        choice="not_pursued",
+                        reason=n.why.strip(),
+                        by=by,
+                    )
+                )  # fmt: skip
+                for n in notes
+            ]
+
+        made, refs = await run(work)
+        return Result({"noted": len(made)}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
     async def question_read_data() -> Result:
         """What the data stage settled: the data version, its columns and their confirmed roles,
         whether a person confirmed the domain, the looks at the outcome so far, and the questions
-        the data stage left, what its checks found (``issues``: carry them as limitations, never
-        build a question on a column they make unusable) and the checks it skipped for want of an
-        outcome. Read it first: a question names only these columns. When the domain is not
-        confirmed, ask the researcher before proposing anything but a describe, explore or
-        structure question."""
+        the data stage left (``candidates``), how many patterns, findings and analyses its
+        handoff holds (read them with read_input by topic), what its checks found (``issues``:
+        carry them as limitations, never build a question on a column they make unusable) and
+        the checks it skipped for want of an outcome. Consult this when the Run has a data
+        input. In a literature-only Run, frame a question from the selected documents and
+        literature without dataset columns. Ask for a missing domain only when it matters to the
+        question."""
 
         def work(record, data):
             return {
+                "mode": (record.question_intake or {}).get("mode"),
+                "pin_status": record.pin_status,
+                "pin_reason": record.pin_reason,
                 "version": data.version,
                 "readiness": data.readiness,
                 "constraints": list(data.constraints),
@@ -271,18 +935,76 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "domain": data.domain,
                 "domain_known": data.domain_known,
                 "looks": len(data.looks),
-                "candidates": [c.text for c in data.candidates],
+                "candidates": [
+                    {"text": c.text, "source": c.source, "columns": list(c.columns)}
+                    for c in data.candidates
+                ],
+                "handoff_holds": {
+                    k: len((record.facts or {}).get(k) or [])
+                    for k in ("analyses", "findings", "patterns")
+                },
+                "leads": data_view.leads(record),
                 "issues": [
                     {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
                     for i in data.issues
                 ],
                 "skipped_checks": sorted(data.skipped),
                 "row_order_verified": data.order_verified,
+                "row_order_source": data.order_source,
+                "known_before_outcome": data.known_before,
                 "phase": phases.PLAN.current(record),
             }
 
         found, _ = await run(work)
         return Result(found)
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Record information needed from Data Workspace",
+    )
+    async def question_record_data_need(
+        topic: Literal[
+            "dictionary",
+            "profile",
+            "findings",
+            "transformations",
+            "candidates",
+            "patterns",
+            "analyses",
+            "constraints",
+            "exposure",
+        ],
+        query: str,
+        reason: str,
+    ) -> Result:
+        """Record what the pinned Data publication could not answer and why it matters.
+
+        The need goes into requests_back in the HWS package. DSW can later run the work under
+        its own data rules and publish an updated result for review.
+        """
+        if not query.strip() or not reason.strip():
+            raise Refused("Name the information needed and the decision it would inform.")
+
+        def work(record, _data):
+            if record.data_handoff is None:
+                raise Refused("No verified Data publication is bound to this Run.")
+            answer = store.read_facts(record, topic, query, 0)
+            if answer["status"] != "missing":
+                raise Refused("The pinned publication has entries for this topic. Read them first.")
+            return record.append(
+                Decision(
+                    stop=REQUEST_BACK,
+                    subject=answer["ref"],
+                    choice=query.strip(),
+                    reason=reason.strip(),
+                    by=by,
+                )
+            )
+
+        made, refs = await run(work)
+        return Result({"recorded": made.choice, "ref": made.subject}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Sketch a causal graph")
     async def question_draw_dag(question_id: str, edges_json: str) -> Result:
@@ -297,26 +1019,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
         return Result(
             {"sketch": made.id, "edges": len(made.edges), "unsourced": framing.unsourced(made)},
-            refs=refs or [ref(made)],
+            refs=refs,
         )
-
-    @tool(reads_outcome=False, changes_data=False, decision=True, title="Stop the question stage")
-    async def question_stop(reason: str, needs: list[str]) -> Result:
-        """End the stage without a question, once the researcher agrees: the data cannot answer
-        what they care about (``reason``), and what would let it (``needs``, sent back to the data
-        stage). A valid result, handed on as such; the researcher approves this call, so do not
-        ask them first whether to stop. Choosing a main question later replaces it."""
-        made, refs = await run(
-            lambda r, _d: r.append(Stopped(why=reason, needs=list(needs), by=str(context.user_id)))
-        )
-        return Result({"stopped": made.id}, refs=refs or [ref(made)])
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record the purpose")
     async def question_write_purpose(use: str, if_a: str, if_b: str, users: str = "") -> Result:
         """Record, in the researcher's own words from their answer at the goal stop, what the
         answer is for (``use``, for ``users``) and what answer A and answer B each lead to. Write
-        it once the researcher has said it; never invent it. Same action for A and B is kept
-        and shown as a warning."""
+        it once the researcher has said it; never invent it. When a tie or an undecided result is
+        a likely answer, ask what they would do then and keep it in ``use``. Same action
+        for A and B is kept and shown as a warning."""
         made, refs = await run(
             lambda r, _d: framing.write_purpose(
                 r, use=use, if_a=if_a, if_b=if_b, users=users, by=by
@@ -324,7 +1036,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
         return Result(
             {"purpose": made.id, "same_action": made.same_action},
-            refs=refs or [ref(made)],
+            refs=refs,
         )
 
     async def look(work) -> Any:
@@ -335,21 +1047,58 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     code = nonce_for(None, str(context.workspace_id))
 
-    async def logged(report, queries: list[str]) -> dict[str, Any]:
+    async def public_policy() -> str:
+        policy = await look(lambda r: (r.question_intake or {}).get("public_sources"))
+        if policy == "selected_only":
+            raise Refused("This Run uses only the sources selected in its intake.")
+        return policy or "search_allowed"
+
+    async def logged(
+        report,
+        queries: list[str],
+        policy: str,
+        *,
+        purpose: str,
+        target: str = "",
+        filters: dict | None = None,
+    ) -> dict[str, Any]:
         """Put a search's papers on the record with its log, and say what it found."""
         records = [cards.found_paper(p) for p in report.papers]
         hits = sum(stats.papers for stats in report.per_source.values())
+        plan = await look(review.protocol)
+        provenance = trace.explain(report, purpose=purpose, target=target, filters=filters or {})
+        provenance["protocol_id"] = plan.id if plan else None
+        if policy == "propose_first" and records:
+            proposal = ProposedSources(
+                queries=queries,
+                found=max(hits, len(records)),
+                records=records,
+                errors=report.errors,
+                sources=sorted(report.per_source),
+                trace=provenance,
+            )
+            await run(lambda record, _: record.append(proposal))
+            return {
+                "status": "awaiting_approval",
+                "proposal": proposal.id,
+                "papers": [_compact(p, code) for p in records[:SHOWN]],
+                "errors": report.errors,
+            }
 
         def work(record, _data):
             seen = set(review.found(record))
-            review.log_search(
+            made = review.log_search(
                 record, queries=queries, found=max(hits, len(records)), records=records,
                 errors=report.errors, by=by, sources=sorted(report.per_source),
+                trace=provenance,
             )  # fmt: skip
-            return [r for r in records if r.id not in seen]
+            return made, [r for r in made.records if r.id not in seen]
 
-        new, _ = await run(work)
+        (made, new), _ = await run(work)
         return {
+            "search_id": made.id,
+            "retrieved": made.found,
+            "purpose": purpose,
             "found": len(records),
             "new": len(new),
             "papers": [_compact(p, code) for p in new[:SHOWN]],
@@ -357,25 +1106,95 @@ def question_toolkit(context) -> list[ToolSpec]:
             "errors": report.errors,
         }
 
+    async def preview_sources(proposal_id: str, paper_ids: list[str]) -> Result:
+        proposal = await look(
+            lambda r: next((p for p in r.items(ProposedSources) if p.id == proposal_id), None)
+        )
+        papers = (
+            [_compact(p, code) for p in proposal.records if p.id in paper_ids] if proposal else []
+        )
+        return Result({"papers": papers}, words=_strings(papers))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        preview=preview_sources,
+        title="Add public sources to the review",
+    )
+    async def question_approve_sources(proposal_id: str, paper_ids: list[str]) -> Result:
+        """Ask the researcher to add these papers from a source proposal to the Run's corpus."""
+
+        def work(record, _data):
+            if (record.question_intake or {}).get("public_sources") != "propose_first":
+                raise Refused("This Run does not accept proposed sources.")
+            proposal = next((p for p in record.items(ProposedSources) if p.id == proposal_id), None)
+            if proposal is None:
+                raise Refused("This source proposal is outside the current Run.")
+            wanted = set(paper_ids)
+            selected = [p for p in proposal.records if p.id in wanted]
+            if not selected or {p.id for p in selected} != wanted:
+                raise Refused("Choose the paper IDs offered by this proposal.")
+            existing = next(
+                (
+                    r
+                    for r in record.items(SearchRun)
+                    if proposal.id in r.based_on and set(r.papers) == wanted
+                ),
+                None,
+            )
+            return existing or review.log_search(
+                record,
+                queries=proposal.queries,
+                found=proposal.found,
+                records=selected,
+                errors=proposal.errors,
+                by=str(context.user_id),
+                sources=proposal.sources,
+                proposal=proposal.id,
+                trace=proposal.trace,
+            )
+
+        made, refs = await run(work)
+        return Result({"accepted": made.papers}, refs=refs)
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
         title="Search the literature",
     )
-    async def question_search_literature(queries: list[str], limit: int = 10) -> Result:
-        """Search the open literature for ``queries`` (one idea each, in English). Every paper
+    async def question_search_literature(
+        queries: list[str],
+        limit: int = 25,
+        purpose: Literal["map", "counterevidence"] = "map",
+        target: str = "",
+        year_min: int = 0,
+    ) -> Result:
+        """Search the open literature for ``queries`` (one idea each, in English, a few key terms
+        rather than a sentence: each concept of the question in its several names, the dataset's
+        name, the methods' names, the outcome's field). A source such as arXiv returns only the
+        papers holding every term, so a long query finds little there: widen with more short
+        queries, not longer ones. When the data's documents name the study it was published with,
+        search that title or its DOI too: the review holds the data's own paper. Every paper
         found goes on the record with the search's log, so each keeps a status (not screened until
         you screen it) and code counts the review's flow. ``limit``: papers per query from each
         source, as many as the question needs; a source answers up to its own maximum. Returns the
         papers new to this review (id, title, year, doi, open: an open copy whose full text
         question_read_fulltext reads), the first ones listed; read them with
         their abstracts, page by page, with question_read_papers. Titles come framed as text from
-        outside."""
+        outside. Use purpose=counterevidence to find null, mixed or opposing results and set
+        target to the claim or question you want to challenge."""
         if not queries:
             raise Refused("name at least one query")
-        report = await literature_of(context.app_state).search(list(queries), limit=max(1, limit))
-        out = await logged(report, list(queries))
+        if purpose == "counterevidence" and not target.strip():
+            raise Refused("Name the claim to test against contrary evidence.")
+        policy = await public_policy()
+        filters = {"limit": max(1, limit), "year_min": max(0, year_min)}
+        report = await literature_of(context.app_state).search(list(queries), **filters)
+        out = await logged(
+            report, list(queries), policy, purpose=purpose, target=target, filters=filters
+        )
         return Result(out)
 
     @tool(
@@ -385,7 +1204,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Follow the citations of studies",
     )
     async def question_follow_citations(
-        paper_ids: list[str], directions: list[str], limit: int = 20
+        paper_ids: list[str],
+        directions: list[Literal["references", "cited_by"]],
+        limit: int = 20,
     ) -> Result:
         """Follow citations from studies the review found (snowballing): ``references`` gives the
         papers they cite, ``cited_by`` the later papers that cite them. ``paper_ids``: found
@@ -394,6 +1215,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         wrong = sorted(set(directions) - {"references", "cited_by"})
         if not directions or wrong:
             raise Refused("directions are references, cited_by or both")
+        policy = await public_policy()
         found = await look(review.found)
         unknown = [i for i in paper_ids if i not in found]
         if not paper_ids or unknown:
@@ -405,7 +1227,13 @@ def question_toolkit(context) -> list[ToolSpec]:
         if chase is None:
             raise Refused("no source of this review can follow citations")
         report = await chase(seeds, list(directions), limit=max(1, limit))
-        out = await logged(report, [f"{d}:{i}" for i, _ in seeds for d in directions])
+        out = await logged(
+            report,
+            [f"{d}:{i}" for i, _ in seeds for d in directions],
+            policy,
+            purpose="citations",
+            filters={"limit": max(1, limit)},
+        )
         return Result(out)
 
     @tool(
@@ -415,30 +1243,96 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Read the papers found",
     )
     async def question_read_papers(
-        status: Literal["not_screened", "included", "excluded", "all"] = "not_screened",
+        status: Literal["not_screened", "included", "excluded", "all"] | None = None,
         offset: int = 0,
         limit: int = 20,
         ids: list[str] | None = None,
+        screening_round: ScreeningRound | None = None,
     ) -> Result:
         """Read the papers the review found, with their abstracts, to screen them: by ``status``
         (not_screened first), a page at a time (``offset``, ``limit``), or the papers ``ids``.
-        ``counts``: how many papers have each status. Titles and abstracts come framed."""
+        With ``screening_round``, list reports eligible for the round and still needing a decision.
+        After saving decisions, request the first page again because resolved reports drop out."""
 
         def work(record):
-            return review.found(record), review.statuses(record)
+            plan = review.protocol(record)
+            rounds = screening.decisions(record, plan.id) if plan else {}
+            return review.found(record), review.statuses(record), rounds
 
-        found, status_of = await look(work)
+        found, status_of, rounds = await look(work)
+        status = status or ("all" if screening_round else "not_screened")
+        page_start = max(0, offset)
+        page_size = max(1, min(limit, 50))
         if ids:
             unknown = [i for i in ids if i not in found]
             if unknown:
                 raise Refused(f"no paper {unknown} in this Workspace's searches")
             chosen = [found[i] for i in ids]
         else:
-            chosen = [p for i, p in found.items() if status in ("all", status_of[i])]
-            chosen = chosen[max(0, offset) : max(0, offset) + max(1, min(limit, 50))]
+            eligible = [
+                p
+                for i, p in found.items()
+                if status in ("all", status_of[i])
+                and (
+                    screening_round is None
+                    or (
+                        screening.earlier_rounds_allow(rounds, i, screening_round)
+                        and (
+                            (i, screening_round) not in rounds
+                            or (
+                                screening_round == "full_text"
+                                and rounds[(i, screening_round)].outcome == "pending"
+                            )
+                        )
+                    )
+                )
+            ]
+            eligible.sort(key=lambda paper: "project_documents" not in paper.providers)
+            chosen = eligible[page_start : page_start + page_size]
         counts = dict(sorted(Counter(status_of.values()).items()))
-        papers = [_read(p, code, status_of[p.id]) for p in chosen]
-        return Result({"papers": papers, "counts": counts, "total": len(found)})
+        papers = [
+            _compact(p, code, status_of[p.id])
+            if screening_round == "title"
+            else _read(p, code, status_of[p.id])
+            for p in chosen
+        ]
+        result = {"papers": papers, "counts": counts, "total": len(found)}
+        if not ids:
+            result["eligible"] = len(eligible)
+            result["next"] = (
+                page_start + page_size if page_start + page_size < len(eligible) else None
+            )
+        refs = [
+            objects.ref(
+                "literature.abstract" if screening_round != "title" and p.abstract
+                else "literature.title", p.id, None)
+            for p in chosen
+        ]  # fmt: skip
+        return Result(result, refs=refs)
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the review work")
+    async def question_review_work(limit: int = 10, offset: int = 0) -> Result:
+        """Resume the review. See selected documents first, each report's next research action,
+        current screening and checked evidence. Extract eligible reports that have useful
+        passages. Search for complementary and contrary sources when the Run allows it."""
+
+        def work(record):
+            result = review_work.progress(record, limit=limit, offset=offset)
+            for item in result["items"]:
+                item["title"] = frame(item["title"], code)
+            question = proposals.working_question(record)
+            intake = record.question_intake or {}
+            return {
+                **result,
+                "working_question": question.text if question else None,
+                "public_sources": intake.get("public_sources", "search_allowed"),
+                "selected_documents": [
+                    {"id": f"doc:{doc['sha256'][:12]}", "name": doc["name"]}
+                    for doc in intake.get("documents", [])
+                ],
+            }
+
+        return Result(await look(work))
 
     @tool(
         reads_outcome=False,
@@ -454,9 +1348,79 @@ def question_toolkit(context) -> list[ToolSpec]:
         wanted = [d.strip() for d in dois if d.strip()]
         if not wanted:
             raise Refused("name at least one DOI")
+        policy = await public_policy()
         report = await literature_of(context.app_state).lookup(wanted)
-        out = await logged(report, [f"doi:{d}" for d in wanted])
+        out = await logged(report, [f"doi:{d}" for d in wanted], policy, purpose="lookup")
         return Result(out)
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Add a selected paper")
+    async def question_register_document(
+        document_id: str, title: str, abstract: str = "", doi: str = "", reported_type: str = ""
+    ) -> Result:
+        """Add a scholarly paper from a selected Project Document to the screening corpus.
+
+        Use an ID from context_index. Copy the title and any available abstract, DOI and
+        publication type word for word from that document. Leave missing metadata empty.
+        The selected text is pinned for full-text screening and exact finding extraction.
+        """
+        scoped_run = await look(lambda r: r.run_id)
+        if scoped_run is None:
+            raise Refused("Select the document in this Run's research intake first.")
+        content = await context_engine.document_text(
+            context.app_state, context.workspace_id, document_id
+        )
+        if not title or not all(
+            quoted(field, content) for field in (title, abstract, doi, reported_type) if field
+        ):
+            raise Refused("Copy the paper's metadata from the selected document.")
+        paper = FoundPaper(
+            id=make_paper_id(doi, "", title, metadata=document_id),
+            title=title,
+            abstract=abstract,
+            doi=doi,
+            pub_type=reported_type,
+            providers=["project_documents"],
+            source_records=[{"provider": "project_documents", "source_id": document_id}],
+        )
+
+        def work(record, _data):
+            if record.run_id != scoped_run:
+                raise Refused("The selected source belongs to an earlier Run.")
+            protocol = review.protocol(record)
+            made = review.log_search(
+                record, queries=[document_id], found=1, records=[paper], errors=[],
+                sources=["project_documents"], by=by, trace={
+                    "purpose": "selected_document",
+                    "searched_at": utc_now_iso(),
+                    "protocol_id": protocol.id if protocol else None,
+                    "retrieved": [{"provider": "project_documents", "source_id": document_id,
+                                   "report_id": paper.id, "type_reported": reported_type}],
+                },
+            )  # fmt: skip
+            paper_id = made.papers[0]
+            reading = review.full_texts(record).get(paper_id)
+            text = content.strip()
+            if text and (
+                reading is None
+                or not any(
+                    row.get("provider") == "project_documents"
+                    and row.get("source_id") == reading.url
+                    for row in review.found(record)[paper_id].source_records
+                )
+            ):
+                reading = record.append(
+                    FullText(
+                        paper=paper_id,
+                        url=document_id,
+                        text=text,
+                        by=by,
+                        based_on=[made.id],
+                    )
+                )
+            return {"paper_id": paper_id, "source": document_id, "full_text_ready": bool(reading)}
+
+        made, refs = await run(work)
+        return Result(made, refs=refs)
 
     @tool(
         reads_outcome=False,
@@ -464,96 +1428,146 @@ def question_toolkit(context) -> list[ToolSpec]:
         decision=False,
         title="Read the full text of a paper",
     )
-    async def question_read_fulltext(paper_id: str, start: int = 0) -> Result:
-        """Read the methods and results of a found paper's open-access full text, to judge what
+    async def question_read_fulltext(paper_id: str, start: int = 0, find: str = "") -> Result:
+        """Read a selected document or an open-access paper's full text, to judge what
         the study did and found beyond its abstract and to quote it. The text is fetched once
         from the address its source gave, only from open-access hosts, and kept on the record, so
-        a quote of it is checked by code; read on from ``next``. A paper with no readable open
-        copy (none, a PDF, another host) is refused: ask the researcher to paste the text. The
-        text is framed as text from outside."""
-        found, read = await look(lambda r: (review.found(r), review.full_texts(r)))
+        a quote of it is checked by code. ``total`` is its length: read on from ``next``, or give
+        ``find`` (a word of your question, a method, a table, the dataset's name) to list where the
+        paper speaks of it and read from that ``start``. What a paper found on your question stands
+        in its results, discussion and appendices: read those before you say it does not report
+        something. Record the resulting full-text
+        screening with question_screen_round. An unavailable copy gives a reason to record in
+        that round. Its abstract can still be used, with its limitation (a systematic review
+        once the full text is recorded unavailable)."""
+        found, read, protocol, scoped_run = await look(
+            lambda r: (review.found(r), review.full_texts(r), review.protocol(r), r.run_id)
+        )
         paper = found.get(paper_id)
         if paper is None:
             raise Refused(f"no paper {paper_id} in this Workspace's searches")
         kept = read.get(paper_id)
         if kept is None:
-            if not paper.oa_url:
-                raise Refused("its source gives no open-access copy: ask the researcher for it")
-            fetch = getattr(context.app_state, "question_fulltext", None) or _fetch_fulltext
-            text = await fetch(paper.oa_url)
-            if not text:
-                raise Refused(
-                    "the open copy could not be read (a host that is not an open-access one, a "
-                    "scanned PDF, or no methods or results): ask the researcher to paste the text"
+            local = next(
+                (source["source_id"] for source in paper.source_records
+                 if source.get("provider") == "project_documents"),
+                None,
+            )  # fmt: skip
+            url = local or paper.oa_url
+            if local:
+                text = await context_engine.document_text(
+                    context.app_state, context.workspace_id, local
                 )
-            made = FullText(paper=paper_id, url=paper.oa_url, text=text, by=by)
-            kept, _ = await run(lambda r, _d: r.append(made))
-        begin = max(0, start)
+            else:
+                fetch = getattr(context.app_state, "question_fulltext", None) or _fetch_fulltext
+                text = await fetch(url) if url else None
+            if not text:
+                reason = (
+                    "the source could not be read" if url else "no open-access copy was indexed"
+                )
+                if protocol and protocol.staged:
+                    return Result(
+                        {
+                            "status": "unavailable",
+                            "paper_id": paper_id,
+                            "reason": reason,
+                            "next_action": (
+                                "Record full_text as unavailable with the same reason. Its "
+                                "abstract can still be used with its limitation: note "
+                                "the result it reports (question_note_paper, read abstract)."
+                                if paper.abstract
+                                else "Record full_text as unavailable with the same reason."
+                            ),
+                        },
+                        refs=[objects.ref("literature.full_text_unavailable", paper_id, None)],
+                    )
+                raise Refused(reason)
+            made = FullText(paper=paper_id, url=url, text=text, by=by)
+
+            def save(record, _data):
+                if record.run_id != scoped_run:
+                    raise Refused("The reading belongs to an earlier Run.")
+                return review.full_texts(record).get(paper_id) or record.append(made)
+
+            kept, _ = await run(save)
+        if find.strip():
+            spots = fulltext.places(kept.text, find)
+            return Result(
+                {"find": find, "places": [{**s, "text": frame(str(s["text"]), code)}
+                                          for s in spots[:PLACES]],
+                 "more": max(0, len(spots) - PLACES), "total": len(kept.text)},
+                refs=[objects.ref("literature.full_text_excerpt", paper_id, kept.version)]
+                if spots else [],
+            )  # fmt: skip
+        begin = max(0, min(start, len(kept.text)))
         part = kept.text[begin : begin + READ_CHARS]
         rest = begin + len(part)
+        refs = [objects.ref("literature.full_text_excerpt", paper_id, kept.version)] if part else []
         return Result(
             {"text": frame(part, code), "url": kept.url, "total": len(kept.text),
              "next": rest if rest < len(kept.text) else None},
+            refs=refs,
         )  # fmt: skip
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen studies")
-    async def question_screen(studies: list[Screening]) -> Result:
-        """Screen papers the review found into source cards, one or many at once: each kept or set
-        aside by a line of the protocol (``criterion``, copied from its include or exclude list),
-        and why. Write the protocol first with question_write_protocol. To be cited, a kept card
-        needs ``quote``: a passage copied word for word from its abstract or from the full text you
-        read (question_read_fulltext); code checks it (for a paper without an abstract, against
-        the abstract its DOI registers), and a quote it cannot find leaves the card uncitable. A
-        retracted paper is set aside whatever you say.
-        ``stance``: whether the study supports the answer the question expects, goes against it,
-        both (mixed) or neither (neutral), read from its quote; keep the good studies that go
-        against it too. Screening a paper again replaces its card. A study refused (unknown id, a
-        criterion not in the protocol) is listed with why; the others are screened."""
-        if not studies:
-            raise Refused("name at least one study to screen")
-        found, read = await look(lambda r: (review.found(r), review.full_texts(r)))
-        registered = getattr(literature_of(context.app_state), "registered", None)
-        made: list[tuple[Screening, Any]] = []
-        refused: list[dict[str, str]] = []
-        for study in studies:
-            paper = found.get(study.paper_id)
-            if paper is None:
-                refused.append({"paper_id": study.paper_id, "why": "not found by a search"})
-                continue
-            if study.stance not in STANCES:
-                refused.append({"paper_id": study.paper_id,
-                                "why": f"stance is one of {list(STANCES)}"})  # fmt: skip
-                continue
-            text = None if paper.id not in read else f"{paper.abstract}\n\n{read[paper.id].text}"
-            if study.included and paper.doi and registered is not None:
-                # a cited card carries the title its DOI resolves to, and a paper without an
-                # abstract is checked against the one its DOI registers
-                known = await registered(paper.doi)
-                if known is not None and known.title.strip() and known.title != paper.title:
-                    paper = paper.model_copy(update={"title": known.title})
-                if known is not None and not paper.abstract and known.abstract:
-                    text = f"{known.abstract}\n\n{text or ''}".strip()
-            made.append((study, cards.card(
-                paper, included=study.included, reason=study.reason, by=by, quote=study.quote,
-                criterion=study.criterion, stance=study.stance, text=text,
-            )))  # fmt: skip
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Screen papers at {round_name}",
+    )
+    async def question_screen_round(
+        round_name: ScreeningRound,
+        studies: list[screening.ScreeningInput],
+    ) -> Result:
+        """Save a batch of title, abstract or full-text decisions under the current protocol.
 
-        def work(record, _data):
-            out = []
-            for study, card in made:
-                try:
-                    out.append(review.screen(record, card))
-                except ValueError as error:
-                    refused.append({"paper_id": study.paper_id, "why": str(error)})
-            return out
+        Use criterion IDs like include_1 or exclude_2. A broad title may stay pending and move
+        to abstract. A missing abstract or inaccessible full text is unavailable with a reason.
+        Review eligible sources into cards after the screening rounds.
+        """
+        result, refs = await run(
+            lambda record, _data: screening.batch(
+                record, round_name=round_name, items=studies, by=by
+            )
+        )
+        return Result(result, refs=refs)
 
-        screened, refs = await run(work)
-        return Result(
-            {"cards": [{"card": c.id, "paper": c.paper, "included": c.included,
-                        "quote_checked": c.quote_checked} for c in screened],
-             "refused": refused},
-            refs=refs or [ref(c) for c in screened],
-        )  # fmt: skip
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Note a paper read")
+    async def question_note_paper(
+        paper_id: str,
+        read: Literal["title", "abstract", "full_text"],
+        keep: bool,
+        criterion: str,
+        reason: str,
+        findings: list[PaperFinding] | None = None,
+        bears_on: list[Bearing] | None = None,
+        stance: Stance = "",
+        appraisal: PaperAppraisal | None = None,
+        no_finding: str = "",
+    ) -> Result:
+        """Once you have read a paper, say in one note all the review keeps of it; code writes
+        the screening of each round up to ``read``, its card, its findings and appraisal.
+        ``keep`` with ``criterion`` an include line of the protocol (its id or text), or set aside
+        with an exclude line, and ``reason``. A paper kept gives ``findings``: each result that
+        bears on the question with the passage that reports it, copied word for word (a
+        result, never a method), its ``effect`` and ``uncertainty`` as the paper gives them. Look
+        first for the numbers on the question's own quantity, or from which it can be computed
+        (its tables, its sensitivity analyses, a split like the study's), and for what it says
+        its sample could not tell apart;
+        ``bears_on``: what its results show for each current candidate answer (a paper read in
+        full answers for each); ``stance``: whether it supports the expected answer, goes against
+        it, both (mixed) or neither (neutral); ``appraisal``: its design, risk of bias, whether it
+        applies to this data, and why. A paper kept with nothing usable gives ``no_finding``:
+        what it lacks. A note that does not hold is refused whole, with why. Screen many papers on
+        their titles at once with question_screen_round."""
+        if stance and stance not in STANCES:
+            raise Refused(f"stance is one of {list(STANCES)}")
+        made, refs = await run(lambda r, _d: paper_note.note_paper(
+            r, paper_id=paper_id, read=read, keep=keep, criterion=criterion, reason=reason,
+            by=by, findings=list(findings or []), bears_on=list(bears_on or []), stance=stance,
+            appraisal=appraisal, no_finding=no_finding,
+        ))  # fmt: skip
+        return Result(made, refs=refs)
 
     @tool(
         reads_outcome=False,
@@ -566,8 +1580,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         exclude: list[str] | None = None,
         queries: list[str] | None = None,
         reason: str = "",
-        review_kind: Literal["scoping", "rapid", "systematic", ""] = "",
+        review_kind: Literal["scoping", "rapid", "systematic", "exploratory", ""] = "",
         review_reason: str = "",
+        stopping_rule: str = "",
     ) -> Result:
         """Write the review's criteria before screening any study: what a study must be to be
         kept (``include``), what sets it aside (``exclude``), and the ``queries``. Say which kind
@@ -578,37 +1593,66 @@ def question_toolkit(context) -> list[ToolSpec]:
             lambda r, _d: review.write_protocol(
                 r, include=list(include), exclude=list(exclude or []),
                 queries=list(queries or []), by=by, reason=reason, kind=review_kind,
-                kind_why=review_reason,
+                kind_why=review_reason, stopping_rule=stopping_rule,
+                staged=r.question_intake is not None or bool(stopping_rule),
             )
         )  # fmt: skip
         return Result(
-            {"protocol": made.id, "version": made.version},
-            refs=refs or [ref(made)],
+            {"protocol": made.id, "version": made.version, "criteria": screening.criteria(made)},
+            refs=refs,
         )
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Appraise a study")
-    async def question_appraise_source(
-        card: str, design: str, risk_of_bias: str, applies: str, reason: str
-    ) -> Result:
-        """Propose how far a kept study can be trusted and carried over: its ``design``, its
-        ``risk_of_bias`` (low, some concerns, high, unclear, in the words of RoB 2 or ROBINS-I),
-        whether it ``applies`` to this data (yes, partly, no, unclear) and the ``reason``
-        (``why`` is the runtime's own word for a call, never a tool's argument). A person
-        confirms it; a study from another setting frames the question, it does not lend its
-        numbers."""
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Record the review scope")
+    async def question_record_review_scope(reason: str) -> Result:
+        """Record what the review covered and why the evidence does not justify a research gap.
+
+        Be explicit about missing sources, unavailable full text or a descriptive research aim.
+        The note is tied to the current searches and protocol and carried into the handoff.
+        """
         made, refs = await run(
-            lambda r, _d: review.appraise(
-                r, card=card, by=by, design=design, risk_of_bias=risk_of_bias, applies=applies,
-                why=reason,
-            )
-        )  # fmt: skip
-        return Result(
-            {"appraisal": made.id, "confirmed": made.confirmed_by is not None},
-            refs=refs or [ref(made)],
+            lambda record, _data: review.scope_note(record, reason=reason, by=by)
         )
+        return Result({"scope": made.id, "reason": made.reason}, refs=refs)
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Group reports of one study"
+    )
+    async def question_link_study_reports(reports: list[str], reason: str) -> Result:
+        """Link separate reports after checking that they describe the same study or sample."""
+        group, refs = await run(
+            lambda r, _d: synthesis.group_reports(
+                r,
+                reports=reports,
+                reason=reason,
+                by=by,
+            )
+        )
+        return Result({"study": group.id, "reports": group.reports}, refs=refs)
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Compare research findings"
+    )
+    async def question_compare_evidence(comparison: evidence_comparison.ComparisonInput) -> Result:
+        """Compare checked findings from independent studies.
+
+        State the common question or measure, what differs in their designs or results, the
+        limits of the comparison, and the next useful check. Keep the studies' claims and
+        estimates distinct when the designs answer different questions.
+        """
+        made, refs = await run(lambda record, _data: evidence_comparison.record_comparison(
+            record, comparison, by=by,
+        ))  # fmt: skip
+        return Result({"comparison": made.id, "findings": made.findings}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a gap")
-    async def question_add_gap(kind: str, text: str, sources: list[str], scope: str = "") -> Result:
+    async def question_add_gap(
+        kind: GapKind,
+        text: str,
+        sources: list[str],
+        scope: str = "",
+        justification: GapJustification | None = None,
+        replaces: str = "",
+    ) -> Result:
         """Name what the literature has not answered. ``kind``: context, conflict, method,
         measurement or new. ``sources``: the ids of the cards it rests on, each kept with a
         checked quote; a ``new`` gap cites the cards screened in the search that found nothing.
@@ -616,21 +1660,33 @@ def question_toolkit(context) -> list[ToolSpec]:
         this scope"; a gap without it stays open in the synthesis phase."""
 
         def work(record, _data):
+            if record.question_intake is not None and (justification is None or not scope.strip()):
+                raise ValueError(
+                    "Give the scope, what is known, which studies establish it, what remains "
+                    "open, evidence it remains open, and what this study would contribute."
+                )
             gap = Gap(
-                kind=kind, text=text, scope=scope.strip(), proposed_by=by, based_on=list(sources)
+                kind=kind,
+                text=text,
+                scope=scope.strip(),
+                proposed_by=by,
+                based_on=list(sources),
+                justification=justification,
+                corpus=review.corpus_basis(record) if justification else [],
+                replaces=replaces,
             )
-            if problems := cards.gap_problems(gap, record):
+            if problems := synthesis.gap_issues(record, gap):
                 raise ValueError("; ".join(problems))
             return record.append(gap)
 
         made, refs = await run(work)
-        return Result({"gap": made.id}, refs=refs or [ref(made)])
+        return Result({"gap": made.id}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Propose a question")
     async def question_propose(
         text: str,
         kind: str,
-        family: str,
+        family: Family,
         why_it_matters: str = "",
         targets_json: str = "{}",
         unit: str = "",
@@ -638,7 +1694,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         done_when: str = "",
     ) -> Result:
         """Propose a question for the researcher to choose from. ``family``: describe, monitor,
-        measure, explore, structure, compare, associate, predict, effect or other.
+        measure, explore, structure, compare, associate, predict, effect or other. Which of two
+        models, encodings or algorithms predicts the target better is a predict question (target,
+        predictors): the methods are not a column, so it is never a compare of groups.
         ``targets_json``: the columns by role, e.g. {"outcome": ["y"], "exposure": ["pdays"]}.
         ``done_when``: what answer settles the question (its completion criteria), in plain
         words; a question without it stays open in the question phase. Code sets the ceiling of
@@ -665,18 +1723,57 @@ def question_toolkit(context) -> list[ToolSpec]:
         made, refs = await run(work)
         return Result(
             {"question": made.id, "ceiling": made.ceiling, "why_not_higher": made.ceiling_reasons},
-            refs=refs or [ref(made)],
+            refs=refs,
         )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Draft hypotheses to explore",
+    )
+    async def question_propose_hypothesis_candidates(
+        question_id: str, candidates: list[hypothesis_candidates.CandidateInput]
+    ) -> Result:
+        """Give the researcher plausible answers to a working question early in the study.
+
+        Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and
+        the literature together; when the evidence leaves fewer real rivals, say which rival is
+        weakest and why rather than pad. Give each a mechanism, a predicted observation, what
+        would distinguish it, and a feasible check. The independent challenge scores each.
+        Before leading with one lead of the data handoff, weigh every lead on the same footing:
+        its effect size (not only its p), on which part of the data, how many comparisons its
+        search made, measurement and timing, barred columns, and what the researcher could act
+        on under the purpose (who is at risk, not only who is safe); compute a missing
+        comparable size on the exploration part. A column no search took in is not evidence of
+        no effect. An observation that "distinguishes" rivals must come out differently under
+        each, not just be larger under one.
+        With a data handoff, build them first on what the data stage computed: refs may be the
+        ids of its analyses, findings and patterns (read_input topics), and code labels them as
+        stated after looking. Otherwise refs are checked source card IDs or evidence finding
+        IDs; an empty list while selected documents have only been read for context. Refine
+        candidates when checked evidence arrives.
+        These drafts carry an exploratory assurance level.
+        """
+        made, refs = await run(lambda record, data: hypothesis_candidates.propose(
+            record, data, question_id, candidates, by=by,
+        ))  # fmt: skip
+        return Result({
+            "question": question_id, "assurance": "exploratory",
+            "candidates": [{"id": item.id, "statement": item.statement, "look": item.look}
+                           for item in made],
+        }, refs=refs)  # fmt: skip
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Propose a hypothesis")
     async def question_propose_hypothesis(
         question_id: str,
         form: Literal["effect", "performance", "structure", "equivalence"],
-        statement: str,
-        theory: str,
-        theory_grounds: list[str],
-        mechanism: str,
-        prediction: str = "",
+        statement: str = "",
+        theory: str = "",
+        theory_grounds: list[str] | None = None,
+        mechanism: str = "",
+        candidate_id: str = "",
+        prediction: Prediction | Literal[""] = "",
         refuted_if: str = "",
         secondary: list[str] | None = None,
         columns_json: str = "{}",
@@ -685,6 +1782,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         grounds: list[str] | None = None,
         rival: bool = False,
         rival_prediction: str = "",
+        replaces: str = "",
+        test_json: str = "",
     ) -> Result:
         """Propose a hypothesis for a question whose family takes them (describe takes none), as
         the last link of a chain. ``form``: effect (a factor changes the outcome), performance
@@ -692,24 +1791,74 @@ def question_toolkit(context) -> list[ToolSpec]:
         shape) or equivalence (two things differ by less than what matters).
         ``theory`` with ``theory_grounds`` (ids of kept cards with a
         checked quote), the ``mechanism`` here, and ``secondary`` predictions nobody looked at.
-        ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the
-        question's family: code then writes what would refute it, so leave ``refuted_if`` out;
-        without a pair, state ``refuted_if`` in words. ``sesoi_json``: {"value", "metric",
-        "source"} only when the researcher gave the smallest effect that matters to the decision;
+        ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the question's
+        family (effect, associate, compare; a predict, describe or structure question has no pair:
+        leave it out and give "direction" in ``test_json``): code then writes what would refute it,
+        so leave ``refuted_if`` out; without a pair, state ``refuted_if`` in words. ``sesoi_json``:
+        {"value", "metric", "source"} only when the researcher gave the smallest effect that matters
+        to the decision;
         never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
-        its prediction differs. Code computes whether it is stated before or after its columns
-        were looked at."""
+        its prediction differs. ``grounds``: kept cards with a checked quote, or the ids of the
+        data handoff's analyses, findings and patterns it rests on. Code computes whether it is
+        stated before or after its columns were looked at.
+        ``candidate_id``: grow the hypothesis from one of the question's exploratory candidates.
+        What you leave out (statement, mechanism, columns, what would refute it) is taken from
+        the candidate, and what it cannot give, a general theory or a predicted direction, is
+        carried in the hypothesis's limits: develop the strongest candidate this way rather than
+        defer, and sharpen it later with a new version.
+        ``replaces``: to revise a hypothesis (new grounds, a sharper prediction, a source that
+        left the review), the id of the current one: the new one is its next version, and the
+        question still holds the same hypotheses. Without it, a new hypothesis is added.
+        ``test_json``: how design tests it, in the shape the question takes, {"quantity": what
+        is computed to judge it (a contrast, a model's score on held-out rows, a structure's
+        stability, a rate); "unit": what one independent unit is and how rows group; "rows":
+        which rows test
+        it and whether their split allows it (say so plainly when it does not, and what data
+        would); "supports", "refutes", "undecided": the result for each; "decision": what each
+        result changes for the purpose; "direction": which way the quantity is predicted to go
+        ("> 0", "< 0", "!= 0", "≈ 0"), required when no prediction is given, except for a
+        structure; "expected": {"estimate", "low", "high", "run"}, where your own analysis puts
+        the quantity, in the unit of the sesoi, whenever one ran; "needs_new_data": true when no
+        row of this study can test it}. The sesoi says what size would change the decision, never
+        what you predict: predict what your analysis and the papers show. When they show a
+        difference too small to matter, that is the main hypothesis (form equivalence), as useful
+        to the decision as a winner; code compares the two and says so (``reading``). When the
+        precision these rows give leaves the test undecided whatever is true, change what is
+        tested (a quantity measured more precisely, a paired or pooled comparison, a wider scope,
+        a size the researcher accepts) before it is handed on; when nothing does, say so in
+        "rows", and have "decision" name the option the researcher takes if the result is
+        undecided. A unit on
+        both sides of a split leaves the training rows: it does not stop the test. With a
+        direction and no sesoi, ask the researcher what size would change their decision
+        (ask_researcher, stop sesoi); if they do not know, set it yourself from the pilot,
+        the literature or what is at stake and say why in its ``source``. A rival
+        worth a hypothesis is one whose prediction differs in what could be observed, not
+        the main hypothesis with its sign flipped, and that cannot be true together with it on
+        the rows this study has: name the observation that comes out
+        differently if the rival's mechanism is the true one (the difference
+        appears only in some periods, groups, sizes or models; it vanishes once
+        something is held; another quantity moves), and test that. A pilot of the same quantity
+        (question_run_code) is the ground a comparison needs; offer the researcher sizes for the
+        sesoi from it, 2 or 3 options in the purpose's own terms (what each would mean for the
+        people, cost or cases at stake, beside the baseline and the pilot's uncertainty), never
+        an abstract number alone."""
         columns = _json(columns_json, "columns_json")
         sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
         chain = {
             "theory": theory,
-            "theory_grounds": list(theory_grounds),
+            "theory_grounds": list(theory_grounds or []),
             "mechanism": mechanism,
             "secondary": list(secondary or []),
         }
+        test = _json(test_json, "test_json") if test_json else None
         optional = {
             k: v
-            for k, v in (("prediction", prediction), ("refuted_if", refuted_if), ("sesoi", sesoi))
+            for k, v in (
+                ("prediction", prediction),
+                ("refuted_if", refuted_if),
+                ("sesoi", sesoi),
+                ("test", test),
+            )
             if v
         }
 
@@ -727,6 +1876,8 @@ def question_toolkit(context) -> list[ToolSpec]:
                 columns=columns,
                 grounds=list(grounds or []),
                 proposed_by=by,
+                candidate=candidate_id or None,
+                replaces=replaces or None,
                 **optional,
             )
 
@@ -737,9 +1888,97 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "look": made.look,
                 "looked": made.looked,
                 "refuted_if": made.refuted_if,
+                "reading": rules.against_pilot(made),
             },
-            refs=refs or [ref(made)],
+            refs=refs,
         )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Ask for an independent challenge",
+    )
+    async def question_request_challenge() -> Result:
+        """Once the main question is chosen and its hypotheses drafted, a reviewer on another
+        model challenges them before they are fixed: a stronger lead, a missing rival, a test
+        that cannot run as specified, evidence used beyond what it shows; and it scores every
+        candidate and hypothesis 1 to 10 on data, literature, testable, purpose and novelty. It
+        takes a few minutes and changes nothing; recheck each point on the data and answer it
+        (question_answer_challenge), and show the researcher the score table as the reviewer
+        gave it, with why, when you offer the hypotheses to choose from. Ask again after the
+        candidates or hypotheses changed, so the new versions are scored."""
+        from management.core.errors import APIError
+        from management.workspace.question import challenge
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+        try:
+            made = await challenge.challenge(context.app_state, workspace, context.user_id)
+        except APIError as error:
+            raise Refused(str(error)) from error
+        return Result(
+            {
+                "challenge": made["id"],
+                "state": made["state"],
+                "reason": made.get("reason", ""),
+                "points": [{"index": i, **p} for i, p in enumerate(made.get("points", []))],
+                "scores": made.get("scores", []),
+                "set_aside": made.get("set_aside", []),
+            }
+        )
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Answer a challenge")
+    async def question_answer_challenge(answers: list[ChallengeAnswer]) -> Result:
+        """Answer the points of the latest challenge after rechecking them on the data, as many at
+        once as you have: each ``accepted`` once the work is changed for it (a new question
+        version, a hypothesis revised, a rival added), or ``rejected`` when the recheck shows it
+        does not hold; ``reason``: what the recheck found; ``evidence``: the ids read, among them
+        what the point rests on and, for an acceptance, the id of the work changed for it. A batch
+        that does not hold is refused whole. Once every point is answered, the reviewer rereads
+        each answer against the work as it now stands, at once, and the result says which points
+        it found resolved: change the work for one that is not and answer it again. One the work
+        cannot resolve with the data and tools at hand is left open with why; the researcher
+        decides, and it is carried as a limitation of the handoff."""
+        from logos_question import challenge as core
+
+        from management.core.errors import APIError
+        from management.workspace.question import challenge
+
+        if not answers:
+            raise Refused("answer at least one point")
+
+        def work(r, _d):
+            made = [core.answer(r, a.index, a.verdict, a.reason, list(a.evidence), by)
+                    for a in answers]  # fmt: skip
+            found = core.latest(r)
+            due = not core.unanswered(r, found) and core.recheck_due(r, found)
+            return made, due
+
+        (made, due), refs = await run(work)
+        out: dict[str, Any] = {"answered": [m.subject for m in made]}
+        if due:
+            async with study_reads(context.app_state, context.workspace_id) as db:
+                workspace = await db.get(Workspace, context.workspace_id)
+            try:
+                checked = await challenge.recheck(context.app_state, workspace, context.user_id)
+            except APIError as error:
+                out["recheck"] = f"the reviewer could not reread the answers: {error}"
+            else:
+                out["recheck"] = {"id": checked["id"], "state": checked["state"],
+                                  "reason": checked.get("reason", ""),
+                                  "verdicts": checked.get("verdicts", [])}  # fmt: skip
+        return Result(out, refs=refs)
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Withdraw a hypothesis")
+    async def question_withdraw_hypothesis(hypothesis_id: str, reason: str) -> Result:
+        """Withdraw one of your current hypotheses: a duplicate, or a draft you no longer hold
+        (to change one you still hold, propose its new version with ``replaces``). ``reason``:
+        why, in one sentence. It stays on the record, out of the current set."""
+        made, refs = await run(
+            lambda r, d: proposals.withdraw_hypothesis(r, hypothesis_id, reason, by)
+        )
+        return Result({"withdrawn": hypothesis_id, "decision": made.id}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Name threats and rivals")
     async def question_name_threats(
@@ -755,8 +1994,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
         return Result(
             {"question": made.id, "threats": made.threats, "rivals": made.rivals},
-            refs=refs or [ref(made)],
+            refs=refs,
         )
+
+    def _subject(stop: str, subject: str) -> str:
+        """What a decision at ``stop`` is about: the subject named, or, for a stop on the study
+        as a whole (goal, sensitive, domain, gap, theory), the stop itself."""
+        subject = subject.strip()
+        if not subject and stop in NAMED:
+            raise Refused(f"a question at {stop} names its subject (the item or the column)")
+        return subject or stop
 
     async def _decided(asked: Asked, made: Answered) -> None:
         """An answer at a stop is a decision of the question core: a method the agent chose or
@@ -770,7 +2017,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return
         decision = Decision(
             stop=asked.extra["stop"],
-            subject=asked.extra["subject"],
+            subject=_subject(asked.extra["stop"], asked.extra["subject"]),
             choice=made.text,
             reason=asked.question,
             known=True,
@@ -778,7 +2025,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
         saved, refs = await run(lambda r, _d: r.append(decision))
         made.data |= {"answer": saved.choice, "known": True, "decision": saved.id}
-        made.refs = refs or [ref(saved)]
+        made.refs = refs
 
     @tool(
         reads_outcome=False,
@@ -786,32 +2033,190 @@ def question_toolkit(context) -> list[ToolSpec]:
         decision=False,
         title="Record your answer",
     )
-    async def question_record_answer(question: str, stop: str, subject: str, known: bool) -> Result:
+    async def question_record_answer(
+        question: str, stop: str, subject: str, known: bool, decide: str = "", because: str = ""
+    ) -> Result:
         """``question``: the text of your question as you asked it (never their answer).
         Record the researcher's answer in their own words (Other) to ``question`` as the
-        decision at ``stop`` on ``subject``. ``known``: false when they say they do not know or the
-        documents do not say; the recommended option of the question then applies as your
-        decision, kept as not known. True: their words stand as their decision."""
+        decision at ``stop`` on ``subject``. ``known`` true: their words stand as their decision.
+        False, whenever they say they do not know ("I don't know" is never a decision of theirs)
+        or the documents do not say: the decision is yours.
+        Not knowing is not a no, nor a reason to stop. Weigh what you have (what the column means,
+        how the data was collected, your analyses, the literature, what each choice risks), take
+        the most likely or most useful reading, and give it in ``decide``, with ``because``: what it
+        rests on and what would change it. It is kept as your judgement, never as their answer.
+        At stop timing ``decide`` is before or after: think of the moment the prediction is made
+        and ask whether someone could know the value then (one they plan, set themselves, or read
+        from an earlier release counts as known). That no document confirms it is not a reason
+        for after: after needs a reason it could not be known. When it stays close, take before
+        and check whether your result holds without it. When the columns asked together differ,
+        call once per group, its columns in ``subject``."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         given = await ask_flow.own_words(context.app_state, context.workspace_id, question)
         if given is None:
             raise Refused("the researcher has not answered this question in their own words")
         words, arguments = given
-        choice = words if known else ask_flow.recommended_of(arguments)
-        if not choice:
-            raise Refused("the question had no recommended option to apply")
+        subject = _subject(stop, subject or str(arguments.get("subject") or ""))
+        decide, because = decide.strip(), because.strip()
+        if not known and not (decide and because):
+            raise Refused("they do not know: decide it yourself (decide) and say why (because)")
+        if not known and stop == TIMING and decide not in (KNOWN_BEFORE, KNOWN_AFTER):
+            raise Refused(f"at timing, decide is {KNOWN_BEFORE} or {KNOWN_AFTER}")
         decision = Decision(
-            stop=stop, subject=subject, choice=choice, reason=question, known=known,
+            stop=stop, subject=subject, choice=words if known else decide,
+            reason=question if known else because, known=known,
             by=str(context.user_id) if known else by,
         )  # fmt: skip
         saved, refs = await run(lambda r, _d: r.append(decision))
         return Result(
             {"decision": saved.id, "known": known, "answer": saved.choice},
-            refs=refs or [ref(saved)],
+            refs=refs,
         )
 
     plan = AskPlan(sources=SOURCES, after=_decided, check=ANSWER_CHECK)
+
+    async def handoff_preview(summary: str | None = None) -> Result:
+        from management.core.errors import APIError
+        from management.workspace.question.routes import publish_handoff
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            current = await runs.open_run(db, workspace.id)
+            if current is None:
+                raise Refused("No Run is open.")
+            record = await store.load(db, workspace)
+            if record.question_intake:
+                await intake.check_documents(db, workspace.project_id, record.question_intake)
+            source = await store.draft_data_source(db, workspace)
+        readiness = await store.readiness_of(context.app_state, source, actor)
+        try:
+            draft = publish_handoff(
+                record,
+                readiness,
+                by=by,
+                restatement=summary,
+                run_id=current.id,
+            )
+        except APIError as error:
+            raise Refused(str(error)) from error
+        document = draft.document or {}
+        hypotheses = document.get("hypotheses", [])
+        data = {
+            "basis": store.handoff_basis(record, current.id),
+            "run_id": current.id,
+            "document_sha256": draft.document_sha256,
+            "question": document.get("question"),
+            "hypotheses": hypotheses,
+            "readiness": (document.get("readiness") or {}).get("level"),
+            "package_kind": "hypothesis_package" if hypotheses else "research_brief",
+            "stopped": document.get("stopped"),
+            "limitations": document.get("limitations", []),
+            "data_handoff": draft.data_handoff.model_dump() if draft.data_handoff else None,
+        }
+        return Result(data, words=_strings(data))
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        title="Preview the handoff",
+        current=True,
+    )
+    async def question_preview_handoff() -> Result:
+        """Preview the current package and get its basis for question_request_handoff."""
+        # repairs after the review go with the request's summary, which is still to be written
+        return await handoff_preview("The summary comes with the request to hand on.")
+
+    async def preview_handoff_card(summary: str, basis: str) -> Result:
+        proposed = await handoff_preview(summary)
+        if proposed.data["basis"] != basis:
+            raise Refused("Read the updated handoff before asking for approval.")
+        return proposed
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["published"],
+        title="Hand the study on",
+        preview=preview_handoff_card,
+    )
+    async def question_request_handoff(summary: str, basis: str) -> Result:
+        """Ask the researcher to publish the research brief or hypothesis package in the handoff
+        phase. A brief carries the research forward but cannot start an ED design input.
+        ED evaluates the protocol, data permissions and confirmation level for a hypothesis.
+        ``summary``: in plain words, what is handed (the main question and its hypotheses, or
+        the stop and its reason) and the limits it carries. Use the basis returned by
+        question_preview_handoff, so approval applies to the same package.
+        On approval the platform publishes the package as the researcher does: an objection of
+        the review still open goes in as a limitation, a study changed since the review says so,
+        and a claim on a quote code did not find, or a column known only after the outcome used
+        as its cause or predictor, refuses it with why. Once it is published the handoff is done:
+        end the turn with a short summary of what was handed and its limits, from this result."""
+        from management.core.errors import APIError
+        from management.workspace.question.routes import publish_handoff
+
+        if not summary.strip():
+            raise Refused("say what is handed and the limits it carries")
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            data_ws = await store.draft_data_source(db, workspace)
+            run = await runs.open_run(db, context.workspace_id)
+        if run is None:
+            raise Refused("no Run is open: the researcher starts one to hand the study on")
+        readiness = await store.readiness_of(context.app_state, data_ws, actor)
+        # the researcher who approved the card is the one who hands on
+        person = Actor("user", context.user_id, None)
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            _, approved = await store.approved_card(
+                db,
+                workspace,
+                context.user_id,
+                "question_request_handoff",
+            )
+            record = await store.load(db, workspace)
+            if record.question_intake:
+                await intake.check_documents(db, workspace.project_id, record.question_intake)
+            current = await runs.open_run(db, context.workspace_id)
+            if (
+                current is None
+                or current.id != run.id
+                or approved.get("basis") != basis
+                or basis != store.handoff_basis(record, run.id)
+            ):
+                raise Refused(
+                    "The preview changed. Read the current package and request approval again."
+                )
+            try:
+                made = publish_handoff(record, readiness, by=str(context.user_id),
+                                       restatement=summary, run_id=str(run.id))  # fmt: skip
+                if made.document_sha256 != approved.get("document_sha256"):
+                    raise Refused("The document has changed since the researcher approved it.")
+                refs = await store.flush(db, workspace, record, person)
+            except APIError as error:
+                raise Refused(error.message) from error
+            except RecordMoved as error:
+                raise Refused(str(error)) from error
+        document = made.document or {}
+        return Result(
+            {"published": made.id, "outcome": document.get("outcome"),
+             "limitations": document.get("limitations", [])},
+            refs=refs or [record.ref(made, workspace.id)], words=["published"],
+        )  # fmt: skip
+
+    def operational_question(arguments) -> str | None:
+        actions = {
+            "choose": "question_request_choose",
+            "choose_question": "question_request_choose",
+            "primary_question": "question_request_choose",
+            "working_question": "question_request_choose",
+            "refocus": "question_request_refocus",
+            "change_purpose": "question_request_refocus",
+            "handoff": "question_request_handoff",
+        }
+        action = actions.get(arguments.get("stop")) or actions.get(arguments.get("subject"))
+        return f"Use {action} for that Workspace decision." if action else None
 
     @tool(
         reads_outcome=False,
@@ -819,6 +2224,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         decision=False,
         asks=ask_flow.asks_for(context.app_state, context.workspace_id, plan),
         waits=ask_flow.waits,
+        refuses=operational_question,
         title="Ask you",
     )
     async def ask_researcher(
@@ -839,20 +2245,28 @@ def question_toolkit(context) -> list[ToolSpec]:
         confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group), ethics (one
         of the five checklist items as ``subject``: purpose, identify, harm, overreach,
         transparency), ethics_review (the checklist again before the handoff), attribute (a
-        column nobody can change, as ``subject``), gap (which gap is worth the study), theory or
+        column nobody can change, as ``subject``), timing (whether a column is known before the
+        outcome, the column as ``subject``, when no document says), row_order (whether the rows
+        are in time order), sesoi (the smallest difference that would change the decision, the
+        hypothesis or question as ``subject``), gap (which gap is worth the study), theory or
         rivals. ``kind``: self_answerable (refused: look it up), method (you choose, as the
         recommended option; it does not wait, the researcher may change it), fact or value
-        (options with their consequences, one recommended: the safe default). ``scope``: what the
-        question is about; ``blocks``: the tools that wait if it is put off; ``detail``: the
+        (options with their consequences, one recommended: the one you would take).
+        ``scope``: what the question is about; ``blocks``: the tools that wait if it is put
+        off; ``detail``: the
         question explained in plain words (what is asked, why it matters, what each option
         changes), short. The researcher may answer in their own words, "I don't know" too: record
-        it with ``question_record_answer``; not knowing is kept as not known, never as an answer
-        you invent. An answer of fact is checked by the independent critic against the documents
-        and the data stage's handoff; when your instructions say it found the answer at odds with
-        them, ask again in new words about the context, showing its evidence, with
-        ``follows_check`` set to that check's id. Never change their answer yourself."""
+        it with ``question_record_answer``; where they do not know you decide, as your own
+        judgement with its reason, never as their answer. An answer of fact is checked by the
+        independent critic against the documents and the data stage's handoff; when your
+        instructions say it found the answer at odds with them, ask again in new words about the
+        context, showing its evidence, with ``follows_check`` set to that check's id. Never change
+        their answer yourself."""
+        if refusal := operational_question({"stop": stop, "subject": subject}):
+            raise Refused(refusal)
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
+        subject = _subject(stop, subject)
         asked = Asked(
             question, kind, context, options, explanation, list(scope or []), list(blocks or []),
             detail, follows_check, extra={"stop": stop, "subject": subject},
@@ -868,17 +2282,35 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_name_threats,
         question_draw_dag,
         question_write_purpose,
-        question_stop,
+        question_request_choose,
+        question_request_refocus,
+        question_preview_handoff,
+        question_request_handoff,
         question_read_data,
+        question_analyse_data,
+        question_run_code,
+        question_settle_timing,
+        question_note_leads,
+        question_record_data_need,
         question_search_literature,
+        question_approve_sources,
         question_follow_citations,
         question_read_papers,
+        question_review_work,
         question_lookup_papers,
+        question_register_document,
         question_read_fulltext,
-        question_screen,
+        question_note_paper,
+        question_screen_round,
         question_write_protocol,
-        question_appraise_source,
+        question_record_review_scope,
         question_add_gap,
+        question_link_study_reports,
+        question_compare_evidence,
         question_propose,
+        question_propose_hypothesis_candidates,
         question_propose_hypothesis,
+        question_withdraw_hypothesis,
+        question_request_challenge,
+        question_answer_challenge,
     ]

@@ -54,12 +54,12 @@ def _bank_protocol(**decisions):
     return filled.protocol
 
 
-def _run(tmp: Path, protocol, table: pd.DataFrame, run_source: str, attempt: int = 1):
+def _run(tmp: Path, protocol, table: pd.DataFrame, run_source: str, attempt: int = 1, **sent):
     files = sandbox_files()
     for name, body in files.items():
         (tmp / name).write_bytes(body)
     (tmp / "runfn.py").write_text(run_source)
-    (tmp / "plan.json").write_text(json.dumps(plan(protocol)))
+    (tmp / "plan.json").write_text(json.dumps({**plan(protocol), **sent}))
     table.to_parquet(tmp / "table.parquet")
     facts = scores = None
     done = subprocess.run(
@@ -94,6 +94,33 @@ def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
     assert dry.splits_total == 5 and dry.estimate_seconds > 0
     assert "not results" in dry.note
     assert all(f[0]["average_precision"] is not None for f in scores["configs"].values())
+
+
+def test_rows_in_order_with_no_column_that_names_it_are_split_in_their_order(tmp_path):
+    """The data stage keeps the last rows aside when columns drift along the file: the split of
+    the development rows follows the same order, and no column holds it."""
+    protocol = _bank_protocol()
+    unnamed = protocol.validation.model_copy(update={"time_by": []})
+    protocol = protocol.model_copy(update={"validation": unnamed})
+    assert protocol.validation.scheme == "rolling_origin"
+    dry, _ = _run(tmp_path, protocol, _bank_table(), source(protocol))
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    assert facts["splits"] and all(x["train_before_test"] for x in facts["splits"])
+
+
+def test_the_sealed_part_of_rows_in_file_order_comes_after_every_training_row(tmp_path):
+    """Execution's confirmation of rows kept in the file's order: the development rows come
+    first in the file, so the check sees them before the sealed ones."""
+    protocol = _bank_protocol()
+    unnamed = protocol.validation.model_copy(update={"time_by": []})
+    protocol = protocol.model_copy(update={"validation": unnamed})
+    table = _bank_table()
+    dry, _ = _run(tmp_path, protocol, table, source(protocol), scheme="sealed_part",
+                  train_rows=len(table) * 4 // 5)  # fmt: skip
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    assert [x["train_before_test"] for x in facts["splits"]] == [True]
+    assert {i.code: i.status for i in dry.leakage}["L3.1"] == "pass"
 
 
 def test_a_run_function_that_does_not_do_what_the_protocol_says_is_a_mismatch(tmp_path):

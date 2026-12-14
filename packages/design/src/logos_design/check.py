@@ -483,6 +483,12 @@ def leakage(
                 "rows all come before the scoring rows.")  # fmt: skip
         else:
             add("L3.1", "fail", "A training row comes after a scoring row.")
+    elif protocol.validation.scheme.startswith("rolling"):
+        ordered = [s.get("train_before_test") for s in splits]
+        add("L3.1", "pass" if ordered and all(o is True for o in ordered) else "fail",
+            "No column says the rows are in time order: they keep the file's order, as the data "
+            "stage asks, and training rows come before the scoring rows in it. Whether that order "
+            "is time is not known.")  # fmt: skip
     else:
         add("L3.1", "not_applicable", "The data stage declared no time order.")
     if protocol.validation.group_by:

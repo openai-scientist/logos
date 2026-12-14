@@ -42,8 +42,11 @@ predicts it perfectly and means nothing.
 
 ## How to write it
 
-Record the timing answer once per column, from a document or the researcher. Unknown timing is a
-limitation, not a guess. A feature learned from the outcome is built on the exploration rows only.
+Record the timing answer once per column, from a document or the researcher. When neither says,
+decide: name the moment of prediction the question and the columns best fit, judge each column
+against it, and say what would change if the moment is another. A column whose time is merely not
+stated is not a leak: forbid one only on a sign that it is written after that moment (its meaning,
+a document, a leakage signal). The assumption is a limitation when it changes the result. A feature learned from the outcome is built on the exploration rows only.
 
 Sources: Kaufman et al. 2012, "Leakage in data mining", ACM TKDD 6(4); Kapoor and Narayanan 2023,
 Patterns 4(9).

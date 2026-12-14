@@ -7,7 +7,6 @@ vars:
   DIR_management: services/management
   DIR_logos-oversight: services/oversight
   DIR_logos-hypothesis: stages/hypothesis
-  DIR_logos-experiment-design: stages/experiment-design
   DIR_logos-dataset: stages/dataset
   DIR_logos-writing: stages/writing
   DIR_logos-contract: packages/contract
@@ -17,7 +16,6 @@ vars:
   DIR_logos-data: packages/data
   DIR_logos-question: packages/question
   DIR_logos-runner: services/runner
-  DIR_logos-execution: stages/execution
   DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
   DIR_logos-connectors: packages/connectors
@@ -112,7 +110,6 @@ tasks:
       - uv run lint-imports
       - uv run --package logos-contract pytest -q -n {{.N}} -p no:cacheprovider packages/contract/tests
       - cd services/management && uv run --package management pytest -q -p no:cacheprovider tests/unit/research/contracts
-      - cd stages/experiment-design && uv run --package logos-experiment-design pytest -q -n {{.N}} -p no:cacheprovider tests/contract
       - cd services/oversight && uv run --package logos-oversight pytest -q -n {{.N}} -p no:cacheprovider tests/contract
 
   test:concurrency:
@@ -123,10 +120,10 @@ tasks:
     cmds:
       - uv run --package management pytest services/management/tests -q -k "concurrency or heavy_work" -p no:cacheprovider -p no:xdist {{.CLI_ARGS}}
 
-  bench:recovery:
-    desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
+  bench:
+    desc: "One runner for every bench suite, run by hand, in no test tier: task bench -- run --suite S --tier small|medium|large (--fake-model | --max-usd X) [--repeats K] [--jobs N] [--case ID...] [--run NAME] (needs a running stack; a real model costs money) | estimate --suite S --tier T [--from RUN] | register --suite S | report --run NAME [--before NAME] [--baseline NAME] | rescore --run NAME | salt --to FILE | fetch | packet --run NAME... --to DIR | marks --packet DIR --first A --second B; suites s1, s1-library, s2, s2-plain, s2-sheet; see eval/BENCHMARKS.md"
     cmds:
-      - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
+      - uv run --package logos-eval python -m logos_eval.bench {{.CLI_ARGS}}
 
   bench:s1:
     desc: "S1 bench (data understanding) on the frozen answer key, run by hand, in no test tier (logos and plain_agent call real models and cost money): task bench:s1 -- fetch | run --system fake|library|logos|plain_agent | report; see eval/BENCHMARKS.md"

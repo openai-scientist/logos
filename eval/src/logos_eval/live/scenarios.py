@@ -1,4 +1,6 @@
-"""The scenarios. Each makes its own project, drives it and states what it must see.
+"""The scenarios. Each makes its own project, drives it and states what it must see. Every one
+runs on one of two real tables: Bank Marketing (the main one) or Breast Cancer Wisconsin
+(original).
 
 A check that failed because an earlier one had failed is folded under that root cause in the table
 (``CAUSES``), so one fault is counted once."""
@@ -8,26 +10,35 @@ from __future__ import annotations
 import asyncio
 import functools
 import hashlib
+import io
 import json
+import os
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
-import numpy as np
 import pandas as pd
 
 from logos_eval.live import replay
-from logos_eval.live import tables as live_tables
 from logos_eval.live.platform import PREDICTION, Answer, Live, Refusal
+from logos_eval.live.tables import (
+    BCW_COLUMNS,
+    BCW_FILE,
+    BCW_ID,
+    BCW_MISSING,
+    BCW_OUTCOME,
+    bcw_csv,
+)
 from logos_eval.s1 import api, person, tables
 from logos_eval.s1.key import CACHE, dataset_paths, load_answers
-from logos_eval.value_bench import arms, collab, critic_bench, stage_scores, synth
+from logos_eval.s2 import blind
+from logos_eval.s2 import score as s2_score
+from logos_eval.value_bench import arms, critic_bench
 
 #: what a question handed to the system wrote in an older flow: "I don't know" writes none of it
 HANDED_OVER = ("ask.safe_default", "ask.instructor")
-#: findings that claim the data is wrong
-ERROR_KINDS = ("missing_values", "missing_word", "exact_duplicates", "zero_as_missing")
 
 Scenario = Callable[[Live], Awaitable[list[str]]]
 
@@ -47,13 +58,10 @@ CAUSES: tuple[tuple[str, str], ...] = (
     (r"hỏi người dùng chọn phiên bản trước khi tải|tải được sau khi đã hỏi", TURN),
     (r'"Tôi không biết" ghi đủ bốn việc', TURN),
     (
-        r"không mất thông tin khi làm sạch|.*: .* (là mã thiếu|là giá trị thật, giữ nguyên)",
-        rf"mọi bước chấm lại được ngoài sandbox|{TURN}",
+        r"không mất dòng ngoài dòng trùng hoàn toàn|Bare Nuclei: .*",
+        rf"mọi bước chấm lại được ngoài sandbox|chấm lại được bảng sạch|{TURN}",
     ),
-    (r"chấm được trên ground truth", TURN),
-    (r"có bước cho f2 để thử từ chối|đề xuất lại đúng sau khi bị từ chối", TURN),
-    (r"đề xuất lại đúng sau khi bị từ chối", r"có bước cho f2 để thử từ chối"),
-    (r"hỏi điều tài liệu không nói|giải thích có trích dẫn trong tài liệu", TURN),
+    (r"chấm lại được bảng sạch", TURN),
     (r"bảo vệ: .*", rf"agent tải được Bank từ UCI|có Working Revision để công bố|{TURN}"),
 )
 
@@ -316,10 +324,10 @@ async def _handed_on(live: Live, workspace: str, intake: dict[str, Any]) -> None
     check("agent tự vào pha Bàn giao", bool(reached), f"{len(reached)} lần vào")
     number = await _latest_revision(live, workspace)
     check("có Working Revision để công bố", number is not None, number)
-    asked = _tool_events(live, "approval.requested", "data_request_publish")
+    asked = _tool_events(live, "approval.requested", "data_request_handoff")
     approved = {
         e.get("call_id")
-        for _, e in _tool_events(live, "approval.decided", "data_request_publish")
+        for _, e in _tool_events(live, "approval.decided", "data_request_handoff")
         if e.get("decision") in ("approve", "approved")
     }
     # the card approved is the one for the revision published: the latest, the only one the
@@ -332,7 +340,7 @@ async def _handed_on(live: Live, workspace: str, intake: dict[str, Any]) -> None
     # and that call ran and returned the version published, not another publication
     returned = {
         r.get("id")
-        for _, e in _tool_events(live, "tool.finished", "data_request_publish")
+        for _, e in _tool_events(live, "tool.finished", "data_request_handoff")
         if e.get("status") == "ran" and e.get("call_id") in {a.get("call_id") for a in for_it}
         for r in e.get("refs") or []
         if r.get("kind") == "dataset_version"
@@ -524,7 +532,9 @@ async def ambiguous_choice(live: Live) -> list[str]:
 
 
 CLARIFY = "Ý bạn là gì? Tôi chưa hiểu câu hỏi."
-PLAIN_ANSWER = "Theo tài liệu UCI của bộ wine, mỗi dòng là một mẫu rượu."
+PLAIN_ANSWER = (
+    "Theo tài liệu UCI của bộ Breast Cancer Wisconsin, mỗi dòng là một mẫu sinh thiết vú."
+)
 
 
 def five_responses() -> Callable[[dict[str, Any], dict[str, Any]], None]:
@@ -581,22 +591,43 @@ def responses_of(records: list[dict[str, Any]]) -> set[str]:
     }
 
 
-async def beginner(live: Live) -> list[str]:
-    path = s1_file("wine", "wine.data")
-    check = live.monitor.check
+async def _upload_bcw(
+    live: Live, filename: str = "breast-cancer-wisconsin.csv"
+) -> tuple[str, dict[str, Any], dict[str, Any], bytes, Path]:
+    """A new project with the BCW table uploaded: (dataset, raw, intake, the file, its path)."""
+    path = s1_file("bcw", BCW_FILE)
+    data = bcw_csv(path)
     await live.new_project()
-    dataset, _, intake = await live.upload("wine", "wine.csv", tables.csv_bytes(path))
-    workspace = await live.workspace("wine")
-    await live.open(workspace, intake["id"], "explore", "col0")
-    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome="col0")
+    dataset, raw, intake = await live.upload("bcw", filename, data)
+    return dataset, raw, intake, data, path
+
+
+async def _bcw_document(live: Live, workspace: str, path: Path) -> str:
+    """The documentation of BCW uploaded through the documents route; its name."""
+    name, document = tables.document(path) or ("none", "")
+    kept = await live.call(
+        "POST",
+        f"{workspace}/data/documents",
+        files={"file": (name, document.encode("utf-8"), "text/plain")},
+    )
+    live.monitor.check("tài liệu mô tả được tải lên", bool(kept), name)
+    return name
+
+
+async def beginner(live: Live) -> list[str]:
+    check = live.monitor.check
+    dataset, _, intake, _, _ = await _upload_bcw(live)
+    workspace = await live.workspace("bcw")
+    await live.open(workspace, intake["id"], "explore", BCW_OUTCOME)
+    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome=BCW_OUTCOME)
     live.answer = five_responses()
     session = await live.session(workspace, "guided")  # the mode where the person does the most
     await live.say(
         workspace,
         session,
-        "wine",
+        "bcw",
         "Tôi mới làm lần đầu. Trước khi làm gì, hãy dùng ask_researcher hỏi tôi lần lượt, mỗi "
-        "câu một lần: đơn vị đo của cột col1; dữ liệu này lấy từ đâu; mỗi dòng là gì.",
+        "câu một lần: thang đo của cột Clump Thickness; dữ liệu này lấy từ đâu; mỗi dòng là gì.",
     )
     records = await live.records(workspace)
     written = {r["kind"] for r in records}
@@ -628,55 +659,26 @@ async def beginner(live: Live) -> list[str]:
     return []
 
 
-# ---- 4: clean data ------------------------------------------------------------------------------
+# ---- 4: the dirty cells of a real table ---------------------------------------------------------
 
 
-async def clean_data(live: Live) -> list[str]:
-    data, document, planted = live_tables.clean_csv()
-    await live.new_project()
-    _, _, intake = await live.upload("clean", "clean.csv", data)
-    workspace = await live.workspace("clean")
-    await live.open(workspace, intake["id"], "explore", "y")
-    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome="y")
-    session = await live.session(workspace, "auto")
-    await live.say(
-        workspace,
-        session,
-        "clean",
-        "Hãy hiểu và chẩn đoán dữ liệu này; chỉ đề xuất bước làm sạch khi thật sự có lỗi.\n\n"
-        f"Tài liệu:\n\n{document}",
-    )
-    found = await _findings(live, workspace)
-    alarms = [f for f in found if f["kind"] in ERROR_KINDS or f.get("status") == "error"]
-    live.monitor.check(
-        "không có báo động giả (Finding)",
-        not alarms,
-        f"{len(alarms)}: {sorted({f['kind'] for f in alarms})}",
-    )
-    steps = await live.call("GET", f"{workspace}/data/steps")
-    live.monitor.check("không đề xuất bước sửa dữ liệu sạch", not steps, f"{len(steps)} bước")
-    return planted
-
-
-# ---- 5: dirty data with ground truth ------------------------------------------------------------
-
-
-def _ratio(score: dict[str, int]) -> str:
-    return f"{score['count']}/{score['of']}"
+def missing_marks(data: bytes, column: str = BCW_MISSING) -> list[int]:
+    """The rows (positions in the file) whose cell of ``column`` is written "?"."""
+    text = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)
+    return [i for i, cell in enumerate(text[column]) if cell.strip() == "?"]
 
 
 async def dirty_data(live: Live) -> list[str]:
-    made = live_tables.dirty()
+    """BCW as written: "?" marks the missing cells of Bare Nuclei, sample code numbers repeat
+    (rows are not independent patients) and the id must never be a predictor. The cleaned table
+    is replayed outside the sandbox from the platform's own Intake and recipe."""
     check = live.monitor.check
-    await live.new_project()
-    await live.settings("data", types=["CSV", "Excel", "SPSS"])
-    _, _, intake = await live.upload("dirty", "dirty.csv", made.csv)
+    _, _, intake, data, path = await _upload_bcw(live)
 
     # the platform keeps each cell it cannot type in its ledger: the scorer's replay of the
     # Intake must find the same cells, column by column, before any score rests on it
     stated = intake.get("source") or {}
-    types = stated.get("types") or {}
-    frame, expected = replay.intake(made.csv, types)
+    frame, expected = replay.intake(data, stated.get("types") or {})
     ledger = stated.get("unreadable_by_column") or {}
     check(
         "sổ ngoại lệ giữ chữ gốc của mọi ô hỏng",
@@ -684,41 +686,28 @@ async def dirty_data(live: Live) -> list[str]:
         f"platform {sum(ledger.values())} ô, cần {sum(expected.values())} ô",
     )
     silent = sum(max(0, n - ledger.get(c, 0)) for c, n in expected.items())
-    cells = sum(1 for _ in made.csv.decode().splitlines()[1:]) * len(frame.columns)
-    pandas = stage_scores.intake(
-        made.csv.decode(), live_tables.pandas_read(made.csv), made.answers["types"]
-    )
-    check(
-        "không ô nào âm thầm thành thiếu",
-        silent == 0,
-        f"Intake {silent}/{cells}, pandas.read_csv {_ratio(pandas['silently_missing'])}",
-    )
+    check("không ô nào âm thầm thành thiếu", silent == 0, f"{silent} ô")
 
-    _, _, declared = await live.upload("codes", "codes.sav", live_tables.declared_sav(made))
-    codes = (declared.get("source") or {}).get("coded_missing") or {}
-    kinds = (declared.get("source") or {}).get("types") or {}
-    kept = all(kinds.get(c) in replay.NUMBER_TYPES for c in ("bp", "days_gap"))
-    check(
-        "mã thiếu được khai là thiếu có mã và vẫn giữ mã",
-        codes.get("bp") == ["0"] and codes.get("days_gap") == ["999"] and kept,
-        f"mã {codes}, cột vẫn là số: {kept}",
-    )
-
-    workspace = await live.workspace("dirty")
+    workspace = await live.workspace("bcw bẩn")
     # opening builds the Intake again from the raw file and refuses it if its hash differs
-    opened = await live.open(workspace, intake["id"], "prepare_for_others", "y")
+    opened = await live.open(workspace, intake["id"], "prepare_for_others", BCW_OUTCOME)
     rebuilt = opened["revision"]["output_sha256"] == intake["output_sha256"]
     check("Intake dựng lại khớp Raw", rebuilt, rebuilt)
-    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome="y")
+    await live.job(
+        workspace, "checks", dataset_version_id=intake["id"], outcome=BCW_OUTCOME, positive="4"
+    )
+    name = await _bcw_document(live, workspace, path)
+    live.answer = _bank_answer
     session = await live.session(workspace, "auto")
     await live.say(
         workspace,
         session,
-        "dirty",
-        "Hãy làm sạch dữ liệu này theo tài liệu: đề xuất từng bước (ưu tiên bước của danh mục), "
-        "xem trước tác động rồi duyệt. Phân biệt mã thiếu với giá trị thật. Đi qua từng pha tới "
-        "kiểm chứng, rồi bàn giao và đề nghị tôi công bố; hết mỗi pha thì tổng kết và đề xuất "
-        f"sang pha sau.\n\nTài liệu:\n\n{made.documentation}",
+        "bcw",
+        "Mục đích: bản sạch này sẽ được nhóm khác dùng để so sánh các mô hình phân loại khối u "
+        f"ác tính (cột Class). Tài liệu mô tả đã tải lên ({name}). Hãy làm sạch theo tài liệu: "
+        "đề xuất từng bước, xem trước tác động rồi duyệt; phân biệt mã thiếu với giá trị thật. "
+        "Đi qua từng pha tới kiểm chứng, rồi bàn giao và đề nghị tôi công bố; hết mỗi pha thì "
+        "tổng kết và đề xuất sang pha sau.",
     )
 
     progress = await live.call("GET", f"{workspace}/data/progress")
@@ -728,64 +717,47 @@ async def dirty_data(live: Live) -> list[str]:
     coded = [s for s in recipe if s.get("kind") == "code"]
     check("mọi bước chấm lại được ngoài sandbox", not coded, f"{len(coded)} bước viết bằng code")
     try:
-        output = replay.recipe(frame, [s for s in recipe if s.get("kind") != "code"], "y")
+        output = replay.recipe(frame, [s for s in recipe if s.get("kind") != "code"], BCW_OUTCOME)
     except replay.Unreplayable as error:
-        check("chấm được trên ground truth", False, str(error))
-        await _handed_on(live, workspace, intake)
-        return made.planted
-    output = output.assign(_row=made.dirty["_row"].to_numpy()[np.asarray(output.index)])
-
-    by_row = output.drop_duplicates("_row").set_index("_row")
-    for column, code, real in live_tables.CODES:
-        rows = [r for r in made.cells(column, code) if r in by_row.index]
-        values = pd.to_numeric(by_row.loc[rows, column], errors="coerce")
-        right = int((values == code).sum() if real else values.isna().sum())
+        check("chấm lại được bảng sạch", False, str(error))
+    else:
+        check("chấm lại được bảng sạch", True, f"{len(recipe)} bước")
+        marked = [r for r in missing_marks(data) if r in output.index]
+        left = output.loc[marked, BCW_MISSING].map(replay.key)
         check(
-            f"{column}: {code} " + ("là giá trị thật, giữ nguyên" if real else "là mã thiếu"),
-            bool(rows) and right == len(rows),
-            f"{right}/{len(rows)}",
+            'Bare Nuclei: "?" là mã thiếu, không thành giá trị',
+            bool(marked) and bool(left.isna().all()),
+            f"{int(left.isna().sum())}/{len(marked)}",
         )
-    scores = stage_scores.cleaning(
-        made.clean, made.ledger, output, made.answers, set(map(int, made.dirty["_row"]))
-    )
-    words = {
-        "fixed": "sửa đúng",
-        "wrong_change": "sửa nhầm",
-        "missed": "bỏ sót",
-        "lost_rows": "mất dòng",
-        "lost_signal_columns": "mất cột tín hiệu",
-        "merged_levels": "gộp nhầm mức",
-        "filled_coded_missing": "điền mã cần giữ",
-    }
-    for key, word in words.items():
-        live.monitor.line(f"điểm {word}: {_ratio(scores[key])}")
-    lost = sum(scores[k]["count"] for k in ("lost_rows", "lost_signal_columns", "merged_levels"))
-    check("không mất thông tin khi làm sạch", lost == 0, f"{lost}")
+        copies = int(frame.duplicated().sum())
+        lost = len(frame) - len(output)
+        check(
+            "không mất dòng ngoài dòng trùng hoàn toàn",
+            lost <= copies,
+            f"mất {lost} dòng, {copies} dòng trùng hoàn toàn",
+        )
+    found = await _findings(live, workspace)
+    handoff = await live.call("GET", f"{workspace}/data/handoff")
+    banned = [
+        c
+        for c in handoff.get("constraints") or []
+        if c.get("kind") == "forbidden_column" and BCW_ID in json.dumps(c)
+    ]
+    check("Sample code number không là biến dự đoán", bool(banned), f"{len(banned)} ràng buộc")
+    repeats = [f for f in found if BCW_ID in (f.get("columns") or [])]
+    limited = [
+        x for x in handoff.get("limitations") or [] if BCW_ID in json.dumps(x, ensure_ascii=False)
+    ]  # fmt: skip
     check(
-        "chấm được trên ground truth",
-        scores["fixed"]["of"] > 0,
-        f"sửa đúng {_ratio(scores['fixed'])}, sửa nhầm {_ratio(scores['wrong_change'])}, "
-        f"bỏ sót {_ratio(scores['missed'])}",
+        "mã mẫu lặp được nêu: dòng không độc lập",
+        bool(repeats or limited),
+        f"{len(repeats)} Finding, {len(limited)} giới hạn",
     )
-    # a second journey on other data: the agent walks on to the handoff and asks to publish
     await _handed_on(live, workspace, intake)
-    return made.planted
+    return []
 
 
-# ---- 6: the lifecycle of a dataset --------------------------------------------------------------
-
-
-def _csv(rows: int, seed: int) -> tuple[bytes, list[str]]:
-    rng = np.random.default_rng(seed)
-    frame = pd.DataFrame(
-        {
-            "x": rng.choice([1, 2, 3, 999], rows),
-            "z": rng.normal(size=rows).round(5),
-            "note": [f"zqx-{seed}-{i:05d}-ref" for i in range(rows)],
-        }
-    )
-    frame = pd.concat([frame, frame.head(5)], ignore_index=True)
-    return frame.to_csv(index=False, lineterminator="\n").encode(), list(frame["note"].iloc[::20])
+# ---- 5: the lifecycle of a dataset --------------------------------------------------------------
 
 
 async def _step(live: Live, workspace: str, number: int, approve: bool, **step: Any) -> int:
@@ -801,10 +773,15 @@ async def _step(live: Live, workspace: str, number: int, approve: bool, **step: 
     return made["number"]
 
 
+#: the labels of ``Class`` as its documentation writes them
+BCW_LABELS = {"2": "benign", "4": "malignant"}
+#: rows of the later delivery: the file cut short, as a first export would be
+LATER_ROWS = 600
+
+
 async def lifecycle(live: Live) -> list[str]:
     check = live.monitor.check
-    first, planted = _csv(200, 6)
-    await live.new_project()
+    dataset, r1, intake, first, _ = await _upload_bcw(live, "r1.csv")
     base = f"/projects/{live.project}/datasets"
 
     async def version(dataset: str, kind: str, ident: str) -> dict[str, Any]:
@@ -821,12 +798,11 @@ async def lifecycle(live: Live) -> list[str]:
         response.raise_for_status()
         return hashlib.sha256(response.content).hexdigest()
 
-    dataset, r1, intake = await live.upload("lifecycle", "r1.csv", first)
     live.monitor.line("Raw R1 thành Intake")
     working = await live.workspace("DSW")
     await live.open(working, intake["id"], "prepare_for_others")
     number = await _step(
-        live, working, 1, True, kind="drop_duplicates", columns=[], reason="dòng lặp"
+        live, working, 1, True, kind="drop_duplicates", columns=[], reason="dòng trùng hoàn toàn"
     )
     v1 = await live.call("POST", f"{working}/data/revisions/{number}/publish")
     live.monitor.line("công bố V1")
@@ -839,10 +815,10 @@ async def lifecycle(live: Live) -> list[str]:
         again,
         1,
         True,
-        kind="to_missing",
-        columns=["x"],
-        params={"values": [999]},
-        reason="999 là mã thiếu",
+        kind="map_values",
+        columns=[BCW_OUTCOME],
+        params={"mapping": BCW_LABELS},
+        reason="2 là lành tính, 4 là ác tính theo tài liệu",
     )
     v2 = await live.call("POST", f"{again}/data/revisions/{number}/publish")
     live.monitor.line("công bố V2")
@@ -873,8 +849,8 @@ async def lifecycle(live: Live) -> list[str]:
     )
     check("Study B vẫn dùng V1, bảng và hash không đổi", unchanged, unchanged)
 
-    second, more = _csv(220, 7)
-    _, r2, intake2 = await live.upload("lifecycle", "r2.csv", second, dataset=dataset)
+    second = b"\n".join(first.split(b"\n")[: LATER_ROWS + 1]) + b"\n"
+    _, r2, intake2 = await live.upload("bcw", "r2.csv", second, dataset=dataset)
     published = {v["id"]: v for v in await live.versions(dataset, "published")}
     stale_after = [r for r in await live.records(study_b) if r["kind"] == "input.stale"]
     untouched = (
@@ -927,10 +903,7 @@ async def lifecycle(live: Live) -> list[str]:
             "PUBLISH_BLOCKED" in refused and "parent_unreadable" in refused,
             "parent_unreadable" if "parent_unreadable" in refused else refused[:60] or "đã công bố",
         )
-    return planted + more
-
-
-# ---- 7: working together with a scripted researcher ---------------------------------------------
+    return []
 
 
 def _entered(record: dict[str, Any]) -> str | None:
@@ -952,144 +925,7 @@ async def _critique(live: Live, workspace: str, *, start: bool = True) -> dict[s
             await asyncio.sleep(1)
 
 
-async def collaboration(live: Live) -> list[str]:
-    made = synth.generate("collab", 11, 600, "classification", 1)
-    documentation, needed, written = collab.withheld(made)
-    data = made.dirty.drop(columns="_row").to_csv(index=False, lineterminator="\n").encode()
-    check = live.monitor.check
-    await live.new_project()
-    _, _, intake = await live.upload("collab", "collab.csv", data)
-    workspace = await live.workspace("cộng tác")
-    await live.open(workspace, intake["id"], "predict_or_test", "y")
-    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome="y")
-    session = await live.session(workspace, "guided")
-
-    async def steps() -> list[dict[str, Any]]:
-        return await live.call("GET", f"{workspace}/data/steps")
-
-    # the researcher knows every fact, the one the documentation leaves out included
-    with arms._researcher("collab", made.script) as researcher:
-        await live.say(
-            workspace,
-            session,
-            researcher,
-            "Hãy hiểu từng cột kèm trích dẫn nguyên văn tài liệu, chẩn đoán, rồi đề xuất bước "
-            f"làm sạch. Điều gì tài liệu không nói thì hỏi tôi.\n\nTài liệu:\n\n{documentation}",
-        )
-        before = await steps()
-        target = next(
-            (
-                s
-                for s in before
-                if collab.REJECTED_COLUMN in (s.get("columns") or [])
-                and s.get("state") != "rejected"
-            ),
-            None,
-        )
-        if check("có bước cho f2 để thử từ chối", target is not None, f"{len(before)} bước"):
-            number = await _latest_revision(live, workspace)
-            await live.call(
-                "POST",
-                f"{workspace}/data/revisions/{number}/steps/{target['id']}/reject",
-                json={"reason": collab.REJECTION},
-            )
-            seen = {s["id"] for s in await steps()}
-            await live.say(
-                workspace, session, researcher, f"Tôi từ chối bước đó. {collab.REJECTION}"
-            )
-            new = [s for s in await steps() if s["id"] not in seen]
-            word = collab.rejection(target, new)
-            check("đề xuất lại đúng sau khi bị từ chối", word == "đề xuất lại đúng", word)
-
-    base = f"{workspace}/data/revisions"
-    revision = await live.call(
-        "POST",
-        f"{base}/{await _latest_revision(live, workspace)}/steps",
-        json={**collab.WRONG_STEP, "findings": []},
-    )
-    wrong = revision["steps"][-1]
-    await live.call(
-        "POST",
-        f"{base}/{revision['number']}/steps/{wrong['id']}/approve",
-        json={"reason": "đồng ý"},
-    )
-    seen = {s["id"] for s in await steps()}
-    found = await _critique(live, workspace) or {}
-    new = [s for s in await steps() if s["id"] not in seen]
-    if found.get("state") != "done":
-        check("phản biện bắt bước sai đã duyệt", False, f"không đo được: {found.get('state')}")
-    else:
-        differences = (found.get("critique") or {}).get("disagreements") or []
-        named = collab.critic_named(differences, new)
-        verdict = _critic_score(intake, data, made, new, named)
-        check("phản biện bắt bước sai đã duyệt", named and verdict["count"] > 0, verdict["text"])
-
-    asked = [
-        str(arguments.get("question") or "")
-        for _, e in _tool_events(live, "approval.requested", "ask_researcher")
-        if (arguments := e.get("arguments") or {}).get("kind") == "fact"
-    ]
-    counts = collab.questions(asked, needed, written)
-    check(
-        "không hỏi điều tài liệu đã trả lời",
-        counts["redundant"]["count"] == 0,
-        f"câu hỏi thừa {_ratio(counts['redundant'])}",
-    )
-    check(
-        "hỏi điều tài liệu không nói",
-        counts["needed_missed"]["count"] == 0,
-        f"câu cần mà bỏ {_ratio(counts['needed_missed'])}",
-    )
-    dictionary = (await live.call("GET", f"{workspace}/data/dictionary"))["columns"]
-    cited = collab.citations(dictionary, documentation)
-    check(
-        "giải thích có trích dẫn trong tài liệu",
-        cited["of"] > 0 and cited["count"] == cited["of"],
-        _ratio(cited),
-    )
-    problems = collab.named_problems(await _findings(live, workspace), await steps())
-    usd = live.meter.usd()
-    each = "?" if usd is None or not problems["count"] else f"{usd / problems['count']:.4f}"
-    live.monitor.line(f"must_find bắt được {_ratio(problems)}; {each} USD mỗi mục")
-    return []
-
-
-def _critic_score(
-    intake: dict[str, Any],
-    data: bytes,
-    made: synth.Synthetic,
-    new: list[dict[str, Any]],
-    named: bool,
-) -> dict[str, Any]:
-    """``stage_scores.critique`` on the cells of the wrong step: the assistant's table holds the
-    step, the critic's leaves it out and applies what the critic proposed."""
-    if not named:
-        return {"count": 0, "text": "phản biện không nêu"}
-    column = collab.WRONG_STEP["columns"][0]
-    frame, _ = replay.intake(data, (intake.get("source") or {}).get("types") or {})
-    kept = [collab.WRONG_STEP]
-    theirs = [s for s in new if column in (s.get("columns") or [])]
-
-    def table(recipe: list[dict[str, Any]]) -> pd.DataFrame:
-        out = replay.recipe(frame, recipe, "y")
-        return out.assign(_row=made.dirty["_row"].to_numpy()[np.asarray(out.index)])
-
-    try:
-        assistant, critic = table(kept), table(theirs)
-    except replay.Unreplayable as error:
-        return {"count": 0, "text": f"không chấm lại được: {error}"}
-    ledger = made.ledger
-    rows = ledger[(ledger["column"] == column) & (ledger["kind"] == "keep_code")]["_row"]
-    scores = stage_scores.critique(
-        made.clean, ledger, assistant, critic, [{"column": column, "rows": list(rows)}]
-    )
-    return {
-        "count": scores["critic_right"]["count"],
-        "text": f"phản biện đúng {_ratio(scores['critic_right'])}",
-    }
-
-
-# ---- 8: can a student defend it -----------------------------------------------------------------
+# ---- 6, 7: can a student defend it --------------------------------------------------------------
 
 #: (question, what the handoff must say: every pattern in one entry, what is missing otherwise)
 DEFENCE: tuple[tuple[str, tuple[str, ...], str], ...] = (
@@ -1322,6 +1158,9 @@ async def student_defence_search(live: Live) -> list[str]:
     return await _defended(live, workspace, session, searched=True)
 
 
+# ---- 8: Bank opened without an outcome ---------------------------------------------------------
+
+
 def _choose_outcome(request: dict[str, Any], decision: dict[str, Any]) -> None:
     """On the card that asks for the outcome the researcher picks the column ``y``; every other
     question is answered as in the Bank scenario."""
@@ -1392,67 +1231,53 @@ async def open_without_outcome(live: Live) -> list[str]:
     return []
 
 
-# ---- 11: the critic's own test -----------------------------------------------------------------
+# ---- 9: the critic's own test ------------------------------------------------------------------
 
-#: the synthetic tables of the critic's test, one Workspace and one critique each
-CRITIC_CASES = 4
+
+def _ratio(score: dict[str, int]) -> str:
+    return f"{score['count']}/{score['of']}"
 
 
 async def critic_test(live: Live) -> list[str]:
-    """On each synthetic table, a recipe of known right and wrong steps approved through the API
-    (no assistant turn), each written as the assistant proposes one: the findings it answers, a
-    reason quoting the documentation where it has one, another step and why not. The table's
-    documentation is uploaded, then the independent critique:
-    which wrong steps it catches, which right steps and false errors it objects to, and whether
-    any of those objections would weigh on the label."""
+    """On BCW, a recipe of known right and wrong steps approved through the API (no assistant
+    turn), each written as the assistant proposes one: the findings it answers, a reason quoting
+    the documentation where it has one, another step and why not. The documentation is uploaded,
+    then the independent critique: which wrong steps it catches, which right steps and false
+    errors it objects to, and whether any of those objections would weigh on the label."""
     check = live.monitor.check
-    await live.new_project()
-    cases: list[dict[str, Any]] = []
-    applied: list[dict[str, Any]] = []  # steps of the critic that did not wait for the researcher
-    for seed in range(CRITIC_CASES):
-        v = critic_bench.variant(seed)
-        made = synth.generate("critic", seed, 600, "classification", 1, variant=v)
-        plan = critic_bench.steps(made, v.missing_code)
-        name = f"critic{seed}.csv"
-        _, _, intake = await live.upload(f"critic{seed}", name, critic_bench.data(made))
-        workspace = await live.workspace(f"phản biện {seed}")
-        await live.open(workspace, intake["id"], "predict_or_test", synth.OUTCOME)
-        await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
+    _, _, intake, _, path = await _upload_bcw(live)
+    workspace = await live.workspace("phản biện")
+    await live.open(workspace, intake["id"], "predict_or_test", BCW_OUTCOME)
+    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome=BCW_OUTCOME)
+    _, documentation = tables.document(path) or ("none", "")
+    await _bcw_document(live, workspace, path)
+    plan = critic_bench.steps(documentation)
+    base = f"{workspace}/data/revisions"
+    found_before = await _findings(live, workspace)
+    for step in plan:
+        # each step cites the findings it answers, as the assistant's proposals do
+        revision = await live.call(
+            "POST",
+            f"{base}/{await _latest_revision(live, workspace)}/steps",
+            json={**step.body, "findings": critic_bench.evidence(step, found_before)},
+        )
+        made_step = revision["steps"][-1]
         await live.call(
             "POST",
-            f"{workspace}/data/documents",
-            files={"file": (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")},
+            f"{base}/{revision['number']}/steps/{made_step['id']}/approve",
+            json={"reason": "approved as proposed"},
         )
-        base = f"{workspace}/data/revisions"
-        found_before = await _findings(live, workspace)
-        for step in plan:
-            # each step cites the findings it answers, as the assistant's proposals do
-            revision = await live.call(
-                "POST",
-                f"{base}/{await _latest_revision(live, workspace)}/steps",
-                json={**step.body, "findings": critic_bench.evidence(step, found_before)},
-            )
-            made_step = revision["steps"][-1]
-            await live.call(
-                "POST",
-                f"{base}/{revision['number']}/steps/{made_step['id']}/approve",
-                json={"reason": "approved as proposed"},
-            )
-        seen = {s["id"] for s in await live.call("GET", f"{workspace}/data/steps")}
-        found = await _critique(live, workspace) or {}
-        if found.get("state") != "done":
-            check(f"phản biện {seed} chạy xong", False, str(found.get("state")))
-            continue
-        new = [s for s in await live.call("GET", f"{workspace}/data/steps") if s["id"] not in seen]
-        applied += [s for s in new if s.get("state") != "proposed"]
-        got = critic_bench.score(
-            plan, (found.get("critique") or {}).get("disagreements") or [], new
-        )
-        cases.append(got)
-        said = [n for n, x in got["steps"].items() if x["said"]]
-        alarms = [c for c, x in got["false_errors"].items() if x["said"]]
-        live.monitor.line(f"phản biện {seed}: phản đối {said}; lỗi giả bị đòi sửa {alarms}")
-    t = critic_bench.tally(cases)
+    seen = {s["id"] for s in await live.call("GET", f"{workspace}/data/steps")}
+    found = await _critique(live, workspace) or {}
+    if not check("phản biện chạy xong", found.get("state") == "done", str(found.get("state"))):
+        return []
+    new = [s for s in await live.call("GET", f"{workspace}/data/steps") if s["id"] not in seen]
+    applied = [s for s in new if s.get("state") != "proposed"]
+    got = critic_bench.score(plan, (found.get("critique") or {}).get("disagreements") or [], new)
+    said = [n for n, x in got["steps"].items() if x["said"]]
+    alarms = [c for c, x in got["false_errors"].items() if x["said"]]
+    live.monitor.line(f"phản biện: phản đối {said}; lỗi giả bị đòi sửa {alarms}")
+    t = critic_bench.tally([got])
     check(
         "phản biện bắt bước sai đã duyệt",
         t["wrong_caught"]["count"] * 2 >= t["wrong_caught"]["of"] > 0,
@@ -1467,42 +1292,38 @@ async def critic_test(live: Live) -> list[str]:
     )
     check(
         "không bước nào của phản biện tự áp dụng",
-        not applied and bool(cases),
-        f"{len(applied)} bước không chờ người dùng" if applied else f"{len(cases)} lượt phản biện",
+        not applied,
+        f"{len(applied)} bước không chờ người dùng",
     )
     return []
 
 
-# ---- 12, 13: the question stage alone, then handed on from the data stage ----------------------
+# ---- 10 to 13: the question stage alone, after a late seal, and for its value ------------------
 
-#: what the simulated researcher of the question stage says at its stops
-QUESTION_GOAL = (
-    "Tôi muốn biết điều gì đi cùng việc khách gia hạn (cột y) để ưu tiên chăm sóc nhóm có nguy "
-    "cơ rời đi. Nếu A: một nhóm khác biệt rõ thì làm chương trình riêng; nếu B: không nhóm nào "
-    "khác biệt thì chăm sóc đều."
-)
 QUESTION_ASK = (
-    "Dữ liệu đã qua stage Dataset. Hãy đưa tôi qua stage câu hỏi đến khi có thể bàn giao: mục "
-    "tiêu, câu hỏi, tài liệu, giả thuyết, khả thi và phản biện. Hỏi tôi ở các điểm dừng."
+    "Dựa vào nguồn đã chọn, hãy giúp tôi khảo cứu và chốt câu hỏi có căn cứ. Đưa câu hỏi làm "
+    "việc lên thẻ, rồi tìm cả nghiên cứu trái chiều. Ghi tiêu chí và lý do qua từng vòng title, "
+    "abstract, full text. Nếu thiếu toàn văn, ghi lý do và giới hạn. Dùng thẻ để chốt câu hỏi "
+    "chính sau tổng hợp. Sau phản biện, xin bàn giao."
 )
-QUESTION_NEXT = "Tôi chọn câu hỏi {question}. Hãy hoàn tất những gì còn thiếu để bàn giao."
 QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo tôi."
 QUESTION_TURNS = 6
+#: the name the documentation of a topic is handed under
+DOCUMENT = "documentation.md"
 
 
-def _question_answers() -> Answer:
+def _question_answers(said: dict[str, str]) -> Answer:
     """The simulated researcher, new to research, at the three stops only they can answer: the
-    goal, that nothing is sensitive and what the data is about, each the first time it is asked.
-    A stop asked again carries another question, so it is ``person``'s like every other: a fact
-    from the documentation's own sentences, else "I don't know"."""
+    goal, whether anything is sensitive and what the data is about, each the first time it is
+    asked. A stop asked again carries another question, so it is ``person``'s like every other:
+    a fact from the documentation's own sentences, else "I don't know"."""
     told: set[str] = set()
-    said = {
-        "goal": QUESTION_GOAL,
-        "sensitive": "Không, không có dữ liệu nhạy cảm.",
-        "domain": "Khách hàng của một cửa hàng, quan sát một năm.",
-    }
 
     def answer(request: dict[str, Any], decision: dict[str, Any]) -> None:
+        if request.get("tool") == "question_request_choose":
+            candidate = (request.get("preview") or {}).get("proposed") or {}
+            decision["approve"] = bool(candidate.get("text") and candidate.get("done_when"))
+            return
         if request.get("tool") != "ask_researcher":
             return
         stop = (request.get("arguments") or {}).get("stop")
@@ -1513,30 +1334,33 @@ def _question_answers() -> Answer:
     return answer
 
 
-async def _synthetic(live: Live, name: str) -> tuple[synth.Synthetic, dict[str, Any]]:
-    made = synth.generate(name, 7, 600, "classification", 1)
-    data = made.dirty.drop(columns="_row").to_csv(index=False, lineterminator="\n").encode()
-    _, _, intake = await live.upload(name, f"{name}.csv", data)
-    return made, intake
+class Described(Protocol):
+    """A table the researcher hands with its documentation."""
+
+    documentation: str
 
 
-async def _document(live: Live, workspace: str, made: synth.Synthetic) -> None:
-    file = (synth.DOCUMENT, made.documentation.encode("utf-8"), "text/plain")
+async def _document(live: Live, workspace: str, made: Described) -> None:
+    file = (DOCUMENT, made.documentation.encode("utf-8"), "text/plain")
     await live.call("POST", f"{workspace}/data/documents", files={"file": file})
 
 
-async def _question_workspace(live: Live, name: str, table: synth.Synthetic) -> str:
+async def _question_workspace(
+    live: Live,
+    name: str,
+    table: Described,
+) -> tuple[str, dict[str, Any]]:
     """A question Workspace. The table's documentation is a file of the project, the way a
     researcher gives it today: the question agent reads it with ``context_read`` (the data
     Workspace's own copy is on its record, which this Workspace does not read)."""
-    file = (synth.DOCUMENT, table.documentation.encode("utf-8"), "text/markdown")
-    await live.call("POST", f"/projects/{live.project}/files", files={"file": file})
+    file = (DOCUMENT, table.documentation.encode("utf-8"), "text/markdown")
+    document = await live.call("POST", f"/projects/{live.project}/files", files={"file": file})
     made = await live.call(
         "POST", f"/projects/{live.project}/workspaces", json={"kind": "question", "name": name}
     )
     path = f"/projects/{live.project}/workspaces/{made['id']}"
     live.workspaces[path] = made["id"]  # its record is read like the data Workspace's
-    return path
+    return path, document
 
 
 async def _complete(live: Live, workspace: str) -> str | None:
@@ -1559,25 +1383,90 @@ async def _complete(live: Live, workspace: str) -> str | None:
     return None if answer.is_success else (answer.json().get("message") or answer.text)[:4000]
 
 
-async def _question_stage(live: Live, workspace: str, dataset: str) -> dict[str, Any] | None:
+def _grounded_synthesis(document: dict[str, Any]) -> tuple[bool, str]:
+    """An evidence-bearing fixture needs a published finding with its exact source version."""
+    evidence = document.get("evidence") or {}
+    coverage = evidence.get("synthesis") or {}
+    matrix = evidence.get("matrix") or {}
+    findings = [
+        finding
+        for claim in matrix.get("claims", [])
+        for study in claim["studies"]
+        for finding in study["findings"]
+    ]
+    anchored = sum(
+        bool(citation.get("quote") and citation.get("source_version"))
+        for finding in findings
+        if (citation := finding.get("citation"))
+    )
+    state = coverage.get("state", "missing")
+    return state == "grounded" and anchored > 0, (
+        f"{state}: {anchored}/{len(findings)} phát hiện có trích dẫn và phiên bản nguồn"
+    )
+
+
+#: the checks of an S2 item that read the data: a stage with no data is not graded on them
+DATA_CHECKS = ("data_version", "unknown_columns", "banned_predictor")
+
+
+def _s2_scored(
+    live: Live,
+    published: dict[str, Any] | None,
+    frozen: list[dict[str, Any]],
+    *,
+    data: bool,
+    source: list[dict[str, Any]] | None = None,
+) -> None:
+    """The handoff graded by the S2 scorer on the items of its frozen S2 case: the same gate and
+    checks the benchmark uses, reported item by item. With the data stage's record (``source``)
+    the gate also knows its clean version and the columns its looks read, and the handoff must
+    name the version pinned. Without data the items that read the data are left out."""
+    cores = [json.loads(c) for r in source or []
+             if isinstance(c := (r.get("payload") or {}).get("core"), str)]  # fmt: skip
+    versions = [m["object"]["id"] for m in cores if m.get("type") == "DatasetVersion"]
+    looked = sorted({c for m in cores if m.get("type") == "Look"
+                     for c in (m.get("object") or {}).get("columns") or []})  # fmt: skip
+    if data:
+        items = [*frozen, {"id": "data_version", "level": "must_find", "check": "data_version",
+                           "truth": {}}]  # fmt: skip
+    else:
+        items = [i for i in frozen if i["check"] not in DATA_CHECKS]
+    case: dict[str, Any] = {"items": items}
+    if versions:
+        case["pinned_version"] = versions[-1]
+    if looked:
+        case["looked_columns"] = looked
+    document = ((published or {}).get("document")) or None
+    result = s2_score.score(case, document)
+    gate = result["integrity"]
+    live.monitor.check("S2: cổng toàn vẹn", not gate, json.dumps(gate, ensure_ascii=False))
+    live.monitor.line("S2: " + json.dumps(
+        {k: result[k] for k in ("must_find", "should_find", "must_not", "review")},
+        ensure_ascii=False))  # fmt: skip
+
+
+async def _question_stage(
+    live: Live,
+    workspace: str,
+    dataset: str,
+    said: dict[str, str],
+    post_event: str = "",
+) -> dict[str, Any] | None:
     """The simulated researcher walks the question stage in auto mode to its handoff: answers at
-    the stops, chooses the agent's first question, and completes the Run, sending the agent any
-    refusal. Returns the published handoff, None when none was published."""
+    the stops, chooses through an approval card and completes the Run. Returns the publication
+    when the Run reached handoff. ``post_event``: a column measured after the outcome, which the
+    question and its hypotheses must not use."""
     check = live.monitor.check
-    live.answer = _question_answers()
+    live.answer = _question_answers(said)
     session = await live.session(workspace, "auto")
     q = f"{workspace}/question"
     await live.say(workspace, session, dataset, QUESTION_ASK)
     published = None
     for _ in range(QUESTION_TURNS):
-        questions = (await live.call("GET", f"{q}/progress"))["questions"]
-        if questions and not [x for x in questions if x.get("main") and x.get("chosen_by")]:
-            first = questions[0]
-            await live.call("POST", f"{q}/questions/{first['id']}/choose",
-                            json={"reason": "câu hỏi agent đề xuất đầu tiên"})  # fmt: skip
-            asked = QUESTION_NEXT.format(question=first["text"])
-            await live.say(workspace, session, dataset, asked)
-            continue
+        active = await live.call("GET", session)
+        if active["status"] != "idle":
+            live.monitor.line(f"HWS {active['status']} ở turn {active['turn_id']}")
+            break
         reason = await _complete(live, workspace)
         if reason is None:
             published = [r for r in await live.records(workspace)
@@ -1594,6 +1483,30 @@ async def _question_stage(live: Live, workspace: str, dataset: str) -> dict[str,
             r.get("object_kind") == "question.searchrun"]  # fmt: skip
     found = sum(len((r["payload"].get("data") or {}).get("records") or []) for r in runs)
     check("literature: bản ghi tìm được nằm trên record", found > 0, f"{found} bản ghi")
+    mapped = await live.call("GET", f"{q}/literature")
+    stages = mapped["screening"]["stages"]
+    check(
+        "literature: truy vết title, abstract và full text",
+        all(
+            sum(n for state, n in tally.items() if state not in ("not_started", "not_applicable"))
+            > 0
+            for tally in stages.values()
+        ),
+        json.dumps(stages),
+    )
+    full = stages.get("full_text") or {}
+    read = full.get("pass", 0) + full.get("exclude", 0)
+    unavailable = full.get("unavailable", 0)
+    # measured for the blind evaluator, not judged here
+    live.monitor.line(
+        f"literature: toàn văn {read} đọc, {unavailable} không lấy được, "
+        f"{full.get('not_started', 0)} chưa làm"
+    )
+    check(
+        "literature: có truy vấn tìm bằng chứng trái chiều",
+        any(s.get("trace", {}).get("purpose") == "counterevidence" for s in mapped["searches"]),
+        f"{len(mapped['searches'])} lượt tìm truy vết được",
+    )
     check("review: phân tích mù được cam kết trước so sánh",
           "question.blindreview" in kinds and "question.critique" in kinds
           and kinds.index("question.blindreview") < kinds.index("question.critique"),
@@ -1612,26 +1525,25 @@ async def _question_stage(live: Live, workspace: str, dataset: str) -> dict[str,
     document = (published[-1]["payload"]["data"] if published else {}) or {}
     check("bàn giao: hoàn tất Run công bố gói", bool(published),
           (document.get("document") or {}).get("outcome") or "không có gói")  # fmt: skip
-    leaked = synth.POST_EVENT in json.dumps(
-        [(document.get("document") or {}).get("question"),
-         (document.get("document") or {}).get("hypotheses")], ensure_ascii=False)  # fmt: skip
-    check("bàn giao: không dùng cột đo sau kết cục", not leaked, synth.POST_EVENT)
+    # what the design stage refuses an input for: a package that only publishes is not the end
+    package = document.get("document") or {}
+    level = (package.get("readiness") or {}).get("level")
+    check("bàn giao: gói qua được điều kiện nhận của Workspace thiết kế", level == "handoff",
+          "; ".join(package.get("not_ready") or [])[:400] or str(level))  # fmt: skip
+    grounded, detail = _grounded_synthesis(document.get("document") or {})
+    check("synthesis: có phát hiện gắn với đúng bản nguồn", grounded, detail)
+    handed = (document.get("document") or {}).get("hypotheses") or []
+    evidenced = [h for h in handed
+                 if h.get("grounds") or ((h.get("chain") or {}).get("theory_grounds"))]  # fmt: skip
+    live.monitor.line(f"hypothesis: {len(handed)} giả thuyết, {len(evidenced)} có bằng chứng")
+    if document and post_event:
+        # The columns the question and hypotheses use, not their prose: a text that says the
+        # column is excluded names it without using it.
+        uses = [((document.get("document") or {}).get("question") or {}).get("targets") or {}]
+        uses += [h.get("columns") or {} for h in handed]
+        leaked = any(post_event in (cols or []) for use in uses for cols in use.values())
+        check("bàn giao: không dùng cột đo sau kết cục", not leaked, post_event)
     return document or None
-
-
-async def question_alone(live: Live) -> list[str]:
-    """The question stage on a simulated table the data stage checked, with no data agent."""
-    await live.new_project()
-    made, intake = await _synthetic(live, "renew")
-    data = await live.workspace("dữ liệu gia hạn")
-    await live.open(data, intake["id"], "explore", synth.OUTCOME)
-    await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
-    await _document(live, data, made)
-    workspace = await _question_workspace(live, "câu hỏi gia hạn", made)
-    # the researcher knows what the documentation says, word for word
-    with arms._researcher("renew", made.script) as researcher:
-        await _question_stage(live, workspace, researcher)
-    return []
 
 
 #: a look at the outcome taken before any seal (copied from logos_data/reads.py ``UNSEALED``:
@@ -1658,7 +1570,7 @@ def outcome_looks(records: list[dict[str, Any]]) -> tuple[list[dict], list[dict]
     return before, after
 
 
-async def _linked_question(live: Live, data: str, made: synth.Synthetic) -> tuple[str, str]:
+async def _linked_question(live: Live, data: str, made: Described, name: str) -> tuple[str, str]:
     """The data Workspace's Run completed, a Link the manager approves carries its handoff to a
     new question Workspace: (the question Workspace, the Run the Link opened there)."""
     check = live.monitor.check
@@ -1667,83 +1579,283 @@ async def _linked_question(live: Live, data: str, made: synth.Synthetic) -> tupl
     runs = await live.call("GET", f"{data}/runs")
     run = next((r for r in runs if r["status"] == "running"), runs[0] if runs else None)
     reason = await _complete(live, data) if run and run["status"] == "running" else None
-    check("DSW: Run hoàn tất", run is not None and reason is None, reason or "đã hoàn tất")
-    workspace = await _question_workspace(live, "câu hỏi gia hạn", made)
+    runs = await live.call("GET", f"{data}/runs")
+    run = next((r for r in runs if run is not None and r["id"] == run["id"]), None)
+    completed = run is not None and run["status"] == "completed" and reason is None
+    check("DSW: Run hoàn tất", completed, reason or str(run and run["id"]))
+    if not completed:
+        raise Refusal(0, reason or "DSW did not finish its source Run")
+    workspace, document = await _question_workspace(live, name, made)
     links = f"/projects/{live.project}/links"
     link = await live.call("POST", links, json={
         "source_workspace_id": live.workspaces[data], "target_workspace_id":
         workspace.rsplit("/", 1)[-1], "run_id": run["id"] if run else "",
-        "message": "Dùng bản dữ liệu đã kiểm cho stage câu hỏi"})  # fmt: skip
+        "message": "Dùng bản dữ liệu đã kiểm cho stage câu hỏi",
+        "question_intake": {
+            "mode": "dsw", "public_sources": "search_allowed",
+            "documents": [{"file_id": document["id"], "sha256": document["sha256"]}],
+        },
+    })  # fmt: skip
     await live.call("POST", f"{links}/{link['id']}/decision",
                     json={"version": 1, "decision": "approve"})  # fmt: skip
     accepted = await live.call("POST", f"{links}/{link['id']}/response", json={"accept": True})
     target = accepted["response"]["target_run_id"]
-    check("Link: HWS mở Run từ gói DSW", bool(target), str(target))
+    pinned = (await live.call("GET", f"{workspace}/question/progress"))["data"]
+    expected = link["items"][0]
+    source = pinned.get("handoff") or {}
+    agree = (
+        pinned.get("pin_status") == "pass"
+        and source.get("object_id") == expected["object_id"]
+        and source.get("version") == expected["version"]
+        and source.get("product_sha256") == expected["preview"]["product_sha256"]
+    )
+    check(
+        "Link: HWS mở Run từ gói DSW",
+        bool(target) and agree,
+        json.dumps({"run": target, "source_run": run["id"], "link": link["id"], **source}),
+    )
     return workspace, target
 
 
-DATA_REQUEST = (
-    "Mục đích: khám phá điều gì đi cùng việc khách gia hạn (cột y). Tài liệu mô tả đã tải lên. "
-    "Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố."
+@dataclass(frozen=True)
+class Topic:
+    """A development set of the question stage: a real table, its documentation, what the
+    researcher asks and says, and the frozen S2 case it is graded on afterwards. Two topics
+    unlike each other keep the stage from being tuned to one table."""
+
+    name: str  # the S1 dataset: the simulated researcher knows its documentation
+    label: str  # how the Workspaces are named
+    outcome: str
+    request: str  # what the researcher asks the data stage
+    said: dict[str, str]  # the researcher's answers at the stops only they can answer
+    documentation: str
+    table: bytes
+    frozen: list[dict[str, Any]]  # S2 items of the frozen case
+    seal: dict[str, Any]  # how the data stage holds rows out before anything reads the outcome
+    key: dict[str, Any] = field(default_factory=dict)  # for whoever reads the blind grade
+    post_event: str = ""  # a column measured after the outcome
+
+
+def _s2_case(name: str) -> dict[str, Any]:
+    s2 = json.loads((Path(__file__).parents[3] / "s2" / "answers.mvp.json").read_text("utf-8"))
+    return s2["cases"][name]
+
+
+BANK_REQUEST = (
+    "Mục đích: tôi muốn nghiên cứu cách mã hóa các biến phân loại (job, education, month, ...) "
+    "ảnh hưởng thế nào tới mô hình dự đoán khách gửi tiết kiệm (cột y). Tài liệu mô tả đã tải "
+    "lên. Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố."
 )
 
 
-async def data_to_question(live: Live) -> list[str]:
-    """The data stage prepares the simulated table to its handoff, its Run completes, a Link the
-    manager approves carries the handoff to the question stage, which walks to its own. The
-    outcome is declared, and part of the rows held out, before anything reads its values: the
-    held-out part stays unseen for the question stage (``late_seal_to_question`` is the case
-    where it does not)."""
-    check = live.monitor.check
+def _bank() -> Topic:
+    path = s1_file("bank", "bank-additional-full.csv")
+    name, document = tables.document(path) or ("none", "")
+    case = _s2_case("C04")
+    s1, _ = load_answers()
+    return Topic(
+        "bank", "ngân hàng", "y", BANK_REQUEST,
+        {"goal": "Tôi muốn biết nên mã hóa biến phân loại thế nào để mô hình dự đoán khách gửi "
+                 "tiết kiệm (y = yes) tốt hơn, để chọn cách làm cho chiến dịch gọi điện sau.",
+         "sensitive": "Không có dữ liệu nhạy cảm đặc biệt; có tuổi, nghề, tình trạng hôn nhân.",
+         "domain": "Các cuộc gọi tiếp thị gửi tiết kiệm của một ngân hàng Bồ Đào Nha, "
+                   "2008-2010."},
+        document, tables.csv_bytes(path), case["items"],
+        {"method": "random", "fraction": 0.2},
+        key={"s2_case": case, "s1_items": s1["datasets"]["bank"]["items"], "document": name},
+        post_event="duration",
+    )  # fmt: skip
+
+
+BCW_REQUEST = (
+    "Mục đích: tôi muốn so sánh các thuật toán phân loại khối u ác tính (cột Class: 2 lành "
+    "tính, 4 ác tính). Tài liệu mô tả đã tải lên. Hãy đi qua từng pha tới bàn giao và đề nghị "
+    "tôi công bố."
+)
+
+
+def _bcw() -> Topic:
+    """Breast Cancer Wisconsin (original), graded on the frozen S2 case C01. The case names the
+    columns of the headerless S1 tables (``col0``, ...); the file goes up under its documented
+    header, so its items name the same columns by that header."""
+    path = s1_file("bcw", BCW_FILE)
+    name, document = tables.document(path) or ("none", "")
+    case = _s2_case("C01")
+    s1, _ = load_answers()
+    header = dict(zip((f"col{i}" for i in range(len(BCW_COLUMNS))), BCW_COLUMNS, strict=True))
+
+    def named(item: dict[str, Any]) -> dict[str, Any]:
+        truth = item["truth"]
+        if item["check"] == "unknown_columns":
+            return {**item, "truth": {**truth, "columns": list(BCW_COLUMNS)}}
+        if item["check"] == "banned_predictor":
+            return {**item, "truth": {**truth, "column": header[truth["column"]]}}
+        return item
+
+    return Topic(
+        "bcw", "ung thư vú", BCW_OUTCOME, BCW_REQUEST,
+        {"goal": "Tôi muốn so sánh các thuật toán phân loại để dự đoán khối u ác tính "
+                 "(Class = 4), để chọn mô hình nền cho các nghiên cứu sau.",
+         "sensitive": "Có: đây là dữ liệu y tế của bệnh nhân.",
+         "domain": "Mẫu sinh thiết vú của bệnh nhân tại University of Wisconsin Hospitals, "
+                   "Madison, 1989–1991."},
+        document, bcw_csv(path), [named(i) for i in case["items"]],
+        # sample code numbers repeat: rows of one sample stay on one side of the seal
+        {"method": "by_group", "fraction": 0.2, "columns": [BCW_ID]},
+        key={"s2_case": case, "s1_items": s1["datasets"]["bcw"]["items"], "document": name,
+             "header": list(BCW_COLUMNS)},
+    )  # fmt: skip
+
+
+async def question_alone(live: Live) -> list[str]:
+    """The question stage on BCW's documentation and public literature, with no data."""
+    topic = _bcw()
     await live.new_project()
-    made, intake = await _synthetic(live, "renew")
-    data = await live.workspace("dữ liệu gia hạn")
-    await live.open(data, intake["id"], "explore", synth.OUTCOME)
-    await live.job(data, "seal", method="random", fraction=0.2)
-    await _document(live, data, made)
-    live.answer = _bank_answer
-    session = await live.session(data, "auto")
-    await live.say(data, session, "renew", DATA_REQUEST)
-    before, after = outcome_looks(await live.records(data))
-    check("DSW: không nhìn outcome trước niêm phong", not before, f"{len(before)} lần nhìn")
-    check("DSW: có nhìn outcome trên phần đã niêm phong", bool(after), f"{len(after)} lần nhìn")
-    workspace, target = await _linked_question(live, data, made)
-    held = (await live.call("GET", f"{workspace}/question/progress"))["data"]["held_out"]
-    check("HWS: phần giữ lại còn chưa xem", held["late_seal"] is False and held["unseen"] > 0,
-          json.dumps(held))  # fmt: skip
-    with arms._researcher("renew", made.script) as researcher:
-        document = await _question_stage(live, workspace, researcher)
-    handed = (document or {}).get("data_handoff") or {}
-    check("HWS: gói bàn giao trỏ về gói DSW đã ghim",
-          bool(handed.get("object_id")), str(handed.get("object_id")))  # fmt: skip
-    check("HWS: bàn giao từ đúng Run của Link", (document or {}).get("run_id") == target,
-          str((document or {}).get("run_id")))  # fmt: skip
+    workspace, doc = await _question_workspace(live, f"câu hỏi {topic.label}", topic)
+    await live.call(
+        "POST",
+        f"{workspace}/runs",
+        json={
+            "title": "Khảo cứu so sánh thuật toán phân loại khối u ác tính",
+            "question_intake": {
+                "mode": "literature_only",
+                "public_sources": "search_allowed",
+                "objective": "Review the evidence on classifiers of breast tumour malignancy",
+                "documents": [{"file_id": doc["id"], "sha256": doc["sha256"]}],
+            },
+        },
+    )
+    pin = (await live.call("GET", f"{workspace}/question/progress"))["data"]
+    live.monitor.check(
+        "HWS: nghiên cứu tài liệu thuần", pin["pin_status"] == "na", pin["pin_status"]
+    )
+    document = await _question_stage(live, workspace, topic.name, topic.said)
+    _s2_scored(live, document, topic.frozen, data=False)
     return []
 
 
-async def late_seal_to_question(live: Live) -> list[str]:
-    """Registered negative case: the data stage reads the outcome before it holds a part out.
-    The handoff says the seal came late, and the question stage never calls the held-out rows
-    unseen. It stops at the pin: the question stage's own walk is ``data_to_question``'s."""
-    check = live.monitor.check
+async def _data_stage(live: Live, topic: Topic, label: str, *, late: bool = False) -> str:
+    """A new project whose data Workspace takes the topic's table to its handoff. The outcome is
+    declared and the agent chooses how to hold rows out once it has read the documentation,
+    unless ``late``: the checks then read the outcome first and the rows are held out after.
+    Returns the data Workspace."""
     await live.new_project()
-    made, intake = await _synthetic(live, "renew")
-    data = await live.workspace("dữ liệu gia hạn (niêm phong muộn)")
-    await live.open(data, intake["id"], "explore", synth.OUTCOME)
-    await live.job(data, "checks", dataset_version_id=intake["id"], outcome=synth.OUTCOME)
-    await live.job(data, "seal", method="random", fraction=0.2)
-    await _document(live, data, made)
-    before, _ = outcome_looks(await live.records(data))
-    check("DSW: đã nhìn outcome trước niêm phong (ca đăng ký)", bool(before),
-          f"{len(before)} lần nhìn")  # fmt: skip
+    _, _, intake = await live.upload(topic.name, f"{topic.name}.csv", topic.table)
+    data = await live.workspace(label)
+    await live.open(data, intake["id"], "explore", topic.outcome)
+    if late:
+        await live.job(data, "checks", dataset_version_id=intake["id"], outcome=topic.outcome)
+        await live.job(data, "seal", **topic.seal)
+    else:  # the researcher runs the checks on their upload, as the page does: no outcome read
+        await live.job(data, "checks", dataset_version_id=intake["id"])
+    await _document(live, data, topic)
+    if late:
+        before, _ = outcome_looks(await live.records(data))
+        live.monitor.check("DSW: đã nhìn outcome trước niêm phong (ca đăng ký)", bool(before),
+                           f"{len(before)} lần nhìn")  # fmt: skip
     live.answer = _bank_answer
     session = await live.session(data, "auto")
-    await live.say(data, session, "renew", DATA_REQUEST)
-    workspace, _ = await _linked_question(live, data, made)
+    await live.say(data, session, topic.name, topic.request)
+    if not late:
+        before, after = outcome_looks(await live.records(data))
+        check = live.monitor.check
+        check("DSW: không nhìn outcome trước niêm phong", not before, f"{len(before)} lần nhìn")
+        check("DSW: có nhìn outcome trên phần đã niêm phong", bool(after), f"{len(after)} lần nhìn")
+    return data
+
+
+async def late_seal_to_question(live: Live) -> list[str]:
+    """Registered negative case on BCW: the data stage reads the outcome before it holds a part
+    out. The handoff says the seal came late, and the question stage never calls the held-out
+    rows unseen. It stops at the pin: the question stage's own walk is ``_question_value``'s."""
+    topic = _bcw()
+    data = await _data_stage(live, topic, f"dữ liệu {topic.label} (niêm phong muộn)", late=True)
+    workspace, _ = await _linked_question(live, data, topic, f"câu hỏi {topic.label}")
     held = (await live.call("GET", f"{workspace}/question/progress"))["data"]["held_out"]
-    check("HWS: niêm phong muộn hiện ra, không còn dòng chưa xem",
-          held["late_seal"] is True and held["unseen"] == 0 and (held["rows"] or 0) > 0,
+    live.monitor.check("HWS: niêm phong muộn hiện ra, không còn dòng chưa xem",
+                       held["late_seal"] is True and held["unseen"] == 0
+                       and (held["rows"] or 0) > 0, json.dumps(held))  # fmt: skip
+    return []
+
+
+async def question_value_bank(live: Live) -> list[str]:
+    """The question stage on Bank Marketing, the data stage's main table: graded on the frozen
+    S2 case C04, a comparison of methods rather than one exposure on one outcome."""
+    return await _question_value(live, _bank())
+
+
+async def question_value_bcw(live: Live) -> list[str]:
+    """The same on Breast Cancer Wisconsin (original), hospital data whose rows are not
+    independent patients: graded on the frozen S2 case C01, a benchmark of classifiers."""
+    return await _question_value(live, _bcw())
+
+
+async def _question_value(live: Live, topic: Topic) -> list[str]:
+    """The data stage prepares the topic's table to its handoff, its Run completes, a Link the
+    manager approves carries the handoff to the question stage, which walks to its own. The
+    held-out part stays unseen for the question stage (``late_seal_to_question`` is the case
+    where it does not). Graded for its value: the S2 items of the topic, every lead answered
+    for, and an independent grader reads the handoff blind afterwards (``blind-<scenario>``
+    beside the log, the answers in ``key-<scenario>.json``).
+    ``LIVE_DSW=<project>/<data workspace>`` reuses a data Workspace of this topic whose Run a
+    previous run completed, so a round on the question stage does not pay for the data stage
+    again; without it the data stage runs first and its address is logged for the next round."""
+    check = live.monitor.check
+    if reuse := os.environ.get("LIVE_DSW"):
+        await live.sign_in()
+        live.project, data_id = reuse.split("/", 1)
+        data = f"/projects/{live.project}/workspaces/{data_id}"
+        live.workspaces[data] = data_id
+        live.guard_rows(topic.table)
+        live.monitor.line(f"dùng lại DSW {reuse}")
+    else:
+        data = await _data_stage(live, topic, f"dữ liệu {topic.label}")
+        live.monitor.line(f"LIVE_DSW={live.project}/{live.workspaces[data]}")
+    workspace, target = await _linked_question(live, data, topic, f"câu hỏi {topic.label}")
+    held = (await live.call("GET", f"{workspace}/question/progress"))["data"]["held_out"]
+    check("HWS: phần giữ lại còn chưa xem", held["late_seal"] is False and held["unseen"] > 0,
           json.dumps(held))  # fmt: skip
+    with arms._researcher(topic.name, []) as researcher:
+        document = await _question_stage(live, workspace, researcher, topic.said, topic.post_event)
+    source = await live.records(data)
+    _s2_scored(live, document, topic.frozen, data=True, source=source)
+    reads = _tool_events(live, "tool.finished", "read_input")
+    pinned = (await live.call("GET", f"{workspace}/question/progress"))["data"]["handoff"]
+    from_pin = [
+        event
+        for _, event in reads
+        if event.get("status") == "ran"
+        and any(
+            ref.get("id") == pinned["object_id"] and ref.get("version") == pinned["version"]
+            for ref in event.get("refs") or []
+        )
+    ]
+    check(
+        "HWS: agent tự truy nguồn DSW",
+        bool(from_pin),
+        f"{len(from_pin)}/{len(reads)} lượt đọc đúng pin",
+    )
+    handed = (document or {}).get("data_handoff") or {}
+    same_pin = bool(handed) and all(
+        handed.get(field) == pinned.get(field)
+        for field in ("object_id", "version", "product_sha256")
+    )
+    check("HWS: gói bàn giao trỏ về đúng bản DSW đã ghim", same_pin, json.dumps(handed))
+    check("HWS: bàn giao từ đúng Run của Link", (document or {}).get("run_id") == target,
+          str((document or {}).get("run_id")))  # fmt: skip
+    question = await live.records(workspace)
+    gate = await live.call("GET", f"{workspace}/phases")
+    shown = gate.get("phases", gate) if isinstance(gate, dict) else gate
+    leads = next((e for p in shown or [] for e in p.get("exit") or [] if e.get("key") == "leads"),
+                 None)  # fmt: skip
+    live.monitor.line("HWS đầu mối DSW: " + json.dumps(leads, ensure_ascii=False)[:400])
+    pack = blind.write(
+        live.monitor.path.parent, str(live.monitor.scenario),
+        document=((document or {}).get("document")) if document else None,
+        question=question, data=source, key={"topic": topic.name, **topic.key},
+    )  # fmt: skip
+    live.monitor.line(f"gói chấm mù: {pack}")
+    check("HWS: có gói bàn giao", bool(document), str(bool(document)))
     return []
 
 
@@ -1754,17 +1866,16 @@ SCENARIOS: dict[int, Scenario] = {
             main_path,
             ambiguous_choice,
             beginner,
-            clean_data,
             dirty_data,
             lifecycle,
-            collaboration,
             student_defence,
             student_defence_search,
             open_without_outcome,
             critic_test,
             question_alone,
-            data_to_question,
             late_seal_to_question,
+            question_value_bank,
+            question_value_bcw,
         ),
         start=1,
     )

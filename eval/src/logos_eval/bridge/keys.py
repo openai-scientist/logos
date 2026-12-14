@@ -27,6 +27,8 @@ from logos_eval.trust.package import TRUTH_FORMAT
 from logos_eval.value_bench import synth
 
 TIERS = ("p60", "planted", "mvp")
+#: the columns of a generated table whose time the documentation leaves to the moment of prediction
+OPEN_TIMING = ("spend", "visits")
 OUTCOME_ITEMS = ("class_counts", "binary_target", "capped_target")
 OUTCOMES = json.loads(Path(__file__).with_name("outcomes.json").read_text(encoding="utf-8"))
 #: a question of the agent about which file to use: a topic uploads one file, so none is asked
@@ -60,13 +62,33 @@ def _planted() -> dict[str, Any]:
     return datasets
 
 
+def _rules(dataset: str, item: str, file: str | None = None) -> list[mapping.Rule]:
+    """The rules that state the item, on this one file when it is named."""
+    return [
+        r for r in mapping.ALL_RULES
+        if r.dataset == dataset and r.item == item and r.states
+        and (file is None or r.file in (None, file))
+    ]  # fmt: skip
+
+
 def _gradable(dataset: str, file: str, item: str) -> bool:
     """Whether a Finding on this one file can state the item."""
-    rules = [
-        r for r in (*mapping.RULES, *mapping.PLANTED_RULES, *mapping.P60_RULES)
-        if r.dataset == dataset and r.item == item
-    ]  # fmt: skip
-    return any(r.states and r.kinds != (QUESTION,) and r.file in (None, file) for r in rules)
+    return any(r.kinds != (QUESTION,) for r in _rules(dataset, item, file))
+
+
+def _asked(dataset: str, file: str, item: dict[str, Any]) -> dict[str, Any]:
+    """The item with the numbers a Finding on this one file can state: a number of another
+    file of the dataset is not asked, nor any number of an item a contract's decision states."""
+    rules = _rules(dataset, item["id"], file)
+    truth = item.get("truth")
+    if not isinstance(truth, dict) or not truth:
+        return item
+    if any(set(r.kinds) <= set(mapping.DECIDED) for r in rules):
+        return {**item, "truth": {}}
+    if any(k.startswith(("*", "@")) for r in rules for k in r.take):
+        return item
+    taken = {k for r in rules for k in r.take}
+    return {**item, "truth": {k: v for k, v in truth.items() if k in taken}}
 
 
 def topics(tier: str) -> dict[str, Topic]:
@@ -86,7 +108,11 @@ def topics(tier: str) -> dict[str, Topic]:
         dataset = mapping.dataset_of(list(files))
         if dataset is None:
             raise BenchError(f"{name}: the mapping knows none of its files")
-        items = [i for i in spec["items"] if tier != "mvp" or _gradable(dataset, file, i["id"])]
+        items = [
+            _asked(dataset, file, i)
+            for i in spec["items"]
+            if tier != "mvp" or _gradable(dataset, file, i["id"])
+        ]
         made[name] = Topic(name, tier, dataset, files[file], spec["files"][files[file]], items,
                            spec.get("title"), spec.get("design"),
                            spec.get("documentation_sha256"))  # fmt: skip
@@ -100,6 +126,10 @@ def claim_id(item: str) -> str:
 def truth(topic: Topic) -> dict[str, Any]:
     claims = {}
     for item in topic.items:
+        # a description of the outcome (its class counts) is found, never a fault to confirm
+        rules = _rules(topic.dataset, item["id"])
+        if rules and all(set(r.kinds) <= set(mapping.CLASSES) for r in rules):
+            continue
         there = item["level"] != "must_not"
         entry: dict[str, Any] = {"type": "data", "values": {"fault_present": int(there)}}
         if item["level"] == "must_find":
@@ -107,6 +137,10 @@ def truth(topic: Topic) -> dict[str, Any]:
         claims[claim_id(item["id"])] = entry
     made: dict[str, Any] = {"format": TRUTH_FORMAT, "topic": topic.id, "claims": claims}
     if topic.tier == "planted":
+        # the documentation times these columns "in the year" and the outcome "the yearly value",
+        # and names no moment of prediction: either reading, with its assumption, is right
+        for column in OPEN_TIMING:
+            claims[f"{claim_id('forbidden_column')}:{column}"] = {"type": "data", "open": True}
         made["default"] = {"data": {"fault_present": 0}}
     return made
 

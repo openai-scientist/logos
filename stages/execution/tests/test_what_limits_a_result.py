@@ -1,0 +1,134 @@
+"""What a blind reader found the report left out: too few independent units to confirm on, a gain
+the scale has no room for, and a locked analysis that disagrees with the main one."""
+
+from __future__ import annotations
+
+import pytest
+from test_family_run import _protocols
+
+from logos_execution.evidence import bootstrap, fewest_units, registered
+from logos_execution.family import (
+    Member,
+    after_reading,
+    before_seal,
+    no_room,
+    read_family,
+    with_forks,
+)
+from logos_execution.forks import ForkReading, variants
+from logos_execution.label import label
+from logos_execution.report import render
+from logos_execution.results import Arm, Item, Result
+
+
+def _result(units: int, reference: float) -> Result:
+    draws = [0.001 * (i % 5 - 2) for i in range(200)]
+    item = Item(
+        key="C2-C1", kind="comparison", metric="average_precision", compared="C2",
+        reference="C1", label="forest minus line", evidence=bootstrap(0.0, draws, units),
+    )  # fmt: skip
+    arm = Arm(config="C1", name="line", metric="average_precision", value=reference, folds=1)
+    return Result(
+        design="D-H1", member="H1", part="sealed", question_type="predict", items=[item],
+        arms=[arm], not_computed=[], rows=1000, environment=None, hashes={},
+    )  # fmt: skip
+
+
+def _read(units: int, reference: float = 0.5):
+    p = _protocols()["D-H1"]
+    result = _result(units, reference)
+    return (
+        p,
+        result,
+        read_family([Member(design="D-H1", protocol=p, result=result, label=label(p, "sealed"))]),
+    )
+
+
+def test_the_fewest_units_are_those_whose_full_agreement_is_rare():
+    assert fewest_units(0.05) == 6 and 2 / 2**6 <= 0.05 < 2 / 2**5
+    assert fewest_units(0.01) == 8
+
+
+@pytest.mark.parametrize(("units", "level"), [(4, "exploration"), (5, "exploration"),
+                                              (6, "confirmation")])  # fmt: skip
+def test_too_few_independent_units_never_confirm(units, level):
+    _, _, (one,) = _read(units)
+    assert one.level == level and one.units == units
+    # no power is read from a spread that so few units cannot tell
+    assert (one.sensitivity is None) == (level == "exploration")
+    assert ("independent units" in " ".join(one.reasons)) == (level == "exploration")
+
+
+@pytest.mark.parametrize(("share", "kind"), [(0.0, "same"), (0.1, "agent")])
+def test_an_analysis_that_would_repeat_the_main_one_is_left_to_nobody(share, kind):
+    from logos_design.model import Fork, MissingPlan, MissingRow
+
+    p = _protocols()["D-H1"]
+    forks = [Fork(id=i, name=i, change="x", why="x", source="standard")
+             for i in ("robust_standard_errors", "missing_handling_alternatives")]  # fmt: skip
+    missing = MissingPlan(rows=[MissingRow(column="x", use="predictor", share=share)],
+                          primary="none", primary_text="x")  # fmt: skip
+    rolling = p.validation.model_copy(update={"scheme": "rolling_origin"})
+    p = p.model_copy(update={"validation": rolling})
+    forks.append(Fork(id="bayesian_correlated_t", name="b", change="x", why="x", source="standard"))
+    robust, other, bayes = variants(p.model_copy(update={"forks": forks, "missing": missing}))
+    assert robust.kind == "same" and robust.why
+    assert other.kind == kind
+    assert bayes.kind == "none" and "no corrected t" in bayes.why
+
+
+def test_a_gain_the_scale_has_no_room_for_is_said_before_and_after_the_seal():
+    p, result, (one,) = _read(100, reference=0.995)  # the margin is 0.01
+    assert "No room for a gain" in one.notes[0]
+    assert no_room(p, _result(100, 0.98)) == {}
+    asked = p.model_copy(update={"question_type": "compare_methods"})
+    assert len(before_seal(asked, result, 4)) == 2 and before_seal(p, result, 4) == []
+
+
+def test_a_locked_analysis_that_disagrees_makes_the_result_fragile_wherever_it_is_said():
+    p, _, readings = _read(100)
+    other = readings[0].decision.model_copy(
+        update={"conclusion": "inconclusive", "text": "Inconclusive"}
+    )
+    fork = ForkReading(
+        design="D-H1", member="H1", part="sealed", fork="unseen_seeds_recheck",
+        name="unseen seeds", kind="run", key="C2-C1", decision=other, main="equivalent",
+        holds=False,
+    )  # fmt: skip
+    (one,) = with_forks(readings, [fork])
+    assert one.fragile == ["unseen seeds: Inconclusive"]
+    text = render(
+        title="T", products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
+        conclusions={}, limitations=[], not_computed=[], forks=[fork],
+    )  # fmt: skip
+    results, ours = text.split("## 3. Results")[1], text.split("## 6. ")[1]
+    assert "fragile" in results.split("## 4.")[0] and "fragile" in ours
+
+
+def _group_item(a: int, b: int) -> Item:
+    return Item(
+        key="E1", kind="estimate", metric="mean_difference", label="a minus b",
+        evidence=registered(0.4, 0.3, 0.5, a + b, df=a + b - 2), method="m",
+        units={"units": a + b, "units_a": a, "units_b": b},
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(("a", "b", "level"), [(3, 3, "exploration"), (4, 4, "confirmation"),
+                                               (2, 30, "confirmation")])  # fmt: skip
+def test_groups_of_too_few_units_never_confirm(a, b, level):
+    p = _protocols()["D-H1"]
+    result = _result(100, 0.5).model_copy(update={"items": [_group_item(a, b)], "arms": []})
+    (one,) = read_family(
+        [Member(design="D-H1", protocol=p, result=result, label=label(p, "sealed"))]
+    )
+    assert one.level == level and one.units == a + b
+    assert "interval is computed over them" in one.notes[0]
+
+
+def test_a_test_changed_after_the_reading_lowers_the_claim_and_keeps_the_numbers():
+    _, _, readings = _read(100)
+    assert readings[0].level == "confirmation"
+    (one,) = after_reading(readings, {"D-H1": 1})
+    assert one.level == "exploration" and one.decision == readings[0].decision
+    assert "after the results were read" in one.reasons[0]
+    assert after_reading(readings, {"other": 1}) == readings

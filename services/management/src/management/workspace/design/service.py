@@ -279,9 +279,17 @@ async def assignments_of(db: AsyncSession, workspace_id: UUID) -> list[dict[str,
     return list(latest.values())
 
 
+def locked_family(protocol: dict[str, Any]) -> str | None:
+    """The family key of a locked Protocol, as stored."""
+    family = (protocol.get("question") or {}).get("family") or protocol.get("family") or {}
+    return family.get("key")
+
+
 async def sealed_held_by_other(db: AsyncSession, project_id: UUID, design: Design) -> str | None:
     """The id of another design whose locked version holds the same sealed rows for its
-    confirmation (BR-ED-13), if one does."""
+    confirmation (BR-ED-13), if one does. A design of the same family is not another holder:
+    the hypotheses of one input are confirmed together on the sealed rows, opened once, with
+    the family's correction for their number (Holm 1979), so they share the seal."""
     rows = await db.scalars(
         select(StudyRecord).where(
             StudyRecord.study_id == project_id,
@@ -295,6 +303,8 @@ async def sealed_held_by_other(db: AsyncSession, project_id: UUID, design: Desig
         if row.object_id == design.object_id:
             continue
         protocol = (row.payload.get("data") or {}).get("protocol") or {}
+        if design.family_key is not None and design.family_key == locked_family(protocol):
+            continue
         data = protocol.get("data") or {}
         validation = protocol.get("validation") or {}
         locked_hashes = {data.get("clean_sha256"), data.get("source_clean_sha256")} - {None}

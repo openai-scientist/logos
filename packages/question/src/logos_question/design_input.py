@@ -26,12 +26,13 @@ class InputRefused(ValueError):
 def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str, Any]:
     document = read_snapshot(snapshot)
     approved = {h["id"]: h for h in document["hypotheses"]}
-    if not approved:
-        raise InputRefused("ED requires at least one approved hypothesis", code="INPUT_INCOMPLETE")
     specs = fields.get("hypotheses")
+    if not approved:
+        raise InputRefused("The handoff holds no hypothesis: design tests a hypothesis")
     if not isinstance(specs, list) or not specs:
-        raise InputRefused("Supply the design fields for at least one approved hypothesis",
-                           code="INPUT_INCOMPLETE")
+        raise InputRefused(
+            "Supply the design fields for at least one approved hypothesis", code="INPUT_INCOMPLETE"
+        )
     hypotheses = []
     seen: set[str] = set()
     for spec in specs:
@@ -42,18 +43,45 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
             raise InputRefused(f"{hypothesis_id} must name a distinct approved hypothesis")
         seen.add(hypothesis_id)
         original = approved[hypothesis_id]
+        question = document.get("question") or {}
+        role = {
+            "associate": "y",
+            "compare": "measure",
+            "predict": "target",
+            "effect": "outcome",
+        }.get(question.get("family"))
+        named_outcomes = original["columns"].get(role, []) if role else []
+        outcome = spec.get("outcome")
+        if (
+            named_outcomes
+            and isinstance(outcome, dict)
+            and isinstance(column := outcome.get("column"), str)
+            and column not in named_outcomes
+        ):
+            raise InputRefused(
+                f"{hypothesis_id} must use an approved outcome column: {', '.join(named_outcomes)}"
+            )
         origin = spec.get("origin")
         if original["look"] == "after" and (
             not isinstance(origin, dict) or origin.get("kind") != "exploration"
         ):
             raise InputRefused(f"{hypothesis_id}.origin.kind must be exploration after looking")
         model = {
-            **spec, "statement": original["statement"], "falsification": original["refuted_if"],
+            **spec,
+            "statement": original["statement"],
+            "falsification": original["refuted_if"],
         }
-        if original["prediction"] is not None:
-            model["prediction"] = original["prediction"]
+        test = original.get("test") or {}
+        given = original["prediction"] or test.get("supports") or test.get("direction")
+        if given and "prediction" not in spec:
+            model["prediction"] = given
         hypotheses.append(model)
+    return _validated(fields, snapshot, at, hypotheses)
 
+
+def _validated(
+    fields: dict[str, Any], snapshot: Handed, at: datetime, hypotheses: list[dict[str, Any]]
+) -> dict[str, Any]:
     output = {
         **fields,
         "schema": "logos.design-input/1.0",

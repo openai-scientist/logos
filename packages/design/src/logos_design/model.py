@@ -141,6 +141,17 @@ class DataFacts(_Strict):
     def constrained(self, kind: str) -> list[HandedRule]:
         return [c for c in self.constraints if c.kind == kind]
 
+    def file_order_only(self) -> bool:
+        """Whether the rows keep their order only because the data stage kept the last rows of
+        the file aside (columns drift along it): no column names the order and nobody declared
+        it is time. A file sorted by its outcome drifts as one ordered in time does."""
+        kept = self.constrained("keep_row_order")
+        return (
+            bool(kept)
+            and not self.constrained("time_index")
+            and not any(r.columns or r.value for r in kept)
+        )
+
 
 class FamilyMember(_Strict):
     """One hypothesis of the input document a design was made from."""
@@ -490,6 +501,8 @@ class Estimand(_Strict):
     direction: str | None = Field(default=None, exclude_if=_none)
     prediction: str | None = Field(default=None, exclude_if=_none)
     falsification: str | None = Field(default=None, exclude_if=_none)
+    #: a question handed on without a hypothesis: when it counts as answered
+    answered_when: str | None = Field(default=None, exclude_if=_none)
 
 
 class VariableRow(_Strict):

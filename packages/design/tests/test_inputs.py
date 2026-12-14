@@ -253,3 +253,58 @@ def test_the_time_of_the_outcome_and_repeated_units_are_asked():
     gaps = {g.field: g for g in assess(DesignInput.model_validate(doc), "H1")}
     assert gaps["hypotheses.outcome.horizon"].level == "recommended"
     assert gaps["data.unit_keys"].step == "S3"
+
+
+def _question_target() -> dict[str, Any]:
+    doc = gpa_input(
+        kind="question",
+        statement="What is the final GPA of first-year students who work?",
+        question_type="describe",
+        claim="descriptive",
+        contrast={"kind": "none", "text": "No comparison"},
+        direction="none",
+        answered_when="The mean final GPA is estimated with its interval.",
+        summary_measure=None,
+        confounders=[],
+        mediators=[],
+        diagram=None,
+        rivals=[],
+        prior_evidence=[],
+        sesoi_suggestion=None,
+    )
+    for key in ("prediction", "falsification"):
+        del doc["hypotheses"][0][key]
+    return doc
+
+
+def test_a_question_target_carries_when_it_is_answered_and_predicts_nothing():
+    parsed = DesignInput.model_validate(_question_target())
+    target = parsed.hypothesis("H1")
+    assert target is not None and target.kind == "question" and target.prediction is None
+    question = question_of(parsed, "H1")
+    data = tightened(gpa_data(), parsed)
+    decisions, _ = prefilled(parsed, "H1", ["mean"])
+    e = fill(question, data, decisions, aggregates=AGG).protocol.estimand
+    assert e is not None
+    assert e.answered_when == "The mean final GPA is estimated with its interval."
+    assert e.prediction is None and e.falsification is None
+
+
+def test_a_hypothesis_without_a_prediction_and_a_question_with_one_are_refused():
+    no_prediction = gpa_input()
+    del no_prediction["hypotheses"][0]["prediction"]
+    with pytest.raises(ValidationError, match="prediction"):
+        DesignInput.model_validate(no_prediction)
+    predicting = _question_target()
+    predicting["hypotheses"][0]["prediction"] = "Working students score lower."
+    with pytest.raises(ValidationError, match="no prediction"):
+        DesignInput.model_validate(predicting)
+
+
+def test_the_question_stage_validates_against_this_schema():
+    """The question stage checks its output against a copy of this schema: the copy is this one."""
+    import json
+    from pathlib import Path
+
+    copy_path = Path(__file__).parents[2] / "question/src/logos_question/design-input.schema.json"
+    assert json.loads(copy_path.read_text(encoding="utf-8")) == schema()

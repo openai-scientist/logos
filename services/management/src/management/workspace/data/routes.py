@@ -247,7 +247,7 @@ async def submit_checks(
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
         name = TABLE_NAME
     else:
-        if version.storage != "platform" or not version.storage_key:
+        if not version.storage_key:
             raise APIError(
                 422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform"
             )
@@ -260,6 +260,11 @@ async def submit_checks(
         data = b"".join([chunk async for chunk in store.open(version.storage_key)])
         name = version.original_filename
     chosen = f"{version.id}#{resource_name}" if resource_name else str(version.id)
+    # the cells the Intake kept as text are empty in its table: the checks name them
+    unreadable = (
+        (version.source_details or {}).get("unreadable_by_column") if version.kind == "intake"
+        else None
+    )  # fmt: skip
     unsealed = await opening(db, workspace) is not None
     dataset_name = dataset.name
     await db.commit()
@@ -276,6 +281,7 @@ async def submit_checks(
             positive=positive,
             allow_unsealed=unsealed,
             dataset_name=dataset_name,
+            unreadable=unreadable,
         ),
         _user(principal),
     )
@@ -337,7 +343,11 @@ async def read_version_schema(
             raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
         content = await resource_bytes(request.app.state.file_store, resource)
         first_line = content.decode("utf-8-sig", errors="replace").partition("\n")[0]
-        sep = "\t" if resource.format == "tsv" else delimiter_of(first_line, resource.name or "data.csv")
+        sep = (
+            "\t"
+            if resource.format == "tsv"
+            else delimiter_of(first_line, resource.name or "data.csv")
+        )
         try:
             frame = pd.read_csv(
                 io.BytesIO(content),
@@ -358,7 +368,7 @@ async def read_version_schema(
         await db.commit()
         frame = pd.read_parquet(io.BytesIO(data))
         return ok(_schema(dataset_version_id, frame, len(frame)))
-    if version.storage != "platform" or not version.storage_key:
+    if not version.storage_key:
         raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
     key, rows = version.storage_key, version.row_count
     await db.commit()

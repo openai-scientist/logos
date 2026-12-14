@@ -12,7 +12,6 @@ from .actions import (
 )
 from .artifacts import (
     Attempt,
-    Disclosure,
     EvidenceRecord,
     EvidenceRecords,
     Grade,
@@ -204,7 +203,6 @@ from .review import (
     RevisionItem,
     RevisionResponse,
 )
-from .runners import LocalDatasetRegistered, LocalDatasetRegistration
 from .runs import (
     ArtifactRef,
     Decisions,
@@ -411,7 +409,6 @@ __all__ = [
     "ConfirmFailure",
     "BundleSplit",
     "DiagnosticResult",
-    "Disclosure",
     "Estimate",
     "Attempt",
     "EvidenceRecord",
@@ -421,8 +418,6 @@ __all__ = [
     "IngestReport",
     "JobLimits",
     "NegativeControl",
-    "LocalDatasetRegistered",
-    "LocalDatasetRegistration",
     "ProfileAsk",
     "ProfileOptions",
     "ProfileResult",

@@ -452,8 +452,11 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 
 **HWS.** Every HWS Run ends with the independent review; there is no flag. The review starts by
 itself in the background when the Workspace enters its last phase (Critique), and the assistant
-waits for it before the handoff. `POST /question/critique` runs it on demand (one round per Run,
-`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `1`; outside a Run it has no round limit). The handoff
+waits for it before the handoff. `POST /question/critique` runs it on demand, within a budget of
+rounds per Run (`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `3`; outside a Run it has no round
+limit). A round after the first runs only on work that changed since the last review (a question
+or hypothesis revised or added, or a last round that did not end): otherwise `409
+REVIEW_UNCHANGED`; a spent budget answers `409 REVIEW_LIMIT`. Both say what to do instead. The handoff
 is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
 `status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
 document. A review that is `not_independent` (no critic model, or the assistant's own) lets the
@@ -585,10 +588,131 @@ exploration rows until the confirmation part is opened.
   `EXPLORE_NOT_SEALED`, 422 `EXPLORE_CELL_NOT_ANSWERED`. A sealed version is never refused for
   its seal: `EXPLORE_SEALED_VERSION` and `EXPLORE_SEAL_BROKEN` are gone.
 
+## Execution Workspace (new routes)
+
+Experimental Design locks one design per hypothesis; the hypotheses of one input are a family.
+Execution carries out the whole family as it was locked, reads it by the family's rules and packs
+the research package of the four Workspaces. All under `/api/v1/projects/{project_id}`.
+
+### From Experimental Design
+
+| Route | Returns |
+|---|---|
+| `POST /workspaces/{design_ws}/design/families/{family_key}/hand-on` | 201 `{id, version, kind: "design.handed", family_key, combine, clean_sha256, sealed, members[]}`: the locked family as one object. A design not part of a family hands on alone: use its design id as `family_key`. |
+
+Refusals: 409 `NOT_LOCKED` (a member not approved), `LOCK_BROKEN` (a Protocol no longer matches
+its lock hash), `RUN_FUNCTION_CHANGED`, `FAMILY_INCOMPLETE` (a primary hypothesis with no locked
+design), `FAMILY_DATA_DIFFERS` (members locked on different data versions). Then finish the Run
+and send a link to an Execution Workspace (`POST /links`) as for every Workspace: the item's
+`preview` lists the members (`member`, `title`, `level`, `primary`, `lock_hash`).
+
+The design input now takes a question without a hypothesis: a `hypotheses[]` item with
+`kind: "question"`, no `prediction` or `falsification`, and `answered_when` (what answers it).
+A hypothesis keeps `kind: "hypothesis"` (the default) with both.
+
+### The Execution Workspace
+
+`POST /workspaces` `{kind: "execution", name}`; the accepted link pins the family. Phases (on
+`GET /workspaces/{w}/phases`): `receive`, `run`, `confirm` (not applicable when no member
+confirms), `read`, `package`.
+
+The Workspace goes on by itself. Accepting the link starts the development runs; once they end
+the assistant looks into them; opening the seal runs the confirmations, reads the family, and
+asks the assistant to analyse and draft; an independent review reads the drafts and the
+assistant takes up its points; a second review reads the conclusions. The phases move on as the
+record holds: there is no card to approve a move. What is left to the researcher, and needs a
+button: open the seal (with the reason), approve a deviation, write a conclusion per hypothesis,
+assemble the package. The `runs` and `read` routes stay, for a run that failed or a platform with
+`WORKSPACE_EXECUTION_PROACTIVE=false`. Follow it on the Workspace's event stream.
+
+| Route | Returns |
+|---|---|
+| `GET /workspaces/{w}/execution` | `{family, data_readable, runs[], seal, seal_warnings[], deviations[], reading, conclusions, drafts, analyses[], requests[], reviews[], asked[], package}`. A run with `fork` is an analysis locked beside the main one. `seal_warnings[]`: `{design, text}`, what the sealed rows cannot show, known once the development runs end: show it beside the button that opens the seal. `drafts`: the assistant's draft per hypothesis, never the researcher's conclusion. `analyses[]`: the assistant's own, always `exploration`, with `result` or `failure` and `reproduced`. `requests[]`: what it asked of the design or data Workspace. `reviews[]`: each independent review `{state, stage, model, points[]}`, `stage` being what it read (`drafts`, `conclusions`); a point is `{id, on, text, evidence, taken_up_by[]}`, open while `taken_up_by` is empty. `asked[]`: the turns the platform asked of the assistant (`moment`: `developed`, `failed`, `read`, `reviewed`; `turn_id`, `session_id`): the text of such a turn starts with `[platform]`, so do not show it as the researcher's words. An analysis may hold `result.tables[]`: `{title, columns, rows[], x?, y?}`, a curve to draw when it names `x` and `y` (each row carries `n`). `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
+| `POST /workspaces/{w}/execution/runs` `{part, designs?}` | 202 `{started[]}`. `part` is `development` (default) or `sealed`; empty `designs` means every design that runs this part. The designs run in parallel; a frozen result is never run again (an empty `started`). A `running` run carries its `deadline`: past it with no end, it shows `interrupted` and may be started again. |
+| `POST /workspaces/{w}/execution/seal` `{reason}` | The opening `{seal_id, designs, reason, opened_before}`; then every confirmation runs on the sealed rows. Once per family. |
+| `POST /workspaces/{w}/execution/deviations` `{design, what, why, changes_test}` | 201 the deviation, with `after_results` read from the record (not asked). |
+| `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. A reading carries `units` (independent units scored on the sealed rows), `fragile[]` (locked analyses that reach another conclusion: show both) and `notes[]` (what limits this result). |
+| `POST /workspaces/{w}/execution/conclusions` `{member, text}` | 201 the researcher's conclusion for one hypothesis. |
+| `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. When the conclusions were not reviewed yet, the reviewer reads them first, so it can take minutes. |
+| `GET /workspaces/{w}/execution/package/contents` | The contents of the research package as data (below): the assembled package's (`assembled: true`), or before it what the four Workspaces hold so far (`assembled: false`). 404 before a link. |
+| `GET /workspaces/{w}/execution/package.zip` | The research package: `contents.json` (the same contents), `figures/{design}/{id}.csv` and `tables/{design}/{id}.csv` (the rows of each one delivered), `analyses/{n}-{i}.csv` (the tables of an analysis beside the plan), `promises.csv`, `report.md`, `readings.json`, `deviations.json`, `results/`, `plans/`, `forks/`, `analyses/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS). No row of data: the data are named by hash. |
+
+- A run in `runs[]`: `{design, part, status, job_id}`; `status` is `running`, `done` or
+  `interrupted` (started before a restart: start it again). A done run holds `failure` (a sentence
+  to show, or null), `result` (`items[]` each `{key, kind, metric, evidence, compared, reference,
+  label}`, `not_computed[]`), `result_sha256`, `check` (`status`: `passed`, `failed`, `mismatch`,
+  `leak`; `problems[]`), `environment`, `seconds`, `at`.
+- A reading: `{design, member, part, key, item, level, reasons[], decision, why_no_conclusion}`.
+  `level` is `confirmation`, `exploration` (a lead: say so) or `not_usable`; `reasons` say why.
+  `decision`: `conclusion` (`better_meaningful`, `better_size_unclear`, `equivalent`, `worse`,
+  `inconclusive`), `text`, `interval`, `estimate`, `p`, `p_adjusted`, `alpha`, `adjusted_by`,
+  `read_with`. Show the interval beside the conclusion; the conclusion follows the adjusted tests.
+  `sensitivity` (a difference read against a margin only, else null): `{true_difference, se,
+  alpha, power, type_s, exaggeration, note}`, what the design could have seen if the true
+  difference were the margin. Show it beside a significant result: a low `power` with a large
+  `exaggeration` says the estimate likely overstates the effect.
+- The package contents (`schema: logos.research-package.contents/1`) hold values, closed keys
+  and numbers, never a sentence written for a screen: the words and the language are the front
+  end's. Texts the Workspaces wrote (a question, a reason, a quote) are carried as written, with
+  the platform's ids replaced by the names the contents give (`paper 2`, `gap 1`,
+  `hypothesis 1`) or removed. A section that is missing has `state: not_delivered` and `why`
+  (`typed_in`: a question typed in by hand has no literature; `not_published`: the data version
+  has no hand-off; `changed`: a document no longer matches the hash it was handed on with).
+  - `question`: the question Workspace's hand-off: `question`, `hypotheses[]` (with `grounds`
+    naming papers), `papers[]` (`kept`, `why`, `quote`, `quote_checked`, `stance`,
+    `risk_of_bias`), `gaps[]`, `search` (queries, counts), `considered[]`, `review`, `ethics`,
+    `limitations`.
+  - `data`: what the plan read (`rows`, `outcome`, `columns`, `sealed`) and the data hand-off:
+    `quality`, `readiness`, `dictionary`, `constraints`, `cleaning[]` (each approved step with its
+    `reason` and whether a person reviewed it), `decisions`, `limitations`, `findings`.
+  - `designs[]`: each locked plan: `estimand`, `rule` (`smallest_difference` and its basis),
+    `validation`, `configs[]`, `choices[]` with what was ruled out, `variables`, `readings`
+    (the sentence prepared for each conclusion), `rivals`, `if_then`, `forks`, `diagnosis`,
+    `sample_size`, `leakage`, `plan_review`, `guidelines`.
+  - `results[]`: each tested result with `estimate`, `low`, `high`, `conclusion`, `plan_says`
+    (the plan's prepared sentence for it), `level` and `level_reasons`, `p`, `p_adjusted`,
+    `units`, `fragile`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
+    the margin could exist on these rows, so show no power for a gain.
+  - `figures[]` and `tables[]`: each one the plan promised, `{design, id, key, title, state,
+    rows[], references[]}` or `{state: not_delivered, why, detail}`. `key` says how to draw it
+    (`flow`, `effect`, `folds`, `configs`, `robustness`, `pr_curve`, `roc_curve`, `calibration`,
+    `decision_curve`, `residuals`, `forecast`, `groups`, `describe`, `balance`, `clusters`);
+    every row carries `part` (`development`, `sealed`). `references[]` are lines to draw (zero,
+    the smallest difference, the share of cases, the diagonal). Counts are aggregates over at
+    least the disclosure minimum; a smaller count is null.
+  - `promises[]`: everything the plan promised (figures, tables, forks, secondary metrics,
+    testable rivals, subgroups) with `state` `delivered`, `not_delivered` or `not_applicable`,
+    `where` and `why` (`not_applicable`: `same_as_the_main_analysis` or `nothing_to_read`).
+    Show what was not delivered: it is part of the result.
+  - `explorations`: every analysis beside the plan with `part`, `after_the_reading`, `planned`,
+    `items[]`, `tables[]` and `counts` by each of these; always `level: exploration`.
+  - `literature[]`: a result set beside a paper the question kept: `{member, paper, title, doi,
+    quote, relation, why}`, `relation` being `agrees`, `differs`, `extends` or `not_comparable`.
+  - `reporting[]`: what the study's reporting guidelines ask, read by code: `{topic, asked_by
+    (guideline to item), state, where}`, `state` being `held` or `missing`. `held` says the
+    package has it, not that it is well said.
+  - `deviations`, `seal`, `reviews[]` (as above), `drafts`, `conclusions`, `limitations[]` (`source`: plan,
+    data, dry_run, diagnosis, sample_size, level, request, review, question), `trace` (ids and
+    hashes of every product and run).
+- A package's `stale[]` names the products that changed after the package (a newer design
+  version): show it as a warning, never hide it.
+- Refusals: 409 `NO_FAMILY`, `SEAL_CLOSED` (a sealed run before the opening), `NOT_A_CONFIRMATION`,
+  `NOTHING_TO_CONFIRM`, `NOT_READY` (a confirmation has not run on its development rows with its
+  code check passed), `RUNS_OPEN` (read before every result is in), `NOT_READ` (a conclusion or a
+  package before the reading), 404 `NOT_FOUND` (an unknown design or hypothesis), 409
+  `WRONG_WORKSPACE_KIND`.
+- A seal opened here is spent for the project: a later design on the same data sees EX-ED-07
+  and may only explore.
+- The assistant (`POST /workspaces/{w}/sessions`, as in every Workspace) reads the family and its
+  reading, analyses beside the plan, drafts and explains; a deviation it proposes is an
+  approval card (`approval.requested`, tool `execution_propose_deviation`). It never opens the
+  seal, writes a conclusion or assembles the package: those stay buttons of
+  the researcher.
+
 ## What the agent saw: the exposure ledger (new route)
 
 The agent of a data Workspace sees the data within the permission of its dataset: a dataset
-classified `public` or `internal` (and not held `strict` by a local runner) is `open`, any other
+classified `public` or `internal` is `open`, any other
 `strict` (results pass the disclosure checks, as before). A Workspace whose kind reads no dataset
 (the question Workspace) holds no row and is always `open`: it reads its record, the literature,
 the documents and what an upstream Workspace handed on. Whatever the scope, every tool result

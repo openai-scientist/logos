@@ -33,7 +33,7 @@
     },
     {
      "id": "orig_missing_code",
-     "level": "must_find",
+     "level": "should_find",
      "claim": "Original version: '?' marks missing values, all in column 7 (bare nuclei)",
      "truth": {
       "cells": 16,

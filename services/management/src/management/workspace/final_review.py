@@ -1,8 +1,10 @@
 """The independent review every Run of a kind whose review gates its completion ends with
 (``WorkspaceKind.review_gates_completion``), before it hands on: code starts it in the background
 when the Workspace enters the phase it reviews (each kind's ``entered``), so it is ready, or
-nearly, when the agent reaches the end. One round per Run (``workspace_final_review_max_rounds``);
-a repair after it is recorded with its evidence instead of a new round. Only the open blockers of
+nearly, when the agent reaches the end. A Run has a budget of rounds
+(``workspace_final_review_max_rounds``); a round after the first reads work that changed since the
+last one, so a review never runs twice on the same state, and a repair the budget no longer covers
+is recorded with its evidence instead. Only the open blockers of
 the purpose stop the completion; every other finding stays on the record as a limitation. Outside
 a Run (a researcher's own action) it runs once, without the round policy."""
 
@@ -32,7 +34,7 @@ REVIEW_TIMEOUT_SECONDS = 900
 #: assistant's own) is carried to the handoff as a limitation
 REVIEWED = ("done", "not_independent")
 #: what an automatic start meets without fault: a review already running, or the Run's round spent
-_SKIPPED = frozenset({"REVIEW_RUNNING", "REVIEW_LIMIT"})
+_SKIPPED = frozenset({"REVIEW_RUNNING", "REVIEW_LIMIT", "REVIEW_UNCHANGED"})
 
 logger = logging.getLogger("management.workspace.final_review")
 
@@ -102,7 +104,9 @@ async def _events(db, workspace_id, run):
 
 
 def _rounds_used(events):
-    return sum(row.kind == ENDED and row.payload.get("state") == "done" for row in events)
+    """Every round that ended counts against the budget, one that failed too: a critic failing
+    again and again is not run without end."""
+    return sum(row.kind == ENDED for row in events)
 
 
 def _active_attempt(events):
@@ -138,7 +142,9 @@ async def rounds_available(app_state, db, workspace_id):
     )
 
 
-async def review(app_state, workspace_id, user_id, perform):
+async def review(app_state, workspace_id, user_id, perform, *, changed: bool = True):
+    """Run ``perform`` as a review round of the open Run, within its budget of rounds.
+    ``changed``: the work changed since the last review; a round after the first needs it."""
     async with study_writes(app_state, workspace_id) as db:
         await db.get(Workspace, workspace_id, with_for_update=True)
         run = await _governed(db, workspace_id)
@@ -146,11 +152,22 @@ async def review(app_state, workspace_id, user_id, perform):
             events = await _events(db, workspace_id, run)
             if _active_attempt(events):
                 raise APIError(409, "REVIEW_RUNNING", "The final review is already running")
-            if _rounds_used(events) >= app_state.settings.workspace_final_review_max_rounds:
+            used, budget = (
+                _rounds_used(events),
+                app_state.settings.workspace_final_review_max_rounds,
+            )
+            if used >= budget:
                 raise APIError(
                     409,
                     "REVIEW_LIMIT",
-                    f"No review round is left for this Run. {STALE_NEXT}",
+                    f"The {budget} review rounds of this Run are spent. {STALE_NEXT}",
+                )
+            if used and not changed:
+                raise APIError(
+                    409,
+                    "REVIEW_UNCHANGED",
+                    "Nothing changed since the last review: repair what it found first, then "
+                    f"ask for another round. {STALE_NEXT}",
                 )
             attempt = await append_record(
                 db,
@@ -187,13 +204,15 @@ async def review(app_state, workspace_id, user_id, perform):
                 )
 
 
-async def require_review(db, workspace, run):
+async def require_review(db, workspace, run, *, missing_message: str | None = None):
     events = await _events(db, workspace.id, run)
     if _active_attempt(events):
         raise APIError(409, "REVIEW_RUNNING", "Wait for the final review to finish")
     if not any(row.kind == ENDED and row.payload.get("state") in REVIEWED for row in events):
         raise APIError(
-            409, "REVIEW_REQUIRED", "Complete an independent final review before handing off"
+            409,
+            "REVIEW_REQUIRED",
+            missing_message or "Complete an independent final review before handing off",
         )
 
 
@@ -219,6 +238,11 @@ def require_repairs(stale: bool, restatement: str | None, verified: bool) -> Non
         )
 
 
+#: what follows a finding of a study confirmed with nothing missing to repair it
+TO_REPAIR = (
+    "Confirmed and still to repair: repair it here and record it as fixed, or record it again "
+    "with ``needs`` if the repair takes new rows or something only a person holds."
+)
 #: the way on from a confirmed blocker, and whose part each step is
 BLOCKED_NEXT = (
     "Repair each one, then record it as fixed with record_finding_recheck, citing the evidence "
@@ -253,6 +277,55 @@ def require_clear(findings: list[dict]) -> None:
         )
 
 
+async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
+    """The latest independent review of a data or question Workspace, as its agent and its tutor
+    read it: its id, version, state and findings (each with its answer, for a question); None
+    before any review."""
+    from logos_question import phases
+
+    from management.workspace.data import critic
+    from management.workspace.question import store
+
+    if workspace.kind == "data":
+        found = await critic.latest(db, workspace)
+        report = (
+            None
+            if found is None
+            else {
+                "review_id": found["object_id"],
+                "version": found["version"],
+                "state": found["state"],
+                "findings": found["critique"].get("disagreements", []),
+            }
+        )
+    else:
+        record = await store.load(db, workspace)
+        found = phases.critique_of(record)
+        answers = phases.resolutions(record, found) if found else {}
+        report = (
+            None
+            if found is None
+            else {
+                "review_id": found.id,
+                "version": 1,
+                "state": phases.critique_state(record),
+                "agreement": None
+                if found.agreement is None
+                else found.agreement.model_dump(mode="json"),
+                "findings": [
+                    {
+                        **item.model_dump(),
+                        "answer": answers[index].model_dump() if index in answers else None,
+                    }
+                    for index, item in enumerate(found.objections)
+                ],
+            }
+        )
+    if report is not None and report["state"] == "stale":
+        report["next"] = STALE_NEXT
+    return report
+
+
 def toolkit(context) -> list[ToolSpec]:
     from logos_question import phases, review
 
@@ -271,8 +344,11 @@ def toolkit(context) -> list[ToolSpec]:
         title="Run the independent final review",
     )
     async def run_final_review() -> Result:
-        """Run the independent review when none ran on this Run (code starts it by itself when
-        the Workspace enters its last phase; this waits for that one while it runs)."""
+        """At Verify or Critique, retry an independent review that did not start, or, once you
+        repaired what the last review found or stated something it did not read, have the work
+        reviewed again: each round reads the current versions, within the Run's budget of rounds.
+        The Run starts review when it reaches the review phase. If a review is running, wait for
+        it."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
         if await _running_review(workspace):
@@ -302,49 +378,13 @@ def toolkit(context) -> list[ToolSpec]:
     )
     async def read_review_feedback() -> Result:
         """Read the independent review before the handoff and recheck what it proposes. Code
-        starts the review in the background when the Workspace enters its last phase: this waits
-        for it while it runs. None: no review ran yet; run it with run_final_review."""
+        starts the review when the Workspace reaches its review phase. This waits for a running
+        review. If none ran yet, continue the work that precedes the review phase."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
         await _running_review(workspace)
         async with study_reads(app_state, workspace_id) as db:
-            if workspace.kind == "data":
-                found = await critic.latest(db, workspace)
-                report = (
-                    None
-                    if found is None
-                    else {
-                        "review_id": found["object_id"],
-                        "version": found["version"],
-                        "state": found["state"],
-                        "findings": found["critique"].get("disagreements", []),
-                    }
-                )
-            else:
-                record = await store.load(db, workspace)
-                found = phases.critique_of(record)
-                answers = phases.resolutions(record, found) if found else {}
-                report = (
-                    None
-                    if found is None
-                    else {
-                        "review_id": found.id,
-                        "version": 1,
-                        "state": phases.critique_state(record),
-                        "agreement": None
-                        if found.agreement is None
-                        else found.agreement.model_dump(mode="json"),
-                        "findings": [
-                            {
-                                **item.model_dump(),
-                                "answer": answers[index].model_dump() if index in answers else None,
-                            }
-                            for index, item in enumerate(found.objections)
-                        ],
-                    }
-                )
-        if report is not None and report["state"] == "stale":
-            report["next"] = STALE_NEXT
+            report = await review_report(db, workspace)
         return Result(report)
 
     @tool(
@@ -360,11 +400,16 @@ def toolkit(context) -> list[ToolSpec]:
         verdict: Literal["confirmed", "dismissed", "fixed"],
         evidence: list[str],
         reason: str,
+        needs: str = "",
     ) -> Result:
         """Record an independent recheck, citing source, check or analysis IDs actually inspected.
 
         After a repair, cite the checked result and record the finding as fixed. Dismiss incorrect
-        feedback with contrary evidence.
+        feedback with contrary evidence. A finding that is right and that this work can repair (a
+        wrong name, a scope too wide, a missing threshold or comparison, a hypothesis no row can
+        test) is repaired first and recorded once, as fixed. Record it confirmed only when the
+        repair takes what this work does not have, and say what in ``needs`` (which new rows,
+        which fact or choice, and who holds it).
         This tool records evidence and does not apply changes to data or to a research question.
         """
         if not evidence or not reason.strip():
@@ -417,8 +462,25 @@ def toolkit(context) -> list[ToolSpec]:
                             "record, a paper of the searches, or a source of context_index "
                             f"(doc:..., record:..., a pinned input); not found: {unknown}"
                         )
+                    subject = (
+                        found.objections[index] if 0 <= index < len(found.objections) else None
+                    )
+                    if (
+                        verdict == "fixed"
+                        and subject is not None
+                        and subject.subject in found.on
+                        and subject.by == "critic"
+                        and not set(evidence) & phases.made_since(record, found)
+                    ):
+                        raise Refused(
+                            "Nothing cited was made after the review, so nothing shows the "
+                            "repair: make it (question_request_correct, "
+                            "question_propose_hypothesis with replaces, question_run_code) and "
+                            "cite what you made"
+                        )
                     phases.resolve(
                         record,
+                        needs=needs,
                         objection=index,
                         outcome="disagree" if verdict == "dismissed" else verdict,
                         why=reason,
@@ -428,6 +490,9 @@ def toolkit(context) -> list[ToolSpec]:
                     await store.flush(db, workspace, record, actor)
         except (APIError, ValueError) as error:
             raise Refused(str(error)) from error
+        if workspace.kind == "question" and verdict == "confirmed" and not needs.strip():
+            return Result({"index": index, "verdict": verdict, "next": TO_REPAIR},
+                          words=[verdict, TO_REPAIR])  # fmt: skip
         return Result({"index": index, "verdict": verdict}, words=[verdict])
 
     return [run_final_review, read_review_feedback, record_finding_recheck]

@@ -20,10 +20,8 @@ from typing import Any
 
 import logos_data.effects
 import pandas as pd
-from agents.sandbox import Manifest
-from agents.sandbox.entries import File
 
-from management.workspace.data.sandbox import registry
+from management.workspace.data.sandbox import opened
 
 TIMEOUT_SECONDS = 300
 TABLE, CODE, SCRIPT = "table.parquet", "code.py", "effects.py"
@@ -59,32 +57,18 @@ def command(output_variable: str) -> str:
 
 async def rerun(found, table: bytes, code: str, output_variable: str) -> Rerun:
     """Run ``code`` again on ``table`` in the sandbox ``found`` (``client_and_options``)."""
-    client, options = found
-    entries = {
-        TABLE: File(content=table),
-        CODE: File(content=code.encode("utf-8")),
-        SCRIPT: File(content=inspect.getsource(logos_data.effects).encode("utf-8")),
+    files = {
+        TABLE: table,
+        CODE: code.encode("utf-8"),
+        SCRIPT: inspect.getsource(logos_data.effects).encode("utf-8"),
     }
-    session = await client.create(manifest=Manifest(entries=entries), options=options)
-    held = registry()
-    container = getattr(getattr(session, "state", None), "container_id", None)
-    if container:
-        held.opened(str(container))
-    try:
-        async with session:
-            done = await session.exec(command(output_variable), timeout=TIMEOUT_SECONDS)
-            if done.exit_code != 0:
-                raise SandboxFailed(_error_name(done.stderr))
-            effects = json.loads((await session.read(Path(EFFECTS))).read())
-            result = None
-            if effects.get("status") == "ok":
-                data = (await session.read(Path(RESULT))).read()
-                result = pd.read_parquet(io.BytesIO(data))
-            return Rerun(effects=effects, result=result)
-    finally:
-        try:
-            await client.delete(session)
-            if container:
-                held.closed(str(container))
-        except Exception:  # noqa: BLE001 - left behind, the next start reaps it from the list
-            pass
+    async with opened(found, files) as session:
+        done = await session.exec(command(output_variable), timeout=TIMEOUT_SECONDS)
+        if done.exit_code != 0:
+            raise SandboxFailed(_error_name(done.stderr))
+        effects = json.loads((await session.read(Path(EFFECTS))).read())
+        result = None
+        if effects.get("status") == "ok":
+            data = (await session.read(Path(RESULT))).read()
+            result = pd.read_parquet(io.BytesIO(data))
+        return Rerun(effects=effects, result=result)

@@ -30,13 +30,28 @@ from agents.exceptions import AgentsException
 from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec, tool
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
-from logos_question import cards, data_view, framing, independent, phases, proposals, review
+from logos_data.objects import Run
+from logos_data.review import Severity
+from logos_question import (
+    cards,
+    data_view,
+    framing,
+    hypothesis_candidates,
+    independent,
+    phases,
+    proposals,
+    review,
+    synthesis,
+)
+from logos_question.literature import screening
 from logos_question.objects import (
     BlindReview,
     BlindScreen,
     CriticCheck,
     Critique,
     Decision,
+    EvidenceComparison,
+    EvidenceFinding,
     ExpectedStudy,
     FoundPaper,
     Gap,
@@ -87,9 +102,13 @@ COMPARE_INSTRUCTIONS = (
     "the cited cards say what the claim or the gap says?), chain (does the mechanism follow from "
     "the theory, and the prediction from the mechanism?), refutable, confounder (a rival or "
     "confounder not named), claim (above what the design allows), measure (a column that does "
-    "not measure the concept), feasible (the data cannot answer it). Record each difference that "
-    "matters with question_critic_object, on the id it concerns, citing the ids it rests on "
-    "(cards, questions, hypotheses, gaps, the papers you expected, column:<name>); code rejects "
+    "not measure the concept), feasible (the data cannot answer it). Support covers the data "
+    "too: does each item of the data handoff a claim rests on (data_evidence) say what the claim "
+    "says, with its numbers? Is a lead of data_leads the data supports more strongly left "
+    "without a real reason (leads_not_pursued)? "
+    "Record each difference that matters with question_critic_object, on the id it concerns, "
+    "citing the ids it rests on (cards, questions, hypotheses, gaps, the papers you expected, "
+    "the data handoff's items and leads, column:<name>); code rejects "
     "a finding that cites nothing on the record. Do not restate what code counted: say when one "
     "of those changes an answer, citing the paper. Block only what keeps the study from serving "
     "its purpose, and say how a recheck shows it cleared (clear_when). Do not agree by default "
@@ -147,7 +166,21 @@ def _brief(record) -> dict[str, Any]:
             "issues": [{"kind": i.kind, "columns": list(i.columns)} for i in data.issues],
             "constraints": list(data.constraints),
         },
+        # what the data stage found, each a lead the question stage answers for
+        "data_leads": data_view.leads(record),
     }
+
+
+def _data_evidence(record) -> dict[str, Any]:
+    """The items of the data handoff the work rests on, whole, so the reviewer checks each claim
+    on its numbers: the grounds of the hypotheses, the refs of the candidates and the bases of
+    the gaps."""
+    ids = [
+        *(r for h in proposals.hypotheses(record) for r in h.grounds),
+        *(r for c in hypothesis_candidates.view(record) for r in c.get("refs") or []),
+        *(r for g in synthesis.gaps(record) for r in g.based_on),
+    ]
+    return data_view.evidence_of(record, ids)
 
 
 def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -> dict[str, Any]:
@@ -163,12 +196,22 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
             "roles": data.roles,
             "domain": data.domain,
             "constraints": list(data.constraints),
+            "settled": data_view.settled(record, data),
         },
         "questions": [q.model_dump(mode="json") for q in questions],
         "stop": stopped.model_dump(mode="json") if (stopped := phases.stopped_of(record)) else None,
         "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
+        "hypothesis_candidates": hypothesis_candidates.view(record),
+        "data_evidence": _data_evidence(record),
+        "data_leads": data_view.leads(record),
+        "leads_not_pursued": [
+            {"lead": d.subject, "why": d.reason}
+            for d in record.items(Decision)
+            if d.stop == data_view.LEAD
+        ],
         "sources": [c.model_dump(mode="json") for c in cards.current(record)],
-        "gaps": [g.model_dump(mode="json") for g in record.items(Gap)],
+        "gaps": [g.model_dump(mode="json") for g in synthesis.gaps(record)],
+        "evidence_matrix": synthesis.matrix(record),
         "appraisals": [a.model_dump(mode="json") for a in review.appraisals(record).values()],
         "purpose": purpose.model_dump(mode="json") if purpose else None,
         "protocol": protocol.model_dump(mode="json") if protocol else None,
@@ -192,14 +235,19 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
 
 
 def _findings_on(record, on: list[str]) -> list[str]:
-    """What a finding may be about: the questions and hypotheses reviewed, the cards, the gaps and
-    the protocol."""
+    """What a finding may be about: the questions and hypotheses reviewed, their exploratory
+    candidates, the cards with their findings and comparisons, the gaps, the protocol and the
+    study's own runs (the analyses a candidate or hypothesis rests on)."""
     protocol = review.protocol(record)
     return sorted(
         {
             *on,
+            *(c["id"] for c in hypothesis_candidates.view(record)),
             *(c.id for c in cards.current(record)),
             *(g.id for g in record.items(Gap)),
+            *(f.id for f in record.items(EvidenceFinding)),
+            *(c.id for c in record.items(EvidenceComparison)),
+            *(r.id for r in record.items(Run)),
             *([protocol.id] if protocol else []),
         }
     )
@@ -209,8 +257,16 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
     """The review, under the Run's round policy (``final_review``); returns the critique."""
     from management.workspace import final_review
 
+    async with study_reads(app_state, workspace.id) as db:
+        record = await store.load(db, workspace)
+    # another round reads something new: the last one did not end, or what it read changed
+    changed = phases.critique_state(record) != "done" or bool(phases.beyond_review(record))
     return await final_review.review(
-        app_state, workspace.id, user_id, lambda: _critique(app_state, workspace, user_id)
+        app_state,
+        workspace.id,
+        user_id,
+        lambda: _critique(app_state, workspace, user_id),
+        changed=changed,
     )
 
 
@@ -242,10 +298,16 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         model=name or "none",
     )
 
-    def runtime(tools: list[ToolSpec], instructions: str, trace: _ReviewRecord) -> Runtime:
+    def runtime(
+        tools: list[ToolSpec],
+        instructions: str,
+        trace: _ReviewRecord,
+        *,
+        blind: bool = False,
+    ) -> Runtime:
         return Runtime(
             model=critic,
-            tools=[*tools, *context_toolkit(context)],
+            tools=[*tools, *context_toolkit(context, blind=blind)],
             instructions=instructions,
             record=trace,
             disclosure=OpenDisclosure(),
@@ -270,7 +332,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"))
     trace = _ReviewRecord(context)
     status, output = await _ran(
-        runtime(notes.tools(app_state), BLIND_INSTRUCTIONS, trace),
+        runtime(notes.tools(app_state), BLIND_INSTRUCTIONS, trace, blind=True),
         "Analyse this study blind, then lock your analysis by ending your turn.",
     )
     if status != "done" or "critic_read_brief" not in trace.seen:
@@ -285,7 +347,6 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         held = await store.load(db, workspace)
         held.append(blind)
         await store.flush(db, workspace, held, actor)
-        record = held
     counted = independent.counted(record, blind, on)
     agreement = independent.agreement(record, blind)
 
@@ -300,7 +361,11 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
                 snapshot,
                 allowed,
                 findings,
-                {t.paper: t.text for t in review.full_texts(record).values()},
+                {
+                    paper_id: text
+                    for paper_id, paper in review.found(record).items()
+                    if (text := review.source_text(record, paper).strip())
+                },
                 notes.code,
             ),
             COMPARE_INSTRUCTIONS,
@@ -353,7 +418,7 @@ async def _save(app_state, workspace: Workspace, actor: Actor, made: Critique) -
 
 class _BlindNotes:
     """What the reviewer notes blind, and the tools it notes it with: none reads the assistant's
-    work. The papers it may expect are those its own searches returned, kept here."""
+    work. The papers it may expect come from its own searches or the review's."""
 
     def __init__(self, record, code: str) -> None:
         self.record = record
@@ -370,6 +435,7 @@ class _BlindNotes:
         self.screened: dict[str, BlindScreen] = {}
         protocol = review.protocol(record)
         self.criteria = [] if protocol is None else [*protocol.include, *protocol.exclude]
+        self.criterion_ids = screening.criteria(protocol) if protocol else {}
         self.sample = independent.sample(record, phases.review_basis(record, include_stop=True))
 
     def lock(self, model: str, basis: str) -> BlindReview:
@@ -424,6 +490,11 @@ class _BlindNotes:
             with their abstracts, framed as text from outside."""
             if not queries:
                 raise Refused("name at least one query")
+            if (notes.record.question_intake or {}).get("public_sources") in (
+                "selected_only",
+                "propose_first",
+            ):
+                raise Refused("Review the sources admitted to this Run's corpus.")
             report = await literature_of(app_state).search(list(queries), limit=max(1, limit))
             notes.searches += list(queries)
             found = notes._kept(report)
@@ -436,17 +507,24 @@ class _BlindNotes:
             decision=False,
             title="Follow citations",
         )
-        async def critic_follow_citations(paper_ids: list[str], directions: list[str]) -> Result:
+        async def critic_follow_citations(
+            paper_ids: list[str], directions: list[Literal["references", "cited_by"]]
+        ) -> Result:
             """The papers that papers of your searches cite (``references``) or that cite them
             (``cited_by``), framed."""
+            if (notes.record.question_intake or {}).get("public_sources") in (
+                "selected_only",
+                "propose_first",
+            ):
+                raise Refused("Review the sources admitted to this Run's corpus.")
             chase = getattr(literature_of(app_state), "chase", None)
-            seeds = [
-                (i, notes.papers[i].doi)
-                for i in paper_ids
-                if i in notes.papers and notes.papers[i].doi
-            ]
+            known = {**review.found(notes.record), **notes.papers}
+            seeds = [(i, known[i].doi) for i in paper_ids if i in known and known[i].doi]
             if chase is None or not seeds or set(directions) - {"references", "cited_by"}:
-                raise Refused("follow references or cited_by of your own papers with a DOI")
+                raise Refused(
+                    "follow references or cited_by of papers with a DOI, from your searches or the "
+                    "review's"
+                )
             report = await chase(seeds, list(directions), limit=20)
             notes.searches += [f"{d}:{i}" for i, _ in seeds for d in directions]
             found = notes._kept(report)
@@ -463,21 +541,30 @@ class _BlindNotes:
             """A sample of the papers the review screened, without its decisions, and its
             criteria: screen each one yourself with critic_screen."""
             papers = notes._shown(notes.sample)
-            return Result({"criteria": notes.criteria, "papers": papers})
+            return Result(
+                {"criteria": notes.criteria, "criterion_ids": notes.criterion_ids, "papers": papers}
+            )
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Screen a paper")
         async def critic_screen(
             paper_id: str, included: bool, criterion: str, reason: str
         ) -> Result:
-            """Your screening of a paper of the sample: kept or set aside, by which line of the
-            criteria, and why."""
+            """Your screening of a sample paper: kept or set aside, with a criterion ID or the
+            text of the criterion, and why."""
             if paper_id not in {p.id for p in notes.sample}:
                 raise Refused(
                     "screen only the papers of critic_screening_sample: "
                     f"{sorted(p.id for p in notes.sample)}"
                 )
+            # an id, an id followed by its text ("include_2: ..."), or the line itself
+            named = criterion.split(":", 1)[0].strip()
+            criterion = notes.criterion_ids.get(
+                criterion, notes.criterion_ids.get(named, criterion)
+            )
             if notes.criteria and criterion not in notes.criteria:
-                raise Refused(f"name the line that applies, one of {notes.criteria}")
+                raise Refused(
+                    f"name the criterion id that applies, one of {sorted(notes.criterion_ids)}"
+                )
             if not reason.strip():
                 raise Refused("say why")
             notes.screened[paper_id] = BlindScreen(
@@ -487,15 +574,15 @@ class _BlindNotes:
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Expect a study")
         async def critic_expect(paper_id: str, reason: str) -> Result:
-            """A study your searches returned that any review of this question should hold, and
-            why it matters (``reason``; ``why`` is the runtime's own word for a call)."""
-            if paper_id not in notes.papers:
-                raise Refused("expect only a paper your own searches returned")
+            """A study, from your searches or the review's, that any review of this question
+            should hold, and why it matters (``reason``; ``why`` is the runtime's own word for a
+            call)."""
+            known = {**review.found(notes.record), **notes.papers}
+            if paper_id not in known:
+                raise Refused("expect a paper your searches or the review's returned, by its id")
             if not reason.strip():
                 raise Refused("say why the review should hold it")
-            notes.expected[paper_id] = ExpectedStudy(
-                paper=notes.papers[paper_id], why=reason.strip()
-            )
+            notes.expected[paper_id] = ExpectedStudy(paper=known[paper_id], why=reason.strip())
             return Result({"expected": len(notes.expected)})
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Note a point")
@@ -535,13 +622,14 @@ def _compare_tools(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Read a full text the review read",
+        title="Read the text the review has of a paper",
     )
     async def question_critic_read_fulltext(paper_id: str, start: int = 0) -> Result:
-        """The methods and results of a paper whose full text the review read (``full_texts``
-        of the work), to check what a card or a claim says of it; read on from ``next``."""
+        """What the review has of a paper it found: its abstract, then its full text when the
+        review read one (``full_texts`` of the work), the text a card's quote is checked
+        against; read on from ``next``."""
         if paper_id not in texts:
-            raise Refused(f"the review read no full text of {paper_id}; one of {sorted(texts)}")
+            raise Refused(f"the review holds no text of {paper_id}; one of {sorted(texts)}")
         part = texts[paper_id][max(0, start) : max(0, start) + READ_CHARS]
         rest = max(0, start) + len(part)
         return Result(
@@ -560,30 +648,30 @@ def _compare_tools(
         text: str,
         evidence: list[str],
         check: str = "other",
-        severity: str = "medium",
+        severity: Severity = "medium",
         blocking: bool = False,
         clear_when: str = "",
     ) -> Result:
         """One finding on an id of the work (a question, a hypothesis, a card, a gap, the
         protocol), with the point of the checklist it fails (``check``: support, chain, refutable,
         confounder, claim, measure, feasible or other), in plain words, citing the ids it rests on
-        (``evidence``: cards, questions, hypotheses, gaps, papers you expected, column:<name>).
+        (``evidence``: cards, questions, hypotheses, gaps, papers you expected, the data
+        handoff's items and leads, column:<name>).
         Rate impact high, medium or low. ``blocking`` only when the study cannot serve its
         purpose until it is fixed, saying in ``clear_when`` how a recheck shows it cleared."""
+        subject = subject.rsplit("/", 1)[-1].strip()  # an id, with or without a section before it
         if subject not in allowed:
             raise Refused(f"no item {subject} to review; one of {allowed}")
         if not text.strip():
             raise Refused("say what the finding is")
         if check not in CHECKS:
             raise Refused(f"check is one of {sorted(CHECKS)}")
-        if severity not in {"high", "medium", "low"}:
-            raise Refused("severity is high, medium, or low")
         findings.append(
             Objection(
                 subject=subject,
                 check=check,
                 text=text.strip(),
-                severity=severity,  # type: ignore[arg-type]
+                severity=severity,
                 blocking=blocking,
                 clear_when=clear_when.strip(),
                 evidence=[e.strip() for e in evidence if e.strip()],

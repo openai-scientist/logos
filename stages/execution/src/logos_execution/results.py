@@ -1,0 +1,232 @@
+"""The result of one run of one design, typed by what the design estimates.
+
+The sandbox writes counts, names and the scorer's numbers (``facts.json``, ``scores.json``);
+this module turns them into the items a result is read from, each with its evidence:
+
+- ``comparison``: a difference of the primary metric between two configurations (a prediction,
+  a forecast, an ablation, a comparison of methods), by fold on the development rows or once on
+  the sealed rows;
+- ``estimate``: the estimate of a registered method with its 95% interval (a description, a
+  difference of groups);
+- ``stability``: the stability of a clustering over its resamples.
+
+No single shape is forced on every question (the old pipeline's one exposure, one outcome and
+one estimate key): each kind of question has the result its estimand names."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Literal
+
+from logos_design.model import Protocol
+from pydantic import BaseModel, ConfigDict, Field
+
+from logos_execution.evidence import Evidence, bootstrap, corrected_t, registered, spread
+from logos_execution.plan import Part, pairs
+
+Kind = Literal["comparison", "estimate", "stability"]
+
+
+class _M(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class Item(_M):
+    key: str
+    kind: Kind
+    metric: str | None
+    evidence: Evidence
+    compared: str | None = None
+    reference: str | None = None
+    #: what the item says, in words a reader of the report reads
+    label: str
+    #: a registered method: what was computed, and its independent units when rows repeat them
+    method: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    units: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
+
+
+class Arm(_M):
+    """What one configuration scored by itself, beside the differences the rule reads."""
+
+    config: str
+    name: str
+    metric: str
+    #: the mean over the folds, or the one score on the sealed rows
+    value: float
+    folds: int
+
+
+class Result(_M):
+    """What one run of one design found: frozen once written."""
+
+    design: str
+    member: str
+    part: Part
+    question_type: str
+    items: list[Item]
+    arms: list[Arm] = []
+    #: what could not be computed, in words (never a row or a cell)
+    not_computed: list[str] = []
+    rows: int
+    environment: str | None = None
+    #: the hashes of the files the run used, as the scorer read them
+    hashes: dict[str, str] = {}
+
+    def digest(self) -> str:
+        body = json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def _models(protocol: Protocol) -> dict[str, str]:
+    """Each configuration's name: its model, and its arm when the arms are what is compared."""
+    return {c.id: f"{c.model} with {c.arm}" if c.arm else c.model for c in protocol.matrix}
+
+
+def _ratio(facts: dict[str, Any]) -> float:
+    """The mean ``n_test / n_train`` of the splits the run made (Nadeau & Bengio's correction)."""
+    found = [s["test"] / s["train"] for s in facts.get("splits") or [] if s.get("train")]
+    return sum(found) / len(found) if found else 0.0
+
+
+def _differences(folds: dict[str, Any], compared: str, reference: str, metric: str):
+    base = {
+        (f["repeat"], f["fold"]): f.get(metric)
+        for f in folds.get(reference) or []
+        if f.get(metric) is not None
+    }
+    return [
+        float(f[metric]) - float(base[(f["repeat"], f["fold"])])
+        for f in folds.get(compared) or []
+        if f.get(metric) is not None and (f["repeat"], f["fold"]) in base
+    ]
+
+
+def _arms(scores: dict[str, Any], metrics: list[str], names: dict[str, str]) -> list[Arm]:
+    """Each model's score in the primary metric and in every secondary one the plan locked."""
+    out = []
+    for metric in metrics:
+        for config, folds in (scores.get("configs") or {}).items():
+            got = [float(f[metric]) for f in folds or [] if f.get(metric) is not None]
+            if got:
+                out.append(
+                    Arm(
+                        config=config, name=names.get(config, config), metric=metric,
+                        value=sum(got) / len(got), folds=len(got),
+                    )
+                )  # fmt: skip
+    return out
+
+
+def read(
+    protocol: Protocol,
+    *,
+    design: str,
+    member: str,
+    part: Part,
+    facts: dict[str, Any],
+    scores: dict[str, Any],
+) -> Result:
+    """The result of a run from what the sandbox wrote."""
+    qtype = protocol.question_type
+    metric = protocol.analysis.primary_metric
+    names = _models(protocol)
+    items: list[Item] = []
+    missing: list[str] = []
+    if qtype in ("describe", "compare_groups"):
+        values = (scores.get("estimate") or {}).get("values")
+        estimate = facts.get("estimate") or {}
+        if not values or not (scores.get("estimate") or {}).get("finite"):
+            why = f": {estimate['method']}" if estimate.get("method") else ""
+            missing.append(f"The registered method gave no finite estimate{why}.")
+        else:
+            n = int(estimate.get("n") or (estimate.get("n_a", 0) + estimate.get("n_b", 0)))
+            units = {k: int(estimate[k]) for k in ("units", "units_a", "units_b") if k in estimate}
+            label = (
+                f"{protocol.decisions.groups.a_label} minus {protocol.decisions.groups.b_label}"
+                if qtype == "compare_groups" and protocol.decisions.groups is not None
+                else f"The {metric or 'estimate'} in the population"
+            )
+            items.append(
+                Item(
+                    key="E1", kind="estimate", metric=metric, label=label,
+                    method=estimate.get("method"), units=units or None,
+                    evidence=registered(
+                        values[0], values[1], values[2], units.get("units") or n,
+                        df=estimate.get("df"),
+                    ),
+                )
+            )  # fmt: skip
+    elif qtype == "cluster":
+        for config, folds in (scores.get("configs") or {}).items():
+            got = [f["stability"] for f in folds or [] if f.get("stability") is not None]
+            if not got:
+                missing.append(f"{config} ({names.get(config, config)}): no stability computed.")
+                continue
+            items.append(
+                Item(
+                    key=config, kind="stability", metric="stability",
+                    label=f"{names.get(config, config)}: stability over {len(got)} resamples",
+                    evidence=spread(got),
+                )
+            )  # fmt: skip
+    elif qtype == "explore":
+        missing.append(
+            "A screen of many relations is not computed by Execution yet: its relations stay "
+            "leads for a later confirmation."
+        )
+    elif part == "sealed":
+        for found in scores.get("paired") or []:
+            if found is None:
+                continue
+            c, r = found["compared"], found["reference"]
+            try:
+                counted = found["units"] or found["rows"]
+                evidence = bootstrap(found["estimate"], found["draws"], counted)
+            except ValueError:
+                missing.append(f"{c} against {r}: too few bootstrap draws gave a metric.")
+                continue
+            items.append(_comparison(c, r, metric, names, evidence, "on the sealed rows"))
+        for c, r in pairs(protocol):
+            scored = any(i.compared == c and i.reference == r for i in items)
+            if not scored and not any(m.startswith(f"{c} against {r}") for m in missing):
+                missing.append(f"{c} against {r}: no prediction to score on the sealed rows.")
+    else:
+        folds = scores.get("configs") or {}
+        rolling = protocol.validation.scheme.startswith("rolling")
+        ratio = _ratio(facts)
+        for c, r in pairs(protocol):
+            diffs = _differences(folds, c, r, metric or "")
+            if len(diffs) < 2:
+                missing.append(f"{c} against {r}: fewer than two folds have the metric.")
+                continue
+            evidence = spread(diffs) if rolling else corrected_t(diffs, ratio)
+            where = f"over {len(diffs)} {'origins' if rolling else 'folds'}"
+            items.append(_comparison(c, r, metric, names, evidence, where))
+    failed = [c.get("id") for c in facts.get("configs") or [] if c.get("error")]
+    for config in failed:
+        missing.append(f"{config} ({names.get(config, config)}) stopped with an error.")
+    return Result(
+        design=design,
+        member=member,
+        part=part,
+        question_type=qtype,
+        items=items,
+        arms=_arms(scores, [m for m in (metric, *protocol.analysis.secondary_metrics) if m], names),
+        not_computed=missing,
+        rows=int(facts.get("rows") or 0),
+        environment=(scores.get("environment") or {}).get("id"),
+        hashes=dict(scores.get("hashes") or {}),
+    )
+
+
+def _comparison(c, r, metric, names, evidence: Evidence, where: str) -> Item:
+    return Item(
+        key=f"{c}-{r}",
+        kind="comparison",
+        metric=metric,
+        compared=c,
+        reference=r,
+        label=f"{names.get(c, c)} minus {names.get(r, r)} in {metric}, {where}",
+        evidence=evidence,
+    )

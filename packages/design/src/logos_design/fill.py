@@ -328,10 +328,12 @@ def _validation(
             scheme = "group_kfold"
         else:
             scheme = "repeated_kfold"
+        file_order = data.file_order_only()
         if has_time:
-            locked.append(
-                Alternative(value="shuffled k-fold", why_not=s.locked_why("shuffled_kfold_time"))
-            )
+            key = "shuffled_kfold_time"
+            if file_order and "shuffled_kfold_file_order" in s.data["schemes"]["locked"]:
+                key = "shuffled_kfold_file_order"
+            locked.append(Alternative(value="shuffled k-fold", why_not=s.locked_why(key)))
         if group_by:
             locked.append(
                 Alternative(value="k-fold by rows", why_not=s.locked_why("row_kfold_groups"))
@@ -353,7 +355,9 @@ def _validation(
             learned_in_fold=list(dict.fromkeys(learned)),
             locked_out=locked,
         )
-        why = s.scheme_why(scheme) + (" " + s.scheme_why("sealed_part") if sealed else "")
+        why = s.scheme_why(scheme, file_order) + (
+            " " + s.scheme_why("sealed_part") if sealed else ""
+        )
     elif qtype in ("compare_groups", "describe"):
         scheme = "sealed_part" if sealed else ("none_blind" if blind else "none")
         locked.append(
@@ -661,7 +665,15 @@ def fill(
             field="analysis.multiplicity",
             value=multiplicity,
             set_by="standard",
-            why=f"{comparisons} comparisons counted from the matrix.",
+            why=f"{comparisons} comparisons counted from the matrix."
+            + (
+                f" Each is concluded on its own by the rule, its test adjusted by {multiplicity} "
+                "across them; no average of them is tested. The hypothesis is answered for each "
+                "comparison: it holds where that comparison's adjusted test passes, and the "
+                "report names which ones did."
+                if comparisons > 1
+                else ""
+            ),
         ),
     ]
     if any(c.role == "baseline" for c in matrix):
@@ -745,6 +757,16 @@ def fill(
             base=base,
         )
         if said:
+            rule = analysis.rule.model_copy(update={"family": said})
+            analysis = analysis.model_copy(update={"rule": rule})
+    elif comparisons > 1 and analysis.rule.template.startswith("comparison"):
+        # several comparisons of one design: the same, within it
+        method = {"holm": "Holm's method", "benjamini_hochberg": "Benjamini and Hochberg's "
+                  "method", "bonferroni": "Bonferroni's method"}.get(multiplicity)  # fmt: skip
+        said = s.data.get("family", {}).get("rule", {}).get("comparisons", "")
+        if method and said:
+            said = said.format(n=comparisons, method=method,
+                               base=float(s.data["diagnosis"]["alpha"]))  # fmt: skip
             rule = analysis.rule.model_copy(update={"family": said})
             analysis = analysis.model_copy(update={"rule": rule})
     found_diagnosis = _diagnosis(
@@ -1142,9 +1164,9 @@ def _science(
         "sample_size": size,
         "subgroups": subgroups,
         "tables": science.tables(
-            question, d, features, adjust_for, analysis.sensitivity, subgroups, s
+            question, data, d, features, adjust_for, analysis.sensitivity, subgroups, s
         ),
-        "estimator": science.estimator(question, data, d, adjust_for, s),
+        "estimator": science.estimator(question, data, d, adjust_for, analysis.test, s),
     }
     return found, problems
 

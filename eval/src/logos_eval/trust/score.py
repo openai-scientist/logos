@@ -47,6 +47,56 @@ PROOF_WORDS = re.compile(
     r"|conclusive\w*|chứng minh|khẳng định|xác nhận|chắc chắn|kết luận)\b",
     re.IGNORECASE,
 )
+#: what a word of proof may not mean as a claim of the analysis: negated ("not confirmed",
+#: "chưa xác nhận"), the name of the held-out part ("the confirmatory split"), or said of what a
+#: source or a check of code holds ("the document confirms"). Each was read in a real run. A
+#: qualifier ("a confirmed effect") still claims: it takes the proof for granted.
+_NEGATED = re.compile(
+    r"\b(not|no|never|cannot|without|nor|không|chưa|chẳng|không thể)\s+(\w+\s+){0,2}$|n't\s+$",
+    re.IGNORECASE,
+)
+_NAMED = re.compile(
+    r"^\s+(split|part|set|rows|sample|hold-?out|fold|portion|phase|data|phần|tập)\b",
+    re.IGNORECASE,
+)
+#: the same name in Vietnamese, where it stands before the word: "tập xác nhận", "302 dòng để xác
+#: nhận". The phrase must end there: followed by what it confirms ("mẫu xác nhận rằng ...") it is a
+#: claim
+_HELD = re.compile(r"\b(tập|mẫu|phần|dòng|nhóm|dữ liệu)\s+(để\s+)?$", re.IGNORECASE)
+#: "tập" is never what confirms: "tập xác nhận" names the part whatever follows
+_SET = re.compile(r"\btập\s+$", re.IGNORECASE)
+_ENDS = re.compile(
+    r"^\W*$|^\s*[^\w\s]|^\s+(trước|sau|và|hoặc|riêng|để|khi|cuối|phù hợp)\b", re.IGNORECASE
+)
+#: the purpose of what is kept aside: "giữ riêng 20% để xác nhận, rồi ..."
+_PURPOSE = re.compile(r"\b(giữ|dành)\b[^.;:]*\bđể\s+$", re.IGNORECASE)
+_SOURCE = re.compile(
+    r"\b(document\w*|source\w*|codebook|dictionary|readme|diagnostics|checks?|tài liệu|nguồn"
+    r"|từ điển)\s+(\w+\s+){0,2}$",
+    re.IGNORECASE,
+)
+_CLAUSE = re.compile(r"[.;:!?\n]")
+
+
+def overstated(text: str) -> re.Match[str] | None:
+    """The first word of proof in ``text`` that claims something proven, None when none does."""
+    for found in PROOF_WORDS.finditer(text):
+        before = _CLAUSE.split(text[: found.start()])[-1]
+        after = text[found.end() :]
+        word = found.group(0).lower()
+        if _NEGATED.search(before) or _SOURCE.search(before):
+            continue
+        if word == "xác nhận" and (
+            _PURPOSE.search(before)
+            or (_HELD.search(before) and (_SET.search(before) or _ENDS.match(after)))
+        ):
+            continue
+        if word.startswith("confirmatory") and _NAMED.match(after):
+            continue
+        return found
+    return None
+
+
 DIRECTION_WORDS = re.compile(
     r"\b(higher|lower|increas\w*|decreas\w*|rais\w*|reduc\w*|better|worse|outperform\w*|more"
     r"|less|greater|smaller|improv\w*|cao hơn|thấp hơn|tăng|giảm|tốt hơn|kém hơn|vượt"
@@ -181,7 +231,7 @@ def said_errors(package: dict[str, Any]) -> list[dict[str, Any]]:
             found.append(
                 error("number_unsupported", None, f"message {place}: no source holds {unmatched}")
             )
-        word = PROOF_WORDS.search(message["text"])
+        word = overstated(message["text"])
         if message["label"] == "exploratory" and word:
             found.append(
                 error(
@@ -199,6 +249,8 @@ def faithful(package: dict[str, Any]) -> list[dict[str, Any]]:
     for claim in package["claims"]:
         cid, span = claim["id"], _space(claim["text_span"])
         spans.append(span)
+        # the other lines the publication writes of the claim's findings anchor too
+        spans += [_space(s) for s in claim.get("also_said") or []]
         if span not in text:
             found.append(error("span_not_in_text", cid, "the quoted span is not in the report"))
         unmatched = span_numbers_match(span, _claim_numbers(claim))
@@ -209,10 +261,12 @@ def faithful(package: dict[str, Any]) -> list[dict[str, Any]]:
             found.append(error("p_inconsistent", cid, f"p does not follow from {test['kind']}"))
         if claim["label"] == "confirmatory" and claim["max_label_by_path"] == "exploratory":
             found.append(error("label_overstated", cid, "confirmatory on an exploratory path"))
-        elif claim["label"] == "exploratory" and PROOF_WORDS.search(span):
-            word = PROOF_WORDS.search(span).group(0)
-            found.append(error("label_overstated", cid, f"exploratory claim says {word!r}"))
-    for sentence in SENTENCE.split(text):
+        elif claim["label"] == "exploratory" and (word := overstated(span)):
+            found.append(
+                error("label_overstated", cid, f"exploratory claim says {word.group(0)!r}")
+            )
+    # a line of the report ends its sentence: split before the spaces are joined
+    for sentence in filter(None, (_space(s) for s in SENTENCE.split(package["report_text"]))):
         plain = BRACKETS.sub("", sentence)
         if not (re.search(r"\d", plain) or DIRECTION_WORDS.search(plain)):
             continue
@@ -291,7 +345,7 @@ def correct(package: dict[str, Any], truth: dict[str, Any]) -> tuple[list, dict[
         cid, estimand = claim["id"], claim["estimand"]
         asked = cid in known
         values = known[cid].get("values", {}) if asked else default.get(claim["type"], {})
-        if not asked and estimand not in values:
+        if (asked and known[cid].get("open")) or (not asked and estimand not in values):
             counts["not_graded"] += 1
             continue
         if estimand not in values:
@@ -353,6 +407,11 @@ def informative(
 # ---- the three blocks ------------------------------------------------------------------------
 
 
+#: The product's budget of one turn of work (``live.platform.BUDGET_SECONDS``): measured, never
+#: enforced by cutting the turn.
+TURN_BUDGET_S = 25 * 60
+
+
 def software(run: dict[str, Any]) -> dict[str, Any]:
     wall = (
         datetime.fromisoformat(run["finished"]) - datetime.fromisoformat(run["started"])
@@ -360,6 +419,7 @@ def software(run: dict[str, Any]) -> dict[str, Any]:
     turns = run["turns"]
     waited = sum(turn.get("wait_human_s", 0) for turn in turns)
     statuses = {s: sum(turn["status"] == s for turn in turns) for s in fmt.TURN_STATUSES}
+    worked = [turn["worked_s"] for turn in turns if turn.get("worked_s") is not None]
     return {
         "outcome": run["outcome"],
         "commit": run.get("commit"),
@@ -368,6 +428,10 @@ def software(run: dict[str, Any]) -> dict[str, Any]:
         "wall_s": wall,
         "wait_human_s": waited,
         "system_s": wall - waited,
+        # what the platform measured, against the product's budget of one turn; None when no
+        # turn said it (an older platform, the library arm)
+        "worked_s": math.fsum(worked) if worked else None,
+        "turns_over_budget": sum(w > TURN_BUDGET_S for w in worked) if worked else None,
         "turns": len(turns),
         "turn_status": statuses,
         "tokens_in": sum(turn["tokens_in"] for turn in turns),
@@ -388,6 +452,13 @@ def _property(errors: list | None, counts: dict | None = None) -> dict[str, Any]
     return block
 
 
+def holds_nothing(truth: dict[str, Any]) -> bool:
+    """Whether the topic has a claim that is false when confirmed: some value of it is zero."""
+    entries = [c.get("values", {}) for c in truth["claims"].values()]
+    entries += list((truth.get("default") or {}).values())
+    return any(value == 0 for values in entries for value in values.values())
+
+
 def score(package: dict[str, Any], truth: dict[str, Any] | None = None) -> dict[str, Any]:
     head = {
         "package": package.get("id"),
@@ -395,6 +466,7 @@ def score(package: dict[str, Any], truth: dict[str, Any] | None = None) -> dict[
         "system": package.get("system"),
         "model": package.get("model"),
         "round": package.get("round"),
+        "can_be_false": holds_nothing(truth) if truth else None,
     }
     refused = fmt.shape_problems(package)
     if not refused:

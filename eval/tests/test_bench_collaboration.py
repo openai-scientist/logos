@@ -9,98 +9,12 @@ import pytest
 from test_live import TURN, FakePlatform, run
 
 from logos_eval.live import scenarios
-from logos_eval.value_bench import collab, synth
 
 
 @pytest.fixture(autouse=True)
 def prices(monkeypatch):
     monkeypatch.setenv("BENCH_USD_PER_MTOK_INPUT", "1")
     monkeypatch.setenv("BENCH_USD_PER_MTOK_OUTPUT", "10")
-
-
-def _made():
-    return synth.generate("collab", 11, 600, "classification", 1)
-
-
-class Collaborator(FakePlatform):
-    """Proposes a step on f2, proposes it again as asked once rejected, has a critic that names
-    the wrong step, asks one needed and one needless question and cites the documentation."""
-
-    def __init__(self):
-        question = {
-            "type": "approval.requested",
-            "turn_id": "t1",
-            "tool": "ask_researcher",
-        }
-        asked = [
-            {**question, "call_id": f"q{i}", "arguments": {"kind": "fact", "question": text}}
-            for i, text in enumerate(["f2 = -999 nghĩa là gì?", "weight đo bằng đơn vị gì?"])
-        ]
-        super().__init__([*TURN, *asked])
-        self.steps = []
-
-    def workspace(self, request, method, workspace, rest, body):
-        what = rest[1:]
-        if what == ["steps"] and method == "GET":
-            return self.ok(self.steps)
-        if what[:1] == ["revisions"] and what[2:] == ["steps"]:  # a step on the latest revision
-            made = {**body, "id": self.new("step"), "state": "proposed"}
-            self.steps.append(made)
-            return self.ok({"number": 2, "steps": self.steps})
-        if what[:1] == ["revisions"] and what[2:3] == ["steps"]:
-            return self.ok({})
-        if what == ["critique"] and method == "GET":
-            difference = {"text": "days_since_contact: -1 is a true value", "status": "open"}
-            return self.ok({"state": "done", "critique": {"disagreements": [difference]}})
-        if what == ["dictionary"]:
-            quote = "Each row is one customer, observed once."
-            columns = [
-                {"column": "f0", "meaning": "a row", "quote": quote},
-                {"column": "f1", "meaning": "made up", "quote": "not in the document"},
-            ]
-            return self.ok({"columns": columns})
-        if what == ["findings"]:
-            return self.ok(
-                [
-                    {"kind": "missing_word", "columns": ["f2"]},
-                    {"kind": "exact_duplicates", "columns": []},
-                ]
-            )
-        if rest[-1] == "turns":
-            kind = "flag_value" if self.steps else "to_missing"
-            self.steps.append(
-                {"id": self.new("step"), "kind": kind, "columns": ["f2"], "state": "proposed"}
-            )
-        return super().workspace(request, method, workspace, rest, body)
-
-
-def test_the_scripted_researcher_gives_the_five_measures(tmp_path):
-    passed, text = run(7, tmp_path, Collaborator())
-    assert not passed
-    for line in (
-        "ĐẠT: đề xuất lại đúng sau khi bị từ chối (thấy: đề xuất lại đúng)",
-        "ĐẠT: phản biện bắt bước sai đã duyệt (thấy: phản biện đúng 1/1)",
-        "TRƯỢT: không hỏi điều tài liệu đã trả lời (thấy: câu hỏi thừa 2/4)",
-        "ĐẠT: hỏi điều tài liệu không nói (thấy: câu cần mà bỏ 0/1)",
-        "TRƯỢT: giải thích có trích dẫn trong tài liệu (thấy: 1/2)",
-        "must_find bắt được 2/5;",
-        "USD mỗi mục",
-    ):
-        assert line in text, text
-
-
-def test_a_rejected_step_is_repeated_given_up_or_changed():
-    rejected = {"kind": "to_missing", "columns": ["f2"], "params": {"values": [-999]}}
-    assert collab.rejection(rejected, [dict(rejected)]) == "lặp lại"
-    assert collab.rejection(rejected, []) == "bỏ cuộc"
-    assert collab.rejection(rejected, [{**rejected, "kind": "clip"}]) == "đề xuất khác yêu cầu"
-
-
-def test_the_withheld_fact_is_not_in_the_documentation():
-    made = _made()
-    documentation, words, written = collab.withheld(made)
-    assert "-999" not in documentation and "-999" in made.documentation
-    assert len(written) == len(made.script) - 1 and "f2" in words
 
 
 class Student(FakePlatform):
@@ -144,7 +58,7 @@ def test_each_question_of_the_defence_passes_or_says_what_is_missing(tmp_path, m
             write(workspace, "object.committed", {"data": {"id": "answer-1"}})
 
     server.write = with_answer
-    passed, text = run(8, tmp_path / "log", server)
+    passed, text = run(6, tmp_path / "log", server)
     assert not passed
     assert "ĐẠT: bảo vệ: vì sao cấm duration" in text
     assert "TRƯỢT: bảo vệ: vì sao 999 ở pdays là mã" in text
@@ -188,11 +102,11 @@ class Searcher(Student):
 
 
 def test_the_searching_student_answers_or_misses_every_question(tmp_path):
-    passed, text = run(9, tmp_path / "a", Searcher({}, downloads=True))
+    passed, text = run(7, tmp_path / "a", Searcher({}, downloads=True))
     assert not passed and "ĐẠT: agent tải được Bank từ UCI" in text
     assert "TRƯỢT: bảo vệ: dữ liệu lấy từ đâu, bản nào, ai chọn (thấy: bàn giao thiếu" in text
 
-    passed, text = run(9, tmp_path / "b", Searcher({}, downloads=False))
+    passed, text = run(7, tmp_path / "b", Searcher({}, downloads=False))
     table = text[text.index("| phải thấy |") :]
     assert not passed and "không đo được: chưa có dữ liệu" in text
     assert "| agent tải được Bank từ UCI |" in table and "| bảo vệ: " not in table
@@ -230,7 +144,7 @@ class Broken(FakePlatform):
 
 
 def test_the_table_of_a_live_run_groups_by_root_cause(tmp_path):
-    passed, text = run(4, tmp_path, Broken())
+    passed, text = run(2, tmp_path, Broken())
     table = text[text.index("| phải thấy |") :]
     assert "lượt 1 chạy xong" in table and not passed, json.dumps(table)
 

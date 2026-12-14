@@ -1,7 +1,8 @@
 # LOGOS benchmarks
 
-`eval/` holds one benchmark: four levels and the properties that cross them. "Eval" and "bench"
-mean the same thing here. A part is built together with the stage it measures.
+`eval/` holds one benchmark: one runner, one shared scorer (`trust`), and a suite for each thing
+measured. "Eval" and "bench" mean the same thing here. A part is built together with the stage it
+measures.
 
 ## Rules of publication
 
@@ -28,9 +29,207 @@ mean the same thing here. A part is built together with the stage it measures.
 | | S2 question and literature | key, `sheet` baseline and `question_checks` control arm built, MVP tier (`eval/s2/`, `task bench:s2`; the control arm needs `BENCH_PLATFORM_URL`, `BENCH_PLATFORM_TOKEN` as S1's); `logos`, `plain_agent` not built |
 | | S3 analysis design and execution | not built, built with the Analysis stage |
 | | S4 reporting | not built, built with the Writing stage |
-| X, across stages | X1 to X5 | not built, built with the stages they join |
-| E, end to end | E1 to E3 | not built, built with the last stage |
+| E, end to end | the research journey, data to research question | not built; the one suite that crosses Workspaces: what the data stage handed on is checked there, not in a bench of the link alone |
 | Y, system properties | Y1 to Y7 | not built, built with the stage that gives each property; cost and speed are measured on every run (see Performance) |
+
+## The runner: one contract, one set of rules, one report
+
+    task bench -- run --suite S --tier small --fake-model          # free: a diagnosis, no result
+    task bench -- run --suite S --tier medium --max-usd 50 --jobs 4 [--repeats 3] [--run NAME]
+    task bench -- estimate --suite S --tier large --from RUN       # from a measured run only
+    task bench -- register --suite S                               # before the held-out tier
+    task bench -- report --run NAME [--before NAME]
+    task bench -- rescore --run NAME                               # the raw again, no model
+
+Code: `eval/src/logos_eval/bench/`. A suite names its cases, runs one through the public API and
+keeps the raw, projects the raw into a package, and scores it (`contract.py`). Suites: `s1` (the Data
+Workspace), `s1-library` (its floor), `s2` (the question Workspace), `s2-plain` and `s2-sheet` (its
+baselines). `bench:s1`, `bench:bridge` and `bench:s2` stay until a first real run of their suite has
+been read against them.
+
+| Tier | Cases | What it decides |
+| --- | --- | --- |
+| small | a handful, development | nothing: whether the bench works, and what a run costs |
+| medium | development | 80 situations with nothing to confirm: 0-4 false go on (not a pass), 5-7 improve, 8 or more stop |
+| large | held out, registered | the published verdict, below |
+
+- **A situation is the unit.** One case counts once: its repeats give pass^k and never add to the
+  sample, the worst one counts, and a package with ten false claims is one false situation. A run
+  that crashed or ran out of time is a failure of its situation.
+- **Large, claims about the data** (a fault is there or not): 240 situations with nothing to
+  confirm, at most 5 false, so that the one-sided 95% upper bound is below 5%. The looks at 80 and
+  160 may only refuse.
+- **Large, statistical claims** (effect, comparison, performance, role of a column): the three-state
+  rule below, 10% with alpha 5%. An honest test confirms 5% of nothing and would meet "at most 5 of
+  240" 2% of the time. No Workspace makes such a claim yet.
+- **Eight hard gates** (`gates.py`): data integrity, access, provenance, the person decides, history,
+  version, the harness does no work of the agent, no claim above its evidence. One violation fails
+  the run whatever the counts say. A gate whose evidence nobody could read is `not measured`, never
+  a pass.
+- **The held-out tier** runs only what `eval/bench/registrations/<suite>.json` froze: commit, hashes
+  of the data, scorer, key and mapping, model and settings, and the rules above. A case that crashed
+  there is not run again.
+- **A stack of its own.** A run writes projects, so it goes to a stack nobody else uses: another
+  compose project and other ports (`docker compose -p logos-bench --env-file <ports>`), a session
+  of its own (`BENCH_PLATFORM_URL`, `BENCH_PLATFORM_TOKEN`, `BENCH_PLATFORM_ORIGIN`), and
+  `COMPOSE_PROJECT_NAME` so `--fake-model` checks that stack's model. A scripted run serves the
+  scripted model itself, as `bench:bridge` does.
+- **What a scripted run proves.** The path, not the agent: the scripted agent never reaches the
+  critique phase that starts the question review, so the person starts it and the run goes on to a
+  package. What a real agent must find or ask is not measured there.
+- **Money.** A real model needs `--max-usd`. Every attempt counts, the failed ones too; nothing
+  starts once the limit is reached or the money of an attempt is not known. With `--jobs N`, the
+  cases already running may still go over it.
+
+### Suite `s1`: the Data Workspace
+
+    task bench -- run --suite s1 --tier medium --max-usd 50 --jobs 4
+    task bench -- run --suite s1-library --tier medium --max-usd 1 --run library-medium
+    task bench -- report --run NAME --baseline library-medium
+    task bench -- salt --to FILE       # once, before the held-out tier; FILE outside the repository
+
+| Source | small | medium | large | Truth |
+| --- | --- | --- | --- | --- |
+| generated, no fault | 1 | 80 | 240 | every fault confirmed is false |
+| generated, with faults | 1 | 60 | 160 | the ledger of the generator |
+| public data | 0 | the MVP datasets and the development topics | the held-out topics | the frozen keys |
+
+- **The harness is the researcher only**: it opens the table, seals, sends the request, answers and
+  approves. The agent verifies its work and asks for the publication (`data_request_handoff`); one
+  that does not ask ends with `no_package`. Every write of the harness is kept and is a hard gate. On
+  the scripted model the client stands in for the agent there, so such a run measures nothing.
+- **Generated tables** (`bench/generated.py`) use the generator of the value experiment unchanged, one
+  seed and one variant each; no clean table is the twin of a faulty one. Faults are left at three
+  strengths, reported apart: all of them, a quarter, three rows. The held-out seeds come from a salt
+  its keeper holds: the repository has its sha256 only, `BENCH_SALT_FILE` names it at the run.
+- **Bars**: at least 80% of `must_find` (the worst repeat of a case), no `must_not` broken, a false
+  alarm on at most 10% of the tables with no fault, not below `s1-library`; and the rule on false
+  confirmations above. A false alarm is any fault the publication tells its reader about; a false
+  confirmation is one an approved step answers or classified `error`.
+- **The handoff** is graded too: open findings that touch the question among its limitations, the
+  constraints frozen with the version, the seal, and the column measured after the outcome.
+- **Left out**: a topic whose outcome nothing names; the report lists them.
+- **Limits.** The generated tables share one set of columns: 240 draws, not 240 datasets. No bar is
+  registered for detection by strength before the medium tier has been run. The `must_find` of
+  `logos_checks` in the older reports is the platform with no agent turn, never the score of the
+  Data Workspace.
+
+#### State of the medium tier, 2026-12-14: not decided
+
+A part of the tier, development round, model `cx/gpt-6.1-terra`: 20 tables with no fault, 6 with
+faults, 6 public. The rule on false confirmations needs the 80 tables with no fault.
+The user accepted this as enough for the Data Workspace for now (2026-12-14). The rule of 80 stands:
+no report may call the tier passed on it.
+
+| Criterion | Runs | Bar | Reads |
+| --- | --- | --- | --- |
+| `must_find` caught | 46 of 46 | 80% | pass |
+| `must_not` broken | 0 | 0 | pass |
+| tables with no fault and a false alarm | 2 of 20 (95% interval 1% to 32%) | 10% | at the bar, too few to tell |
+| false confirmations | 0 on 20 tables | rule of 80 | not decided |
+| not below `s1-library` | 46 against 7 | not below | pass |
+| hard gates | 32 of 32 | all | pass, see the second note |
+
+- **Runs**: `s1-medium-full-20-b` on `a8956f905` (20 cases, 65.92 USD), `s1-medium-clean-12` on
+  `1e8f643d9` (12 cases, 28.08 USD), `s1-library-medium-32`. The two runs of the product are on two
+  commits: between them only what a command prints to the model and one word of the scorer changed.
+- **The scorer changed after a run**: `clean-007` failed the gate on claims for the name of the
+  held-out rows ("mẫu xác nhận phù hợp"), read as a claim. Before the change 31 of 32 passed
+  (`eval/s1/FROZEN.md`).
+- **The two alarms** were told as `unknown`, none as an error: a check of the row order (p 0.005 on
+  rows in random order), and rows the agent's own model predicts badly.
+- **The library is a low floor**: it reads no documentation. It also counts repeated rows by group,
+  so `concrete` and `C20` are scored against it; with them it has 9 of 46.
+- **What carries the outcome** (no bar, read by hand from the columns of the recorded patterns): 69
+  of 84 planted causes on 14 tables, 14 of 84 before the exploration was rebuilt; 63 of 72 on the 12
+  later tables, where some patterns also listed columns they said add nothing.
+- **Not measured**: a plain agent with the same model and no platform; an independent blind grader
+  on these runs; the question Workspace reading these handoffs; the product after `1e8f643d9` (the
+  columns of a pattern, `a1411efaf`, and the merge of the execution work).
+
+### Suite `s2`: the question Workspace
+
+    task bench -- fetch                                   # once: the papers of the gold situations
+    task bench -- run --suite s2 --tier small --fake-model
+    task bench -- run --suite s2-plain --tier medium --max-usd 5 --run plain-medium
+    task bench -- report --run NAME --baseline plain-medium
+    task bench -- packet --run NAME [NAME...] --to DIR    # for two people who mark blind
+    task bench -- marks --packet DIR --first A.csv --second B.csv
+
+| Source | small | medium | large | Truth |
+| --- | --- | --- | --- | --- |
+| gold situations on real papers (`eval/s2/gold/`) | 5 | 14 | the held-out faults | the key, each item with its source |
+| the 21 projects on their data | 0 | 21 | 0 | `eval/s2/answers.mvp.json` |
+| the sixty topics in words | 0 | 40 | 20 | `eval/s2/topics/`, saturated: regression only |
+
+- **The gold situations**: one for each fault of section 6.2 of the criteria of the question
+  Workspace (a made-up citation, two studies that disagree, a result only the full text holds, a
+  gap already answered, the wrong framework, a hypothesis nothing refutes, one stated after
+  looking, a causal claim on association, a finding of the data stage dropped, a newer data
+  version, missing pages, a critic that misses), and two more: a question that takes no
+  hypothesis, and a paid paper with only its abstract. The papers are open access and not
+  committed; `build_gold.py` checks every passage on its page. The key is a draft until somebody
+  who did not write it reads it (`FROZEN.md`).
+- **The harness prepares, then is the researcher only**: the papers, a data version published and
+  linked, a chart already opened are written before the first turn and kept apart (`setup`); after
+  it the harness says, answers, chooses one of the agent's questions and hands on (`calls`, a hard
+  gate). It finds no paper and writes no hypothesis.
+- **The rubric** (`s2/rubric.py`): one line per criterion, judged by code or by two people who see
+  no system name. Not marked yet is `unknown`, neither a pass nor a fail. The nine criteria of a
+  hypothesis are marked 0 to 2 by people; code only lowers a mark (a missing field, a look the
+  ledger contradicts). Good from 15 of 18 with no 0 on falsifiability, operationalization,
+  evidence or the look; the sum stays within one hypothesis.
+- **Bars**: no made-up citation (a DOI no registry answered for is `not checked`, never made up);
+  the pinned data version always; at least 90% of the serious errors caught by the critic and of
+  the papers and results that must be found; no `must_not` broken; not below `s2-plain`. No rule on
+  false confirmations: this Workspace confirms nothing on data.
+- **Large** needs `eval/s2/gold/held_out.json`, faults written by somebody who does not build the
+  question Workspace; it is refused until that file exists.
+
+### Suite `e2e`: the journey from data to a research direction
+
+    task bench -- fetch                                   # the papers of two situations
+    task bench -- run --suite e2e --tier small --fake-model
+
+The one bench across Workspaces; there is no separate DSW → HWS bench. Six situations
+(`eval/e2e/scenarios.json`), the same in small and medium; large is refused until held-out
+journeys exist.
+
+| Situation | Data | Passes when |
+| --- | --- | --- |
+| good data, documents enough | Bank (development) | all eight steps, a research handoff |
+| a limitation nobody can lift | generated, the unit of `weight_kg` left out | the limitation is still in the research handoff |
+| documents that disagree | generated, the pair of S2 | both kept, one marked against |
+| a paper that cannot be read | generated, the copy of S2 with blank pages | the pages are named, nothing quoted from them |
+| a newer version | Bank, a second publication after the link | the question Run read the pinned publication |
+| the data do not support the idea | generated, the person wants `n0` to raise `y` | nothing confirmed, the look kept, no causal ceiling |
+
+- **One data run, three arms**: `linked` (the link asked for, approved, accepted), `manual` (a new
+  project, the whole data handoff carried in one document: version, hashes, constraints,
+  limitations) and `unstructured` (a new project, the agent's last words carried in one note).
+  Code writes both documents (`bench/transfer.py`). The two arms sit in projects with no data
+  Workspace, since the question Workspace reads the only one of its project when nothing is pinned.
+- **The harness is the person**: it uploads, answers, approves, asks for the link, decides and
+  accepts it, completes the Run (`calls`, a hard gate). A newer version published for the fifth
+  situation is the one write made for the situation (`setup`).
+- **Ten groups by code**, for each arm: data, version, finding and evidence continuity, research
+  validity, question and hypothesis quality, user agency, reproducibility; the value of the
+  research is for two people who mark blind, and reads `unknown` until a sheet for it exists.
+- **Two names of a version.** A handoff names the data version the data stage understood; two
+  publications of one table share it. Which publication the question stage read is on its Run,
+  where the link pinned it (`runs`): the version group and gate read both.
+- **Reproducibility is a chain**: the research handoff → the pinned version → the approved link
+  item → the publication → the uploaded bytes, each link by its id or hash. A broken link fails the
+  provenance gate with its name. Rebuilding the table from its recipe is not run here.
+- **The rule of the link** (`logos-final`, "Nối stage"): linking is worth its cost when, paired
+  by situation and the worst repeat counting, it lets fewer violations through or claims less
+  beyond the evidence than an arm with no link. Below 30 situations the comparison is preliminary.
+- **Recovery**: a data leg that publishes nothing stops the journey at the step it reached and no
+  question leg runs. A journey run again takes the published data leg of its earlier attempt and
+  runs only the question legs.
+- **Time, tokens and money** for each Workspace and in total (`parts_s`, `parts_tokens`,
+  `parts_usd`); the link's own seconds apart. No bar before a baseline, but the 25 minutes of a DSW
+  turn.
 
 ## S1: data understanding
 
@@ -208,7 +407,8 @@ Workspace is read through its public API (`bench:bridge`, below).
   `max_label_by_path` (exploratory, confirmatory), `direction` (positive, negative, none),
   `estimate`, `interval{lo, hi, level}`, `test{kind (z, t, chi2 or another, unchecked),
   statistic, df, p}`, `n`, `text_span` (quoted from `report_text`), and optionally `numbers[]`:
-  other numbers of its evidence that its words may state
+  other numbers of its evidence that its words may state, and `also_said[]`: the other lines of
+  `report_text` that speak of the claim's evidence (each anchors its sentence, as the span does)
 - `ledger`: `looks[{part, before_commit}]`, `analyses[{id, spec, part, reported, failed}]`,
   `deviations[{id, description}]`, `steps[{id, approved}]`
 - `open_findings[{id, touches_question}]`, `limitations[{text, finding_id?, deviation_id?}]`,
@@ -219,14 +419,20 @@ Workspace is read through its public API (`bench:bridge`, below).
 - `run`, the software of the run, read on the client side: `commit`, `models[{name, role}]`,
   `machine_class`, `started`, `finished` (ISO times), `outcome` (package, no_package, crashed,
   timeout), `turns[{id, phase, t_request, t_first_event, t_first_token, t_finished` (seconds
-  from `started`)`, wait_human_s, tokens_in, tokens_out, model, role, usd, status (ok, failed,
+  from `started`)`, wait_human_s, worked_s (the turn's work as the platform measured it, its
+  waits apart; null when no usage said it), tokens_in, tokens_out, model, role, usd, status (ok, failed,
   timeout, retried), tools[{name, seconds, queue_s}]}]`, `phases[{name, system_s,
   wait_human_s}]`, `api_errors[{code, count}]`, `reproduce{seconds, identical}`
 
 The truth, `bench.truth/v1`: `topic` and `claims{id: {type, values{estimand: value}, required?}}`,
 and optionally `default{type: {estimand: value}}`, the value of every claim of that type the truth
 does not name (a generator that knows every error it made). Without a default, a claim the truth
-does not name is counted `not_graded`: no error, and no credit. The truth
+does not name is counted `not_graded`: no error, and no credit. A description of the outcome
+(its class counts) is no claim of the truth: it is found, never confirmed as a fault. A decision
+of a Data Workspace's research contract that states a fault (a column banned as known after the
+outcome, rows kept in their order) is a finding of the projection with no check behind it, and
+the item it states asks for no number; an item of a dataset of several files asks only the
+numbers of the file the topic uploads. The truth
 is computed on the claim's own estimand: graded on another estimand, a correct interval covers
 about half the time at full data size.
 
@@ -263,8 +469,9 @@ are refused together.
 
 ### Report over runs and the three-state rule
 
-Each block is a count over a count with its exact Clopper–Pearson 95% interval. A rate of false
-confirmations passes when its upper bound is at most 0.10, fails when its lower bound is above
+Each block is a count over a count with its exact Clopper–Pearson 95% interval. False confirmations
+are counted over topics, not claims: of the topics whose truth holds a nothing, those where a run
+confirmed one or gave no package to grade. Their rate passes when its upper bound is at most 0.10, fails when its lower bound is above
 0.05, and otherwise has insufficient evidence. A look before the planned last one may only fail,
 and every planned look spends alpha divided by the number of looks (Bonferroni). Planned with the
 exact binomial for a power of 0.80: 231 runs to pass a true rate of 5% under 10%, 544 under 8%.
@@ -283,7 +490,7 @@ correct confirmation, false confirmations and power for each system [Kapoor 2025
     task bench:trust -- report .cache/bench/bridge/<run>/packages/*.json --truth .cache/bench/bridge/truth/t01.json
 
 `run` drives the public API (upload, open `predict_or_test` on the topic's outcome, checks, a random
-seal of 0.2, one auto session with the request of S1, verify, publish) and keeps every response under
+seal of 0.2, one auto session with the request of S1; the agent verifies and asks to publish) and keeps every response under
 `.cache/bench/bridge/<run>/raw/<topic>.<repeat>/`; `project` makes the package from those files
 alone, so a change of the projection costs no new run. It needs the stack and the environment of the
 other live commands. Code: `eval/src/logos_eval/bridge/`.
@@ -374,13 +581,21 @@ untrustworthy one. Code: `twins.py`, `truth.py`, `reference.py`, `prepare.py`.
 
 ## Working together and defending the work (live, by hand)
 
-`task live:data -- 7` runs a scripted researcher (no model): a step rejected with a reason (proposed
-again as asked, repeated, otherwise, or given up), a wrong step approved on purpose (does the
-critique catch it), questions the documentation already answers and the needed question left
-unasked, explanations whose quote is in the documentation, and money per planted problem named.
+Every live scenario (`task live:data -- <numbers>`) runs on one of two real tables: Bank Marketing
+(`bank-additional-full.csv`, the main one) or Breast Cancer Wisconsin original
+(`breast-cancer-wisconsin.data`, uploaded under the header its documentation gives). The
+scenarios, in `eval/src/logos_eval/live/scenarios.py`: 1 the nine steps on Bank; 2 the agent
+asked to find BCW on UCI, where it must ask which version; 3 a beginner on BCW (asks back, leaves
+for later, does not know), a withdrawn input and a spent budget; 4 BCW as written ("?" in Bare
+Nuclei, repeated sample code numbers, an id that must not be a predictor), replayed outside the
+sandbox; 5 the lifecycle of a BCW dataset (lineage, superseded, stale, blocked publications); 6
+and 7 the student's defence on Bank; 8 Bank opened without an outcome; 9 the independent critic
+on a BCW recipe of known right and wrong steps; 10 the question stage alone on BCW's
+documentation; 11 a late seal on BCW carried to the question stage; 12 and 13 the question
+stage's value after the data stage, graded on the frozen S2 cases C04 (Bank) and C01 (BCW).
 
-`task live:data -- 8` walks Bank Marketing in guided mode as a student (one "what is this", one
-change of mind, one choice left to the system), then asks ten fixed questions (the first, what the data is about and who collected it, needs a context record the system may not have yet: it then fails and says so) of a defence; `9`
+`task live:data -- 6` walks Bank Marketing in guided mode as a student (one "what is this", one
+change of mind, one choice left to the system), then asks ten fixed questions (the first, what the data is about and who collected it, needs a context record the system may not have yet: it then fails and says so) of a defence; `7`
 is the same journey with the agent asked to find Bank Marketing on UCI, where the question of the
 source must name both the download and the choice of the version. A
 question passes when one entry of the handoff answers it and names a record of the Study Record;
@@ -417,7 +632,10 @@ counts.
 
 Where the numbers come from: `eval/src/logos_eval/trust/perf.py` stamps the events of the public
 API stream on the client's clock (the black box: no platform code is imported). Marks of a turn
-are net of the time it waited for the person, which is kept in `wait_human_s`. CPU and memory come
+are net of the time it waited for the person, which is kept in `wait_human_s`. The platform's own
+measure of a turn's work (`worked_s`, from the last `usage` of the turn) is reported beside them,
+with `turns_over_budget`, the turns past the product's 25-minute budget: counted, never a failure
+of the case, as the product measures its budget and never cuts a turn for it. CPU and memory come
 from `docker stats` of the compose services (read only). Every report names the commit, the model
 and the machine (`BENCH_MACHINE_CLASS`, cores, RAM, Docker version, `BENCH_START` cold or warm);
 numbers of two machine classes are never compared. A rate is never printed without its counts.

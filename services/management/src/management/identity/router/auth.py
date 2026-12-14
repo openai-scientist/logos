@@ -87,7 +87,6 @@ from management.projects.models import (
     Project,
     ProjectMembership,
 )
-from management.runners.models import Runner
 
 logger = logging.getLogger(__name__)
 
@@ -480,13 +479,6 @@ async def delete_my_account(
         delete(NotificationPreference).where(NotificationPreference.user_id == user.id),
     ):
         await db.execute(statement.execution_options(synchronize_session=False))
-    # A runner the user registered must stop working with the account.
-    await db.execute(
-        update(Runner)
-        .where(Runner.created_by_user_id == user.id, Runner.revoked_at.is_(None))
-        .values(revoked_at=datetime.now(UTC))
-        .execution_options(synchronize_session=False)
-    )
     # The row stays so that what the user made in other people's projects, and the audit log,
     # keep pointing at an id. Nothing that names the person stays on it.
     anonymous = f"deleted-{user.id.hex}@deleted.invalid"
