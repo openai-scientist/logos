@@ -34,3 +34,21 @@ def test_a_label_or_a_note_cannot_carry_a_value_out():
         _checked({"items": [{**ITEM, "low": 0.5, "high": 0.5}]}, 5, code=code)
     with pytest.raises(ValueError, match="fewer than 5"):
         _checked({"items": [{**ITEM, "n": 4}]}, 5, code=code)
+
+
+def test_a_table_leaves_only_as_groups_and_a_curve_names_its_columns():
+    rows = [{"fifth": 1, "share": 0.2, "n": 40}, {"fifth": 2, "share": None, "n": 41}]
+    table = {"title": "share by fifth", "rows": rows, "x": "fifth", "y": "share"}
+    kept = _checked({"items": [], "tables": [table]}, 5)["tables"][0]
+    assert kept["rows"] == rows and (kept["x"], kept["y"]) == ("fifth", "share")
+    with pytest.raises(ValueError, match="at least one item or table"):
+        _checked({"items": []}, 5)
+    with pytest.raises(ValueError, match="fewer than 5"):
+        _checked({"items": [], "tables": [{**table, "rows": [{**rows[0], "n": 4}]}]}, 5)
+    with pytest.raises(ValueError, match="two columns"):
+        _checked({"items": [], "tables": [{**table, "y": "rate"}]}, 5)
+    # where the data may not reach the model, a cell cannot carry a value out either
+    named = {**table, "rows": [{**rows[0], "who": "Nguyen"}]}
+    words = frozenset({"share", "by", "fifth", "n", "who"})
+    with pytest.raises(ValueError, match="only words of the code"):
+        _checked({"items": [], "tables": [named]}, 5, words=words)

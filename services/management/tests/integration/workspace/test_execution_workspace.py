@@ -40,8 +40,8 @@ from management.workspace.data.sandbox import image as sandbox_image
 from management.workspace.design.routes import settle_reviews
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
+from management.workspace.execution import initiative
 from management.workspace.execution import service as execution
-from management.workspace.execution.analyse import analyse
 from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
@@ -95,7 +95,6 @@ def confirmable(monkeypatch):
     """The data stage's handoff reaches confirmation. Its conditions (a confirmatory seal before
     any look, the unit known, timing answered, leakage checked) are the Dataset Workspace's and
     tested there; here the bank table stands for a version that met them."""
-    from management.workspace.data import service as data_service
 
     handoff = data_service.handoff
 
@@ -194,6 +193,8 @@ async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, lis
 async def test_a_family_runs_confirms_once_is_read_together_and_packed(
     harness: Harness, confirmable, monkeypatch, tmp_path: Path
 ):
+    # every step asked for by hand: what the platform does by itself has its own test below
+    monkeypatch.setattr(harness.app.state.settings, "workspace_execution_proactive", False)
     async with harness.client() as client:
         s = await study(harness, client)
         user = s.session["user"]["id"]
@@ -245,6 +246,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             f"{projects}/links/{link['id']}/response", json={"accept": True}, headers=s.headers
         )
         assert accepted.status_code == 200, accepted.text
+        await execution.settle()
 
         base = f"{s.base}/{exec_ws['id']}/execution"
         state = (await client.get(base)).json()["data"]
@@ -253,7 +255,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         phases = (await client.get(f"{s.base}/{exec_ws['id']}/phases")).json()["data"]
         assert [p["key"] for p in phases["phases"]] == [
             "receive", "run", "confirm", "read", "package"]  # fmt: skip
-        assert phases["current"] == "receive"
+        assert phases["current"] == "run"  # the locks and the data hold: nobody proposes a move
 
         not_yet = await client.post(f"{base}/seal", json={"reason": "Confirm the family now."},
                                     headers=s.headers)  # fmt: skip
@@ -391,6 +393,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         outputs = {k: json.loads(json.loads(v)["execution"]) for k, v in raw.items()}
         assert outputs["st"]["family"]["members"][0]["reads"]["outcome"]
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
+        assert outputs["st"]["sealed_looks_left"][first] == 5
         forks = {x["id"]: x for x in outputs["st"]["family"]["members"][0]["forks"]}
         assert forks["robust_standard_errors"]["by"] == "assistant"
         assert outputs["an"]["failure"] is None and outputs["an"]["reproduced"] is True
@@ -538,6 +541,167 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert by_key["confirm"]["decision"] == "complete", by_key["confirm"]
         assert by_key["read"]["decision"] == "complete" and by_key["package"]["decision"] in (
             "complete", "open")  # fmt: skip
+        await execution.settle()  # the step after the package ends in this test's loop
+
+
+async def _received(harness, client, s, design_ws, key) -> str:
+    """The locked family handed on and its link accepted: the Execution Workspace's base route."""
+    hand = f"{s.base}/{design_ws['id']}/design/families/{key}/hand-on"
+    handed = await client.post(hand, headers=s.headers)
+    assert handed.status_code == 201, handed.text
+    runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
+    run = next(r for r in runs if r["status"] == "running")
+    await client.post(f"{s.base}/{design_ws['id']}/runs/{run['id']}/finish",
+                      json={"status": "completed"}, headers=s.headers)  # fmt: skip
+    exec_ws = await workspace(client, s, kind="execution", name="Execution")
+    links = f"{s.base[: -len('/workspaces')]}/links"
+    link = (await client.post(
+        links, headers=s.headers,
+        json={"source_workspace_id": design_ws["id"], "target_workspace_id": exec_ws["id"],
+              "run_id": run["id"], "message": "Run the locked family as planned"},
+    )).json()["data"]  # fmt: skip
+    await client.post(f"{links}/{link['id']}/decision",
+                      json={"version": 1, "decision": "approve"}, headers=s.headers)  # fmt: skip
+    accepted = await client.post(
+        f"{links}/{link['id']}/response", json={"accept": True}, headers=s.headers
+    )
+    assert accepted.status_code == 200, accepted.text
+    return f"{s.base}/{exec_ws['id']}"
+
+
+async def _quiet(harness: Harness) -> None:
+    """Until nothing goes on by itself: runs, steps and turns start one another."""
+    for _ in range(50):
+        await execution.settle()
+        await settle(harness)
+        if not (execution._tasks or initiative.tasks):
+            return
+    raise AssertionError("the Workspace kept going")
+
+
+CURVE = """
+t = table.assign(y=y, half=np.arange(len(table)) * 4 // len(table))
+g = t.groupby("half").agg(share=("y", "mean"), n=("y", "size")).reset_index()
+low, high = interval(lambda r: r.y.mean(), t)
+save([{"label": "share positive", "estimate": t.y.mean(), "low": low, "high": high, "n": len(t)}],
+     tables=[{"title": "Share positive along the table", "rows": g, "x": "half", "y": "share"}])
+"""
+
+
+async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
+    harness: Harness, confirmable, monkeypatch
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        user = s.session["user"]["id"]
+        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            await _lock(harness, design_ws, view, user)
+        harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+        reviewer = ScriptedModel([
+            [function_call("review_read", {}, call_id="r1")],
+            [function_call("review_point", {"on": "H1", "text": "The draft leaves out the time.",
+                                            "evidence": ["drafts"]}, call_id="p1")],
+            [assistant_message("One point.")],
+            [function_call("review_read", {}, call_id="r2")],
+            [assistant_message("No point left.")],
+        ])  # fmt: skip
+        reviewer.model = "independent-execution-reviewer"
+        harness.app.state.workspace_models = lambda role: (
+            reviewer if role == Role.CRITIC else s.model
+        )
+        first = views[0]["id"]
+        s.model.extend([
+            # asked once the development runs are in
+            [function_call("execution_study", {}, call_id="study")],
+            [function_call("execution_analyse",
+                           {"design": first, "part": "development", "code": CURVE,
+                            "purpose": "Does the outcome drift along the table?"},
+                           call_id="curve")],
+            [assistant_message("It is steady.")],
+            # asked once the family is read
+            [function_call("execution_draft_conclusion",
+                           {"member": "H1", "text": "Older clients agree more often.",
+                            "papers": [{"paper": "paper 9", "relation": "agrees", "why": "x"}]},
+                           call_id="unread_paper")],
+            [function_call("execution_draft_conclusion",
+                           {"member": "H1", "text": "Older clients agree more often."},
+                           call_id="draft")],
+            [assistant_message("A draft waits for you.")],
+        ])  # fmt: skip
+
+        ask = initiative._ask
+
+        async def scripted(app_state, workspace, user_id, moment, family):
+            if moment.key == "reviewed":  # the assistant takes up the point by the id it is given
+                point = moment.text.rsplit("\n- ", 1)[1].split(",", 1)[0]
+                s.model.extend([
+                    [function_call("execution_draft_conclusion",
+                                   {"member": "H1", "text": "In this period, older clients agree.",
+                                    "answers": [point]}, call_id="second")],
+                    [assistant_message("The draft now says the period.")],
+                ])  # fmt: skip
+            await ask(app_state, workspace, user_id, moment, family)
+
+        monkeypatch.setattr(initiative, "_ask", scripted)
+        root = await _received(harness, client, s, design_ws, key)
+        base = f"{root}/execution"
+        await _quiet(harness)
+
+        state = (await client.get(base)).json()["data"]
+        assert [r["status"] for r in state["runs"]] == ["done", "done"], state["runs"]
+        assert [a["moment"] for a in state["asked"]] == ["developed"]
+        (made,) = state["analyses"]
+        assert made["failure"] is None and made["reproduced"] is True, made
+        (curve,) = made["result"]["tables"]
+        assert (curve["x"], curve["y"]) == ("half", "share") and len(curve["rows"]) == 4
+        (item,) = made["result"]["items"]
+        assert item["low"] < item["estimate"] < item["high"]
+        # it stops where the step is the researcher's: the sealed rows are still closed
+        assert state["seal"] is None and state["reading"] is None
+        assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "confirm"
+
+        opened = await client.post(
+            f"{base}/seal", json={"reason": "Both plans ran; confirm the family once."},
+            headers=s.headers,
+        )  # fmt: skip
+        assert opened.status_code == 200, opened.text
+        await _quiet(harness)
+        state = (await client.get(base)).json()["data"]
+        assert state["reading"] is not None
+        assert [a["moment"] for a in state["asked"]] == ["developed", "read", "reviewed"]
+        (review,) = state["reviews"]
+        assert review["stage"] == "drafts"
+        assert review["points"][0]["taken_up_by"] == [{"kind": "draft", "ref": "H1"}]
+        assert state["drafts"]["H1"]["text"].startswith("In this period")
+        assert state["conclusions"] == {}
+        assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "read"
+        said = [
+            item for call in s.model.calls for item in call.input
+            if isinstance(item, dict) and item.get("type") == "function_call_output"
+        ]  # fmt: skip
+        assert any("paper 9 is not a paper the question kept" in str(x["output"]) for x in said)
+
+        for member in ("H1", "H2"):
+            wrote = await client.post(
+                f"{base}/conclusions", headers=s.headers,
+                json={"member": member, "text": f"My reading of {member}, in my own words."},
+            )  # fmt: skip
+            assert wrote.status_code == 201, wrote.text
+        await _quiet(harness)
+        packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
+                                   headers=s.headers)  # fmt: skip
+        assert packed.status_code == 201, packed.text
+        await _quiet(harness)
+        assert f"analyses/{made['seq']}-1.csv" in packed.json()["data"]["files"]
+        state = (await client.get(base)).json()["data"]
+        # the second review read the conclusions; packing asked for no third, and no more turns
+        assert [r["stage"] for r in state["reviews"]] == ["drafts", "conclusions"]
+        assert len(state["asked"]) == 3
+        assert (await client.get(f"{root}/phases")).json()["data"]["current"] == "package"
+        rows = await records(harness, root.rsplit("/", 1)[1])
+        by = {r.kind: r.actor_kind for r in rows}
+        assert by["execution.read"] == "platform" and by["execution.conclusion"] == "user"
 
 
 # ---- live: the bench tables in the Docker sandbox ----------------------------------------------
@@ -711,19 +875,6 @@ def _true_difference(case: str, before: pd.Series, splits: dict) -> float | None
     return float(plant["lift"] * (1 - before.to_numpy()[sealed].mean()))
 
 
-#: the assistant's analysis in a live run: the class-weighted arm fitted on the development rows,
-#: its predicted risk against the observed share on the sealed rows, by fifth of predicted risk
-CALIBRATION = """
-arm = plan["configs"][-1]["id"]
-d = predictions(arm)
-items = []
-for k, g in d.groupby(pd.qcut(d.p, 5, labels=False, duplicates="drop")):
-    items.append({"label": f"fifth {k + 1}: observed share", "estimate": g.y.mean(), "n": len(g)})
-    items.append({"label": f"fifth {k + 1}: mean predicted", "estimate": g.p.mean(), "n": len(g)})
-save(items, "the last model only")
-"""
-
-
 @pytest.fixture
 def docker_sandbox(harness: Harness):
     found = client_and_options(SimpleNamespace())
@@ -801,7 +952,6 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
     trace: dict = {"case": name, "seed": SEED}
     async with harness.client() as client:
         s = await study(harness, client)
-        user = s.session["user"]["id"]
         data_ws = await _data(harness, client, s, name)
         design_ws = await workspace(client, s, kind="design", name="Design")
         _, outcome, _ = TABLES[name]()
@@ -840,6 +990,7 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
         run = next(r for r in runs if r["status"] == "running")
         await client.post(f"{s.base}/{design_ws['id']}/runs/{run['id']}/finish",
                           json={"status": "completed"}, headers=s.headers)  # fmt: skip
+        harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         exec_ws = await workspace(client, s, kind="execution", name="Execution")
         projects = s.base[: -len("/workspaces")]
         link = (await client.post(
@@ -857,59 +1008,37 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
         assert accepted.status_code == 200, accepted.text
 
         base = f"{s.base}/{exec_ws['id']}/execution"
-        await client.post(f"{base}/runs", json={"part": "development"}, headers=s.headers)
-        await execution.settle()
+        # the Workspace goes on by itself; only the researcher's own steps are taken here
+        await _quiet(harness)
         opened = await client.post(
             f"{base}/seal", json={"reason": "The plan ran on the development rows; confirm it."},
             headers=s.headers,
         )  # fmt: skip
         assert opened.status_code == 200, opened.text
-        await execution.settle()
+        await _quiet(harness)
         state = (await client.get(base)).json()["data"]
         for r in state["runs"]:
             assert r["status"] == "done" and r["failure"] is None, r
             assert r["check"]["status"] == "passed", r["check"]
-        read = await client.post(f"{base}/read", headers=s.headers)
-        assert read.status_code == 200, read.text
-        readings = read.json()["data"]["readings"]
+        readings = state["reading"]["readings"]
         sealed = [r for r in readings if r["part"] == "sealed"]
         assert sealed and all(r["level"] == "confirmation" for r in sealed), sealed
         models = question["question_type"] == "compare_methods"
         if models:
-            forks = read.json()["data"]["forks"]
+            forks = state["reading"]["forks"]
             recheck = [f for f in forks if f["fork"] == "unseen_seeds_recheck"]
             assert recheck and all(f["decision"] for f in recheck), forks
-        # the assistant's own analysis of the sealed rows, in the same Docker sandbox
-        async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
-            held = await db.get(Workspace, UUID(exec_ws["id"]))
-        analysed = await analyse(
-            harness.app.state, held, design=view["id"], part="sealed",
-            purpose="Calibration of the last model by fifth" if models else "Share positive",
-            code=CALIBRATION if models else ANALYSIS,
-            fork=None, user_id=UUID(user), actor_label="assistant:live",
-        )  # fmt: skip
-        assert analysed["failure"] is None and analysed["reproduced"] is True, analysed
-        agent = None
-        if os.environ.get("LOGOS_AGENT_MODEL"):
-            # the assistant on its real model: it analyses beside the plan and drafts the
-            # conclusion; the researcher's conclusion below is still their own
-            harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
-            sess = await agent_session(client, s, exec_ws["id"])
-            ask = (
-                "The family is read. Carry out the forks of the plan that are yours, look at the "
-                "sealed predictions as a careful analyst would (calibration, errors by group) "
-                "with execution_analyse, then draft the conclusion."
-            )
-            await turn(harness, client, s, exec_ws["id"], sess["id"], ask)
-            agent = (await client.get(base)).json()["data"]
-            # its own, not the one this test ran before it
-            own = [a for a in agent["analyses"] if a["seq"] > analysed["seq"]]
-            OUT.mkdir(parents=True, exist_ok=True)
-            written = [r.payload for r in await records(harness, exec_ws["id"])
-                       if r.kind == "execution.analysis"]  # fmt: skip
-            (OUT / f"agent-{name}-{SEED}.json").write_text(json.dumps(written, indent=2), "utf-8")
-            assert any(a["result"] for a in own), own
-            assert agent["drafts"], "the assistant drafted no conclusion"
+        OUT.mkdir(parents=True, exist_ok=True)
+        # what the assistant did and said, in order, for a reader to judge
+        walked = [{"seq": r.seq, "kind": r.kind, "by": r.actor_kind, "payload": r.payload}
+                  for r in await records(harness, exec_ws["id"])]  # fmt: skip
+        (OUT / f"agent-{name}-{SEED}.json").write_text(
+            json.dumps(walked, indent=2, default=str), encoding="utf-8"
+        )
+        assert [a["moment"] for a in state["asked"]][:2] == ["developed", "read"], state["asked"]
+        assert any(a["result"] for a in state["analyses"]), state["analyses"]
+        assert state["drafts"], "the assistant drafted no conclusion"
+        assert state["reviews"] and state["reviews"][0]["state"] == "done", state["reviews"]
         await client.post(
             f"{base}/conclusions",
             json={"member": readings[0]["member"],
@@ -919,6 +1048,7 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
                       for r in sealed)},
             headers=s.headers,
         )  # fmt: skip
+        await _quiet(harness)
         packed = await client.post(f"{base}/package", json={"title": question["text"]},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
@@ -927,7 +1057,7 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
         (OUT / f"execution-{name}-{SEED}.zip").write_bytes(got.content)
         archive = zipfile.ZipFile(io.BytesIO(got.content))
         names = archive.namelist()
-        assert not any(n.endswith((".csv", ".parquet")) for n in names)
+        assert not any(n.endswith(".parquet") for n in names)
         assert any(n.endswith("seal.json") for n in names)
         assert any(n.endswith("code/platform/harness.py") for n in names)
         methods = {
@@ -970,11 +1100,11 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
                     "state": state,
                     "readings": readings,
                     "events": events,
-                    "agent": agent,
                     "trace": trace,
                 },
                 indent=2,
             ),  # fmt: skip
             encoding="utf-8",
         )
+        await _quiet(harness)
         assert not known or all(a["right"] for a in trace["answer"]), trace["answer"]

@@ -163,11 +163,13 @@ async def start(
     user_id: UUID,
     text: str,
     *,
-    step: str,
-    base_seq: int,
+    step: str | None = None,
+    base_seq: int | None = None,
+    title: str = "Design assistant",
 ) -> str:
     """Start a turn of the session on ``text`` in the background, as the workspace's own route
-    does: within the project's budget, inside a Run."""
+    does: within the project's budget, inside a Run. ``step`` and ``base_seq`` are a design
+    session's: a session of no design goes on with the whole Workspace's record."""
     from management.workspace.turns import (
         ensure_turn_allowed,
         make_runtime,
@@ -193,7 +195,7 @@ async def start(
                 app_state,
                 await writes.get(Workspace, workspace.id, with_for_update=True),
                 actor_user_id=user_id,
-                title="Design assistant",
+                title=title,
             )
     except BaseException:
         async with study_writes(app_state, workspace.id) as writes:
@@ -207,7 +209,7 @@ async def start(
         workspace.id,
         text=text,
         turn_id=session.turn_id,
-        own=True,
+        own=session.design_id is not None,
     )
     return str(session.turn_id)
 

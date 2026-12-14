@@ -259,6 +259,9 @@ class PhasePlan:
     #: a phase is left forward only once it added something to the record (a finding, a
     #: source, a decision, a direction): no phase passes empty-handed
     no_empty: bool = False
+    #: every minimum is read from the record alone, so the platform moves on by itself once it
+    #: holds: nobody proposes or approves a move, and the agent has no tool for one
+    by_code: bool = False
 
     def added(self, record: Any) -> list[str]:
         """The ids of what the record gained in the current phase: every item after the last
@@ -529,7 +532,11 @@ class PhasePlan:
                     if self.open_with_reasons
                     else ""
                 )
-            ),
+            )
+            if not self.by_code
+            else f"## Current phase: {now['phase'] + 1} of {len(progress)}, {now['name']} "
+            f"({now['key']}), {now['state']}; the platform moves on by itself once its minimum "
+            "holds",
             f"Why it matters: {now['value']}",
             f"Who does what: code {roles['code']}; you {roles['agent']}; the researcher "
             f"{roles['researcher']}.",

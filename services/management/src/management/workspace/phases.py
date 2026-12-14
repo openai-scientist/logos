@@ -131,6 +131,31 @@ async def move(
     return moved
 
 
+async def advance(app_state, workspace: Workspace) -> None:
+    """Move on as far as the record holds, for a plan whose minimums are all read by code
+    (``PhasePlan.by_code``): nobody proposes or approves such a move. A minimum left open stays
+    the current phase's, unless the work went past it: then it is carried as a limitation."""
+    plan, _ = _declared(workspace)
+    if not plan.by_code:
+        return
+    actor = Actor("platform", None, "platform")
+    for _ in plan.phases:
+        found = (await progress(app_state, workspace, actor))["phases"]
+        (now,) = [p for p in found if p["current"]]
+        ahead = [p for p in found[now["phase"] + 1 :] if p["state"] != "not_applicable"]
+        if not ahead or not (now["ready"] or any(o["made"] for p in ahead for o in p["outputs"])):
+            return
+        left = [c for c in now["exit"] if c["minimum"] and not c["met"]]
+        if any(c["integrity"] for c in left):
+            return
+        met = "; ".join(c["why"] for c in now["exit"] if c["met"])
+        await move(
+            app_state, workspace, actor, ahead[0]["key"], by="platform",
+            summary=met or f"{now['name']} was left open.",
+            reasons={c["key"]: f"the work went on without it: {c['why']}" for c in left},
+        )  # fmt: skip
+
+
 def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitable[PhaseNow]]:
     """The current phase for the agent's instructions, read before each model call."""
 

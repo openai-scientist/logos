@@ -860,9 +860,11 @@ def build_runtime(
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
-        tools += phase_service.toolkit(context)
         phased = kinds.kind_of(workspace.kind).plan
-        if phased is not None and workspace.kind != "question":
+        by_code = phased is not None and phased.by_code
+        if not by_code:
+            tools += phase_service.toolkit(context)
+        if phased is not None and workspace.kind != "question" and not by_code:
             settle = phase_service.going_on(session.mode, phase, phased.keys[-1])
 
     if workspace_questions and role != Role.CRITIC:
@@ -1020,6 +1022,7 @@ class Turns:
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
         hub = hub_of(app_state)
         error: str | None = None
+        session = ended = None
         try:
             async for event in events:
                 if event["type"] == "message.delta":
@@ -1033,6 +1036,8 @@ class Turns:
             try:
                 async with study_writes(app_state, workspace_id) as db:
                     session = await db.get(AgentSession, session_id)
+                    workspace = await db.get(Workspace, workspace_id)
+                    ended = kinds.kind_of(workspace.kind).turn_ended if workspace else None
                     if session is not None:
                         if outcome is not None:
                             waiting = outcome.state is not None
@@ -1058,6 +1063,8 @@ class Turns:
                 mine = self.running.get(session_id)
                 if mine is not None and mine.task is asyncio.current_task():
                     del self.running[session_id]
+                if ended is not None and session is not None and session.created_by is not None:
+                    ended(app_state, workspace_id, session.created_by)
 
     def set_mode(self, session_id: UUID, mode: Mode) -> bool:
         """The running turn of the session follows ``mode`` from its next tool call."""

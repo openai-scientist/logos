@@ -21,3 +21,8 @@ order the runs finished in.
   RO-Crate (Soiland-Reyes et al. 2022) with a Workflow Run Crate's actions (Leo et al. 2024).
 
 Pure: it reads no database and starts no process."""
+
+from pathlib import Path
+
+#: The Skills the assistant of an Execution Workspace reads (seeded into the Skill Registry).
+SKILLS = Path(__file__).parent / "skills"

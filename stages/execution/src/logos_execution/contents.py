@@ -86,7 +86,12 @@ class Work:
     analyses: list[dict[str, Any]] = field(default_factory=list)
     conclusions: dict[str, str] = field(default_factory=dict)
     drafts: dict[str, str] = field(default_factory=dict)
-    review: dict[str, Any] | None = None
+    #: every independent review, in order; a point has an ``id`` (``review_rounds``)
+    reviews: list[dict[str, Any]] = field(default_factory=list)
+    #: what took up a review's point: ``{point, by: analysis | draft, ref}``
+    answers: list[dict[str, Any]] = field(default_factory=list)
+    #: each result set beside a paper: ``{member, paper, relation, why}``
+    literature: list[dict[str, Any]] = field(default_factory=list)
     requests: list[dict[str, Any]] = field(default_factory=list)
     not_computed: list[str] = field(default_factory=list)
     #: the record's sequence number of the reading: an analysis after it saw the read results
@@ -1072,8 +1077,46 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
 # ---- beside the plan ----------------------------------------------------------------------------
 
 
+def review_rounds(work: Work) -> list[dict[str, Any]]:
+    """Each review with its points, and what took each one up since; none: the point is open."""
+    return [
+        {
+            **{k: x.get(k) for k in ("state", "stage", "model", "reason", "seq")},
+            "points": [
+                {
+                    **{k: pt.get(k) for k in ("id", "on", "text", "evidence")},
+                    "taken_up_by": [
+                        {"kind": a["by"], "ref": a["ref"]}
+                        for a in work.answers
+                        if a["point"] == pt.get("id")
+                    ],
+                }
+                for pt in x.get("points") or []
+            ],
+        }
+        for x in work.reviews
+    ]
+
+
+def papers_of(sources: Sources) -> dict[str, dict[str, Any]]:
+    """The papers the question read, by the label they have in the package."""
+    found = question_section(sources, _reader(sources))
+    return {p["label"]: p for p in found.get("papers") or []}
+
+
+def literature(work: Work, papers: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each result the assistant set beside a paper, with the paper as the question holds it."""
+    keys = ("title", "doi", "quote", "quote_checked", "risk_of_bias")
+    return [
+        {**x, **{k: papers[x["paper"]].get(k) for k in keys}}
+        for x in work.literature
+        if x["paper"] in papers
+    ]
+
+
 def explorations(work: Work) -> dict[str, Any]:
     out = []
+    reviewed = [x["seq"] for x in work.reviews if x.get("state") == "done" and x.get("seq")]
     for a in work.analyses:
         out.append(
             {
@@ -1086,9 +1129,9 @@ def explorations(work: Work) -> dict[str, Any]:
                 "planned": bool(a.get("fork")),
                 "after_the_reading": work.read_at is not None
                 and (a.get("seq") or 0) > work.read_at,
-                "after_the_review": (work.review or {}).get("seq") is not None
-                and (a.get("seq") or 0) > work.review["seq"],
+                "after_the_review": bool(reviewed) and (a.get("seq") or 0) > reviewed[0],
                 "items": (a.get("result") or {}).get("items") or [],
+                "tables": (a.get("result") or {}).get("tables") or [],
                 "notes": (a.get("result") or {}).get("notes") or None,
                 "failure": a.get("failure"),
                 "same_on_a_rerun": a.get("reproduced"),
@@ -1101,7 +1144,7 @@ def explorations(work: Work) -> dict[str, Any]:
             x["part"],
             "after_the_reading" if x["after_the_reading"] else "before",
             "planned" if x["planned"] else "unplanned",
-            "with_result" if x["items"] else "without_result",
+            "with_result" if x["items"] or x["tables"] else "without_result",
         ):
             count[key] = count.get(key, 0) + 1
     return {"analyses": out, "counts": count, "total": len(out)}
@@ -1163,14 +1206,17 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
         {"source": "request", "to": q.get("to"), "text": q.get("what"), "why": q.get("why")}
         for q in work.requests
     ]
-    review = work.review or {}
-    if review.get("state") == "done":
+    rounds = review_rounds(work)
+    for i, x in enumerate(rounds):
+        # the last review's points all stand; an earlier one's only while nothing took it up
         out += [
-            {"source": "review", "on": pt.get("on"), "text": pt.get("text")}
-            for pt in review.get("points") or []
+            {"source": "review", "on": pt["on"], "text": pt["text"]}
+            for pt in x["points"]
+            if i == len(rounds) - 1 or not pt["taken_up_by"]
         ]
-    elif review:
-        out.append({"source": "review", "kind": review.get("state"), "text": review.get("reason")})
+    if rounds and rounds[-1]["state"] != "done":
+        last = rounds[-1]
+        out.append({"source": "review", "kind": last["state"], "text": last["reason"]})
     doc = sources.question or {}
     out += [{"source": "question", "text": t} for t in r.texts(doc.get("limitations"))]
     return out
@@ -1201,7 +1247,8 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "seal": None
         if work.seal is None
         else {k: work.seal.get(k) for k in ("reason", "opened_before", "designs", "at")},
-        "review": work.review,
+        "reviews": review_rounds(work),
+        "literature": literature(work, papers_of(sources)),
         "drafts": work.drafts,
         "conclusions": work.conclusions,
         "limitations": limitations(work, sources, r),
@@ -1241,5 +1288,8 @@ def exported(found: dict[str, Any]) -> dict[str, bytes]:
         for x in found[kind]:
             if x["state"] == DELIVERED and x["rows"]:
                 out[f"{kind}/{x['design']}/{x['id']}.csv"] = _csv(x["rows"])
+    for a in found["explorations"]["analyses"]:
+        for i, t in enumerate(a["tables"], start=1):
+            out[f"analyses/{a['number']}-{i}.csv"] = _csv(t["rows"])
     out["promises.csv"] = _csv(found["promises"])
     return out

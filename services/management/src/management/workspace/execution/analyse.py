@@ -7,13 +7,16 @@ code; the platform runs it in the sandbox the runs use (the data stage's image, 
 the rows the family may read now: the development rows, and once the seal is open the sealed
 rows after them. The code starts as in a notebook (``PRELUDE``): ``table``, ``plan``, ``y``,
 ``runfn`` (the locked run function), ``predictions(config)`` (the locked model fitted on the
-development rows, scoring the sealed ones) and ``save(items, notes)``, which writes
+development rows, scoring the sealed ones), ``interval(statistic, rows)`` (a bootstrap that
+draws whole units, as the plan splits them) and ``save(items, notes, tables)``, which writes
 ``result.json``:
 
     {"items": [{"label": str, "estimate": float, "low": float?, "high": float?, "n": int}],
+     "tables": [{"title": str, "rows": [{column: number or text, "n": int}], "x": str?, "y": str?}],
      "notes": str}
 
-Only aggregates leave: a number per item, each over at least ``Params.min_cell`` rows. It is
+A table that names its ``x`` and ``y`` columns is a curve a screen can draw. Only aggregates
+leave: a number per item and a row per group, each over at least ``Params.min_cell`` rows. It is
 run twice, each time in a fresh sandbox: the record says whether the second run gave the same
 numbers (an independent re-run, as the platform's matrix asks). Every analysis is recorded with
 its code, the hashes of what it read and its result, and is labelled exploration: it never
@@ -49,6 +52,10 @@ from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 MAX_ITEMS = 50
+MAX_TABLES, MAX_ROWS, MAX_COLUMNS, CELL_CHARS = 8, 100, 12, 80
+#: the looks at the sealed rows no plan asked for, per design: they stay few, so that what is
+#: found there can still be told from what chance gives to someone who keeps looking
+SEALED_LOOKS = 5
 OUTPUT_CHARS = 6000
 NO_RESULT = "the code saved no result: it only looked"
 #: What runs the assistant's code: the names it finds ready, so it writes the analysis only.
@@ -88,7 +95,52 @@ def predictions(config, seed=None, without=()):
     return pd.DataFrame({"y": y.iloc[n:].to_numpy(), "p": p}, index=rest.index)
 
 
-def save(items, notes=""):
+units = (
+    pd.Series(pd.factorize(pd.MultiIndex.from_frame(table[plan["group_by"]].astype(str)))[0],
+              index=table.index)
+    if plan.get("group_by") and set(plan["group_by"]) <= set(table.columns)
+    else pd.Series(np.arange(len(table)), index=table.index)
+)
+
+
+def interval(statistic, rows=None, draws=1000, level=0.95):
+    rows = table if rows is None else rows
+    positions = list(pd.Series(np.arange(len(rows))).groupby(units.loc[rows.index].to_numpy())
+                     .indices.values())
+    rng = np.random.default_rng(plan["seed_base"])
+    drawn = []
+    for _ in range(draws):
+        pick = rng.integers(len(positions), size=len(positions))
+        try:
+            drawn.append(float(statistic(rows.iloc[np.concatenate([positions[i] for i in pick])])))
+        except (ValueError, ZeroDivisionError):
+            continue
+    drawn = np.array([d for d in drawn if np.isfinite(d)])
+    if len(positions) < 2 or len(drawn) < draws / 2:
+        raise ValueError("too few units, or the statistic failed on most draws: no interval")
+    return tuple(float(q) for q in np.quantile(drawn, [(1 - level) / 2, (1 + level) / 2]))
+
+
+def _cell(value):
+    if isinstance(value, np.generic):
+        value = value.item()
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if np.isfinite(value) else None
+    return str(value)
+
+
+def save(items=(), notes="", tables=()):
+    shown = []
+    for t in tables:
+        rows = t["rows"]
+        rows = rows.to_dict("records") if isinstance(rows, pd.DataFrame) else list(rows)
+        kept = [{str(k): _cell(v) for k, v in r.items()} for r in rows]
+        for r in kept:
+            if isinstance(r.get("n"), float):
+                r["n"] = int(r["n"])
+        shown.append({"title": str(t["title"]), "rows": kept, "x": t.get("x"), "y": t.get("y")})
     plain = []
     for item in items:
         row = dict(item)
@@ -97,11 +149,12 @@ def save(items, notes=""):
                 row[key] = float(row[key])
         row["n"] = int(row["n"])
         plain.append(row)
-    json.dump({"items": plain, "notes": notes}, open("result.json", "w"))
+    json.dump({"items": plain, "notes": notes, "tables": shown}, open("result.json", "w"))
 
 
 names = {"np": np, "pd": pd, "json": json, "plan": plan, "table": table, "y": y, "runfn": runfn,
-         "predictions": predictions, "save": save, "__name__": "__main__"}
+         "predictions": predictions, "units": units, "interval": interval,
+         "save": save, "__name__": "__main__"}
 exec(compile(open("analysis.py", encoding="utf-8").read(), "analysis.py", "exec"), names)
 """
 TIMEOUT_SECONDS = 600
@@ -122,6 +175,48 @@ def _printed(stdout: str, stderr: str, scope: str, columns: list[str]) -> Any:
     return shown if shown is not None else f"withheld: {', '.join(dict.fromkeys(codes))}"
 
 
+def _tables(raw: Any, min_cell: int, words: frozenset[str] | None) -> list[dict[str, Any]]:
+    """The tables and curves the code wrote, if each row is an aggregate; else why not."""
+    if not isinstance(raw, list) or len(raw) > MAX_TABLES:
+        raise ValueError(f"tables is a list of at most {MAX_TABLES}")
+
+    def text(value: str) -> str:
+        if len(value) > CELL_CHARS:
+            raise ValueError(f"a text in a table has at most {CELL_CHARS} characters")
+        if words is not None and not set(re.findall(r"\w+", value)) <= words:
+            raise ValueError("a text in a table holds only words of the code and the column names")
+        return value
+
+    out = []
+    for t in raw:
+        rows, title = t.get("rows"), str(t.get("title") or "").strip()
+        if not title or not isinstance(rows, list) or not 0 < len(rows) <= MAX_ROWS:
+            raise ValueError(f"a table has a title and 1 to {MAX_ROWS} rows")
+        columns = list(dict.fromkeys(k for r in rows for k in r))
+        if len(columns) > MAX_COLUMNS:
+            raise ValueError(f"a table has at most {MAX_COLUMNS} columns")
+        for c in columns:
+            text(c)
+        for r in rows:
+            n = r.get("n")
+            if not isinstance(n, int) or isinstance(n, bool):
+                raise ValueError("each row of a table has n, the rows of data it is computed over")
+            if n < min_cell:
+                raise ValueError(
+                    f"a table row over fewer than {min_cell} rows does not leave the sandbox"
+                )
+            for value in r.values():
+                if isinstance(value, str):
+                    text(value)
+                elif not (value is None or isinstance(value, (bool, int, float))):
+                    raise ValueError("a cell of a table is a number or a text")
+        axes = {k: t[k] for k in ("x", "y") if t.get(k)}
+        if axes and (len(axes) < 2 or not set(axes.values()) <= set(columns)):
+            raise ValueError("x and y name two columns of the table, or neither is given")
+        out.append({"title": text(title[:CELL_CHARS]), "columns": columns, "rows": rows, **axes})
+    return out
+
+
 def _checked(
     raw: Any, min_cell: int, *, code: str = "", words: frozenset[str] | None = None
 ) -> dict[str, Any]:
@@ -130,8 +225,9 @@ def _checked(
     if not isinstance(raw, dict) or not isinstance(raw.get("items"), list):
         raise ValueError("result.json must hold {'items': [...], 'notes': '...'}")
     items = raw["items"]
-    if not 0 < len(items) <= MAX_ITEMS:
-        raise ValueError(f"result.json holds 1 to {MAX_ITEMS} items")
+    tables = _tables(raw.get("tables") or [], min_cell, words)
+    if len(items) > MAX_ITEMS or not (items or tables):
+        raise ValueError(f"save at least one item or table, and at most {MAX_ITEMS} items")
     out = []
     for item in items:
         if not isinstance(item, dict):
@@ -160,7 +256,8 @@ def _checked(
             raise ValueError("low and high are a computed interval: leave both out without one")
         out.append({"label": label, "n": n, **numbers})
     notes = str(raw.get("notes") or "")[:2000]
-    return {"items": out, "notes": notes if notes in code else ""}
+    found = {"items": out, "notes": notes if notes in code else ""}
+    return {**found, "tables": tables} if tables else found
 
 
 async def _run_once(
@@ -213,6 +310,20 @@ async def _run_once(
             pass
 
 
+def sealed_looks_left(state: service.State, design: str) -> int:
+    """How many more times the sealed rows may be looked at beside the plan: a look is an
+    analysis no locked fork asked for that showed something, saved or printed."""
+    seen = [
+        a
+        for a in state.analyses
+        if a["design"] == design
+        and a["part"] == "sealed"
+        and not a.get("fork")
+        and (a.get("result") or a.get("failure") == NO_RESULT)
+    ]
+    return max(0, SEALED_LOOKS - len(seen))
+
+
 async def analyse(
     app_state,
     workspace: Workspace,
@@ -224,6 +335,7 @@ async def analyse(
     fork: str | None,
     user_id: UUID,
     actor_label: str,
+    answers: str | None = None,
 ) -> dict[str, Any]:
     """Run the assistant's code on the rows the family may read, twice, and record it."""
     async with study_reads(app_state, workspace.id) as db:
@@ -247,6 +359,14 @@ async def analyse(
             "The sealed rows are analysed only after the family is read by its locked rules: a "
             "look before that could steer how the result is told",
         )  # fmt: skip
+    if part == "sealed" and not fork and not sealed_looks_left(state, design):
+        raise APIError(
+            409, "SEALED_LOOKS_SPENT",
+            f"The sealed rows of {design} were looked at {SEALED_LOOKS} times beside the plan: "
+            "go on with the development rows",
+        )  # fmt: skip
+    if answers and answers not in state.points():
+        raise APIError(404, "NOT_FOUND", f"No point {answers} in a review of this work")
     protocol = f.protocols[design]
     member = f.member(design)
     if fork and fork not in {x.id for x in protocol.forks if x.kept}:
@@ -303,6 +423,7 @@ async def analyse(
         "member": member["member"],
         "part": part,
         "fork": fork,
+        "answers": answers or None,
         "purpose": purpose.strip()[:600],
         "code": code,
         "code_sha256": check.sha256(code),

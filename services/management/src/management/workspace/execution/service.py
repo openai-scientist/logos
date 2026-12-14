@@ -83,6 +83,8 @@ DRAFTED = "execution.conclusion_drafted"
 REQUEST = "execution.request"
 #: the independent reviewer's reading of the work, before the package (``critic``)
 CRITIQUE = "execution.critique"
+#: a turn the platform asked of the assistant, with what for (``initiative``)
+TURN_ASKED = "execution.turn_asked"
 #: the sandbox slots the runs of every Workspace share in one process
 SLOTS = 4
 #: past a run's time budget, what a run may still take to write its end (reading, scoring, writing)
@@ -184,7 +186,20 @@ class State:
     analyses: list[dict[str, Any]] = field(default_factory=list)
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     requests: list[dict[str, Any]] = field(default_factory=list)
+    #: the last review, and every one in order; each point has an ``id``
     critique: dict[str, Any] | None = None
+    reviews: list[dict[str, Any]] = field(default_factory=list)
+    #: what took up a review's point: an analysis or a draft that named it
+    answers: list[dict[str, Any]] = field(default_factory=list)
+    #: the turns the platform asked of the assistant
+    asked: list[dict[str, Any]] = field(default_factory=list)
+
+    def points(self) -> dict[str, dict[str, Any]]:
+        return {p["id"]: p for r in self.reviews for p in r.get("points") or []}
+
+    def open_points(self) -> list[dict[str, Any]]:
+        taken = {a["point"] for a in self.answers}
+        return [p for k, p in self.points().items() if k not in taken]
 
     def basis(self) -> str:
         """What a review must have read: the reading, the conclusions and the deviations, which
@@ -267,16 +282,30 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         if not _mine(body, family):
             continue
         if row.kind == CRITIQUE:
-            state.critique = {**body, "seq": row.seq}
+            points = [
+                {**p, "id": f"{row.seq}.{i}"}
+                for i, p in enumerate(body.get("points") or [], start=1)
+            ]
+            state.critique = {**body, "points": points, "seq": row.seq}
+            state.reviews.append(state.critique)
+            continue
+        if row.kind == TURN_ASKED:
+            state.asked.append({**body, "seq": row.seq})
             continue
         if row.kind == DRAFTED:
             state.drafts[body["member"]] = {**body, "seq": row.seq}
+            state.answers += [
+                {"point": p, "by": "draft", "ref": body["member"]}
+                for p in body.get("answers") or []
+            ]
             continue
         if row.kind == REQUEST:
             state.requests.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
             continue
         if row.kind == ANALYSIS:
             state.analyses.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
+            if body.get("answers") and body.get("result"):
+                state.answers.append({"point": body["answers"], "by": "analysis", "ref": row.seq})
             continue
         if body.get("fork"):
             fork_key = (body.get("design"), body.get("part"), body["fork"])
@@ -307,9 +336,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
     if state.reading is not None and late:
         # a test changed after the reading: the numbers stay as read, the claim comes down
         was = [Reading.model_validate(r) for r in state.reading["readings"]]
-        state.reading["readings"] = [
-            r.model_dump(mode="json") for r in after_reading(was, late)
-        ]
+        state.reading["readings"] = [r.model_dump(mode="json") for r in after_reading(was, late)]
     now = datetime.now(UTC)
     for key, started in list(state.running.items()):
         if _lost(started, now):
@@ -592,10 +619,14 @@ async def _execute(
 
 
 async def start_runs(
-    app_state, workspace: Workspace, part: Part, designs: list[str] | None, *, user_id: UUID
-) -> list[dict[str, Any]]:
+    app_state, workspace: Workspace, part: Part, designs: list[str] | None, *, user_id: UUID,
+    by_code: bool = False,
+) -> list[dict[str, Any]]:  # fmt: skip
     """Start the runs of ``part`` for ``designs`` (every design that has one, when None). A run
-    already frozen is not run again: a correction is a deviation, then a new family."""
+    already frozen is not run again: a correction is a deviation, then a new family. ``by_code``:
+    the platform started them, for ``user_id`` who accepted the family."""
+    from management.workspace.execution import initiative
+
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
@@ -637,7 +668,7 @@ async def start_runs(
                 db,
                 workspace.id,
                 kind=STARTED,
-                actor_kind="user",
+                actor_kind="platform" if by_code else "user",
                 actor_user_id=user_id,
                 payload={
                     "family": family.ref,
@@ -659,14 +690,21 @@ async def start_runs(
             )
         )  # fmt: skip
         _tasks[job["job_id"]] = task
-        task.add_done_callback(lambda t, j=job["job_id"]: _tasks.pop(j, None))
+
+        def ended(_: asyncio.Task, job_id: str = job["job_id"]) -> None:
+            _tasks.pop(job_id, None)
+            initiative.go_on(app_state, workspace.id, user_id)
+
+        task.add_done_callback(ended)
     return started
 
 
 async def settle() -> None:
-    """Wait for every run started in this process (tests, shutdown)."""
-    while _tasks:
-        await asyncio.gather(*list(_tasks.values()), return_exceptions=True)
+    """Wait for every run started in this process, and for what followed (tests, shutdown)."""
+    from management.workspace.execution import initiative
+
+    while _tasks or initiative.tasks:
+        await asyncio.gather(*_tasks.values(), *initiative.tasks, return_exceptions=True)
 
 
 # ---- the seal, the deviations, the reading -----------------------------------------------------
@@ -815,8 +853,12 @@ def members_of(state: State) -> tuple[list[Member], list[str]]:
     return found, missing
 
 
-async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str, Any]:
-    """Read the family together, once every run it needs has ended: frozen."""
+async def read_results(
+    app_state, workspace: Workspace, *, user_id: UUID, by_code: bool = False
+) -> dict[str, Any]:
+    """Read the family together, once every run it needs has ended: frozen. The rules were
+    locked before any result, so it reads the same whoever asks, the platform (``by_code``) or
+    the researcher."""
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
@@ -854,8 +896,9 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
             "summary": f"The family was read together: {len(readings)} result(s).",
         }
         await append_record(
-            db, workspace.id, kind=READ, payload=body, actor_kind="user", actor_user_id=user_id
-        )
+            db, workspace.id, kind=READ, payload=body, actor_user_id=user_id,
+            actor_kind="platform" if by_code else "user",
+        )  # fmt: skip
         return body
 
 
@@ -1037,6 +1080,13 @@ def render(state: State, products: list[package.Product], title: str) -> str:
             f"An independent reviewer ({review['model']}) noted, on {p['on']}: {p['text']}"
             for p in review["points"]
         ]
+        # an earlier review's point stands while nothing took it up
+        now = {p["id"] for p in review["points"]}
+        limitations += [
+            f"An independent reviewer noted, on {p['on']}, and nothing took it up: {p['text']}"
+            for p in state.open_points()
+            if p["id"] not in now
+        ]
         if not review["points"]:
             limitations.append(
                 f"An independent reviewer ({review['model']}) read the work and noted no point."
@@ -1092,8 +1142,10 @@ def _splits(state: State) -> dict[str, Any] | None:
 async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
     """The research package, as a committed object holding its files (text, no row of data).
     The independent reviewer reads the work first, once for what it is now (``critic``)."""
-    from management.workspace.execution import critic
+    from management.workspace.execution import critic, initiative
 
+    # a review the platform started for this work is waited for, not run a second time
+    await initiative.quiet(app_state, workspace.id)
     async with study_reads(app_state, workspace.id) as db:
         state = await state_of(db, workspace)
     if state.reading is not None and (
@@ -1133,7 +1185,8 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         for a in state.analyses:
             files[f"analyses/{a['seq']}.json"] = json.dumps(
                 {k: a.get(k) for k in ("design", "member", "part", "fork", "purpose", "result",
-                 "failure", "reproduced", "level", "code_sha256", "table_sha256", "at")},
+                 "failure", "reproduced", "level", "answers", "code_sha256", "table_sha256",
+                 "at")},
                 indent=2,
             ).encode("utf-8")  # fmt: skip
             files[f"analyses/{a['seq']}.py"] = str(a.get("code") or "").encode("utf-8")
@@ -1272,7 +1325,13 @@ def work(state: State) -> contents.Work:
         analyses=state.analyses,
         conclusions={k: v["text"] for k, v in state.conclusions.items()},
         drafts={k: v.get("text", "") for k, v in state.drafts.items()},
-        review=state.critique,
+        reviews=state.reviews,
+        answers=state.answers,
+        literature=[
+            {"member": member, **x}
+            for member, draft in state.drafts.items()
+            for x in draft.get("papers") or []
+        ],
         requests=state.requests,
         not_computed=list(reading.get("not_computed") or []),
         read_at=reading.get("seq"),
@@ -1299,9 +1358,7 @@ async def contents_of(
         else {k: state.package.get(k) for k in ("object_id", "version", "sha256")},
     }
     found = await sources(db, workspace, state)
-    return await run_in_threadpool(
-        contents.build, work(state), found, title=title, trace=trace
-    )
+    return await run_in_threadpool(contents.build, work(state), found, title=title, trace=trace)
 
 
 def zipped(files: dict[str, str]) -> bytes:

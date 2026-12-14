@@ -16,7 +16,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import links
+from management.workspace import kinds, links
 from management.workspace.intake import QuestionIntake
 from management.workspace.models import Workspace
 from management.workspace.record import hub_of, study_writes
@@ -273,4 +273,8 @@ async def respond_link(
             actor_user_id=principal.user.id,
         )  # fmt: skip
         made = links.item(row)
+        target = await writes.get(Workspace, target_id)
+    received = kinds.kind_of(target.kind).received
+    if body.accept and received is not None:
+        received(request.app.state, target_id, principal.user.id)
     return ok(made, "Link answered")

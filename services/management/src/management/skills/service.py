@@ -397,9 +397,10 @@ def seed_directories(app_state: Any = None) -> list[Path]:
     from logos_agent.platform_skills import SKILLS as PLATFORM_SKILLS
     from logos_dataset.findings import SKILLS
     from logos_design import SKILLS as DESIGN_SKILLS
+    from logos_execution import SKILLS as EXECUTION_SKILLS
     from logos_question import SKILLS as QUESTION_SKILLS
 
-    return [SKILLS, QUESTION_SKILLS, DESIGN_SKILLS, PLATFORM_SKILLS]
+    return [SKILLS, QUESTION_SKILLS, DESIGN_SKILLS, EXECUTION_SKILLS, PLATFORM_SKILLS]
 
 
 async def seed_on_start(session_factory: Any, app_state: Any = None) -> None:

@@ -10,6 +10,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
+from logos_execution.contents import review_rounds
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +19,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace.execution import service
+from management.workspace.execution import initiative, service
 from management.workspace.execution.agent import data_readable
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
@@ -151,7 +152,9 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
             for a in state.analyses
         ],  # fmt: skip
         "requests": state.requests,
-        "review": state.critique,
+        # every independent review; a point's ``taken_up_by`` is empty while it is open
+        "reviews": review_rounds(service.work(state)),
+        "asked": [{k: a.get(k) for k in ("moment", "turn_id", "session_id")} for a in state.asked],
         "package": None
         if state.package is None
         else {k: state.package[k] for k in ("object_id", "version", "title", "stale", "sha256")},
@@ -242,7 +245,9 @@ async def read_results(
 ) -> ApiResponse[dict[str, Any]]:
     """Read the family together once every result is in: frozen."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
-    return ok(await service.read_results(request.app.state, workspace, user_id=principal.user.id))
+    found = await service.read_results(request.app.state, workspace, user_id=principal.user.id)
+    initiative.go_on(request.app.state, workspace.id, principal.user.id)
+    return ok(found)
 
 
 @router.post("/conclusions", status_code=201, response_model=ApiResponse[dict[str, Any]])
@@ -256,11 +261,11 @@ async def conclude(
 ) -> ApiResponse[dict[str, Any]]:
     """The researcher's own conclusion for one hypothesis, after the reading."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
-    return ok(
-        await service.conclude(
-            request.app.state, workspace, body.member, body.text, user_id=principal.user.id
-        )  # fmt: skip
+    found = await service.conclude(
+        request.app.state, workspace, body.member, body.text, user_id=principal.user.id
     )
+    initiative.go_on(request.app.state, workspace.id, principal.user.id)
+    return ok(found)
 
 
 @router.post("/package", status_code=201, response_model=ApiResponse[dict[str, Any]])
@@ -277,6 +282,7 @@ async def assemble(
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     row = await service.assemble(request.app.state, workspace, body.title,
                                  user_id=principal.user.id)  # fmt: skip
+    initiative.go_on(request.app.state, workspace.id, principal.user.id)
     data = row.payload["data"]
     return ok({"object_id": row.object_id, "version": row.version, "stale": data["stale"],
                "sha256": data["sha256"], "files": sorted(data["files"])})  # fmt: skip

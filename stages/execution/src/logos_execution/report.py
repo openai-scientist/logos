@@ -342,6 +342,12 @@ def render(
                     a.get("purpose") or "", item["label"], f"{_number(item['estimate'])}{ci}",
                     str(item["n"]), "yes" if a.get("reproduced") else "**no**",
                 ])  # fmt: skip
+            for i, t in enumerate(a["result"].get("tables") or [], start=1):
+                rows.append([
+                    f"#{a['seq']}", member_of.get(a["design"], a["design"]), a["part"],
+                    a.get("purpose") or "", t["title"], f"`analyses/{a['seq']}-{i}.csv`", "",
+                    "yes" if a.get("reproduced") else "**no**",
+                ])  # fmt: skip
         out += [
             "### Analyses beside the plan (exploration)",
             "",

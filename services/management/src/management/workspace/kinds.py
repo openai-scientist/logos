@@ -64,6 +64,11 @@ class WorkspaceKind:
     #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
     #: user_id, phase)``, run after the move is written (work that may begin early)
     entered: Callable[..., Any] | None = None
+    #: what the kind starts once a link into it is accepted: ``received(app_state,
+    #: workspace_id, user_id)``, run after the inputs are pinned
+    received: Callable[..., Any] | None = None
+    #: what goes on once a turn of its agent ends: the same call as ``received``
+    turn_ended: Callable[..., Any] | None = None
     instructions: str = ""
     runtime_model: Callable[..., Any] | None = None
     #: the tools the researcher's tutor may use (``tutor``): only tools that write nothing; any
@@ -102,6 +107,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
     from management.workspace.execution.agent import EXECUTION_INSTRUCTIONS
     from management.workspace.execution.agent import phase_access as execution_phases
+    from management.workspace.execution.initiative import go_on as execution_goes_on
     from management.workspace.execution.tools import execution_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
@@ -176,6 +182,8 @@ def registry() -> dict[str, WorkspaceKind]:
             execution_toolkit,
             plan=EXECUTION_PLAN,
             phases=execution_phases,
+            received=execution_goes_on,
+            turn_ended=execution_goes_on,
             instructions=EXECUTION_INSTRUCTIONS,
         ),
         WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),

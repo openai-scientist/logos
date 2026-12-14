@@ -62,6 +62,13 @@ class Progress:
     stale: tuple[str, ...] = field(default=())
 
 
+GUIDANCE = (
+    "The platform does the procedure: it starts the runs, reads the family by its locked rules, "
+    "calls the independent review and moves from phase to phase. Spend your turns on the "
+    "research: look, compute, compare and explain. A condition above that is open is the "
+    "platform's or the researcher's step unless it names yours."
+)
+
 PLAN = PhasePlan(
     name="execution",
     phases=(
@@ -107,12 +114,11 @@ PLAN = PhasePlan(
             tools=("execution_run",),
             value="Every design runs as planned, on every split, with its code checked.",
             roles=Roles(
-                code="Runs each design in the sandbox, scores it with the platform's scorer, "
-                "checks the code against the Protocol and freezes each result.",
-                agent="Reads the runs and explains a failure; proposes a deviation, never makes "
-                "one.",
-                researcher="Starts the runs; records a deviation with its reason when one is "
-                "needed.",
+                code="Runs each design in the sandbox by itself, scores it with the platform's "
+                "scorer, checks the code against the Protocol and freezes each result.",
+                agent="Looks into the development rows beside the plan; finds the cause of a run "
+                "that failed; proposes a deviation, never makes one.",
+                researcher="Approves a deviation, with its reason, when one is needed.",
             ),
             outputs=(Output("runs", "The runs", "One frozen result per design"),),
             exits=(
@@ -175,7 +181,8 @@ PLAN = PhasePlan(
             roles=Roles(
                 code="Reads the family once every result is in: the tests behind each rule, "
                 "adjusted across the family, each result with its level.",
-                agent="Explains each conclusion and its limits; never writes the researcher's.",
+                agent="Carries out the analyses the plan left to it, looks where the result could "
+                "break, sets it beside the papers the question rests on, and drafts a conclusion.",
                 researcher="Writes what they conclude for each hypothesis, in their own words.",
             ),
             outputs=(
@@ -228,6 +235,8 @@ PLAN = PhasePlan(
         ),
     ),
     open_with_reasons=True,
+    by_code=True,
+    guidance=GUIDANCE,
 )
 
 
