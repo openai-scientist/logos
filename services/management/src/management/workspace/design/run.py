@@ -85,8 +85,11 @@ def _twin(
 
 
 async def _sandbox(
-    app_state, files: dict[str, bytes], timeout: int, step=None
+    app_state, files: dict[str, bytes], timeout: int, step=None, *, more: dict | None = None
 ) -> tuple[dict, dict] | str:
+    """Run the platform's harness, then its scorer, and read what they wrote. ``more``: scripts
+    run after them, by name, each mapped to the JSON file it writes; what each wrote replaces its
+    entry, or why it did not (a text). A script of ``more`` that fails never fails the run."""
     from agents.sandbox import Manifest
     from agents.sandbox.entries import File
 
@@ -130,6 +133,14 @@ async def _sandbox(
                     return f"the platform's {script} stopped ({name})"
             facts = json.loads((await session.read(Path("facts.json"))).read())
             scores = json.loads((await session.read(Path("scores.json"))).read())
+            for script, written in list((more or {}).items()):
+                done = await session.exec(f"python3 {script}", timeout=timeout)
+                if done.exit_code != 0:
+                    lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
+                    name = (lines[-1] if lines else "").split(":", 1)[0].strip()
+                    more[script] = f"{script} stopped ({name if name.isidentifier() else 'error'})"
+                    continue
+                more[script] = json.loads((await session.read(Path(written))).read())
             return facts, scores
     finally:
         try:

@@ -347,39 +347,156 @@ def mask(filters):
     return keep
 
 
+def left_out(design, y, units, logistic, effect):
+    """The estimate and the jackknife that leaves one unit out at a time (the cluster-robust
+    CV3 variance: MacKinnon, Nielsen & Webb 2023). ``effect(theta, design)`` is the estimate each
+    row contributes to, averaged over the rows. A linear model is refitted exactly without each
+    unit from its cross-products; a logistic one by one Newton step from the whole fit."""
+    if logistic:
+        import statsmodels.api as sm
+
+        theta = np.asarray(sm.GLM(y, design, family=sm.families.Binomial()).fit().params)
+        mu = 1 / (1 + np.exp(-design @ theta))
+        weight, score = mu * (1 - mu), design * (y - mu)[:, None]
+    else:
+        theta = np.linalg.lstsq(design, y, rcond=None)[0]
+        weight, score = np.ones(len(y)), design * (y - design @ theta)[:, None]
+    whole = (design * weight[:, None]).T @ design
+    each = effect(theta, design)
+    _, codes = np.unique(units, return_inverse=True)
+    order = np.argsort(codes, kind="stable")
+    parts = np.split(order, np.cumsum(np.bincount(codes))[:-1])
+    without = []
+    for rows in parts:
+        x = design[rows]
+        less = whole - (x * weight[rows][:, None]).T @ x
+        moved = theta - np.linalg.lstsq(less, score[rows].sum(axis=0), rcond=None)[0]
+        kept = effect(moved, design)
+        without.append((kept.sum() - kept[rows].sum()) / (len(y) - len(rows)))
+    return float(each.mean()), np.array(without), parts
+
+
+def by_unit(design, y, units, logistic, effect, side):
+    """(estimate, standard error, degrees of freedom, facts) over independent units. When each
+    unit is on one side only, each side keeps its own spread and the degrees of freedom are
+    Welch's (Satterthwaite 1946), so a side with few units is not hidden by the other."""
+    estimate, without, parts = left_out(design, y, units, logistic, effect)
+    g = len(parts)
+    moves = (without - estimate) ** 2
+    facts = {"units": g}
+    if side is None:
+        return estimate, float(np.sqrt((g - 1) / g * moves.sum())), g - 1, facts
+    on = np.array([side[rows].mean() for rows in parts])
+    if ((on > 0) & (on < 1)).any():  # a unit on both sides is its own comparison
+        facts["units_on_both_groups"] = int(((on > 0) & (on < 1)).sum())
+        return estimate, float(np.sqrt((g - 1) / g * moves.sum())), g - 1, facts
+    ga, gb = int((on == 1).sum()), int((on == 0).sum())
+    facts.update(units_a=ga, units_b=gb)
+    if min(ga, gb) < 2:
+        return estimate, float("nan"), 1, facts
+    va = (ga - 1) / ga * moves[on == 1].sum()
+    vb = (gb - 1) / gb * moves[on == 0].sum()
+    spread = va**2 / (ga - 1) + vb**2 / (gb - 1)
+    df = (va + vb) ** 2 / spread if spread > 0 else float(g - 2)
+    return estimate, float(np.sqrt(va + vb)), float(df), facts
+
+
 def platform_method(y, out):
+    """The estimate of a registered method, its standard error over the independent units, and
+    the degrees of freedom of its interval. What was computed is said in ``method``, so a reader
+    can hold it against the plan."""
+    from scipy import stats
+
     tick = time.perf_counter()
-    z = 1.959963984540054
+    units = unit_key()
+    repeated = units is not None and bool(units.duplicated().any())
+    units = units.to_numpy() if repeated else None
+    facts, side, logistic = {}, None, False
     if PLAN["question_type"] == "compare_groups":
         a, b = mask(PLAN["groups"]["a"]), mask(PLAN["groups"]["b"])
-        ya, yb = y[a & ~np.isnan(y)], y[b & ~np.isnan(y)]
+        keep = (a | b) & ~np.isnan(y)
+        side = a[keep].astype(float)
+        values = y[keep]
+        facts = {"n_a": int(side.sum()), "n_b": int((1 - side).sum())}
+        columns = [side, np.ones(len(values))]
         if PLAN.get("adjust_for"):
-            import statsmodels.api as sm
-
-            keep = (a | b) & ~np.isnan(y)
-            design = pd.get_dummies(TABLE.loc[keep, PLAN["adjust_for"]], drop_first=True)
-            design = design.astype(float).fillna(design.astype(float).median())
-            design.insert(0, "exposure", a[keep].astype(float))
-            fit = sm.OLS(y[keep], sm.add_constant(design, has_constant="add")).fit(cov_type="HC3")
-            estimate, se = float(fit.params["exposure"]), float(fit.bse["exposure"])
-        else:
-            estimate = float(ya.mean() - yb.mean())
-            se = float(np.sqrt(ya.var(ddof=1) / len(ya) + yb.var(ddof=1) / len(yb)))
-        out["estimate"] = {
-            "n_a": int(len(ya)),
-            "n_b": int(len(yb)),
-            "finite": bool(np.isfinite(estimate) and np.isfinite(se)),
-        }
-        np.save("estimate.npy", np.array([estimate, estimate - z * se, estimate + z * se]))
+            more = pd.get_dummies(TABLE.loc[keep, PLAN["adjust_for"]], drop_first=True)
+            more = more.astype(float)
+            more = more.fillna(more.median())
+            more = more.loc[:, more.nunique() > 1]
+            # centred and scaled: the same model, better conditioned
+            columns += [((c - c.mean()) / c.std()).to_numpy() for _, c in more.items()]
+            logistic = PLAN["kind"] == "binary"
+        design = np.column_stack(columns)
     elif PLAN["question_type"] == "describe":
-        values = y[~np.isnan(y)]
-        estimate = float(values.mean())
-        se = float(values.std(ddof=1) / np.sqrt(len(values)))
-        out["estimate"] = {
-            "n": int(len(values)),
-            "finite": bool(np.isfinite(estimate) and np.isfinite(se)),
-        }
-        np.save("estimate.npy", np.array([estimate, estimate - z * se, estimate + z * se]))
+        keep = ~np.isnan(y)
+        values = y[keep]
+        facts = {"n": int(len(values))}
+        design = np.ones((len(values), 1))
+    else:
+        return
+
+    def effect(theta, rows):
+        if side is None or not logistic:
+            return np.full(len(rows), theta[0])
+        as_a, as_b = rows.copy(), rows.copy()
+        as_a[:, 0], as_b[:, 0] = 1.0, 0.0
+        return 1 / (1 + np.exp(-as_a @ theta)) - 1 / (1 + np.exp(-as_b @ theta))
+
+    if min(facts.values()) < 2:
+        estimate, se, df = float("nan"), float("nan"), 1
+        method = "Not computed: a side has fewer than two rows with the outcome"
+    elif repeated:
+        estimate, se, df, found = by_unit(design, values, units[keep], logistic, effect, side)
+        facts.update(found)
+        how = "each group's" if "units_a" in found else "the"
+        method = f"over {how} units, leaving one unit out at a time (CV3), t interval"
+    else:
+        import statsmodels.api as sm
+
+        if logistic:
+            fit = sm.GLM(values, design, family=sm.families.Binomial()).fit()
+            each = effect(fit.params, design)
+            slope = np.array([
+                (effect(fit.params + h, design).mean() - effect(fit.params - h, design).mean())
+                / 2e-5
+                for h in np.eye(design.shape[1]) * 1e-5
+            ])  # fmt: skip
+            estimate = float(each.mean())
+            se = float(np.sqrt(slope @ fit.cov_params() @ slope + each.var(ddof=1) / len(each)))
+            df = len(values) - design.shape[1]
+            method = "by the delta method on the model's covariance"
+        elif PLAN.get("adjust_for"):
+            fit = sm.OLS(values, design).fit(cov_type="HC3")
+            estimate, se = float(fit.params[0]), float(fit.bse[0])
+            df = len(values) - design.shape[1]
+            method = "from heteroscedasticity-robust (HC3) standard errors"
+        elif side is not None:
+            ya, yb = values[side == 1], values[side == 0]
+            va, vb = ya.var(ddof=1) / len(ya), yb.var(ddof=1) / len(yb)
+            estimate, se = float(ya.mean() - yb.mean()), float(np.sqrt(va + vb))
+            spread = va**2 / (len(ya) - 1) + vb**2 / (len(yb) - 1)
+            df = float((va + vb) ** 2 / spread) if spread > 0 else len(values) - 2
+            method = "by Welch's method (unequal spreads)"
+        else:
+            estimate = float(values.mean())
+            se = float(values.std(ddof=1) / np.sqrt(len(values)))
+            df = len(values) - 1
+            method = "from the spread over the rows, t interval"
+    model = (
+        "Logistic regression standardized over the rows (g-computation)" if logistic
+        else "Linear regression on the group and the adjusted columns" if PLAN.get("adjust_for")
+        else "Difference of the two means or shares" if side is not None
+        else "Mean or share over the rows"
+    )  # fmt: skip
+    half = float(stats.t.ppf(0.975, df)) * se if np.isfinite(se) else float("nan")
+    out["estimate"] = {
+        **facts,
+        "df": float(df),
+        "method": f"{model}; interval {method}" if np.isfinite(se) else method,
+        "finite": bool(np.isfinite(estimate) and np.isfinite(se)),
+    }
+    np.save("estimate.npy", np.array([estimate, estimate - half, estimate + half]))
     out["method_seconds"] = round(time.perf_counter() - tick, 4)
 
 

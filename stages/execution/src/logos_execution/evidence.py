@@ -11,7 +11,8 @@ names for the scheme the design locked:
   (both models scored on the same draw). A one-sided p-value is the share of draws on the other
   side, counted with the observed one (Davison & Hinkley 1997, eq. 4.11).
 - ``registered_interval``: the 95% interval a registered method gives (a difference of groups,
-  a description); its standard error is the half-width over z.
+  a description); its standard error is the half-width over the quantile of its t distribution
+  (over z when the method gave no degrees of freedom).
 
 ``spread`` holds the differences of a few time origins: the standard reads their spread and
 leaves the decision to the confirmation, so it carries no test."""
@@ -35,7 +36,7 @@ class Evidence(BaseModel):
     estimate: float
     #: the standard error (t and registered interval); the bootstrap reads its draws instead
     se: float | None = None
-    df: int | None = None
+    df: float | None = None
     draws: list[float] = Field(default=[], repr=False)
     #: what the evidence counts: folds, rows or units
     n: int
@@ -68,7 +69,7 @@ class Evidence(BaseModel):
         if self.se <= 0:
             return 0.0 if self.estimate > c else 1.0
         t = (self.estimate - c) / self.se
-        if self.method == "corrected_resampled_t":
+        if self.df is not None:
             return float(stats.t.sf(t, self.df))
         return float(stats.norm.sf(t))
 
@@ -89,7 +90,7 @@ class Evidence(BaseModel):
         assert self.se is not None
         q = (
             float(stats.t.ppf(1 - (1 - level) / 2, self.df))
-            if self.method == "corrected_resampled_t"
+            if self.df is not None
             else float(stats.norm.ppf(1 - (1 - level) / 2))
         )
         return (self.estimate - q * self.se, self.estimate + q * self.se)
@@ -119,12 +120,16 @@ def bootstrap(estimate: float, draws: list[float], n: int) -> Evidence:
     return Evidence(method="paired_bootstrap", estimate=estimate, draws=list(draws), n=n)
 
 
-def registered(estimate: float, low: float, high: float, n: int) -> Evidence:
-    """The evidence of a registered method's estimate and its 95% interval."""
+def registered(
+    estimate: float, low: float, high: float, n: int, df: float | None = None
+) -> Evidence:
+    """The evidence of a registered method's estimate and its 95% interval, over ``n``
+    independent units (or rows, when each is one)."""
     if low > high:
         raise ValueError("the interval's low bound is above its high bound")
+    q = Z95 if df is None else float(stats.t.ppf(0.975, df))
     return Evidence(
-        method="registered_interval", estimate=estimate, se=(high - low) / (2 * Z95), n=n
+        method="registered_interval", estimate=estimate, se=(high - low) / (2 * q), df=df, n=n
     )
 
 
@@ -134,6 +139,13 @@ def fewest_units(alpha: float) -> int:
     with fewer units not even full agreement is rare enough. (A bootstrap over so few units gives
     an interval that looks narrow because few resamples exist.)"""
     return math.ceil(math.log2(2 / alpha))
+
+
+def fewest_apart(a: int, b: int) -> float:
+    """The smallest two-sided p-value two groups of ``a`` and ``b`` independent units can give:
+    were the groups alike, every way to deal the units into them would be as likely (the
+    permutation argument), so full separation has chance 2 / C(a + b, a)."""
+    return 2 / math.comb(a + b, a)
 
 
 def spread(differences: list[float]) -> Evidence:

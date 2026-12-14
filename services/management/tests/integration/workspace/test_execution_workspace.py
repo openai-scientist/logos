@@ -357,7 +357,6 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # waits for the researcher, and is recorded only once approved
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         sess = await agent_session(client, s, exec_ws["id"])
-        read_now = (await client.get(base)).json()["data"]["reading"]["readings"]
         s.model.extend([
             [function_call("execution_status", {}, call_id="st")],
             [function_call("execution_reading", {"key": ""}, call_id="rd")],
@@ -371,12 +370,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
                             "fork": "", "code": ONE_ROW}, call_id="small")],
             [function_call("execution_draft_conclusion",
                            {"member": "H1", "text": "The locked rule concluded at the confirmation "
-                            "level, with the interval shown; the forks agree.",
-                            "readings": []}, call_id="part")],
-            [function_call("execution_draft_conclusion",
-                           {"member": "H1", "text": "The locked rule concluded at the confirmation "
-                            "level, with the interval shown; the forks agree.",
-                            "readings": [r["key"] for r in read_now if r["member"] == "H1"]},
+                            "level, with the interval shown; the forks agree."},
                            call_id="dr")],
             [function_call("execution_request",
                            {"to": "data", "what": "A unit column for the split",
@@ -394,8 +388,6 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         }  # fmt: skip
-        # a draft that leaves out a result of its hypothesis is refused
-        assert "leaves out results of H1" in raw.pop("part")
         outputs = {k: json.loads(json.loads(v)["execution"]) for k, v in raw.items()}
         assert outputs["st"]["family"]["members"][0]["reads"]["outcome"]
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
@@ -451,6 +443,21 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         harness.app.state.workspace_models = lambda role: (
             reviewer if role == Role.CRITIC else s.model
         )
+        # the contents can be read before any package: what the Workspaces hold so far, as data
+        draft = await client.get(f"{base}/package/contents")
+        assert draft.status_code == 200, draft.text
+        draft = draft.json()["data"]
+        assert draft["assembled"] is False and draft["results"]
+        # the data version was never published: what the plan read is there, and the data
+        # Workspace's own hand-off is said to be missing, never read again as it is now
+        assert draft["data"]["state"] == "not_delivered" and draft["data"]["why"] == "not_published"
+        assert draft["data"]["rows"] and draft["data"]["columns"]
+        assert draft["question"]["state"] in ("delivered", "not_delivered")
+        for x in draft["figures"] + draft["tables"]:
+            assert x["state"] == "delivered" or x["why"], x
+        flows = [x for x in draft["figures"] if x["key"] == "flow"]
+        assert flows and all(x["state"] == "delivered" for x in flows), flows
+        assert {p["kind"] for p in draft["promises"]} >= {"figure", "table", "fork"}
         unread = await client.post(f"{base}/package", json={"title": "Campaign family"},
                                    headers=s.headers)  # fmt: skip
         assert unread.status_code == 201, unread.text
@@ -515,8 +522,15 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         crate = json.loads(archive.read("research-package/ro-crate-metadata.json"))
         actions = [e for e in crate["@graph"] if e["@type"] == "CreateAction"]
         assert len(actions) == 4  # two designs, two parts each
-        # no row of data is in the package: the data are named by their hash
-        assert all(not name.endswith((".parquet", ".csv")) for name in archive.namelist())
+        # no row of data is in the package: the data are named by their hash; a CSV holds a
+        # figure's or a table's aggregates
+        assert all(not name.endswith(".parquet") for name in archive.namelist())
+        assert all(n.split("/")[1] in ("figures", "tables", "promises.csv")
+                   for n in archive.namelist() if n.endswith(".csv"))  # fmt: skip
+        stored = json.loads(archive.read("research-package/contents.json"))
+        assert stored["schema"] == "logos.research-package.contents/1"
+        frozen = (await client.get(f"{base}/package/contents")).json()["data"]
+        assert frozen["assembled"] is True and frozen["results"] == stored["results"]
 
         phases = (await client.get(f"{s.base}/{exec_ws['id']}/phases")).json()["data"]
         by_key = {p["key"]: p for p in phases["phases"]}

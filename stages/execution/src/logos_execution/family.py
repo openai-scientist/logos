@@ -15,7 +15,7 @@ from logos_design.standard import load
 from pydantic import BaseModel, ConfigDict
 
 from logos_execution.decide import Adjustment, Claimed, Decision, decide
-from logos_execution.evidence import fewest_units
+from logos_execution.evidence import fewest_apart, fewest_units
 from logos_execution.forks import ForkReading
 from logos_execution.label import Label
 from logos_execution.results import Item, Result
@@ -62,13 +62,36 @@ class Reading(_M):
     notes: list[str] = []
 
 
+def few_groups(units: dict[str, int], alpha: float) -> str | None:
+    """Why so few independent units on each side cannot confirm a difference of groups."""
+    a, b = units["units_a"], units["units_b"]
+    if fewest_apart(a, b) <= alpha:
+        return None
+    return (
+        f"The groups hold {a} and {b} independent units: even with every unit of one above every "
+        f"unit of the other, chance alone gives that too often at {alpha:g}. A lead, not a "
+        "confirmation."
+    )
+
+
+def few_for(item: Item, alpha: float) -> str | None:
+    """Why the units behind this result are too few to confirm it, or None."""
+    if item.evidence.method == "paired_bootstrap":
+        return few_units(item.evidence.n, alpha)
+    if item.units is None:
+        return None
+    if "units_a" in item.units:
+        return few_groups(item.units, alpha)
+    return few_units(item.units["units"], alpha)
+
+
 def few_units(units: int, alpha: float) -> str | None:
-    """Why sealed rows of ``units`` independent units cannot confirm a comparison of models."""
+    """Why ``units`` independent units cannot confirm a result."""
     least = fewest_units(alpha)
     if units >= least:
         return None
     return (
-        f"The sealed rows hold {units} independent units: at least {least} are needed before even "
+        f"The rows hold {units} independent units: at least {least} are needed before even "
         f"full agreement between them is rare at {alpha:g}. A lead, not a confirmation; its "
         "interval is likely too narrow."
     )
@@ -113,6 +136,29 @@ def with_forks(readings: list[Reading], forks: list[ForkReading]) -> list[Readin
             key = f"{f.design}/{f.part}/{f.key}"
             against.setdefault(key, []).append(f"{f.name}: {f.decision.text}")
     return [r.model_copy(update={"fragile": against.get(r.key, [])}) for r in readings]
+
+
+def _units(item: Item) -> int | None:
+    if item.evidence.method == "paired_bootstrap":
+        return item.evidence.n
+    return item.units["units"] if item.units else None
+
+
+def after_reading(readings: list[Reading], changed: dict[str, int]) -> list[Reading]:
+    """The readings as they may be claimed now: a deviation that changed a design's test after
+    its results were read (``changed``: how many, by design) leaves the numbers as they were read
+    and lowers the claim to an exploration."""
+    out = []
+    for r in readings:
+        n = changed.get(r.design, 0)
+        if n and r.level == "confirmation":
+            why = (
+                f"{n} deviation(s) changed a test after the results were read: the numbers are "
+                "as they were read, the claim is now an exploration."
+            )
+            r = r.model_copy(update={"level": "exploration", "reasons": [why]})
+        out.append(r)
+    return out
 
 
 def _sensitivity(protocol: Protocol, item: Item, alpha: float) -> Sensitivity | None:
@@ -168,12 +214,15 @@ def read_family(members: list[Member]) -> list[Reading]:
                 continue
             # the design part runs within the design, so a development lead is never in the
             # family's confirmation set
-            tested_on_units = item.evidence.method == "paired_bootstrap"
-            confirms = m.label.level == "confirmation" and tested_on_units
-            few = few_units(item.evidence.n, alpha) if confirms else None
+            few = few_for(item, alpha) if m.label.level == "confirmation" else None
             level = "exploration" if few else m.label.level
             why[key] = [few] if few else m.label.reasons
             notes[key] = [room[item.key]] if item.key in room else []
+            if item.units is not None:
+                notes[key].append(
+                    f"The rows repeat their units: {item.units['units']} independent units are "
+                    "behind this estimate, and its interval is computed over them."
+                )
             by_level[level].append(
                 Claimed(
                     key=key, design=f"{m.design}/{m.result.part}", member=m.result.member,
@@ -194,7 +243,7 @@ def read_family(members: list[Member]) -> list[Reading]:
                     design=m.design, member=m.result.member, part=m.result.part,
                     key=decision.key, item=item.label, level=level, reasons=why[decision.key],
                     decision=decision, notes=notes[decision.key],
-                    units=item.evidence.n if item.evidence.method == "paired_bootstrap" else None,
+                    units=_units(item),
                     sensitivity=_sensitivity(m.protocol, item, alpha) if decision.p else None,
                 )
             )  # fmt: skip

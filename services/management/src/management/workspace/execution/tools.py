@@ -306,29 +306,19 @@ def execution_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False, changes_data=False, decision=False,
         title="Soạn nháp kết luận cho {member}",
     )  # fmt: skip
-    async def execution_draft_conclusion(member: str, text: str, readings: list[str]) -> Result:
+    async def execution_draft_conclusion(member: str, text: str) -> Result:
         """Draft the conclusion of one hypothesis for the researcher, once the family is read:
         what the locked rule concluded, at what level, with the interval, the forks and the
-        limits that bear on it, in plain words. ``readings``: the key of every result the text
-        speaks of; each result of the hypothesis on its last part must be there. It waits for
-        the researcher, who rewrites it in their own words or not; it is never their
-        conclusion."""
+        limits that bear on it, in plain words. Every result of the hypothesis is shown beside
+        it by the platform. It waits for the researcher, who rewrites it in their own words or
+        not; it is never their conclusion."""
         workspace, state = await _state()
         if state.reading is None:
             raise Refused("the family is not read yet: a conclusion follows the reading")
         if member not in {m["member"] for m in state.family.members}:
             raise Refused(f"no hypothesis {member} in the family")
-        if len(text.strip()) < 40:
-            raise Refused("a draft says the conclusion, its level and its interval: 40 characters")
-        left = sorted(
-            r["key"]
-            for r in state.reading["readings"]
-            if r["member"] == member
-            and r["part"] == state.family.parts(r["design"])[-1]
-            and r["key"] not in readings
-        )
-        if left:
-            raise Refused(f"the draft leaves out results of {member}: {', '.join(left)}")
+        if not text.strip():
+            raise Refused("the draft is empty")
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
                 db, context.workspace_id, kind=DRAFTED,
@@ -351,8 +341,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         Workspace asked handles it in its own Workspace, and a change there is a new family."""
         if to not in ("design", "data"):
             raise Refused("to is design or data")
-        if len(reason.strip()) < 20:
-            raise Refused("say why in at least 20 characters")
+        if not reason.strip():
+            raise Refused("say why")
         _, state = await _state()
         if state.family is None:
             raise Refused("no family yet")

@@ -241,6 +241,12 @@ async def analyse(
             "The sealed rows are read only once the researcher opened them, and only for a "
             "design that confirms there",
         )  # fmt: skip
+    if part == "sealed" and state.reading is None:
+        raise APIError(
+            409, "NOT_READ",
+            "The sealed rows are analysed only after the family is read by its locked rules: a "
+            "look before that could steer how the result is told",
+        )  # fmt: skip
     protocol = f.protocols[design]
     member = f.member(design)
     if fork and fork not in {x.id for x in protocol.forks if x.kept}:

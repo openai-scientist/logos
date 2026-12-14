@@ -36,10 +36,13 @@ from logos_execution import package, report  # noqa: E402
 from logos_execution.family import Member, read_family  # noqa: E402
 from logos_execution.label import Deviation as Departure  # noqa: E402
 from logos_execution.label import label  # noqa: E402
+from logos_execution.measured import CURVES, describe  # noqa: E402
 from logos_execution.plan import pairs, run_plan  # noqa: E402
 from logos_execution.results import read  # noqa: E402
 
 DEV, SEALED = 360, 240
+#: what each run's figures are drawn from, by (design, part), as Execution keeps them
+SHOWN: dict[tuple[str, str], dict] = {}
 
 pytestmark = pytest.mark.slow
 
@@ -101,7 +104,9 @@ def _run(folder: Path, plan: dict, table: pd.DataFrame, run_source: str):
     (folder / "runfn.py").write_text(run_source)
     (folder / "plan.json").write_text(json.dumps(plan))
     table.to_parquet(folder / "table.parquet")
-    for script in ("harness.py", "score.py"):
+    (folder / "curves.py").write_bytes(CURVES.read_bytes())
+    (folder / "curves_plan.json").write_text(json.dumps({"min_rows": 10}))
+    for script in ("harness.py", "score.py", "curves.py"):
         done = subprocess.run(
             [sys.executable, script], cwd=folder, capture_output=True, text=True, timeout=900
         )
@@ -109,6 +114,7 @@ def _run(folder: Path, plan: dict, table: pd.DataFrame, run_source: str):
     return (
         json.loads((folder / "facts.json").read_text()),
         json.loads((folder / "scores.json").read_text()),
+        json.loads((folder / "curves.json").read_text()),
     )
 
 
@@ -125,9 +131,16 @@ def family_run(tmp_path_factory):
             ("sealed", table, {"train_rows": DEV}),
         ):
             plan = run_plan(protocol, part, **extra)
-            facts, scores = _run(
+            facts, scores, curves = _run(
                 tmp_path_factory.mktemp(design) / part, plan, rows.reset_index(drop=True), code
             )
+            scored = table.iloc[DEV:] if part == "sealed" else table.iloc[:DEV]
+            SHOWN[(design, part)] = {
+                "rows": describe(protocol, scored, rows_total=DEV + SEALED, rows_sealed=SEALED,
+                                 min_rows=10, part=part),
+                "folds": scores["configs"],
+                "curves": curves,
+            }  # fmt: skip
             result = read(protocol, design=design, member=member, part=part, facts=facts,
                           scores=scores)  # fmt: skip
             members.append(Member(design=design, protocol=protocol, result=result,
@@ -298,7 +311,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     plan = plan_of(p, recheck, run_plan(p, "sealed", train_rows=DEV))
     assert plan["seed_base"] == run_plan(p, "sealed", train_rows=DEV)["seed_base"] + SEED_SHIFT
     table = _table()
-    facts, scores = _run(tmp_path / "recheck", plan, table, source(p))
+    facts, scores, _ = _run(tmp_path / "recheck", plan, table, source(p))
     same = read(p, design="D-H1", member="H1", part="sealed", facts=facts, scores=scores)
     sealed = next(m for m in members if m.design == "D-H1" and m.result.part == "sealed")
 
@@ -337,3 +350,79 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     assert abs(sum(posterior.posterior.values()) - 1) < 1e-9
     same = next(f for f in bayes if f.fork == "no_tuning")
     assert same.kind == "same" and same.why
+
+
+def _contents(family_run, question=None):
+    from logos_execution import contents
+    from logos_execution.results import Result
+
+    protocols, members = family_run
+    work = contents.Work(
+        protocols=protocols,
+        members={d: p.question.hypothesis["id"] for d, p in protocols.items()},
+        runs={
+            (m.design, m.result.part): contents.Run(
+                Result.model_validate(m.result.model_dump()), SHOWN[(m.design, m.result.part)]
+            )
+            for m in members
+        },
+        readings=read_family(members),
+    )
+    sources = contents.Sources(question=question, question_why=None if question else "typed_in",
+                               data_why="not_published")  # fmt: skip
+    return contents.build(work, sources, title="Can x predict y?", trace={})
+
+
+def test_the_contents_deliver_each_figure_the_plan_promised_or_say_why(family_run):
+    found = _contents(family_run)
+    promised = {(f.key, d) for d, p in family_run[0].items() for f in p.figures}
+    assert {(x["key"], x["design"]) for x in found["figures"]} == promised
+    for x in found["figures"] + found["tables"]:
+        assert x["state"] == "delivered" or x["why"], x["id"]
+    by_key = {x["key"]: x for x in found["figures"] if x["design"] == "D-H1"}
+    # the curves were computed beside the scores, from the predictions, for every model
+    assert by_key["pr_curve"]["state"] == "delivered"
+    assert {r["config"] for r in by_key["pr_curve"]["rows"]} == {"C1", "C2", "C3"}
+    assert {r["part"] for r in by_key["pr_curve"]["rows"]} == {"development", "sealed"}
+    assert by_key["calibration"]["state"] == "delivered"
+    effect = by_key["effect"]
+    assert {r["kind"] for r in effect["references"]} >= {"zero", "smallest_difference"}
+    assert all(r["low"] <= r["estimate"] <= r["high"] for r in effect["rows"])
+    flow = next(x for x in found["figures"] if x["key"] == "flow" and x["design"] == "D-H1")
+    sealed = [r for r in flow["rows"] if r["part"] == "sealed"]
+    assert sealed[0]["rows"] == DEV + SEALED and sealed[-1]["rows"] == SEALED
+    # every promise is in the ledger, and none is left without a state
+    assert {p["state"] for p in found["promises"]} <= {
+        "delivered",
+        "not_delivered",
+        "not_applicable",
+    }
+    assert found["question"] == {"state": "not_delivered", "why": "typed_in"}
+    assert found["data"]["state"] == "not_delivered"
+    files = __import__("logos_execution.contents", fromlist=["exported"]).exported(found)
+    assert (
+        "contents.json" in files
+        and "figures/D-H1/F1.csv" in files
+        or any(k.startswith("figures/D-H1/") for k in files)
+    )
+
+
+def test_the_contents_carry_the_question_workspace_without_its_ids(family_run):
+    doc = {
+        "question": {"id": "q-1", "text": "Does x predict y?", "family": "predict"},
+        "hypotheses": [{"id": "hyp-1", "statement": "A forest beats the line (look-464f60ad30585c11)",  # noqa: E501
+                        "chain": {"theory_grounds": ["sourcecard-fdf532abbcd31135"]}}],
+        "evidence": {
+            "cards": [{"id": "sourcecard-fdf532abbcd31135", "title": "Trees and lines",
+                       "included": True, "quote": "Trees find it.", "quote_checked": True,
+                       "reason": "Same task as sourcecard-fdf532abbcd31135."}],
+            "gaps": [{"id": "gap-1", "text": "No study on y", "cards":
+                      ["sourcecard-fdf532abbcd31135"]}],
+        },
+    }  # fmt: skip
+    q = _contents(family_run, doc)["question"]
+    assert q["hypotheses"][0]["statement"] == "A forest beats the line"
+    assert q["hypotheses"][0]["grounds"] == ["paper 1"]
+    assert q["papers"][0]["why"] == "Same task as paper 1."
+    assert q["gaps"][0]["papers"] == ["paper 1"]
+    assert "sourcecard-" not in json.dumps(q) and "look-" not in json.dumps(q)

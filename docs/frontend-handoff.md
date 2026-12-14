@@ -333,7 +333,8 @@ confirms), `read`, `package`.
 | `POST /workspaces/{w}/execution/read` | The reading, frozen: `{readings[], forks[], not_computed[], results}`, once every run and fork run is in. `forks[]` says whether the main conclusion `holds`. A reading carries `units` (independent units scored on the sealed rows), `fragile[]` (locked analyses that reach another conclusion: show both) and `notes[]` (what limits this result). |
 | `POST /workspaces/{w}/execution/conclusions` `{member, text}` | 201 the researcher's conclusion for one hypothesis. |
 | `POST /workspaces/{w}/execution/package` `{title}` | 201 `{object_id, version, stale[], sha256, files[]}`. The reviewer reads the work first, so it can take minutes. |
-| `GET /workspaces/{w}/execution/package.zip` | The research package: `report.md`, `readings.json`, `deviations.json`, `results/`, `plans/`, `forks/`, `analyses/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS). No row of data: the data are named by hash. |
+| `GET /workspaces/{w}/execution/package/contents` | The contents of the research package as data (below): the assembled package's (`assembled: true`), or before it what the four Workspaces hold so far (`assembled: false`). 404 before a link. |
+| `GET /workspaces/{w}/execution/package.zip` | The research package: `contents.json` (the same contents), `figures/{design}/{id}.csv` and `tables/{design}/{id}.csv` (the rows of each one delivered), `promises.csv`, `report.md`, `readings.json`, `deviations.json`, `results/`, `plans/`, `forks/`, `analyses/`, `protocols/`, `code/`, `products.json`, `ro-crate-metadata.json`, `SHA256SUMS`, `verify.py` (rechecks the package without LOGOS). No row of data: the data are named by hash. |
 
 - A run in `runs[]`: `{design, part, status, job_id}`; `status` is `running`, `done` or
   `interrupted` (started before a restart: start it again). A done run holds `failure` (a sentence
@@ -349,6 +350,42 @@ confirms), `read`, `package`.
   alpha, power, type_s, exaggeration, note}`, what the design could have seen if the true
   difference were the margin. Show it beside a significant result: a low `power` with a large
   `exaggeration` says the estimate likely overstates the effect.
+- The package contents (`schema: logos.research-package.contents/1`) hold values, closed keys
+  and numbers, never a sentence written for a screen: the words and the language are the front
+  end's. Texts the Workspaces wrote (a question, a reason, a quote) are carried as written, with
+  the platform's ids replaced by the names the contents give (`paper 2`, `gap 1`,
+  `hypothesis 1`) or removed. A section that is missing has `state: not_delivered` and `why`
+  (`typed_in`: a question typed in by hand has no literature; `not_published`: the data version
+  has no hand-off; `changed`: a document no longer matches the hash it was handed on with).
+  - `question`: the question Workspace's hand-off: `question`, `hypotheses[]` (with `grounds`
+    naming papers), `papers[]` (`kept`, `why`, `quote`, `quote_checked`, `stance`,
+    `risk_of_bias`), `gaps[]`, `search` (queries, counts), `considered[]`, `review`, `ethics`,
+    `limitations`.
+  - `data`: what the plan read (`rows`, `outcome`, `columns`, `sealed`) and the data hand-off:
+    `quality`, `readiness`, `dictionary`, `constraints`, `cleaning[]` (each approved step with its
+    `reason` and whether a person reviewed it), `decisions`, `limitations`, `findings`.
+  - `designs[]`: each locked plan: `estimand`, `rule` (`smallest_difference` and its basis),
+    `validation`, `configs[]`, `choices[]` with what was ruled out, `variables`, `readings`
+    (the sentence prepared for each conclusion), `rivals`, `if_then`, `forks`, `diagnosis`,
+    `sample_size`, `leakage`, `plan_review`, `guidelines`.
+  - `results[]`: each tested result with `estimate`, `low`, `high`, `conclusion`, `plan_says`
+    (the plan's prepared sentence for it), `level` and `level_reasons`, `p`, `p_adjusted`,
+    `units`, `fragile`, `sensitivity`.
+  - `figures[]` and `tables[]`: each one the plan promised, `{design, id, key, title, state,
+    rows[], references[]}` or `{state: not_delivered, why, detail}`. `key` says how to draw it
+    (`flow`, `effect`, `folds`, `configs`, `robustness`, `pr_curve`, `roc_curve`, `calibration`,
+    `decision_curve`, `residuals`, `forecast`, `groups`, `describe`, `balance`, `clusters`);
+    every row carries `part` (`development`, `sealed`). `references[]` are lines to draw (zero,
+    the smallest difference, the share of cases, the diagonal). Counts are aggregates over at
+    least the disclosure minimum; a smaller count is null.
+  - `promises[]`: everything the plan promised (figures, tables, forks, secondary metrics,
+    testable rivals, subgroups) with `state` `delivered`, `not_delivered` or `not_applicable`,
+    `where` and `why`. Show what was not delivered: it is part of the result.
+  - `explorations`: every analysis beside the plan with `part`, `after_the_reading`, `planned`,
+    and `counts` by each of these; always `level: exploration`.
+  - `deviations`, `seal`, `review`, `drafts`, `conclusions`, `limitations[]` (`source`: plan,
+    data, dry_run, diagnosis, sample_size, level, request, review, question), `trace` (ids and
+    hashes of every product and run).
 - A package's `stale[]` names the products that changed after the package (a newer design
   version): show it as a warning, never hide it.
 - Refusals: 409 `NO_FAMILY`, `SEAL_CLOSED` (a sealed run before the opening), `NOT_A_CONFIRMATION`,

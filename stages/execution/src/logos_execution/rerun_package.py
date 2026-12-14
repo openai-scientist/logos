@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
 #: two runs of one computation agree to the rounding of floating point
 TOLERANCE = 1e-6
@@ -81,7 +82,8 @@ def differences(result: dict, scores: dict) -> list[str]:
             values = (scores.get("estimate") or {}).get("values")
             same(item["label"], was["estimate"], values and values[0])
             if values:
-                same(f"{item['label']} (width of the interval)", was["se"] * 2 * Z95,
+                q = Z95 if was.get("df") is None else float(stats.t.ppf(0.975, was["df"]))
+                same(f"{item['label']} (width of the interval)", was["se"] * 2 * q,
                      values[2] - values[1])  # fmt: skip
     return found
 

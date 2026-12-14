@@ -20,7 +20,7 @@ import json
 from typing import Any, Literal
 
 from logos_design.model import Protocol
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from logos_execution.evidence import Evidence, bootstrap, corrected_t, registered, spread
 from logos_execution.plan import Part, pairs
@@ -41,6 +41,9 @@ class Item(_M):
     reference: str | None = None
     #: what the item says, in words a reader of the report reads
     label: str
+    #: a registered method: what was computed, and its independent units when rows repeat them
+    method: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    units: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Arm(_M):
@@ -134,9 +137,11 @@ def read(
         values = (scores.get("estimate") or {}).get("values")
         estimate = facts.get("estimate") or {}
         if not values or not (scores.get("estimate") or {}).get("finite"):
-            missing.append("The registered method gave no finite estimate.")
+            why = f": {estimate['method']}" if estimate.get("method") else ""
+            missing.append(f"The registered method gave no finite estimate{why}.")
         else:
             n = int(estimate.get("n") or (estimate.get("n_a", 0) + estimate.get("n_b", 0)))
+            units = {k: int(estimate[k]) for k in ("units", "units_a", "units_b") if k in estimate}
             label = (
                 f"{protocol.decisions.groups.a_label} minus {protocol.decisions.groups.b_label}"
                 if qtype == "compare_groups" and protocol.decisions.groups is not None
@@ -145,7 +150,11 @@ def read(
             items.append(
                 Item(
                     key="E1", kind="estimate", metric=metric, label=label,
-                    evidence=registered(values[0], values[1], values[2], n),
+                    method=estimate.get("method"), units=units or None,
+                    evidence=registered(
+                        values[0], values[1], values[2], units.get("units") or n,
+                        df=estimate.get("df"),
+                    ),
                 )
             )  # fmt: skip
     elif qtype == "cluster":

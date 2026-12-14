@@ -5,6 +5,7 @@ route on a Workspace of another kind answers 409 WRONG_WORKSPACE_KIND."""
 
 from __future__ import annotations
 
+import json
 from typing import Any, Literal
 from uuid import UUID
 
@@ -279,6 +280,28 @@ async def assemble(
     data = row.payload["data"]
     return ok({"object_id": row.object_id, "version": row.version, "stale": data["stale"],
                "sha256": data["sha256"], "files": sorted(data["files"])})  # fmt: skip
+
+
+@router.get("/package/contents", response_model=ApiResponse[dict[str, Any]])
+async def package_contents(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The contents of the research package, as data: the assembled package's when there is one
+    (``assembled: true``), otherwise what the Workspaces hold so far."""
+    workspace = await _workspace(db, principal, project_id, workspace_id, write=False)
+    async with study_reads(request.app.state, workspace.id) as reads:
+        state = await service.state_of(reads, workspace)
+        if state.family is None:
+            raise APIError(404, "NOT_FOUND", "No family is pinned yet")
+        stored = (state.package or {}).get("files", {}).get("contents.json")
+        if stored is not None:
+            return ok({"assembled": True, **json.loads(stored)})
+        found = await service.contents_of(reads, workspace, state, "Research package (draft)")
+    return ok({"assembled": False, **found})
 
 
 @router.get("/package.zip")

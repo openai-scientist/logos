@@ -415,7 +415,7 @@ def render(
             )  # fmt: skip
         )
     else:
-        out.append("None: every design ran as it was locked.")
+        out.append("None after the lock; the departures locked with the plan are in its Protocol.")
     out += ["", "## 5. Limitations", ""]
     planned = [
         f"{member_of.get(design, design)}: {x}"

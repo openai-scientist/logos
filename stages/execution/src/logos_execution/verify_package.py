@@ -43,7 +43,7 @@ def _p_above(ev: dict, c: float) -> float:
     if se <= 0:
         return 0.0 if ev["estimate"] > c else 1.0
     t = (ev["estimate"] - c) / se
-    if ev["method"] == "corrected_resampled_t":
+    if ev.get("df") is not None:
         return float(stats.t.sf(t, ev["df"]))
     return float(stats.norm.sf(t))
 

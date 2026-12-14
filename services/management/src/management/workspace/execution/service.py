@@ -35,22 +35,35 @@ from uuid import UUID, uuid4
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
+from logos_data.params import Params
 from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 from logos_design.standard import load
-from logos_execution import package, report
-from logos_execution.family import Member, before_seal, read_family, with_forks
+from logos_execution import contents, package, report
+from logos_execution.family import (
+    Member,
+    Reading,
+    after_reading,
+    before_seal,
+    read_family,
+    with_forks,
+)
 from logos_execution.forks import ForkReading, plan_of, read_forks, source_of, variants
 from logos_execution.label import Deviation, label
+from logos_execution.measured import CURVES
+from logos_execution.measured import describe as describe_rows
 from logos_execution.phases import Progress
 from logos_execution.plan import Part, run_plan
 from logos_execution.results import Arm, Result, read
+from logos_question.handoff import HandoffRefused, read_snapshot
+from logos_question.objects import Handed
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.workspace import objects, runs
+from management.datasets.models import DatasetVersion
+from management.workspace import objects, products, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
@@ -174,12 +187,12 @@ class State:
     critique: dict[str, Any] | None = None
 
     def basis(self) -> str:
-        """What a review reads: it is done again once any of it changed."""
+        """What a review must have read: the reading, the conclusions and the deviations, which
+        say what the study claims. An analysis or a request added after the review does not
+        change a claim: the package marks it as after the review, and no review runs again."""
         return check.sha256(json.dumps({
             "reading": self.reading, "conclusions": self.conclusions,
             "deviations": [d.model_dump(mode="json") for d in self.deviations],
-            "analyses": [a["seq"] for a in self.analyses],
-            "requests": [q["seq"] for q in self.requests],
         }, sort_keys=True, default=str))  # fmt: skip
 
     seal: dict[str, Any] | None = None
@@ -243,6 +256,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         )
         .order_by(StudyRecord.seq)
     )
+    late: dict[str, int] = {}
     for row in rows:
         body = row.payload or {}
         if row.object_kind == PACKAGE:
@@ -282,11 +296,20 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         elif row.kind == SEAL:
             state.seal = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
         elif row.kind == DEVIATION:
-            state.deviations.append(Deviation.model_validate(body["deviation"]))
+            deviation = Deviation.model_validate(body["deviation"])
+            state.deviations.append(deviation)
+            if state.reading is not None and deviation.changes_test:
+                late[deviation.design] = late.get(deviation.design, 0) + 1
         elif row.kind == READ:
             state.reading = {**body, "seq": row.seq}
         elif row.kind == CONCLUSION:
             state.conclusions[body["member"]] = {**body, "seq": row.seq}
+    if state.reading is not None and late:
+        # a test changed after the reading: the numbers stay as read, the claim comes down
+        was = [Reading.model_validate(r) for r in state.reading["readings"]]
+        state.reading["readings"] = [
+            r.model_dump(mode="json") for r in after_reading(was, late)
+        ]
     now = datetime.now(UTC)
     for key, started in list(state.running.items()):
         if _lost(started, now):
@@ -486,15 +509,27 @@ async def _execute(
                 "plan.json": json.dumps(plan).encode("utf-8"),
                 "table.parquet": table,
             }
+            more: dict[str, Any] = {}
+            if plan["returns"] != "platform_method":
+                files |= {
+                    "curves.py": CURVES.read_bytes(),
+                    "curves_plan.json": json.dumps({"min_rows": Params().min_cell}).encode(),
+                }
+                more = {"curves.py": "curves.json"}
             timeout = int(float(s.execution["budget_minutes"]) * 60)
-            got = await _sandbox(app_state, files, timeout)
+            got = await _sandbox(app_state, files, timeout, more=more)
+            scored = whole.drop(index=development.index) if part == "sealed" else development
+            rows = await run_in_threadpool(
+                describe_rows, protocol, scored, rows_total=len(whole),
+                rows_sealed=len(whole) - len(development), min_rows=Params().min_cell, part=part,
+            )  # fmt: skip
     except Exception as error:  # noqa: BLE001 - a run that cannot start is recorded, not raised
         logger.warning(
             "execution run %s failed before the sandbox: %s", job_id, type(error).__name__,
             exc_info=True,
         )  # fmt: skip
         got = f"the rows could not be read ({type(error).__name__})"
-        read_facts, plan, files = {}, {}, {}
+        read_facts, plan, files, more, rows = {}, {}, {}, {}, None
     if isinstance(got, str):
         failure = (
             "No sandbox is available: start Docker with the data stage's image, then run again."
@@ -538,6 +573,18 @@ async def _execute(
         "plan": plan,
         "split": split,
         "sealed_units": _sealed_units(protocol, whole, development),
+        # what the figures and tables the plan promised are drawn from: aggregates only
+        "shown": {
+            "rows": rows,
+            "folds": {
+                config: [
+                    {k: v for k, v in fold.items() if not k.endswith(".error")}
+                    for fold in folds or []
+                ]
+                for config, folds in (scores.get("configs") or {}).items()
+            },
+            "curves": more.get("curves.py"),
+        },
         "data": read_facts,
         "seconds": round((datetime.now(UTC) - started).total_seconds(), 2),
     }
@@ -975,8 +1022,6 @@ async def _products(db: AsyncSession, workspace: Workspace, state: State) -> lis
 
 def render(state: State, products: list[package.Product], title: str) -> str:
     """The report: what the reviewer reads, and with its points, what the package holds."""
-    from logos_execution.family import Reading
-
     f = state.family
     assert f is not None and state.reading is not None
     readings = [Reading.model_validate(r) for r in state.reading["readings"]]
@@ -1068,6 +1113,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         products = await _products(db, held, state)
         text = render(state, products, title)
         files: dict[str, bytes] = {
+            **contents.exported(await contents_of(db, held, state, title)),
             "report.md": text.encode("utf-8"),
             "readings.json": json.dumps(state.reading["readings"], indent=2).encode("utf-8"),
             "deviations.json": json.dumps(
@@ -1159,6 +1205,103 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
             + ".",
         )
         return row
+
+
+async def sources(db: AsyncSession, workspace: Workspace, state: State) -> contents.Sources:
+    """The documents the question and data Workspaces handed on, each checked against the hash
+    it was handed on with; a missing or changed one is named, never filled in."""
+    f = state.family
+    assert f is not None
+    out = contents.Sources()
+    q = next(iter(f.protocols.values())).question
+    if q.object_id.startswith("input:"):
+        out.question_why = "typed_in"
+    else:
+        row = await objects.creation(db, workspace.project_id, q.object_id, q.version)
+        try:
+            handed = Handed.model_validate((row.payload or {}).get("data") or {}) if row else None
+            out.question = read_snapshot(handed) if handed is not None else None
+            out.question_why = None if handed is not None else "not_found"
+        except (HandoffRefused, ValueError) as error:
+            out.question_why = "changed" if "match" in str(error) else "not_stored"
+    version_id = f.data.get("clean_version_id")
+    row = await db.scalar(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == UUID(f.data["workspace_id"]),
+            StudyRecord.object_kind == "data.handoff",
+            StudyRecord.kind == "object.committed",
+            StudyRecord.payload["data"]["dataset_version_id"].as_string() == str(version_id),
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    if row is None:
+        out.data_why = "not_published"
+    else:
+        try:
+            products.verified(row)
+            out.data = row.payload["data"]
+        except APIError:
+            out.data_why = "changed"
+    try:
+        version = await db.get(DatasetVersion, UUID(str(version_id)))
+    except ValueError:
+        version = None
+    out.recipe = list(((version.source_details or {}) if version else {}).get("recipe") or [])
+    return out
+
+
+def work(state: State) -> contents.Work:
+    """What Execution recorded, as ``contents`` reads it."""
+    f = state.family
+    assert f is not None
+    reading = state.reading or {}
+    readings = [Reading.model_validate(r) for r in reading.get("readings") or []]
+    return contents.Work(
+        protocols=f.protocols,
+        members={m["design_id"]: m["member"] for m in f.members},
+        runs={
+            key: contents.Run(Result.model_validate(done["result"]), done.get("shown") or {})
+            for key, done in state.done.items()
+            if "result" in done
+        },
+        readings=readings,
+        forks=_carried_out(state) if state.reading is not None else [],
+        deviations=state.deviations,
+        analyses=state.analyses,
+        conclusions={k: v["text"] for k, v in state.conclusions.items()},
+        drafts={k: v.get("text", "") for k, v in state.drafts.items()},
+        review=state.critique,
+        requests=state.requests,
+        not_computed=list(reading.get("not_computed") or []),
+        read_at=reading.get("seq"),
+        seal=state.seal,
+    )
+
+
+async def contents_of(
+    db: AsyncSession, workspace: Workspace, state: State, title: str
+) -> dict[str, Any]:
+    """The contents of the package as they stand: before it is assembled, what exists so far."""
+    products = await _products(db, workspace, state)
+    trace = {
+        "family": state.family.ref,
+        "products": [p.model_dump(mode="json") for p in products],
+        "runs": {
+            f"{design}/{part}": {k: done.get(k) for k in ("job_id", "result_sha256", "at")}
+            for (design, part), done in sorted(state.done.items())
+            if "result" in done
+        },
+        "read_at": (state.reading or {}).get("at"),
+        "package": None
+        if state.package is None
+        else {k: state.package.get(k) for k in ("object_id", "version", "sha256")},
+    }
+    found = await sources(db, workspace, state)
+    return await run_in_threadpool(
+        contents.build, work(state), found, title=title, trace=trace
+    )
 
 
 def zipped(files: dict[str, str]) -> bytes:
