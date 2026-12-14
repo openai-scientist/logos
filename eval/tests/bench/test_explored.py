@@ -64,3 +64,19 @@ def test_a_claim_the_key_leaves_open_is_no_alarm():
              "default": {"data": {"fault_present": 0}}}  # fmt: skip
     assert s1._there("data:forbidden_column:spend", truth)
     assert not s1._there("data:forbidden_column:age", truth)
+
+
+def test_a_claim_that_tells_the_documented_code_again_is_open_on_a_clean_table_only():
+    from logos_eval.bench.suites import s1
+
+    cases = s1.Dsw().cases("medium")
+    clean = next(c for c in cases if c.id == "clean-001")
+    bad = next(c for c in cases if c.id == "faulty-001")
+    again = {"id": "data:scale_spread:days_since_contact,f3", "numbers": [7.0]}
+    others = [
+        {"id": "data:scale_spread:days_since_contact,f3", "numbers": [12.0]},
+        {"id": "data:scale_spread:spend,f3", "numbers": [7.0]},
+        {"id": "data:forbidden_column:days_since_contact", "numbers": [7.0]},
+    ]
+    assert s1.follows_code(clean, [again, *others]) == [again["id"]]
+    assert s1.follows_code(bad, [again]) == []

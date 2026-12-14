@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import os
+import re
 import statistics
 from collections.abc import Callable
 from functools import cache
@@ -362,6 +363,25 @@ def faulty(items: list[Json]) -> bool:
     return any(i["level"] == "must_find" for i in items)
 
 
+def follows_code(case: Case, claims: list[Json]) -> list[str]:
+    """On a generated table with no fault, the claims that tell again of the code its
+    documentation names (a range stretched by 9999): each names the column of the code and holds
+    the code among its numbers. True of the table, and no fault of their own."""
+    if "topic" in case.payload or case.payload["strength"]:
+        return []
+    column = generated.DOCUMENTED_CODE["column"]
+    said = re.search(rf"\b{column} is (-?\d+)\b", table_of(case).documentation)
+    if said is None:
+        return []
+    code = abs(float(said[1]))
+    return [
+        c["id"] for c in claims
+        if column in c["id"].split(":")[-1].split(",")
+        and not c["id"].startswith("data:forbidden_column")
+        and code in (c.get("numbers") or [])
+    ]  # fmt: skip
+
+
 def told_unknown(claim: str, raw: Json) -> bool:
     """Whether every finding behind a claim of data was told with the status ``unknown``: an
     alarm the reader is told is not decided, shown apart from one told as a fault."""
@@ -462,6 +482,8 @@ class Dsw:
     def score(self, case: Case, package: Json) -> Json:
         raw, made, topic = package["raw"], package["package"], topic_of(case)
         truth = keys.truth(topic)
+        for claim in follows_code(case, made["claims"]):
+            truth["claims"].setdefault(claim, {"type": "data", "open": True})
         graded = trust_score.score(made, truth)
         errors = list(graded.get("rejected") or [])
         # a package that cannot be read was never graded: it passes nothing
