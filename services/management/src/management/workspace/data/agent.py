@@ -588,10 +588,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
         allows and show no sign of an error, even when no document vouches for them; so a signal,
         like an unknown, cites a run of yours on the rows, a quote of the source or the researcher's
         answer: calling an alarm real is a reading of the rows; a text with no sign of an order or a
-        structure is a plain category), unknown (what you looked at points both ways: a sign of an
-        error and a sign of a real value alike; it stays, goes into the multiverse and the
-        limitations; so an unknown cites a run of yours on the rows or a quote of the source, not
-        the finding alone, and a silent source is no reason for it). Evidence as for
+        structure is a plain category; a value that is only rare, large or far from the others, with
+        nothing that shows an error, is a signal: say what you assume and what would change it),
+        unknown (what you looked at points both ways: a sign of an error you can name and a sign of
+        a real value alike, never only that an error cannot be ruled out; it stays, goes into the
+        multiverse and the limitations; so an unknown cites a run of yours on the rows or a quote of
+        the source, not the finding alone, and a silent source is no reason for it). Evidence as for
         data_confirm_role: a finding id, column:<name>, a document's sha256 with a word-for-word
         quote, a run id of yours, answer:<call_id> of the researcher, or "message" with a "quote" of
         what the researcher wrote, word for word. An item without evidence or reason is refused

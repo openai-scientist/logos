@@ -607,6 +607,25 @@ def _rebuild_in_sandbox(run_code: CodeRunner | None, table: bytes, recipe, hidde
             raise RebuildError(f"{type(error).__name__}: {error}") from error
 
 
+async def _rebuilt(run_code, table: bytes, recipe, hidden) -> tuple[dict | None, str]:
+    """The table built again, or None with why when the rebuild itself failed twice: a sandbox
+    or a process that did not start says nothing of the table."""
+    failed = ""
+    for _ in range(2):
+        try:
+            if any(s.get("kind") == CODE for s in recipe):
+                again = await asyncio.to_thread(
+                    _rebuild_in_sandbox, run_code, table, recipe, hidden
+                )
+            else:
+                again = await asyncio.to_thread(rebuild_table_elsewhere, table, recipe, hidden)
+            return again, ""
+        except RebuildError as error:
+            failed = str(error)
+            logger.warning("rebuild failed: %s", failed)
+    return None, failed
+
+
 async def assess(
     db: AsyncSession,
     app_state,
@@ -657,18 +676,18 @@ async def assess(
                 revision.output_sha256 = made["output_sha256"]
             output = revision.output_sha256
             if rebuild:
-                try:
-                    if any(s.get("kind") == CODE for s in recipe):
-                        again = await asyncio.to_thread(
-                            _rebuild_in_sandbox, run_code, table, recipe, hidden
-                        )
-                    else:
-                        again = await asyncio.to_thread(
-                            rebuild_table_elsewhere, table, recipe, hidden
-                        )
-                except RebuildError as error:
-                    again = {"output_sha256": None, "error": str(error)}
-                if again["output_sha256"] != revision.output_sha256:
+                again, failed = await _rebuilt(run_code, table, recipe, hidden)
+                if again is None:
+                    errors.append(
+                        {
+                            "code": "rebuild_failed",
+                            "message": (
+                                "The rebuild did not run to its end, so nothing says whether it "
+                                f"gives the recorded output_sha256 ({failed}). Ask again."
+                            ),
+                        }
+                    )
+                elif again["output_sha256"] != revision.output_sha256:
                     errors.append(
                         {
                             "code": "rebuild_mismatch",

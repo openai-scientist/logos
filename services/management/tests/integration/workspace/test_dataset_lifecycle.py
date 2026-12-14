@@ -682,6 +682,25 @@ async def test_a_table_rebuilt_to_another_hash_refuses_the_publication(harness: 
         }
 
 
+async def test_a_rebuild_that_did_not_run_is_tried_again_and_is_no_mismatch(monkeypatch):
+    from logos_dataset.rebuild import RebuildError
+
+    from management.workspace.data import lifecycle
+
+    calls = []
+
+    def flaky(table, recipe, hidden):
+        calls.append(table)
+        if len(calls) != 2:
+            raise RebuildError("no container")
+        return {"output_sha256": "a"}
+
+    monkeypatch.setattr(lifecycle, "rebuild_table_elsewhere", flaky)
+    assert await lifecycle._rebuilt(None, b"", [], None) == ({"output_sha256": "a"}, "")
+    calls.extend([b"", b""])
+    assert await lifecycle._rebuilt(None, b"", [], None) == (None, "no container")
+
+
 async def test_an_unreadable_parent_refuses_the_publication(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
