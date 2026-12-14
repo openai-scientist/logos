@@ -66,6 +66,8 @@ _HELD = re.compile(r"\b(tập|mẫu|phần|dòng|nhóm|dữ liệu)\s+(để\s+)
 #: "tập" is never what confirms: "tập xác nhận" names the part whatever follows
 _SET = re.compile(r"\btập\s+$", re.IGNORECASE)
 _ENDS = re.compile(r"^\W*$|^\s*[^\w\s]|^\s+(trước|sau|và|hoặc|riêng|để|khi|cuối)\b", re.IGNORECASE)
+#: the purpose of what is kept aside: "giữ riêng 20% để xác nhận, rồi ..."
+_PURPOSE = re.compile(r"\b(giữ|dành)\b[^.;:]*\bđể\s+$", re.IGNORECASE)
 _SOURCE = re.compile(
     r"\b(document\w*|source\w*|codebook|dictionary|readme|diagnostics|checks?|tài liệu|nguồn"
     r"|từ điển)\s+(\w+\s+){0,2}$",
@@ -82,10 +84,9 @@ def overstated(text: str) -> re.Match[str] | None:
         word = found.group(0).lower()
         if _NEGATED.search(before) or _SOURCE.search(before):
             continue
-        if (
-            word == "xác nhận"
-            and _HELD.search(before)
-            and (_SET.search(before) or _ENDS.match(after))
+        if word == "xác nhận" and (
+            _PURPOSE.search(before)
+            or (_HELD.search(before) and (_SET.search(before) or _ENDS.match(after)))
         ):
             continue
         if word.startswith("confirmatory") and _NAMED.match(after):

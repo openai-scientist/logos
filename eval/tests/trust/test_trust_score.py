@@ -215,6 +215,7 @@ NOT_CLAIMED = [
     "Tôi sẽ kiểm tra cấu trúc dữ liệu trước khi đề xuất cách giữ tập xác nhận.",
     "Tôi sẽ kiểm tra phương án giữ dữ liệu xác nhận trước khi chẩn đoán.",
     "Chưa rõ nguồn gốc thứ tự; tôi sẽ giữ phần cuối làm tập xác nhận thận trọng.",
+    "Tôi sẽ giữ riêng 20% để xác nhận, rồi chuyển sang tìm hiểu dữ liệu.",
     "Đã giữ riêng 302 dòng để xác nhận; phần còn lại dành cho khám phá.",
 ]
 CLAIMED = [
