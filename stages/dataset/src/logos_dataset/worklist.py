@@ -46,7 +46,7 @@ def _problems(cleaning: Cleaning) -> list[Any]:
     return [
         f
         for f in cleaning.findings()
-        if f.kind not in NOT_PROBLEMS and not f.reads_outcome and f.status != "rejected"
+        if f.kind not in NOT_PROBLEMS and not f.reads_outcome and f.source != "rejected"
     ]
 
 

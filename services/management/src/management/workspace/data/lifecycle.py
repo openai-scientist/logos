@@ -465,7 +465,7 @@ def _limitations(
         f
         for f in findings
         if f.kind in CODE_KINDS
-        and f.status != "rejected"
+        and f.source != "rejected"
         and f.columns
         and treating(f, lineage(f, every), approved) is None
         and touches(f.columns, f.reads_outcome, in_use)

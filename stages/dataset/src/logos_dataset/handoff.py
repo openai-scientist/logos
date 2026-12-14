@@ -1188,7 +1188,7 @@ def _rows(
     reference = ("clear", "skipped", "leakage_reference", "noise_reference", "outcome_profile")
     problems = [
         f for f in findings
-        if f.kind not in reference and not f.reads_outcome and f.status != "rejected"
+        if f.kind not in reference and not f.reads_outcome and f.source != "rejected"
     ]  # fmt: skip
     unclassified = [f for f in problems if f.status == "unknown" and not f.reason]
     steps: list[Step] = cleaning.steps()
