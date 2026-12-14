@@ -6,8 +6,9 @@ to treat missing values), an error analysis, a calibration, a subgroup. The assi
 code; the platform runs it in the sandbox the runs use (the data stage's image, network off), on
 the rows the family may read now: the development rows, and once the seal is open the sealed
 rows after them. The code starts as in a notebook (``PRELUDE``): ``table``, ``plan``, ``y``,
-``runfn`` (the locked run function), ``folds(config)`` (the run's own predictions of the part:
-the platform's harness, sent beside the code, run again on the same splits and seeds),
+``runfn`` (the locked run function), ``folds(config)`` (the run's own predictions of the part,
+sent beside the code; when this process no longer holds them, the platform's harness makes them
+again on the same splits and seeds),
 ``predictions(config)`` (the locked model fitted on the development rows, scoring the sealed
 ones), ``interval(statistic, rows)`` (a bootstrap that draws whole units, as the plan splits
 them) and ``save(items, notes, tables)``, which writes ``result.json``:
@@ -103,8 +104,10 @@ def folds(config):
     known = [c["id"] for c in plan.get("configs") or []]
     if config not in known:
         raise ValueError(f"no configuration {config}: one of {known}")
+    import os
+    if config not in _folds and os.path.exists(f"pred_{config}.parquet"):
+        _folds[config] = pd.read_parquet(f"pred_{config}.parquet")
     if config not in _folds:
-        import os
         import shutil
         import subprocess
         import sys
@@ -428,6 +431,9 @@ async def analyse(
         "plan.json": json.dumps(plan).encode("utf-8"),
         "runfn.py": member["run_source"].encode("utf-8"),
         "harness.py": check.sandbox_files()["harness.py"],
+        **service.predictions_of(
+            app_state, service.predictions_key(read["table_sha256"], plan, member["run_source"])
+        ),
     }
     async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
         source = await db.get(Workspace, UUID(member["data_workspace_id"]))

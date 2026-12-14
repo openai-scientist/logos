@@ -150,6 +150,7 @@ def render(
     forks: Iterable[ForkReading] = (),
     analyses: Iterable[dict] = (),
     arms: Iterable[tuple[str, str, Arm]] = (),
+    reporting: Iterable[dict] = (),
 ) -> str:
     """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
     ``conclusions``: the researcher's own conclusion by hypothesis id."""
@@ -452,6 +453,25 @@ def render(
     kinds = sorted({p.question_type for p in protocols.values()})
     out += ["## 7. Reporting guidelines to check this report against", ""]
     out += [f"- {g}" for k in kinds for g in GUIDELINES.get(k, [])]
+    reporting = list(reporting)
+    if reporting:
+        out += [
+            "",
+            "Read by code: whether the package holds what each item asks, and where. Whether it "
+            "is well said is for a reader to judge.",
+            "",
+            _table(
+                ["What is asked", "Asked by", "In the package"],
+                (
+                    [
+                        x["topic"],
+                        ", ".join(f"{g} {i}" for g, i in x["asked_by"].items()),
+                        f"`{x['where']}`" if x["where"] else "**missing**",
+                    ]
+                    for x in reporting
+                ),
+            ),
+        ]
     out += [
         "",
         "## 8. How to check it",

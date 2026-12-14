@@ -21,7 +21,9 @@ deviation with its reason, and writes the conclusions."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 from logos_data.phase_plan import (
     Exit,
@@ -57,6 +59,13 @@ class Progress:
     read: bool = False
     members: tuple[str, ...] = ()
     concluded: frozenset[str] = frozenset()
+    #: how the last independent review of this work ended (None: none ran), the points nobody
+    #: took up, and the analyses the plan left to the assistant that gave no result
+    reviewed: str | None = None
+    open_points: tuple[str, ...] = ()
+    not_carried_out: tuple[str, ...] = ()
+    #: where the record holds what each condition rests on, by the condition's key
+    evidence: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     deviations: int = 0
     packaged: bool = False
     stale: tuple[str, ...] = field(default=())
@@ -198,6 +207,24 @@ PLAN = PhasePlan(
                     minimum=True,
                 ),
                 Exit(
+                    "planned",
+                    "reading",
+                    "every analysis the plan asked for beside the main one was carried out",
+                    "The assistant carries it out; one left undone is named in the package.",
+                ),
+                Exit(
+                    "reviewed",
+                    "reading",
+                    "an independent reviewer read the work",
+                    "The platform asks for the review by itself; without one the report says so.",
+                ),
+                Exit(
+                    "answered",
+                    "conclusions",
+                    "every point of the review was taken up",
+                    "Answer it with an analysis or in the draft; an open one is a limitation.",
+                ),
+                Exit(
                     "concluded",
                     "conclusions",
                     "every hypothesis has the researcher's conclusion",
@@ -241,7 +268,18 @@ PLAN = PhasePlan(
 
 
 def rows(p: Progress) -> dict[str, Row]:
-    """The state of each exit condition, from the record."""
+    """The state of each exit condition, from the record, with where the record holds it."""
+    return {
+        key: replace(row, criteria={
+            k: replace(c, evidence={**c.evidence, **p.evidence.get(k, {})})
+            if c.state in ("pass", "fail") else c
+            for k, c in row.criteria.items()
+        })
+        for key, row in _rows(p).items()
+    }  # fmt: skip
+
+
+def _rows(p: Progress) -> dict[str, Row]:
     missing_dev = [d for d in p.designs if d not in p.developed]
     missing_seal = [d for d in p.confirms if d not in p.confirmed]
     missing_words = [m for m in p.members if m not in p.concluded]
@@ -300,6 +338,21 @@ def rows(p: Progress) -> dict[str, Row]:
         )
     read = {
         "read": check(p.read, "the family was read", "not read yet"),
+        "planned": (
+            unknown("the family is not read yet") if not p.read
+            else check(not p.not_carried_out, "every planned analysis gave a result",
+                       f"no result yet: {', '.join(p.not_carried_out)}")
+        ),
+        "reviewed": (
+            unknown("no review yet") if p.reviewed is None
+            else check(p.reviewed == "done", "an independent reviewer read the work",
+                       f"the review ended {p.reviewed.replace('_', ' ')}")
+        ),
+        "answered": (
+            unknown("no review yet") if p.reviewed != "done"
+            else check(not p.open_points, "every point of the review was taken up",
+                       f"{len(p.open_points)} point(s) open: {', '.join(p.open_points)}")
+        ),
         "concluded": check(p.read and not missing_words, "every hypothesis has a conclusion",
                            f"no conclusion yet: {', '.join(missing_words) or 'not read'}"),
     }  # fmt: skip

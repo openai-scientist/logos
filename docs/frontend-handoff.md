@@ -379,7 +379,8 @@ assemble the package. The `runs` and `read` routes stay, for a run that failed o
     `sample_size`, `leakage`, `plan_review`, `guidelines`.
   - `results[]`: each tested result with `estimate`, `low`, `high`, `conclusion`, `plan_says`
     (the plan's prepared sentence for it), `level` and `level_reasons`, `p`, `p_adjusted`,
-    `units`, `fragile`, `sensitivity`.
+    `units`, `fragile`, `sensitivity`. `loss_only` of a reading (`reading.readings[]`): no gain of
+    the margin could exist on these rows, so show no power for a gain.
   - `figures[]` and `tables[]`: each one the plan promised, `{design, id, key, title, state,
     rows[], references[]}` or `{state: not_delivered, why, detail}`. `key` says how to draw it
     (`flow`, `effect`, `folds`, `configs`, `robustness`, `pr_curve`, `roc_curve`, `calibration`,
@@ -394,6 +395,9 @@ assemble the package. The `runs` and `read` routes stay, for a run that failed o
     `items[]`, `tables[]` and `counts` by each of these; always `level: exploration`.
   - `literature[]`: a result set beside a paper the question kept: `{member, paper, title, doi,
     quote, relation, why}`, `relation` being `agrees`, `differs`, `extends` or `not_comparable`.
+  - `reporting[]`: what the study's reporting guidelines ask, read by code: `{topic, asked_by
+    (guideline to item), state, where}`, `state` being `held` or `missing`. `held` says the
+    package has it, not that it is well said.
   - `deviations`, `seal`, `reviews[]` (as above), `drafts`, `conclusions`, `limitations[]` (`source`: plan,
     data, dry_run, diagnosis, sample_size, level, request, review, question), `trace` (ids and
     hashes of every product and run).

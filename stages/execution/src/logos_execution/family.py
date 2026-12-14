@@ -226,6 +226,12 @@ def read_family(members: list[Member]) -> list[Reading]:
                     f"The rows repeat their units: {item.units['units']} independent units are "
                     "behind this estimate, and its interval is computed over them."
                 )
+            by = m.protocol.validation.group_by
+            if item.evidence.method == "paired_bootstrap" and by:
+                notes[key].append(
+                    f"The interval draws whole units, not rows: {item.evidence.n} units, each "
+                    f"the rows that share {', '.join(by)}."
+                )
             by_level[level].append(
                 Claimed(
                     key=key, design=f"{m.design}/{m.result.part}", member=m.result.member,

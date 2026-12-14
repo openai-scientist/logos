@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,6 +28,7 @@ from logos_design.model import (  # noqa: E402
 from logos_design.runfn import source  # noqa: E402
 from logos_execution.plan import run_plan  # noqa: E402
 
+from management.workspace.execution import service  # noqa: E402
 from management.workspace.execution.analyse import PRELUDE  # noqa: E402
 
 DEV, SEALED = 160, 40
@@ -88,3 +90,38 @@ def test_folds_gives_every_development_row_its_out_of_fold_prediction(tmp_path):
     assert seen["paired"] and seen["differ"]  # two configurations compare by position
     # each development row is scored once in each repeat of the folds, never trained on there
     assert seen["unique"] == DEV and seen["rows"] == DEV * seen["repeats"] == DEV * 2
+
+
+def test_folds_reads_the_runs_predictions_when_they_came_with_the_code(tmp_path):
+    """No harness is there, so a fit would fail: the predictions are the run's own."""
+    protocol = _protocol()
+    pd.DataFrame({"x1": [0.1, 0.2], "x2": [1.0, 2.0], "y": ["yes", "no"]}).to_parquet(
+        tmp_path / "table.parquet"
+    )
+    plan = run_plan(protocol, "development")
+    config = plan["configs"][0]["id"]
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    (tmp_path / "runfn.py").write_text(source(protocol))
+    (tmp_path / "prelude.py").write_text(PRELUDE)
+    pd.DataFrame({"row": [1, 0], "repeat": [0, 0], "fold": [0, 1], "value": [0.3, 0.8]}).to_parquet(
+        tmp_path / f"pred_{config}.parquet"
+    )
+    (tmp_path / "analysis.py").write_text(
+        f"d = folds({config!r})\nprint(json.dumps([list(d.index), list(d.y), list(d.p)]))\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "prelude.py"], cwd=tmp_path, capture_output=True, text=True, timeout=120
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == [[1, 0], [0.0, 1.0], [0.3, 0.8]]
+
+
+def test_the_predictions_held_stay_under_their_size_and_drop_the_oldest(monkeypatch):
+    monkeypatch.setattr(service, "PREDICTIONS_BYTES", 10)
+    app = SimpleNamespace()
+    keys = [service.predictions_key("t", {"n": n}, "code") for n in (1, 2)]
+    assert keys[0] != keys[1]
+    for key in keys:
+        service.keep_predictions(app, key, {"pred_C1.parquet": b"x" * 8})
+    assert service.predictions_of(app, keys[0]) == {}
+    assert set(service.predictions_of(app, keys[1])) == {"pred_C1.parquet"}

@@ -27,6 +27,8 @@ import base64
 import io
 import json
 import logging
+from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -92,6 +94,41 @@ GRACE_SECONDS = 300
 #: this process: a run it started and no longer runs was cut short by a crash
 WORKER = uuid4().hex
 _tasks: dict[str, asyncio.Task] = {}
+
+
+#: how much of the runs' predictions this process keeps, over every Workspace
+PREDICTIONS_BYTES = 256 * 1024 * 1024
+
+
+def _predictions(app_state) -> OrderedDict[tuple[str, str, str], dict[str, bytes]]:
+    found = getattr(app_state, "execution_predictions", None)
+    if found is None:
+        found = app_state.execution_predictions = OrderedDict()
+    return found
+
+
+def predictions_key(table_sha256: str, plan: dict, run_source: str) -> tuple[str, str, str]:
+    """What a run's predictions depend on: the rows, the plan and the code."""
+    return (
+        table_sha256,
+        check.sha256(json.dumps(plan, sort_keys=True)),
+        check.sha256(run_source),
+    )
+
+
+def keep_predictions(app_state, key: tuple[str, str, str], files: dict[str, bytes]) -> None:
+    """Hold what a run predicted for the analyses beside it, so none fits the models again. In
+    this process only, the oldest dropped first: an analysis that finds none runs the harness."""
+    held = _predictions(app_state)
+    held[key] = files
+    while len(held) > 1 and sum(len(b) for f in held.values() for b in f.values()) > (
+        PREDICTIONS_BYTES
+    ):
+        held.popitem(last=False)
+
+
+def predictions_of(app_state, key: tuple[str, str, str]) -> dict[str, bytes]:
+    return _predictions(app_state).get(key) or {}
 
 
 def _semaphore(app_state) -> asyncio.Semaphore:
@@ -376,7 +413,40 @@ def progress(state: State, *, data_readable: bool | None = None) -> Progress:
             code_failed.append(f"{design} ({part})")
         missing += done["result"].get("not_computed") or []
     primary = tuple(m["member"] for m in f.members if m.get("primary", True))
+    tried = {(a["design"], a.get("fork")) for a in state.analyses if a.get("result")}
+    left = [
+        f"{v.id} of {design}"
+        for design, p in f.protocols.items()
+        for v in variants(p)
+        if v.kind == "agent" and (design, v.id) not in tried
+    ]
+    runs = {
+        part: [x["seq"] for (_, at), x in state.done.items() if at == part and "result" in x]
+        for part in ("development", "sealed")
+    }
+    held = {
+        "handed": {"family": [f"{f.object_id}:{f.version}"]},
+        "locks": {"lock_hashes": [m["lock_hash"] for m in f.members]},
+        "data": {"versions": sorted({p.data.clean_sha256 for p in f.protocols.values()})},
+        "developed": {"records": runs["development"]},
+        "code": {"records": sorted(runs["development"] + runs["sealed"])},
+        "computed": {"records": sorted(runs["development"] + runs["sealed"])},
+        "opened_once": {"records": [state.seal["seq"]] if state.seal else []},
+        "confirmed": {"records": runs["sealed"]},
+        "read": {"records": [state.reading["seq"]] if state.reading else []},
+        "planned": {"records": [a["seq"] for a in state.analyses
+                                if a.get("fork") and a.get("result")]},
+        "reviewed": {"records": [x["seq"] for x in state.reviews]},
+        "answered": {"points": [a["point"] for a in state.answers]},
+        "concluded": {"records": [x["seq"] for x in state.conclusions.values()]},
+        "packaged": {"package": [f"{state.package['object_id']}:{state.package['version']}"]
+                     if state.package else []},
+    }  # fmt: skip
     return Progress(
+        reviewed=state.reviews[-1]["state"] if state.reviews else None,
+        open_points=tuple(p["id"] for p in state.open_points()),
+        not_carried_out=tuple(left),
+        evidence={k: {n: x for n, x in v.items() if x} for k, v in held.items()},
         received=True,
         broken_locks=broken,
         data_readable=data_readable,
@@ -544,7 +614,16 @@ async def _execute(
                 }
                 more = {"curves.py": "curves.json"}
             timeout = int(float(s.execution["budget_minutes"]) * 60)
-            got = await _sandbox(app_state, files, timeout, more=more)
+            kept: dict[str, bytes | None] = {
+                f"pred_{c['id']}.parquet": None for c in plan.get("configs") or []
+            }
+            got = await _sandbox(app_state, files, timeout, more=more, kept=kept)
+            if not isinstance(got, str) and fork is None:
+                keep_predictions(
+                    app_state,
+                    predictions_key(read_facts["table_sha256"], plan, run_source),
+                    {name: body for name, body in kept.items() if body is not None},
+                )
             scored = whole.drop(index=development.index) if part == "sealed" else development
             rows = await run_in_threadpool(
                 describe_rows, protocol, scored, rows_total=len(whole),
@@ -1063,7 +1142,9 @@ async def _products(db: AsyncSession, workspace: Workspace, state: State) -> lis
     return found
 
 
-def render(state: State, products: list[package.Product], title: str) -> str:
+def render(
+    state: State, products: list[package.Product], title: str, reporting: Iterable[dict] = ()
+) -> str:
     """The report: what the reviewer reads, and with its points, what the package holds."""
     f = state.family
     assert f is not None and state.reading is not None
@@ -1104,6 +1185,7 @@ def render(state: State, products: list[package.Product], title: str) -> str:
         not_computed=state.reading["not_computed"],
         forks=_carried_out(state),
         analyses=state.analyses,
+        reporting=reporting,
         arms=[
             (str(done["result"]["member"]), part, Arm.model_validate(a))
             for (_, part), done in sorted(state.done.items())
@@ -1163,9 +1245,10 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         if state.critique is None or state.critique["basis"] != state.basis():
             raise APIError(409, "NOT_REVIEWED", "The work changed since its review: review again")
         products = await _products(db, held, state)
-        text = render(state, products, title)
+        held_in = await contents_of(db, held, state, title)
+        text = render(state, products, title, held_in["reporting"])
         files: dict[str, bytes] = {
-            **contents.exported(await contents_of(db, held, state, title)),
+            **contents.exported(held_in),
             "report.md": text.encode("utf-8"),
             "readings.json": json.dumps(state.reading["readings"], indent=2).encode("utf-8"),
             "deviations.json": json.dumps(

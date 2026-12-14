@@ -531,7 +531,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # no row of data is in the package: the data are named by their hash; a CSV holds a
         # figure's or a table's aggregates
         assert all(not name.endswith(".parquet") for name in archive.namelist())
-        assert all(n.split("/")[1] in ("figures", "tables", "promises.csv")
+        assert all(n.split("/")[1] in ("figures", "tables", "promises.csv", "reporting.csv")
                    for n in archive.namelist() if n.endswith(".csv"))  # fmt: skip
         stored = json.loads(archive.read("research-package/contents.json"))
         assert stored["schema"] == "logos.research-package.contents/1"
@@ -542,8 +542,12 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         by_key = {p["key"]: p for p in phases["phases"]}
         assert by_key["run"]["decision"] == "complete", by_key["run"]
         assert by_key["confirm"]["decision"] == "complete", by_key["confirm"]
-        assert by_key["read"]["decision"] == "complete" and by_key["package"]["decision"] in (
-            "complete", "open")  # fmt: skip
+        # nobody carried the locked forks out or took the reviewer's point up: said, not blocking
+        read = {e["key"]: e for e in by_key["read"]["exit"]}
+        assert by_key["read"]["ready"] and by_key["read"]["decision"] == "open"
+        assert {k for k, e in read.items() if not e["met"]} == {"planned", "answered"}, read
+        assert all(read[k]["evidence"]["records"] for k in ("read", "reviewed", "concluded"))
+        assert by_key["package"]["decision"] in ("complete", "open")
         await execution.settle()  # the step after the package ends in this test's loop
 
 

@@ -33,6 +33,7 @@ from logos_execution.family import Reading
 from logos_execution.forks import ForkReading, variants
 from logos_execution.ids import Reader
 from logos_execution.label import Deviation
+from logos_execution.reporting import checklist
 from logos_execution.results import Result
 
 SCHEMA = "logos.research-package.contents/1"
@@ -1231,7 +1232,7 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
     first = next(iter(work.protocols.values()))
     figures = [figure(work, d, f) for d, p in work.protocols.items() for f in p.figures]
     tables = [table(work, d, t) for d, p in work.protocols.items() for t in p.tables]
-    return {
+    made = {
         "schema": SCHEMA,
         "title": title,
         "question": question_section(sources, r),
@@ -1257,6 +1258,7 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         ),
         "trace": trace,
     }
+    return {**made, "reporting": checklist(made)}
 
 
 def _csv(rows: list[dict[str, Any]]) -> bytes:
@@ -1292,4 +1294,5 @@ def exported(found: dict[str, Any]) -> dict[str, bytes]:
         for i, t in enumerate(a["tables"], start=1):
             out[f"analyses/{a['number']}-{i}.csv"] = _csv(t["rows"])
     out["promises.csv"] = _csv(found["promises"])
+    out["reporting.csv"] = _csv(found["reporting"])
     return out
