@@ -589,7 +589,8 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_correct(object_id: str, run_id: str) -> Result:
         """Label a pattern or an approved feature "corrected" with the run that reports its
-        p values (under p_value): the correction is computed here, over at least every test the
+        p values (a last line in JSON, {"tests": [{"column": ..., "p_value": ...}]}): the
+        correction is computed here, over at least every test the
         record counts since the seal; a method or m the run prints is information only."""
         made = await run(lambda r: service.correct(r, object_id, run_id))
         kind = "feature" if made["type"] == "Feature" else "pattern"
