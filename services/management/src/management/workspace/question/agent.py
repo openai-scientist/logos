@@ -2048,7 +2048,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         column nobody can change, as ``subject``), gap (which gap is worth the study), theory or
         rivals. ``kind``: self_answerable (refused: look it up), method (you choose, as the
         recommended option; it does not wait, the researcher may change it), fact or value
-        (options with their consequences, one recommended: the safe default). ``scope``: what the
+        (options with their consequences, one recommended: what you would decide from the goal and
+        the evidence; at sensitive and ethics, the answer that protects people). ``scope``: what the
         question is about; ``blocks``: the tools that wait if it is put off; ``detail``: the
         question explained in plain words (what is asked, why it matters, what each option
         changes), short. The researcher may answer in their own words, "I don't know" too: record

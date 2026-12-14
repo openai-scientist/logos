@@ -48,6 +48,7 @@ said no and nothing named touches such an attribute, do not ask the five questio
 ## How each stop is recorded
 
 Every stop (`goal`, `domain`, `sensitive`, `ethics`, `gap`, `theory`, `rivals`) is an
-`ask_researcher` call with options, one recommended, and a safe default; the answer becomes a
+`ask_researcher` call with options, one recommended (what you would decide from the goal and the
+evidence; at `sensitive` and `ethics`, the answer that protects people); the answer becomes a
 decision on the record, and an answer the researcher leaves to the system is kept as not known.
 Ask one stop at a time, only when the phase needs it.

@@ -13,9 +13,9 @@ public dataset.
   plain words) or ``value`` (a goal or a value: a recommended option and each option's
   consequence). A question already answered in this Workspace is refused with its answer. The
   response is one of four: ``choose``, ``answer`` (Other: "I don't know" too, and the agent then
-  applies its recommended option, the safe default, under its own name), ``clarify`` (the agent
-  answers, then asks again) or ``defer`` (the question stays open and the tools that depend on
-  it are refused until it is answered). An answer of fact is
+  decides what the goal and the evidence best support, under its own name, and explains it),
+  ``clarify`` (the agent answers, then asks again) or ``defer`` (the question stays open and the
+  tools that depend on it are refused until it is answered). An answer of fact is
   checked by the independent critic against the documents and the data (``answer_check``);
   a contradiction comes back with its evidence and the answer is never overwritten.
 - The agent settles a column's role (``data_confirm_role``) and when a column is known
@@ -130,8 +130,11 @@ wait if they leave it for later.
 The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more specific
 options, each with its consequence and exactly one recommended; the card adds "Other" for their
 own words, so never make an option "I will say it myself" or "I don't know". The recommended
-option is the safe default: when they answer that they do not know, apply it yourself as your
-decision, and write a limitation only where not knowing changes the result.
+option is what you would decide yourself from the goal and the evidence, not the most cautious
+one. When they answer that they do not know, decide, and explain: what it rests on, what you
+assume, what would change if it is otherwise. Not knowing is no "no": never forbid, drop or leave
+out a thing only because it is not known. Write a limitation only where the assumption changes
+the result.
 
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
@@ -711,7 +714,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         outcome, with evidence (as for data_confirm_role); a column known only after it is
         handed on as a forbidden predictor. Each item is checked on its own. Ask the researcher
         about the context in plain words ("when is this value written down: before or after the
-        moment you want to predict?"), never "is this column leakage"; they may correct it."""
+        moment you want to predict?"), never "is this column leakage"; they may correct it.
+        When neither they nor the documents say the moment of prediction, decide the one the
+        question and the columns best fit and say it in ``reason`` with what would change
+        otherwise; ``known_before`` false needs a sign that the value is written after that moment
+        (what the column means, a document), never only that its time is not known."""
         if not items:
             raise Refused("give at least one item")
         settled = forbidden = 0
