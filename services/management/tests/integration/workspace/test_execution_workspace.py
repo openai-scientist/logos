@@ -11,6 +11,7 @@ function as in Docker, run as the sandbox runs them."""
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import os
@@ -22,6 +23,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
+import numpy as np
+import pandas as pd
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from logos_agent import Role
@@ -34,6 +37,7 @@ from management.workspace.data import service as data_service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import client_and_options
 from management.workspace.data.sandbox import image as sandbox_image
+from management.workspace.design.routes import settle_reviews
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
 from management.workspace.execution import service as execution
@@ -42,6 +46,8 @@ from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 from tests.helpers.harness import Harness
+from tests.helpers.identity import login, mutation_headers
+from tests.helpers.projects import add_member
 from tests.integration.workspace import test_workspace_design as design_tests
 from tests.integration.workspace.helpers import (
     agent_session,
@@ -524,9 +530,12 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
 #
 # Bank Marketing (``uci_bank``) and Breast Cancer Wisconsin (``bcw_diag``) of the 60 public bench
 # cases, designed as a comparison of methods (class weighting against none, average precision),
-# confirmed once on their sealed rows by a paired bootstrap of the two arms. Run by hand with
-# ``LOGOS_LIVE_EXECUTION=1``: it needs Docker with the data sandbox image and the bench files
-# (``task bench:s1 -- fetch``). No model is called.
+# confirmed once on their sealed rows by a paired bootstrap of the two arms; and the same tables
+# with an effect added whose answer is known (``ed_execution_answers.json``, set before any run).
+# The design goes the way a researcher takes it: the agents read it, the critic reviews it, it is
+# submitted and another Project Manager approves it. Run by hand with ``LOGOS_LIVE_EXECUTION=1``:
+# it needs Docker with the data sandbox image, the bench files (``task bench:s1 -- fetch``) and
+# the models of the environment. ``LOGOS_LIVE_SEED`` draws another planted table.
 
 #: the repository holding the bench cache (a worktree reads its main checkout's)
 ROOT = next((p for p in Path(__file__).parents if (p / ".cache" / "bench").is_dir()), Path("."))
@@ -557,16 +566,147 @@ TABLES = {"bank": _bank, "bcw": _bcw}
 #: state of the economy (26 values along the file), so a month is kept whole on one side
 UNITS = {"bank": ["cons.conf.idx", "cons.price.idx", "nr.employed"], "bcw": []}
 
+ANSWERS = json.loads((Path(__file__).parent / "ed_execution_answers.json").read_text("utf-8"))[
+    "cases"
+]
+SEED = int(os.environ.get("LOGOS_LIVE_SEED", "1"))
+
+
+def _planted(case: str) -> tuple[bytes, str, str, pd.Series]:
+    """The table of ``case`` with its effect added, its outcome and positive class, and the
+    outcome each row had before (what the true difference is worked out from)."""
+    spec = ANSWERS[case]
+    plant = spec["plant"]
+    content, outcome, positive = TABLES[spec["table"]]()
+    table = pd.read_csv(io.BytesIO(content), keep_default_na=False)
+    before = table[outcome] == positive
+    rng = np.random.default_rng([SEED, *case.encode()])
+    if plant["kind"] == "groups":
+        a = rng.random(len(table)) < 0.5
+        table.insert(0, "offer", np.where(a, "A", "B"))
+        turned = a & ~before.to_numpy() & (rng.random(len(table)) < plant["lift"])
+        table.loc[turned, outcome] = positive
+    else:
+        size = np.abs(rng.normal(size=(len(table), 2))) + 0.05
+        agree = rng.random(len(table)) < plant["agree"]
+        sign = np.where(rng.random(len(table)) < 0.5, 1.0, -1.0)
+        other = np.where(before.to_numpy() == agree, sign, -sign)
+        table.insert(0, "signal_2", (size[:, 1] * other).round(4))
+        table.insert(0, "signal_1", (size[:, 0] * sign).round(4))
+    return table.to_csv(index=False).encode(), outcome, positive, before
+
+
+def _asked(case: str, outcome: str) -> tuple[dict, dict]:
+    """The question and the decisions the researcher brings for ``case``."""
+    said = {
+        "level": "confirmation",
+        "outcome": outcome,
+        "known_before": "Only the public description of the dataset; no result on it.",
+        "sesoi_basis": "practical",
+    }
+    plant = ANSWERS.get(case, {}).get("plant")
+    if plant and plant["kind"] == "groups":
+        return (
+            {"question_type": "compare_groups", "looked": "before",
+             "text": "Is the positive outcome more frequent with offer A than with offer B?"},
+            {**said, "primary_metric": "risk_difference", "sesoi": ANSWERS[case]["sesoi"],
+             "sesoi_source": "A smaller difference would not change which offer is made.",
+             "population": "The cases of this table",
+             "groups": {"a": [{"column": "offer", "op": "==", "value": "A"}],
+                        "b": [{"column": "offer", "op": "==", "value": "B"}],
+                        "a_label": "Offer A", "b_label": "Offer B"}},
+        )  # fmt: skip
+    arms = (
+        ["model:logistic_regression", "model:random_forest"]
+        if plant
+        else ["imbalance:none", "imbalance:class_weight"]
+    )
+    text = (
+        "Does a random forest beat a logistic regression on average precision?"
+        if plant
+        else "Does class weighting beat no handling on average precision?"
+    )
+    return (
+        {"question_type": "compare_methods", "looked": "before", "text": text},
+        {**said, "primary_metric": "average_precision", "sesoi": 0.02, "arms": arms,
+         "sesoi_source": "A gain under 0.02 average precision changes no decision."},
+    )  # fmt: skip
+
+
+async def _designed(harness, client, s, design_ws: dict, url: str, trace: dict) -> dict:
+    """From the decisions to the lock, by the routes a researcher and a Project Manager use, the
+    agents on the models of the environment. The researcher's answers are set here beforehand:
+    each item is stated as a limit, and an item the critic says breaks a level 1 rule stops."""
+    started = await client.post(f"{url}/steps/plan/review", headers=s.headers)
+    assert started.status_code == 200, started.text
+    await settle_reviews(harness.app.state)
+    view = (await client.get(url)).json()["data"]
+    trace["review"] = view["reviews"].get("plan")
+    assert trace["review"] is not None, "the agents did not finish reading the plan"
+    reviewed = await client.post(f"{url}/critique", headers=s.headers)
+    assert reviewed.status_code == 200, reviewed.text
+    view = reviewed.json()["data"]
+    critique = trace["critique"] = view["protocol"]["critique"]
+    assert critique["independent"] is True, critique
+    stops = [i for i in critique["items"] if i["blocking"] and i["resolution"] is None]
+    assert not stops, f"the critique stops this plan: {json.dumps(stops)[:2000]}"
+    for item in critique["items"]:
+        if item["resolution"] is not None:
+            continue
+        done = await client.put(
+            f"{url}/critique/{item['id']}",
+            json={"resolution": "limit", "base_seq": view["base_seq"],
+                  "reason": "Accepted and stated in the limitations of the study."},
+            headers=s.headers,
+        )  # fmt: skip
+        assert done.status_code == 200, done.text
+        view = done.json()["data"]
+    metric = view["protocol"]["analysis"]["primary_metric"].replace("_", " ")
+    sesoi = view["protocol"]["analysis"]["rule"]["sesoi"]
+    said = await client.put(
+        f"{url}/statement",
+        json={"base_seq": view["base_seq"],
+              "statement": f"I will conclude there is a gain only if the whole interval of the "
+              f"{metric} difference lies above {sesoi}; within {sesoi} of zero I will call the "
+              "two equivalent; otherwise I will report it as inconclusive."},
+        headers=s.headers,
+    )  # fmt: skip
+    assert said.status_code == 200, said.text
+    assert said.json()["data"]["submit_blockers"] == [], said.json()["data"]["submit_blockers"]
+    submitted = await client.post(f"{url}/submit", headers=s.headers)
+    assert submitted.status_code == 200, submitted.text
+    async with harness.client() as other:
+        pm = await login(harness, other, uid="pm2", email="pm2@example.com")
+        await add_member(client, s.session, s.project["id"], "pm2@example.com", "project_manager")
+        approved = await other.post(f"{url}/approve", headers=mutation_headers(pm["csrf_token"]))
+    assert approved.status_code == 200, approved.text
+    locked = approved.json()["data"]
+    assert locked["status"] == "committed" and locked["versions"][-1]["self_approved"] is False
+    return locked
+
+
+def _true_difference(case: str, before: pd.Series, splits: dict) -> float | None:
+    """The difference the planting gives on the sealed rows, worked out from the outcomes before
+    it: the platform's estimate is not read."""
+    plant = ANSWERS[case]["plant"]
+    if plant["kind"] != "groups":
+        return None
+    mask = np.unpackbits(np.frombuffer(base64.b64decode(splits["sealed"]), np.uint8))
+    sealed = mask[: splits["rows"]].astype(bool)
+    assert len(before) == splits["rows"], "the clean table dropped rows: the answer moves"
+    return float(plant["lift"] * (1 - before.to_numpy()[sealed].mean()))
+
+
 #: the assistant's analysis in a live run: the class-weighted arm fitted on the development rows,
 #: its predicted risk against the observed share on the sealed rows, by fifth of predicted risk
 CALIBRATION = """
-arm = next(c["id"] for c in plan["configs"] if "class_weight" in str(c["arm"]))
+arm = plan["configs"][-1]["id"]
 d = predictions(arm)
 items = []
 for k, g in d.groupby(pd.qcut(d.p, 5, labels=False, duplicates="drop")):
     items.append({"label": f"fifth {k + 1}: observed share", "estimate": g.y.mean(), "n": len(g)})
     items.append({"label": f"fifth {k + 1}: mean predicted", "estimate": g.p.mean(), "n": len(g)})
-save(items, "the first class-weighted model only")
+save(items, "the last model only")
 """
 
 
@@ -614,52 +754,57 @@ async def _data(harness, client, s, name: str) -> dict:
         "checks",
         {"dataset_version_id": intake["id"], "outcome": outcome, "positive": positive},
     )
+    base = f"{s.base}/{ws['id']}/data"
+    for q in (await client.get(f"{base}/handoff/questions")).json()["data"]:
+        told = await client.post(
+            f"{base}/handoff/answers",
+            json={"column": q["column"], "known_before": True,
+                  "reason": "The description of the dataset: measured before the outcome."},
+            headers=s.headers,
+        )  # fmt: skip
+        assert told.status_code == 201, told.text
     await _published(harness, client, s, ws, 1)
+    ready = (await client.get(f"{base}/handoff")).json()["data"]["readiness"]
+    unmet = [c for level in ready["levels"] for c in level["conditions"] if not c["holds"]]
+    assert ready["level"] == "confirmation", unmet  # reached, never set by the test
     return ws
 
 
 @pytest.mark.live
 @pytest.mark.skipif(not os.environ.get("LOGOS_LIVE_EXECUTION"), reason="LOGOS_LIVE_EXECUTION=1")
-@pytest.mark.usefixtures("confirmable", "docker_sandbox")
-@pytest.mark.parametrize("name", ["bank", "bcw"])
-async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
-    harness: Harness, name: str, tmp_path: Path
+@pytest.mark.usefixtures("docker_sandbox")
+@pytest.mark.parametrize("name", ["bank", "bcw", *ANSWERS])
+async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
+    harness: Harness, name: str, tmp_path: Path, monkeypatch
 ):
+    known = ANSWERS.get(name)
+    if known:
+        content, *named, before = _planted(name)
+        monkeypatch.setitem(TABLES, name, lambda: (content, *named))
+        monkeypatch.setitem(UNITS, name, UNITS[known["table"]])
+    trace: dict = {"case": name, "seed": SEED}
     async with harness.client() as client:
         s = await study(harness, client)
         user = s.session["user"]["id"]
         data_ws = await _data(harness, client, s, name)
         design_ws = await workspace(client, s, kind="design", name="Design")
         _, outcome, _ = TABLES[name]()
-        question = {
-            "question_type": "compare_methods",
-            "text": "Does class weighting beat no handling on average precision?",
-            "looked": "before",
-        }
+        question, decisions = _asked(name, outcome)
         made = await _design(client, s, design_ws, data_ws, external=question)
         assert made.status_code == 201, made.text
         url = f"{_base(s, design_ws)}/{made.json()['data']['id']}"
         view = (await client.get(url)).json()["data"]
-        decisions = {
-            "level": "confirmation",
-            "outcome": outcome,
-            "primary_metric": "average_precision",
-            "sesoi": 0.02,
-            "arms": ["imbalance:none", "imbalance:class_weight"],
-            "known_before": "Only the public description of the dataset; no result on it.",
-            "sesoi_basis": "practical",
-            "sesoi_source": "A gain under 0.02 average precision changes no screening decision.",
-        }
         put = await client.put(f"{url}/decisions",
                                json={"decisions": decisions, "base_seq": view["base_seq"]},
                                headers=s.headers)  # fmt: skip
         assert put.status_code == 200, put.text
         seq = put.json()["data"]["base_seq"]
-        dev = await client.put(
-            f"{url}/deviations",
-            json={"deviations": FAST, "base_seq": seq}, headers=s.headers,
-        )  # fmt: skip
-        assert dev.status_code == 200, dev.text
+        if question["question_type"] == "compare_methods":
+            dev = await client.put(
+                f"{url}/deviations",
+                json={"deviations": FAST, "base_seq": seq}, headers=s.headers,
+            )  # fmt: skip
+            assert dev.status_code == 200, dev.text
         started = await client.post(f"{url}/dry-run", headers=s.headers)
         assert started.status_code == 202, started.text
         await design_jobs(harness.app.state).settle()
@@ -667,7 +812,9 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         tried = view["protocol"]["dry_run"]
         assert tried["status"] == "passed", json.dumps(tried["problems"])[:1500]
         assert view["protocol"]["ceiling"]["basis"] == "sealed_part", view["protocol"]["ceiling"]
-        await _lock(harness, design_ws, view, user)
+        # the models of the environment from here on, not the harness's scripted one
+        harness.app.state.workspace_models = None
+        view = await _designed(harness, client, s, design_ws, url, trace)
 
         handed = await client.post(
             f"{s.base}/{design_ws['id']}/design/families/{view['id']}/hand-on", headers=s.headers
@@ -711,15 +858,18 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         readings = read.json()["data"]["readings"]
         sealed = [r for r in readings if r["part"] == "sealed"]
         assert sealed and all(r["level"] == "confirmation" for r in sealed), sealed
-        forks = read.json()["data"]["forks"]
-        recheck = [f for f in forks if f["fork"] == "unseen_seeds_recheck"]
-        assert recheck and all(f["decision"] for f in recheck), forks
+        models = question["question_type"] == "compare_methods"
+        if models:
+            forks = read.json()["data"]["forks"]
+            recheck = [f for f in forks if f["fork"] == "unseen_seeds_recheck"]
+            assert recheck and all(f["decision"] for f in recheck), forks
         # the assistant's own analysis of the sealed rows, in the same Docker sandbox
         async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
             held = await db.get(Workspace, UUID(exec_ws["id"]))
         analysed = await analyse(
             harness.app.state, held, design=view["id"], part="sealed",
-            purpose="Calibration of the class-weighted arm by fifth", code=CALIBRATION,
+            purpose="Calibration of the last model by fifth" if models else "Share positive",
+            code=CALIBRATION if models else ANALYSIS,
             fork=None, user_id=UUID(user), actor_label="assistant:live",
         )  # fmt: skip
         assert analysed["failure"] is None and analysed["reproduced"] is True, analysed
@@ -728,8 +878,6 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             # the assistant on its real model: it analyses beside the plan and drafts the
             # conclusion; the researcher's conclusion below is still their own
             harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
-            # the models of the environment, not the harness's scripted one
-            harness.app.state.workspace_models = None
             sess = await agent_session(client, s, exec_ws["id"])
             ask = (
                 "The family is read. Carry out the forks of the plan that are yours, look at the "
@@ -743,7 +891,7 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             OUT.mkdir(parents=True, exist_ok=True)
             written = [r.payload for r in await records(harness, exec_ws["id"])
                        if r.kind == "execution.analysis"]  # fmt: skip
-            (OUT / f"agent-{name}.json").write_text(json.dumps(written, indent=2), "utf-8")
+            (OUT / f"agent-{name}-{SEED}.json").write_text(json.dumps(written, indent=2), "utf-8")
             assert any(a["result"] for a in own), own
             assert agent["drafts"], "the assistant drafted no conclusion"
         await client.post(
@@ -751,17 +899,16 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             json={"member": readings[0]["member"],
                   "text": " ".join(
                       f"{r['item']}: {r['decision']['text']}, {r['decision']['estimate']:.4f} "
-                      f"[{r['decision']['interval'][0]:.4f}, {r['decision']['interval'][1]:.4f}]; "
-                      "no gain of 0.02 was shown on this table."
+                      f"[{r['decision']['interval'][0]:.4f}, {r['decision']['interval'][1]:.4f}]."
                       for r in sealed)},
             headers=s.headers,
         )  # fmt: skip
-        packed = await client.post(f"{base}/package", json={"title": f"{name}: class weighting"},
+        packed = await client.post(f"{base}/package", json={"title": question["text"]},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
         got = await client.get(f"{base}/package.zip")
         OUT.mkdir(parents=True, exist_ok=True)
-        (OUT / f"execution-{name}.zip").write_bytes(got.content)
+        (OUT / f"execution-{name}-{SEED}.zip").write_bytes(got.content)
         archive = zipfile.ZipFile(io.BytesIO(got.content))
         names = archive.namelist()
         assert not any(n.endswith((".csv", ".parquet")) for n in names)
@@ -773,8 +920,9 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             for n in names if "results/" in n
         }  # fmt: skip
         # rows in order are read over a few origins, whose spread decides nothing
-        lead = {"bank": "corrected_resampled_t", "bcw": "spread"}[name]
-        assert methods == {"sealed": {"paired_bootstrap"}, "development": {lead}}, methods
+        lead = {"bank": "corrected_resampled_t", "bcw": "spread"}[(known or {}).get("table", name)]
+        if models:
+            assert methods == {"sealed": {"paired_bootstrap"}, "development": {lead}}, methods
         # run again from the clean table, in the image the platform ran it in
         package = await _unpacked(harness, exec_ws, archive, tmp_path)
         again = subprocess.run(
@@ -789,11 +937,28 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         content, _, _ = TABLES[name]()
         for line in content.splitlines()[1:200:37]:
             assert line not in body
+        if known:
+            splits = json.loads(archive.read("research-package/splits.json"))
+            truth = _true_difference(name, before, splits)
+            trace["answer"] = [
+                {"item": r["item"], "conclusion": r["decision"]["conclusion"],
+                 "right": r["decision"]["conclusion"] in known["accept"],
+                 "estimate": r["decision"]["estimate"], "interval": r["decision"]["interval"],
+                 "truth": truth}
+                for r in sealed
+            ]  # fmt: skip
         events = [r.kind for r in await records(harness, exec_ws["id"])]
-        (OUT / f"execution-{name}.json").write_text(
+        (OUT / f"execution-{name}-{SEED}.json").write_text(
             json.dumps(
-                {"state": state, "readings": readings, "events": events, "agent": agent}, indent=2
+                {
+                    "state": state,
+                    "readings": readings,
+                    "events": events,
+                    "agent": agent,
+                    "trace": trace,
+                },
+                indent=2,
             ),  # fmt: skip
             encoding="utf-8",
         )
-        assert UUID(exec_ws["id"])
+        assert not known or all(a["right"] for a in trace["answer"]), trace["answer"]
