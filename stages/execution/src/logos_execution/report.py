@@ -292,8 +292,8 @@ def render(
             "design overstates the effect. It is read after the run; the diagnosis before it, on "
             "folds with the outcome shuffled, is in the protocol. Where a margin says 'a loss "
             "only', no gain of that size could exist, so its power says nothing of a gain. "
-            "A result over too few independent units to confirm has no row: its spread is itself too "
-            "uncertain to read a power from.",
+            "A result over too few independent units to confirm has no row: its spread is "
+            "itself too uncertain to read a power from.",
             "",
             _table(
                 ["Hypothesis", "Result", "Rows", "Margin", "Power", "Wrong sign", "Exaggeration"],
