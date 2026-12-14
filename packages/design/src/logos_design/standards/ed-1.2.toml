@@ -160,6 +160,8 @@ repeated_kfold = "Rows are independent: k-fold cross-validation, repeated, score
 group_kfold = "One unit has several rows: every row of a unit stays on the same side of each split."
 rolling_origin = "The rows are in time order: models learn on the past and are scored on what comes next."
 rolling_origin_grouped = "The rows are in time order and a unit has several rows: split by time, keeping each unit whole."
+rolling_origin_file_order = "The data stage kept the last rows of the file aside because columns change along it, and asks that the rows keep their order; no column says the order is time, so this is no protection against using the future. The development rows are split in the file's order, so each model is scored on rows after those it learned on, as the sealed rows will be: it reads how the result holds across the shift along the file."
+rolling_origin_grouped_file_order = "As in the file's order, keeping each unit whole: the data stage kept the last rows aside because columns change along the file, and no column says the order is time."
 none_blind = "The question is about the data at hand, not about new rows: use all rows, with the main relation hidden until the plan is locked."
 none = "The question is about the data at hand, not about new rows: use all rows."
 sealed_part = "The confirmation runs once on the sealed rows, after the plan is locked."
@@ -168,6 +170,7 @@ exploration_part = "Only the exploration rows are read; the sealed rows stay for
 
 [schemes.locked]
 shuffled_kfold_time = "Uses the future to predict the past (temporal leakage, L3.1)."
+shuffled_kfold_file_order = "Would score each model on rows from every part of the file, while the sealed rows all come from its end: the development folds would not see the shift the confirmation meets."
 row_kfold_groups = "Rows of the same unit would sit on both sides of a split (L3.2)."
 prediction_schemes_inference = "This question does not need predictions on new rows."
 single_holdout_small = "Too few rows: one held-out part gives a very wide error band."

@@ -111,7 +111,7 @@ def why(protocol: Protocol | None, field: str, standard: Standard | None = None)
     if field in ("primary_metric", "analysis") and a.primary_metric:
         texts.append(s.metric_why(a.primary_metric))
     if field.startswith("validation"):
-        texts.append(s.scheme_why(protocol.validation.scheme))
+        texts.append(s.scheme_why(protocol.validation.scheme, protocol.data.file_order_only()))
     if field.startswith("analysis.test"):
         texts.append(s.test_why(a.test))
     if field.startswith("analysis.sensitivity") or field == "sensitivity":
