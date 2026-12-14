@@ -1156,9 +1156,18 @@ def _science(
         "tables": science.tables(
             question, d, features, adjust_for, analysis.sensitivity, subgroups, s
         ),
-        "estimator": science.estimator(question, data, d, adjust_for, s),
+        "estimator": _estimator(question, data, d, adjust_for, analysis.test, s),
     }
     return found, problems
+
+
+def _estimator(question, data, d, adjust_for, test: str, s: Standard):
+    """The estimator, its interval the one the plan's test gives: a comparison of models
+    confirmed on the sealed rows, or over time origins, is not read by the corrected t."""
+    found = science.estimator(question, data, d, adjust_for, s)
+    if found is not None and question.question_type in PREDICTIVE:
+        found = found.model_copy(update={"interval": s.test_why(test)})
+    return found
 
 
 def _nine_step_problems(qtype: str, level: str, d: Decisions, found: Diagnosis) -> list[Problem]:

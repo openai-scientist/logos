@@ -172,3 +172,13 @@ def test_rivals_are_stated_as_limits_until_a_check_tells_them_apart():
     question = gpa_question(rivals=["Students who work were already weaker"])
     rivals = fill(question, gpa_data(), gpa_decisions(), aggregates=AGG).protocol.rivals
     assert rivals[0].testable is False and "limit" in rivals[0].how
+
+
+def test_a_comparison_of_models_names_the_interval_its_test_gives():
+    """A live run: the plan confirmed on the sealed rows with a paired bootstrap while its
+    estimator named the corrected t of the folds. The estimator's interval is the plan's test."""
+    confirmed = fill(bank_question(), bank_data(), bank_decisions(level="confirmation")).protocol
+    assert confirmed.analysis.test == "paired_bootstrap_on_sealed"
+    assert confirmed.estimator is not None
+    assert "bootstrap of the paired difference" in confirmed.estimator.interval
+    assert "corrected resampled t" not in confirmed.estimator.interval
