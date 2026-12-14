@@ -10,11 +10,13 @@ the development rows and of explorations are adjusted within their design, at th
 
 from __future__ import annotations
 
-from logos_design.model import Protocol
+from logos_design.model import MODEL_COMPARISONS, Protocol
 from logos_design.standard import load
 from pydantic import BaseModel, ConfigDict
 
 from logos_execution.decide import Adjustment, Claimed, Decision, decide
+from logos_execution.evidence import fewest_units
+from logos_execution.forks import ForkReading
 from logos_execution.label import Label
 from logos_execution.results import Item, Result
 from logos_execution.sensitivity import Sensitivity, retrodesign, spread_of
@@ -51,6 +53,66 @@ class Reading(_M):
     why_no_conclusion: str | None = None
     #: what the design could have seen if the true difference were the margin (type S and M)
     sensitivity: Sensitivity | None = None
+    #: how many independent units (or rows, when each row is one) the sealed rows were scored on
+    units: int | None = None
+    #: the locked analyses beside the main one that reach another conclusion: the plan's rule
+    #: reports such a result as fragile, with both
+    fragile: list[str] = []
+    #: what bears on this one result and is read with it
+    notes: list[str] = []
+
+
+def few_units(units: int, alpha: float) -> str | None:
+    """Why sealed rows of ``units`` independent units cannot confirm a comparison of models."""
+    least = fewest_units(alpha)
+    if units >= least:
+        return None
+    return (
+        f"The sealed rows hold {units} independent units: at least {least} are needed before even "
+        f"full agreement between them is rare at {alpha:g}. A lead, not a confirmation; its "
+        "interval is likely too narrow."
+    )
+
+
+#: metrics of the standard that no model can score above 1
+AT_MOST_ONE = ("average_precision", "roc_auc", "r2")
+
+
+def no_room(protocol: Protocol, result: Result) -> dict[str, str]:
+    """By result key: the reference model scores so near the best possible that a gain of the
+    margin cannot exist on these rows, whatever the other model does."""
+    margin = protocol.analysis.rule.sesoi
+    score = {a.config: a for a in result.arms if a.metric == protocol.analysis.primary_metric}
+    out = {}
+    for item in result.items:
+        arm = score.get(item.reference or "")
+        if arm is None or not margin or arm.metric not in AT_MOST_ONE or 1 - arm.value >= margin:
+            continue
+        out[item.key] = (
+            f"No room for a gain: {arm.name} already scores {arm.value:.4f} in {arm.metric} on "
+            f"the {result.part} rows, so at most {1 - arm.value:.4f} can be gained, less than the "
+            f"margin of {margin:g}. A meaningful gain could not be found here; only a loss could."
+        )
+    return out
+
+
+def before_seal(protocol: Protocol, development: Result, units: int | None) -> list[str]:
+    """What the development rows already say the sealed rows cannot show: read before they are
+    opened, as they open once."""
+    if protocol.question_type not in MODEL_COMPARISONS:
+        return []
+    few = few_units(units, _alpha(protocol)) if units is not None else None
+    return [*([few] if few else []), *no_room(protocol, development).values()]
+
+
+def with_forks(readings: list[Reading], forks: list[ForkReading]) -> list[Reading]:
+    """The readings, each one a locked analysis beside it disagrees with marked fragile."""
+    against: dict[str, list[str]] = {}
+    for f in forks:
+        if f.holds is False and f.decision is not None:
+            key = f"{f.design}/{f.part}/{f.key}"
+            against.setdefault(key, []).append(f"{f.name}: {f.decision.text}")
+    return [r.model_copy(update={"fragile": against.get(r.key, [])}) for r in readings]
 
 
 def _sensitivity(protocol: Protocol, item: Item, alpha: float) -> Sensitivity | None:
@@ -87,8 +149,11 @@ def read_family(members: list[Member]) -> list[Reading]:
     by_level: dict[str, list[Claimed]] = {"confirmation": [], "exploration": []}
     readings: list[Reading] = []
     found: dict[str, tuple[Member, Item]] = {}
+    why: dict[str, list[str]] = {}
+    notes: dict[str, list[str]] = {}
     for m in members:
         primary, tested = _primary(m.protocol, m.result.member)
+        room = no_room(m.protocol, m.result)
         for item in m.result.items:
             key = f"{m.design}/{m.result.part}/{item.key}"
             found[key] = (m, item)
@@ -103,7 +168,13 @@ def read_family(members: list[Member]) -> list[Reading]:
                 continue
             # the design part runs within the design, so a development lead is never in the
             # family's confirmation set
-            by_level[m.label.level].append(
+            tested_on_units = item.evidence.method == "paired_bootstrap"
+            confirms = m.label.level == "confirmation" and tested_on_units
+            few = few_units(item.evidence.n, alpha) if confirms else None
+            level = "exploration" if few else m.label.level
+            why[key] = [few] if few else m.label.reasons
+            notes[key] = [room[item.key]] if item.key in room else []
+            by_level[level].append(
                 Claimed(
                     key=key, design=f"{m.design}/{m.result.part}", member=m.result.member,
                     rule=m.protocol.analysis.rule, evidence=item.evidence,
@@ -121,8 +192,9 @@ def read_family(members: list[Member]) -> list[Reading]:
             readings.append(
                 Reading(
                     design=m.design, member=m.result.member, part=m.result.part,
-                    key=decision.key, item=item.label, level=level, reasons=m.label.reasons,
-                    decision=decision,
+                    key=decision.key, item=item.label, level=level, reasons=why[decision.key],
+                    decision=decision, notes=notes[decision.key],
+                    units=item.evidence.n if item.evidence.method == "paired_bootstrap" else None,
                     sensitivity=_sensitivity(m.protocol, item, alpha) if decision.p else None,
                 )
             )  # fmt: skip

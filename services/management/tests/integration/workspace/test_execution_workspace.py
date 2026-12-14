@@ -755,10 +755,12 @@ async def _data(harness, client, s, name: str) -> dict:
         {"dataset_version_id": intake["id"], "outcome": outcome, "positive": positive},
     )
     base = f"{s.base}/{ws['id']}/data"
-    for q in (await client.get(f"{base}/handoff/questions")).json()["data"]:
+    # answered from the description of the data, with no look at the outcome
+    columns = pd.read_csv(io.BytesIO(content), nrows=1).columns
+    for column in [c for c in columns if c != outcome]:
         told = await client.post(
             f"{base}/handoff/answers",
-            json={"column": q["column"], "known_before": True,
+            json={"column": column, "known_before": True,
                   "reason": "The description of the dataset: measured before the outcome."},
             headers=s.headers,
         )  # fmt: skip

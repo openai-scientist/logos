@@ -65,6 +65,11 @@ def _next(state: service.State) -> str:
     if len(developed) < len(f.protocols):
         return "Run every design on the development rows."
     if f.confirms and state.seal is None:
+        if state.seal_warnings():
+            return (
+                "Tell the researcher what seal_warnings says before they open the sealed rows: "
+                "they open once."
+            )
         return "The researcher may open the sealed rows once, with the reason."
     if any((d, "sealed") not in done for d in f.confirms):
         return "The confirmations run on the sealed rows."
@@ -126,6 +131,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
                 "opened": True, "reason": state.seal.get("reason"),
                 "opened_before": state.seal.get("opened_before"),
             },
+            "seal_warnings": state.seal_warnings(),
             "deviations": [d.model_dump(mode="json") for d in state.deviations],
             "analyses": [{k: a.get(k) for k in ("seq", "design", "part", "fork", "purpose",
                           "failure", "reproduced")} for a in state.analyses],

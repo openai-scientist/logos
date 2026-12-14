@@ -128,6 +128,14 @@ def registered(estimate: float, low: float, high: float, n: int) -> Evidence:
     )
 
 
+def fewest_units(alpha: float) -> int:
+    """The fewest independent units that can confirm anything at ``alpha``, two-sided: were the
+    two models alike, every one of G units would favour the same one with chance 2 / 2**G, so
+    with fewer units not even full agreement is rare enough. (A bootstrap over so few units gives
+    an interval that looks narrow because few resamples exist.)"""
+    return math.ceil(math.log2(2 / alpha))
+
+
 def spread(differences: list[float]) -> Evidence:
     if not differences:
         raise ValueError("no origin to read")

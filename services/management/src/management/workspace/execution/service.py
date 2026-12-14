@@ -40,7 +40,7 @@ from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 from logos_design.standard import load
 from logos_execution import package, report
-from logos_execution.family import Member, read_family
+from logos_execution.family import Member, before_seal, read_family, with_forks
 from logos_execution.forks import ForkReading, plan_of, read_forks, source_of, variants
 from logos_execution.label import Deviation, label
 from logos_execution.phases import Progress
@@ -197,6 +197,20 @@ class State:
     def needed(self) -> list[tuple[str, str]]:
         f = self.family
         return [] if f is None else [(d, p) for d in f.protocols for p in f.parts(d)]
+
+    def seal_warnings(self) -> list[dict[str, str]]:
+        """What the development rows already say the sealed rows cannot show, by design."""
+        f = self.family
+        out = []
+        for design in f.confirms if f is not None else []:
+            result = self.result(design, "development")
+            if f is not None and result is not None:
+                units = self.done[(design, "development")].get("sealed_units")
+                out += [
+                    {"design": design, "text": x}
+                    for x in before_seal(f.protocols[design], result, units)
+                ]
+        return out
 
     def forks_needed(self) -> list[tuple[str, str, str]]:
         """The fork runs code carries out: on the design's last part (the sealed rows of a
@@ -422,6 +436,13 @@ def _split(whole: pd.DataFrame, development: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def _sealed_units(protocol: Protocol, whole: pd.DataFrame, development: pd.DataFrame) -> int:
+    """How many independent units the sealed rows hold: a count, read before they are opened."""
+    sealed = whole.drop(index=development.index)
+    by = [c for c in protocol.validation.group_by if c in sealed.columns]
+    return int(len(sealed[by].drop_duplicates())) if by else int(len(sealed))
+
+
 async def _execute(
     app_state,
     workspace_id: UUID,
@@ -516,6 +537,7 @@ async def _execute(
         # what the sandbox was told to do, so the run can be done again from the data
         "plan": plan,
         "split": split,
+        "sealed_units": _sealed_units(protocol, whole, development),
         "data": read_facts,
         "seconds": round((datetime.now(UTC) - started).total_seconds(), 2),
     }
@@ -770,6 +792,7 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
         members, missing = members_of(state)
         readings = read_family(members)
         forks = _fork_readings(state, members, readings)
+        readings = with_forks(readings, forks)
         body = {
             "family": state.family.ref,
             "readings": [r.model_dump(mode="json") for r in readings],

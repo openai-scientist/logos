@@ -123,6 +123,8 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         "data_readable": readable,
         "runs": runs,
         "seal": state.seal,
+        # what the sealed rows cannot show, known before they are opened (they open once)
+        "seal_warnings": state.seal_warnings(),
         "deviations": [d.model_dump(mode="json") for d in state.deviations],
         "reading": state.reading,
         "conclusions": state.conclusions,

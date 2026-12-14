@@ -99,17 +99,19 @@ def _differences(folds: dict[str, Any], compared: str, reference: str, metric: s
     ]
 
 
-def _arms(scores: dict[str, Any], metric: str | None, names: dict[str, str]) -> list[Arm]:
+def _arms(scores: dict[str, Any], metrics: list[str], names: dict[str, str]) -> list[Arm]:
+    """Each model's score in the primary metric and in every secondary one the plan locked."""
     out = []
-    for config, folds in (scores.get("configs") or {}).items():
-        got = [float(f[metric]) for f in folds or [] if metric and f.get(metric) is not None]
-        if got and metric:
-            out.append(
-                Arm(
-                    config=config, name=names.get(config, config), metric=metric,
-                    value=sum(got) / len(got), folds=len(got),
-                )
-            )  # fmt: skip
+    for metric in metrics:
+        for config, folds in (scores.get("configs") or {}).items():
+            got = [float(f[metric]) for f in folds or [] if f.get(metric) is not None]
+            if got:
+                out.append(
+                    Arm(
+                        config=config, name=names.get(config, config), metric=metric,
+                        value=sum(got) / len(got), folds=len(got),
+                    )
+                )  # fmt: skip
     return out
 
 
@@ -201,7 +203,7 @@ def read(
         part=part,
         question_type=qtype,
         items=items,
-        arms=_arms(scores, metric, names),
+        arms=_arms(scores, [m for m in (metric, *protocol.analysis.secondary_metrics) if m], names),
         not_computed=missing,
         rows=int(facts.get("rows") or 0),
         environment=(scores.get("environment") or {}).get("id"),

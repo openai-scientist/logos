@@ -299,12 +299,26 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     assert plan["seed_base"] == run_plan(p, "sealed", train_rows=DEV)["seed_base"] + SEED_SHIFT
     table = _table()
     facts, scores = _run(tmp_path / "recheck", plan, table, source(p))
-    got = read(p, design="D-H1", member="H1", part="sealed", facts=facts, scores=scores)
+    same = read(p, design="D-H1", member="H1", part="sealed", facts=facts, scores=scores)
     sealed = next(m for m in members if m.design == "D-H1" and m.result.part == "sealed")
-    runs = {"unseen_seeds_recheck": got}
-    found = read_forks(p, design="D-H1", member="H1", part="sealed", main=sealed.result,
-                       main_conclusions=main, runs=runs, alpha=0.05)  # fmt: skip
-    rechecked = [f for f in found if f.fork == "unseen_seeds_recheck" and f.key]
+
+    def rechecks(got):
+        found = read_forks(p, design="D-H1", member="H1", part="sealed", main=sealed.result,
+                           main_conclusions=main, runs={"unseen_seeds_recheck": got},
+                           alpha=0.05)  # fmt: skip
+        return [f for f in found if f.fork == "unseen_seeds_recheck" and f.key]
+
+    # a seed that changes no model repeats the main analysis: that is no check of it
+    for f in rechecks(same):
+        unchanged = f.decision.estimate == next(
+            i.evidence.estimate for i in sealed.result.items if i.key == f.key
+        )
+        assert (f.holds is None) == unchanged and bool(f.why) == unchanged
+    got = same.model_copy(update={"items": [
+        i.model_copy(update={"evidence": i.evidence.model_copy(
+            update={"estimate": i.evidence.estimate + 1e-6})})
+        for i in same.items]})  # fmt: skip
+    rechecked = rechecks(got)
     assert len(rechecked) == 2 and all(f.holds is not None for f in rechecked)
     assert all(f.decision.adjusted_by == "none" for f in rechecked)
     # the forest's gain is large: it holds on seeds never used

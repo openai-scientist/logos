@@ -24,6 +24,7 @@ import pandas as pd
 
 #: two runs of one computation agree to the rounding of floating point
 TOLERANCE = 1e-6
+Z95 = 1.959963984540054
 
 
 def rows_of(run: dict, splits: dict) -> np.ndarray:
@@ -63,9 +64,25 @@ def differences(result: dict, scores: dict) -> list[str]:
                     )
             else:
                 found.append(f"{item['label']}: the bootstrap draws differ in number")
+        elif was["method"] in ("corrected_resampled_t", "spread"):
+            metric, folds = item["metric"], scores.get("configs") or {}
+            base = {(f["repeat"], f["fold"]): f.get(metric) for f in folds[item["reference"]]}
+            now = [
+                f[metric] - base[(f["repeat"], f["fold"])]
+                for f in folds[item["compared"]]
+                if f.get(metric) is not None and base.get((f["repeat"], f["fold"])) is not None
+            ]
+            if len(now) != len(was["values"]):
+                found.append(f"{item['label']}: {len(was['values'])} folds then, {len(now)} now")
+                continue
+            for i, (before, after) in enumerate(zip(was["values"], now, strict=True), start=1):
+                same(f"{item['label']} (fold {i})", before, after)
         elif was["method"] == "registered_interval":
             values = (scores.get("estimate") or {}).get("values")
             same(item["label"], was["estimate"], values and values[0])
+            if values:
+                same(f"{item['label']} (width of the interval)", was["se"] * 2 * Z95,
+                     values[2] - values[1])  # fmt: skip
     return found
 
 

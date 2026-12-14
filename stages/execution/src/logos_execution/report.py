@@ -107,6 +107,17 @@ def _tests(r: Reading) -> str:
     )
 
 
+def _concluded(r: Reading) -> str:
+    """The rule's conclusion, and, as the plan locked it, that it is fragile with both."""
+    if r.decision is None:
+        return r.why_no_conclusion or "—"
+    if not r.fragile:
+        return r.decision.text
+    return (
+        f"{r.decision.text}; fragile, as another locked analysis differs ({'; '.join(r.fragile)})"
+    )
+
+
 def _fork_row(f: ForkReading) -> list[str]:
     if f.posterior is not None:
         p = f.posterior
@@ -120,6 +131,8 @@ def _fork_row(f: ForkReading) -> list[str]:
         low, high = d.interval
         result = f"{f.item}: {_number(d.estimate)} [{_number(low)}, {_number(high)}]"
         holds = "—" if f.holds is None else ("yes" if f.holds else "**no**")
+        if f.why:
+            holds = f.why
         return [f.member, f.name, f.part, result, d.text, f.main or "—", holds]
     return [f.member, f.name, f.part, f.why or "", "—", "—", "—"]
 
@@ -198,6 +211,7 @@ def render(
                 "Hypothesis",
                 "Result",
                 "Rows",
+                "Independent units",
                 "Level",
                 "Estimate",
                 "95% interval",
@@ -210,12 +224,13 @@ def render(
                     r.member,
                     r.item,
                     r.part,
+                    "—" if r.units is None else str(r.units),
                     LEVEL_TEXT.get(r.level, r.level),
                     _number(r.decision.estimate) if r.decision else "—",
                     f"[{_number(r.decision.interval[0])}, {_number(r.decision.interval[1])}]"
                     if r.decision
                     else "—",
-                    (r.decision.text if r.decision else (r.why_no_conclusion or "—")),
+                    _concluded(r),
                     _tests(r),
                     (
                         f"{r.decision.adjusted_by} with {len(r.decision.read_with)} other(s)"
@@ -232,10 +247,18 @@ def render(
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
         "study. The interval is the 95% interval before the family's adjustment (a t interval "
         "over the folds, corrected for their overlapping training sets (Nadeau & Bengio 2003), "
-        "on the development rows, a paired bootstrap on the sealed rows); the "
-        "conclusion follows the tests after it.",
+        "on the development rows; where the rows are read in order, the lowest and highest of the "
+        "few origins, which is no test; a paired bootstrap over the independent units on the "
+        "sealed rows); the conclusion follows the tests after it.",
         "",
     ]
+    noted = [(r, x) for r in readings for x in r.notes]
+    noted += [(r, x) for r in readings if r.units is not None and r.level == "exploration"
+              for x in r.reasons]  # fmt: skip
+    if noted:
+        out += ["What limits a result above:", ""]
+        out += [f"- {r.member}, {r.item}: {x}" for r, x in noted]
+        out.append("")
     sensed = [r for r in readings if r.sensitivity is not None]
     if sensed:
         out += [
@@ -272,8 +295,9 @@ def render(
     arms = list(arms)
     if arms:
         out += [
-            "What each model scored by itself (the mean over the folds on the development rows, "
-            "one score on the sealed rows). The rule reads the differences above, not these:",
+            "What each model scored by itself, in the primary metric and in every secondary one "
+            "the plan locked (the mean over the folds on the development rows, one score on the "
+            "sealed rows). The rule reads the differences above, not these:",
             "",
             _table(
                 ["Hypothesis", "Rows", "Model", "Metric", "Score"],
@@ -400,6 +424,17 @@ def render(
     ]
     out += [f"- {x}" for x in dict.fromkeys([*limitations, *planned])] or ["- None recorded."]
     out += ["", "## 6. The researcher's conclusions", ""]
+    last = [r for r in readings if r.part == "sealed" and r.decision is not None]
+    if last:
+        out += ["What the locked rule says on the sealed rows, with what limits it:", ""]
+        out += [
+            f"- {r.item}: **{_concluded(r)}** ({LEVEL_TEXT.get(r.level, r.level)})"
+            + "".join(
+                f" {x}" for x in (*r.notes, *(r.reasons if r.level != "confirmation" else []))
+            )
+            for r in last
+        ]
+        out.append("")
     if conclusions:
         for member, text in conclusions.items():
             out += [f"**{member}** (the researcher's own words): {text}", ""]
@@ -417,8 +452,9 @@ def render(
         "code and outputs. The data are named by their hash, not included. `code/` holds each "
         "design's run function and, under `code/platform/`, the harness and scorer every run "
         "used; `plans/` what each run was told to do; `splits.json` which rows of the data "
-        "version each run read, so `python rerun.py <clean table>` runs it again and compares "
-        "every number; `forks/` the other analyses' results; "
+        "version each run read, so `python rerun.py <clean table>` runs the main runs again and "
+        "compares each model's score, each difference by fold and each bootstrap interval; it "
+        "does not run `forks/` (the other analyses' results) or `analyses/` again; "
         "`seal.json` is the one opening of the sealed rows, with its reason.",
         "",
         "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "

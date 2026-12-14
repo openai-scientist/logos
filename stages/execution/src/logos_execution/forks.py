@@ -169,8 +169,16 @@ def read_forks(
              for i in tested],
             within={}, family=None, level="exploration", alpha=alpha,
         )  # fmt: skip
+        first = {i.key: i.evidence.estimate for i in main.items}
         for item, decision in zip(tested, decisions, strict=True):
             was = main_conclusions.get(item.key)
+            if v.kind == "run" and item.evidence.estimate == first.get(item.key):
+                # the same models to the last digit: agreeing with itself is no check
+                out.append(ForkReading(
+                    **base, key=item.key, item=item.label, decision=decision, main=was,
+                    why="Nothing checked: the change gives the same models on these rows.",
+                ))  # fmt: skip
+                continue
             out.append(ForkReading(
                 **base, key=item.key, item=item.label, decision=decision, main=was,
                 holds=None if was is None else decision.conclusion == was,
