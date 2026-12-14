@@ -820,7 +820,8 @@ def build_runtime(
             "through the research phases and ask for decisions at the relevant stops. End the "
             "turn after the researcher approves the handoff and the package is published. "
             "In a full student journey, after the working question, draft the leading answer "
-            "and its rivals, 2 to 4 in all, from the data and the literature together. Give each "
+            "and its rivals, 2 to 4 in all, from the data and the literature together, each a "
+            "different explanation and not another outcome of the same test. Give each "
             "an observable prediction and a way to distinguish it. Use literature and evidence "
             "to revise the candidates as you learn."
         )

@@ -336,7 +336,8 @@ class StudyGroup(Stored):
 
 class Bearing(BaseModel):
     """What a paper's own results say about one possible answer of the working question
-    (``candidate``), in the passage quoted; ``not_tested``: the paper reports no such result."""
+    (``candidate``, its id: hypothesiscandidate-...), in the passage quoted; ``not_tested``: the
+    paper reports no such result."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

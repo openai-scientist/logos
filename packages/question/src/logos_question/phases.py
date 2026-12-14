@@ -224,8 +224,8 @@ PLAN = PhasePlan(
                     "questions",
                     "the candidate questions are proposed, each saying why it matters or under "
                     "a written purpose",
-                    "Let the agent propose a few candidate questions, or add your own; say why "
-                    "each matters.",
+                    "Let the agent propose a few candidate questions that go in different "
+                    "directions, or add your own; say why each matters.",
                 ),
                 Exit(
                     "leads",
@@ -814,14 +814,22 @@ PLAN = replace(
         "until you know the size, the uncertainty and the baseline of what the question compares,"
         " read the papers closest to the question in full and note each "
         "once (question_note_paper), and let code keep the bookkeeping. With a data handoff, its "
-        "analyses, findings and patterns are the first evidence: every lead it holds is answered "
-        "for before the literature, and the literature then explains, contradicts or bounds "
-        "them. Go back to an earlier phase (propose_phase_change with a reason) only for work "
-        "there that would change the result. A minimum condition you truly cannot meet may be "
-        "left open with propose_phase_change and your reason for it (open_reasons): say what "
-        "was tried and what is missing; the researcher decides, the handoff carries it, and an "
-        "integrity condition is never left open. Ask for approval on formal selection, changes "
-        "to the approved purpose, and publication."
+        "whole package is the ground the study stands on: read it to the last page before you "
+        "word a question (dictionary, profile, findings, patterns, subgroups, relations between "
+        "columns, limits, the questions it left), see which different directions it opens, and "
+        "let the literature explain, contradict, bound or extend each. Propose questions that "
+        "ask different things of it (who, when, under what condition, through what, how stable, "
+        "how measured), not one question reworded; the main one serves the purpose and takes in "
+        "what the package shows could change its answer, and the others travel with the handoff "
+        "as directions. Its hypotheses differ in what explains the result, not only in which "
+        "side wins. Without a data handoff the literature is the ground: search it freely, and "
+        "let its gaps and disagreements open the directions. Go back to an earlier phase "
+        "(propose_phase_change with a reason) only for work there that would change the result. "
+        "A minimum condition you truly cannot meet may be left open with propose_phase_change and "
+        "your reason for it (open_reasons): say what was tried and what is missing; the "
+        "researcher decides, the handoff carries it, and an integrity condition is never left "
+        "open. Ask for approval on formal selection, changes to the approved purpose, and "
+        "publication."
     ),
     phases=tuple(
         replace(

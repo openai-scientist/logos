@@ -252,7 +252,8 @@ async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
             )
             if not result.refs or result.refs[0].get("kind") != "data.handoff":
                 raise Refused("cite a project document or the pinned data publication")
-            pages = [result.data]
+            # what the critic was shown, and the publication itself (``topic="publication"``)
+            pages = [result.data, (await read(ref, topic="publication", query=None, cursor=0)).data]
             # a quote with no topic is looked for in the whole publication, page after page
             for topic in [] if item.get("topic") else list(result.data.get("topics") or {}):
                 cursor: int | None = 0
@@ -260,7 +261,11 @@ async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
                     page = (await read(ref, topic=topic, query=None, cursor=cursor)).data
                     pages.append(page)
                     cursor = page.get("next_cursor")
-            text = "\n".join(s for page in pages for s in _strings(page))
+            # each page as the reader sees it: its fields, and the JSON it was sent as
+            text = "\n".join(
+                [s for page in pages for s in _strings(page)]
+                + [json.dumps(page, ensure_ascii=False) for page in pages]
+            )
         if quote not in answer_check.plain(text):
             raise Refused(f"the quote is not in {ref} word for word")
 
@@ -874,9 +879,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Note the leads not pursued",
     )
     async def question_note_leads(notes: list[LeadNote]) -> Result:
-        """Say, for each lead of the data handoff you do not build a candidate on, why it is not
-        pursued: the same pattern as another lead, too small to matter, an artefact of how the
-        data was collected, outside the purpose. ``lead``: its id as question_read_data or the
+        """Say, for each lead of the data handoff you do not build on, why it is not pursued: the
+        same pattern as another lead, too small to matter, an artefact of how the data was
+        collected. That it does not answer the question you have in mind is no reason: it may
+        change that answer (for whom, when, under what condition), or be a question of its own
+        (question_propose). ``lead``: its id as question_read_data or the
         phase text lists it (a pattern or finding id, or ``<run>#<condition>`` for a subgroup or
         rule a mining run kept, or ``column:<name>`` for a column the handoff ties to the outcome
         that no search took in, when you do not search it yourself). A lead a candidate rests on
@@ -1693,11 +1700,14 @@ def question_toolkit(context) -> list[ToolSpec]:
         population: str = "",
         done_when: str = "",
     ) -> Result:
-        """Propose a question for the researcher to choose from. ``family``: describe, monitor,
+        """Propose a question for the researcher to choose from. Propose several that go in
+        different directions the data handoff and the literature open, each resting on what they
+        show, not one question reworded. ``family``: describe, monitor,
         measure, explore, structure, compare, associate, predict, effect or other. Which of two
         models, encodings or algorithms predicts the target better is a predict question (target,
         predictors): the methods are not a column, so it is never a compare of groups.
-        ``targets_json``: the columns by role, e.g. {"outcome": ["y"], "exposure": ["pdays"]}.
+        ``targets_json``: the columns by role, e.g. {"outcome": ["y"], "exposure": ["pdays"]};
+        a predict question takes {"target": ["y"], "predictors": [...]}.
         ``done_when``: what answer settles the question (its completion criteria), in plain
         words; a question without it stays open in the question phase. Code sets the ceiling of
         the claim and refuses a question the data cannot carry; it
@@ -1737,9 +1747,11 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Give the researcher plausible answers to a working question early in the study.
 
-        Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and
-        the literature together; when the evidence leaves fewer real rivals, say which rival is
-        weakest and why rather than pad. Give each a mechanism, a predicted observation, what
+        Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and the
+        literature together; when the evidence leaves fewer real rivals, say which rival is weakest
+        and why rather than pad. Candidates differ in what explains the result and rest on
+        different parts of the evidence: "A wins", "B wins" and "no difference" are the outcomes of
+        one test, so they are one candidate. Give each a mechanism, a predicted observation, what
         would distinguish it, and a feasible check. The independent challenge scores each.
         Before leading with one lead of the data handoff, weigh every lead on the same footing:
         its effect size (not only its p), on which part of the data, how many comparisons its
@@ -2283,6 +2295,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_draw_dag,
         question_write_purpose,
         question_request_choose,
+        question_request_correct,
         question_request_refocus,
         question_preview_handoff,
         question_request_handoff,

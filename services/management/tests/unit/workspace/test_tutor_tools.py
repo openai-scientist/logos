@@ -58,3 +58,14 @@ def test_the_blind_analysis_keeps_out_every_agent_but_the_critic(role):
     assert assistant_work({"items": [{"role": role, "text": "x"}]})
     assert not assistant_work({"items": [{"role": "critic"}, {"role": "outcome"}]})
     assert not assistant_work({"role": {"name": "outcome"}})
+
+
+def test_every_tool_a_question_phase_names_is_given_to_the_assistant():
+    from logos_question.phases import TOOLS
+
+    from management.workspace import final_review
+
+    # the assistant's tools: its kind's, and the review's that every Run adds (turns.py)
+    given = {t.name for t in [*_tools("question"), *final_review.toolkit(_context("question"))]}
+    named = {name for names in TOOLS.values() for name in names}
+    assert named - given == set()
