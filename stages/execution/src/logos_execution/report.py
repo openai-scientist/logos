@@ -270,8 +270,13 @@ def render(
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        f"study. The interval is the 95% interval before the family's adjustment ({intervals}); "
-        "the conclusion follows the tests after it.",
+        f"study. The interval is the 95% interval before the family's adjustment ({intervals}). "
+        "The conclusion is read from the tests after the adjustment, not from the interval: in "
+        "the rule's order, the first whose adjusted p-value is under the level (beyond the "
+        "margin: the difference exceeds it; within the margin: both one-sided tests against "
+        "-margin and +margin, each on the two-sided scale, Schuirmann 1987; better or worse than "
+        "zero); none: inconclusive. With no adjustment both say the same; with one, a result "
+        "whose interval lies within the margin can still be inconclusive.",
         "",
     ]
     noted = [(r, x) for r in readings for x in r.notes]

@@ -998,7 +998,9 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     for a in work.analyses
                     if a["design"] == design and a.get("fork") == v.id and a.get("result")
                 ]
-            state = NOT_APPLICABLE if v.kind == "same" else (DELIVERED if done else MISSING)
+            state = (
+                NOT_APPLICABLE if v.kind in ("same", "none") else (DELIVERED if done else MISSING)
+            )
             why = [f.why for f in work.forks if f.design == design and f.fork == v.id and f.why]
             out.append(
                 {
@@ -1008,9 +1010,13 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     "name": v.name,
                     "state": state,
                     "by": "assistant" if v.kind == "agent" else "platform",
-                    "why": {DELIVERED: None, NOT_APPLICABLE: "same_as_the_main_analysis"}.get(
-                        state, "not_carried_out"
-                    ),
+                    "why": None
+                    if state == DELIVERED
+                    else "not_carried_out"
+                    if state != NOT_APPLICABLE
+                    else "same_as_the_main_analysis"
+                    if v.kind == "same"
+                    else "nothing_to_read",
                     "detail": v.why
                     if state == NOT_APPLICABLE
                     else (why[0] if why and state != DELIVERED else None),

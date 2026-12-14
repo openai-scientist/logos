@@ -68,9 +68,12 @@ def test_an_analysis_that_would_repeat_the_main_one_is_left_to_nobody(share, kin
              for i in ("robust_standard_errors", "missing_handling_alternatives")]  # fmt: skip
     missing = MissingPlan(rows=[MissingRow(column="x", use="predictor", share=share)],
                           primary="none", primary_text="x")  # fmt: skip
-    robust, other = variants(p.model_copy(update={"forks": forks, "missing": missing}))
+    p = p.model_copy(update={"analysis": p.analysis.model_copy(update={"test": "x"})})
+    forks.append(Fork(id="bayesian_correlated_t", name="b", change="x", why="x", source="standard"))
+    robust, other, bayes = variants(p.model_copy(update={"forks": forks, "missing": missing}))
     assert robust.kind == "same" and robust.why
     assert other.kind == kind
+    assert bayes.kind == "none" and "not a corrected t" in bayes.why
 
 
 def test_a_gain_the_scale_has_no_room_for_is_said_before_and_after_the_seal():

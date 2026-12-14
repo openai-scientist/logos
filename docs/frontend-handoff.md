@@ -390,7 +390,8 @@ assemble the package. The `runs` and `read` routes stay, for a run that failed o
     least the disclosure minimum; a smaller count is null.
   - `promises[]`: everything the plan promised (figures, tables, forks, secondary metrics,
     testable rivals, subgroups) with `state` `delivered`, `not_delivered` or `not_applicable`,
-    `where` and `why`. Show what was not delivered: it is part of the result.
+    `where` and `why` (`not_applicable`: `same_as_the_main_analysis` or `nothing_to_read`).
+    Show what was not delivered: it is part of the result.
   - `explorations`: every analysis beside the plan with `part`, `after_the_reading`, `planned`,
     `items[]`, `tables[]` and `counts` by each of these; always `level: exploration`.
   - `literature[]`: a result set beside a paper the question kept: `{member, paper, title, doi,

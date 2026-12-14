@@ -7,6 +7,8 @@ Code carries out the forks the standard makes part of the contract, the same way
   defaults the platform generates (``no_tuning``);
 - ``computed``: read from the frozen evidence of the main run, with no run
   (``bayesian_correlated_t``: Benavoli et al. 2017, on the same folds);
+- ``none``: the plan's test gives it nothing to read (the Bayesian correlated t beside a test
+  that is no corrected t);
 - ``same``: the main analysis already is this one (``no_tuning`` when nothing is tuned,
   ``robust_standard_errors``, ``missing_handling_alternatives`` when nothing is missing).
 
@@ -29,7 +31,7 @@ from scipy import stats
 from logos_execution.decide import Claimed, Decision, decide
 from logos_execution.results import Result
 
-Kind = Literal["run", "computed", "same", "agent"]
+Kind = Literal["run", "computed", "same", "none", "agent"]
 #: added to every seed of a recheck: far from the seeds development used (seed_base + repeat)
 SEED_SHIFT = 100_000
 
@@ -61,6 +63,12 @@ def variants(protocol: Protocol) -> list[Variant]:
         base = {"id": f.id, "name": f.name, "change": f.change}
         if f.id in ("unseen_seeds_recheck", "other_seeds"):
             out.append(Variant(**base, kind="run"))
+        elif f.id == "bayesian_correlated_t" and protocol.analysis.test != "corrected_resampled_t":
+            why = (
+                f"The main test is {protocol.analysis.test.replace('_', ' ')}, not a corrected t "
+                "over folds: there is no such t to read in its Bayesian form."
+            )
+            out.append(Variant(**base, kind="none", why=why))
         elif f.id == "bayesian_correlated_t":
             out.append(Variant(**base, kind="computed"))
         elif f.id == "no_tuning":
@@ -158,7 +166,7 @@ def read_forks(
     for v in variants(protocol):
         base = {"design": design, "member": member, "part": part, "fork": v.id, "name": v.name,
                 "kind": v.kind}  # fmt: skip
-        if v.kind in ("same", "agent"):
+        if v.kind in ("same", "none", "agent"):
             out.append(ForkReading(**base, why=v.why))
             continue
         if v.kind == "computed":
