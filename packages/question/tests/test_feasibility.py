@@ -33,6 +33,49 @@ def test_time_order_comes_from_the_researchers_answer_at_the_data_stage():
     assert data_view.read(record).known_before == {"work_hours": True}
 
 
+def _timed(subject, choice, known=False, reason=""):
+    from logos_question.objects import Decision
+
+    return Decision(stop="timing", subject=subject, choice=choice, known=known, reason=reason,
+                    by="user:r" if known else "agent:a")  # fmt: skip
+
+
+def test_where_the_researcher_does_not_know_the_assistant_decides_and_says_why():
+    from logos_question.feasibility import issues_for
+
+    question, record = _question(), _record()
+    record.append(_timed("work_hours", "does not know"))
+    data = data_view.read(record)
+    # nobody decided yet: neither a yes nor a no, and the assistant is told to decide
+    assert data.timing_unknown == {"work_hours"} and "work_hours" not in data.known_before
+    assert _met(feasibility(question, [], data))["time:work_hours"] is None
+    assert any("not knowing is not a no" in s for s in data_view.settled(record, data))
+    record.append(_timed("work_hours, year", data_view.KNOWN_BEFORE, reason="asked at intake"))
+    data = data_view.read(record)
+    assert data.known_before == {"work_hours": True, "year": True} and not data.timing_unknown
+    assert feasible(feasibility(question, [], data))
+    (line,) = [i for i in issues_for(question, [], data) if "judgement" in i]
+    assert "work_hours" in line and "asked at intake" in line and "year" not in line
+    # what is known replaces what was judged, whichever came last
+    record.append(_timed("work_hours", data_view.KNOWN_AFTER, known=True))
+    record.append(_timed("work_hours", data_view.KNOWN_BEFORE, reason="again"))
+    data = data_view.read(record)
+    assert data.known_before["work_hours"] is False and "work_hours" not in data.timing_judged
+
+
+def test_the_assistants_call_on_the_row_order_and_the_domain_lets_the_study_go_on():
+    from logos_question.handoff import _judged
+    from logos_question.objects import Decision
+
+    record = _record()
+    for stop, choice in (("row_order", "in time order"), ("domain", "student life")):
+        record.append(Decision(stop=stop, subject=stop, choice=choice, reason="the codebook",
+                               known=False, by="agent:a"))  # fmt: skip
+    data = data_view.read(record)
+    assert data.domain_known and data.order_judged and not data.order_verified
+    assert len(_judged(record)) == 2 and all("the codebook" in line for line in _judged(record))
+
+
 def test_small_groups_and_missing_columns_are_not_feasible():
     compare = _question("compare", {"group": ["year"], "measure": ["gpa"]}, "association")
     assert _met(feasibility(compare, [], _data(distinct={"year": 4})))["groups:year"] is True
@@ -105,6 +148,12 @@ def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
     question = _question()  # an effect question: work_hours -> gpa
     lines = issues_for(question, [], view)
     assert "data stage found missing_word on work_hours" in lines
+    # one line per kind, however many findings of it name the question's columns
+    record.append(_finding("missing_word", ["gpa"], check="missing_words"))
+    grouped = issues_for(question, [], data_view.read(record))
+    assert [x for x in grouped if "missing_word" in x] == [
+        "data stage found missing_word on gpa, work_hours"
+    ]
     assert not any("other" in line for line in lines)  # a column the question does not name
     assert any("drift in the table" in line for line in lines)
     assert any("skipped leakage" in line for line in lines)
@@ -114,3 +163,113 @@ def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
     record.append(Decision(stop=ROW_ORDER, subject="study", choice="sorted by date", by="dat"))
     verified = _data(issues=view.issues, order_verified=data_view.read(record).order_verified)
     assert _met(feasibility(question, [], verified))["order"] is True
+
+
+def test_the_order_and_timing_settled_from_a_source_need_no_second_answer():
+    from logos_question.data_view import TIMING
+    from logos_question.objects import Decision
+
+    record = _record()
+    record.append(_finding("drift", ["year"]))
+    question = _question()
+    kept = {"kind": "keep_row_order", "columns": []}
+    base = {"facts_version": 2, "version": "v", "columns": ["work_hours", "gpa", "year"],
+            "findings": [{"id": "f", "kind": "drift", "check": "drift", "columns": ["year"],
+                          "counts": {}}]}  # fmt: skip
+    # a seal by order keeps the order but says nothing of where it comes from
+    sealed = data_view.read(record, facts={**base, "data_constraints": [{**kept, "value": None}]})
+    assert _met(feasibility(question, [], sealed))["order"] is None
+    value = {"reason": "the codebook", "by": "agent:a",
+             "evidence": [{"ref": "doc", "quote": "ordered by date"}]}  # fmt: skip
+    facts = {**base, "data_constraints": [{**kept, "value": value}]}
+    view = data_view.read(record, facts=facts)
+    items = {i["key"]: i for i in feasibility(question, [], view)}
+    assert items["order"]["met"] is True and "ordered by date" in items["order"]["text"]
+    assert items["time:work_hours"]["met"] is None
+    record.append(Decision(stop=TIMING, subject="work_hours", choice="before", reason="asked at "
+                           "enrolment", by="agent:q"))  # fmt: skip
+    assert data_view.read(record, facts=facts).known_before == {"work_hours": True}
+    # the data stage's own answer is never replaced here
+    answered = {**facts, "known_before": {"work_hours": False}}
+    assert data_view.read(record, facts=answered).known_before == {"work_hours": False}
+
+
+def test_what_is_settled_of_the_data_is_one_line_each_from_the_record():
+    from logos_question.objects import Decision
+
+    record = _record()
+    record.append(Decision(stop="sesoi", subject="h", choice="the design stage sets it",
+                           known=False, by="user:r"))  # fmt: skip
+    record.append(Decision(stop="lead", subject="l", choice="not pursued", by="agent:q"))
+    value = {"reason": "the codebook", "evidence": [{"ref": "doc", "quote": "ordered by date"}]}
+    seal = {"method": "tail_by_order", "rows": 100, "confirmation_rows": 20, "label":
+            "confirmatory", "exploration_rows": 80, "columns": [], "late": False}  # fmt: skip
+    facts = {"facts_version": 2, "version": "v", "columns": ["gpa", "year"], "seal": seal,
+             "known_before": {"year": True},
+             "data_constraints": [
+                 {"kind": "keep_row_order", "columns": [], "value": value, "binding": True,
+                  "rule": "do not shuffle the rows"},
+                 {"kind": "note", "columns": ["gpa"], "value": None, "binding": False,
+                  "rule": "not binding"}]}  # fmt: skip
+    lines = data_view.settled(record, data_view.read(record, facts=facts))
+    text = "\n".join(lines)
+    assert "ordered by date" in lines[0]
+    assert "20 of 100 rows (confirmatory), drawn by tail_by_order" in text
+    assert "binding: do not shuffle the rows: the codebook" in text
+    assert "come after every exploration row in time" in text
+    # without a source for the order, the last rows are not said to be later
+    unordered = {**facts, "data_constraints": []}
+    assert "come after every exploration row" not in "\n".join(
+        data_view.settled(record, data_view.read(record, facts=unordered))
+    )
+    assert "not binding" not in text
+    assert "known before the outcome: year" in text
+    assert "decided at sesoi on h: the researcher does not know; you decided" in text
+    assert "not pursued" not in text
+    # what this stage's own analyses of the outcome returned stays in view, beside the rest
+    from logos_data.objects import Run
+
+    record.append(Run(command="run.py", image="py", execution_status="succeeded",
+                      output_status="shown", output={"difference": -0.0043}, reads_outcome=True,
+                      sequence=0))  # fmt: skip
+    pinned = data_view.settled(record, data_view.read(record, facts=facts))
+    assert any('returned: {"difference":-0.0043}' in x for x in pinned)
+    assert any("says why it departs from them" in x for x in pinned)
+
+
+def test_a_prediction_without_the_columns_tied_to_the_outcome_is_said_beside_the_facts():
+    tied = [
+        {
+            "id": f"f-{c}",
+            "kind": "outcome_association",
+            "check": "outcome",
+            "counts": {},
+            "columns": [c, "gpa"],
+            "reads_outcome": True,
+            "statistics": {"p_value": p},
+        }
+        for c, p in (("year", 0.001), ("season", 0.001), ("calls", 0.001), ("hours", 0.001))
+    ]
+    facts = {
+        "facts_version": 2, "version": "v", "roles": {"gpa": "outcome"}, "findings": tied,
+        "columns": ["gpa", "year", "season", "calls", "hours"],
+        "known_before": {"year": True, "calls": False},
+    }  # fmt: skip
+    record = _record()
+    targets = {"predictors": ["hours"], "target": ["gpa"]}
+    record.append(_question(family="predict", targets=targets, main=True, chosen_by="user:r"))
+    data = data_view.read(record, facts=facts)
+    record.facts = facts
+    # a column known only after the outcome is rightly out; an unsettled one is still named
+    assert data_view.left_out(record, data) == {"season": None, "year": True}
+    text = "\n".join(data_view.settled(record, data))
+    assert "Nobody settled whether season are known" in text
+    step = {"kind": "to_missing", "columns": ["calls"], "params": {"values": [999]}}
+    record.facts = {**facts, "cleaning": [step]}
+    assert "already applied to the rows by the data stage: to_missing on calls (values [999])" in (
+        "\n".join(data_view.settled(record, data))
+    )
+    other = _record()
+    other.facts = facts
+    other.append(_question(main=True, chosen_by="user:r"))
+    assert data_view.left_out(other, data) == {}

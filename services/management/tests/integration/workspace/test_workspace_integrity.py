@@ -10,7 +10,13 @@ from agents.testing import function_call
 from logos_agent import ShellRun
 
 from management.workspace.data.agent import CLAIM_LOWERED
-from management.workspace.data.sandbox import EXPLORATION, RUN_LOOK, data_sandbox
+from management.workspace.data.sandbox import (
+    CLEAN,
+    EXPLORATION,
+    FEATURES,
+    RUN_LOOK,
+    data_sandbox,
+)
 from management.workspace.record import core_id
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import agent_session, at_phase, records
@@ -200,3 +206,46 @@ def test_a_level_held_by_min_cell_rows_is_a_word_and_a_rarer_one_is_withheld():
         disclosure.check(
             {"by_level": {"Nguyen Van A": {"n": 1}}}, allowed=frozenset([*words, "by_level"])
         )
+
+
+async def test_the_sandbox_holds_the_table_after_the_recipe_but_not_for_the_blind_critic(
+    harness: Harness,
+):
+    from logos_dataset.rebuild import table_from_bytes
+
+    from management.workspace.data import service
+    from management.workspace.data.jobs import jobs_of
+    from management.workspace.record import Actor
+
+    async with harness.client() as client:
+        s, ws, _base = await _prepared(harness, client)
+        context = SimpleNamespace(
+            app_state=harness.app.state,
+            workspace_id=UUID(ws["id"]),
+            user_id=UUID(s.session["user"]["id"]),
+            role="assistant",
+            model="scripted",
+        )
+        assert CLEAN not in (await data_sandbox(context)).files  # no step yet
+
+        def code_to_missing(r):
+            work = service.cleaning(r)
+            step = work.propose(
+                "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
+                reason="999 is the documented code for no earlier contact", by="ana",
+            )  # fmt: skip
+            work.approve(step.id, "ana", "the codebook says so")
+
+        actor = Actor("user", context.user_id, "test")
+        await jobs_of(harness.app.state).run(
+            harness.app.state, context.workspace_id, code_to_missing, actor
+        )
+        box = await data_sandbox(context)
+        blind = await data_sandbox(context, clean=False)
+
+    raw, clean = table_from_bytes(box.files[FEATURES]), table_from_bytes(box.files[CLEAN])
+    assert (raw["pdays"] == 999).any() and not (clean["pdays"] == 999).any()
+    assert clean["pdays"].isna().sum() == (raw["pdays"] == 999).sum()
+    assert "y" not in clean.columns  # the outcome stays out, as in features.parquet
+    assert set(clean.columns) - set(raw.columns) <= set(box.columns)  # its flags may be named
+    assert CLEAN not in blind.files and blind.files[FEATURES] == box.files[FEATURES]

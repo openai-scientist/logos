@@ -59,14 +59,22 @@ def test_a_change_of_meaning_loses_the_choice_and_a_new_version_is_based_on_the_
         proposals.find(record, "q-none")
 
 
-def test_an_earlier_id_of_a_question_that_asks_the_same_finds_its_current_version():
+def test_a_correction_a_person_approved_keeps_the_choice_and_what_was_built_on_the_question():
     record = _record()
     data = data_view.read(record)
-    effect = _effect(record, data)
-    named = proposals.name_threats(record, data, effect.id, ["year of study"], ["ability"])
-    assert named.id != effect.id
-    # naming threats keeps the meaning: the id the agent still holds is the same question
-    assert proposals.find(record, effect.id) == named
+    first = _effect(record, data, main=True, chosen_by=BY)
+    (candidate,) = hypothesis_candidates.propose(record, data, first.id, [
+        hypothesis_candidates.CandidateInput(
+            statement="Long hours lower the GPA", mechanism="less time to study",
+            expected_observation="a lower GPA", distinguishes="not income", check="compare")
+    ], by=BY)  # fmt: skip
+    with pytest.raises(ValueError, match="at least one field"):
+        proposals.correct(record, data, first.id, by=BY, reason="same", text=first.text)
+    made = proposals.correct(record, data, first.id, by=BY, reason="one term only",
+                             text="Do weekly hours lower this term's GPA?", unit="")  # fmt: skip
+    assert made.main and made.chosen_by == BY and made.unit == first.unit
+    assert proposals.find(record, made.id).text.startswith("Do weekly")
+    assert [c["id"] for c in hypothesis_candidates.view(record, made.id)] == [candidate.id]
 
 
 def test_threats_are_named_only_where_another_explanation_can_stand():
@@ -411,6 +419,42 @@ def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters()
         replaces=made.id,
     )  # fmt: skip
     assert sized.sesoi is not None and magnitude().state == "pass"
+
+
+def test_a_test_plan_direction_counts_as_the_prediction_and_asks_for_the_size_too():
+    """A hypothesis no pair of columns can carry (a model against a baseline) predicts through
+    its test plan's direction; a structure predicts none."""
+    from logos_question import phases
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    plan = {"quantity": "balanced accuracy of the model minus the baseline's", "unit": "a row",
+            "rows": "the sealed rows", "supports": "above zero", "refutes": "not above zero",
+            "undecided": "the interval holds zero"}  # fmt: skip
+    common = dict(form="performance", statement="The model beats the baseline.",
+                  refuted_if="the difference is not above zero", proposed_by=BY,
+                  chain={"theory": "More signal", "mechanism": "It reads pairs"})  # fmt: skip
+    made = proposals.new_hypothesis(record, data, question_id=effect.id, test=plan, **common)
+
+    def criteria():
+        return phases.rows(record, data_view.read(record))["hypothesis"].criteria
+
+    assert criteria()["prediction"].state == "fail"  # no direction anywhere
+    directed = proposals.new_hypothesis(record, data, question_id=effect.id, replaces=made.id,
+                                        test={**plan, "direction": "> 0"}, **common)  # fmt: skip
+    assert criteria()["prediction"].state == "pass"
+    assert directed.id in criteria()["magnitude"].evidence["hypotheses"]
+    record.append(Decision(stop=phases.SESOI, subject=directed.id, choice="unknown", known=False,
+                           by=BY))  # fmt: skip
+    # the researcher does not know: the size is the assistant's to set, not left out
+    assert criteria()["magnitude"].state == "fail"
+    (work,) = [w for w in phases.rows(record, data_view.read(record))["hypothesis"].work
+               if "sesoi_json" in str(w)]  # fmt: skip
+    assert "set it yourself" in str(work)
+    record.append(Decision(stop=phases.SESOI, subject=directed.id, known=True, by="user:r",
+                           choice="the design stage sets it"))  # fmt: skip
+    assert criteria()["magnitude"].state == "pass"
 
 
 def test_a_prediction_reads_the_pair_by_its_roles_and_says_which_when_misnamed():

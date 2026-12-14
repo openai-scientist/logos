@@ -42,7 +42,7 @@ from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.objects import Finding, Limitation, Look, PurposeView, Step, Stored
 from logos_data.params import SUITE_VERSION
 from logos_data.product import ProductDraft, sha256
-from logos_data.reads import Sealing, lineage, sealing
+from logos_data.reads import Sealing, lineage, roles_of, sealing
 from logos_dataset.cleaning import current, declared_outcomes
 from logos_dataset.coverage import (
     columns_in_use,
@@ -65,7 +65,7 @@ from logos_dataset.rebuild import (
     table_bytes,
     table_from_bytes,
 )
-from logos_dataset.seal import published_part
+from logos_dataset.seal import published_part, units_now
 from logos_dataset.steps import CODE, CodeRunner, StepRefused, code_runner, fresh
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -99,6 +99,8 @@ WITHDRAWN = "input.withdrawn"
 PURPOSES = ("explore", "predict_or_test", "describe", "prepare_for_others")
 OPENABLE = ("intake", "published")
 CLAIMS = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
+#: The readiness level a confirmatory claim needs (``logos_dataset.handoff.readiness``).
+CONFIRMATION = "confirmation"
 SEAL_ADVICE = (
     "A prediction or a test needs a held-out part of the data, set aside before any look at "
     "the relation with the outcome: otherwise every result is only exploratory, since the "
@@ -395,6 +397,14 @@ class Assessment:
         )
 
 
+def claim_of(sealed: str, readiness: dict[str, Any] | None) -> str:
+    """The claim a publication states: confirmatory only when the seal allows it (``sealed``)
+    and the handoff reaches the confirmation level, whose conditions also read the order of the
+    rows, the units, the phases left and the timing questions."""
+    reached = (readiness or {}).get("level")
+    return sealed if sealed != "confirmatory" or reached == CONFIRMATION else "exploratory"
+
+
 def _integrity_of_steps(steps: list[dict[str, Any]], seal: Sealing) -> list[dict[str, Any]]:
     errors = []
     waiting = [s["id"] for s in steps if s["state"] == "proposed"]
@@ -507,9 +517,11 @@ def _limitations(
     # of the version the recipe was opened from: another version's limits are its own
     source = f"{SOURCE_PREFIX}{parent.id}"
     read = {i.id for i in items if isinstance(i, CoreVersion) and i.source == source}
+    roles = {c: r for v in read for c, r in roles_of(_Held(items), v).items()}
+    limits = current([i for i in items if isinstance(i, Limitation)])
     recorded = [
         x
-        for x in current([i for i in items if isinstance(i, Limitation)])
+        for x in units_now(limits, findings, roles)
         if x.kind != PHASE_EXIT and read & set(x.based_on)  # type: ignore[attr-defined]
     ]
     # each on its own line, with the findings it is about: a reader follows one to its finding

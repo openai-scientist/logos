@@ -151,6 +151,27 @@ def data_toolkit(context) -> list[ToolSpec]:
         """What a proposed step changes on the exploration rows, as cells of a result."""
         return {k: {"n": n} for k, n in made["effect"].items()}
 
+    def code_cells(seen: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """``code_rows`` of a preview as cells, with the names they hold: for each column a step
+        empties, the rows with and without the code at each level of the column most tied to
+        them, and that tie (Cramér's V)."""
+        cells: dict[str, Any] = {}
+        words = ["code_rows", "by", "cramers_v", "with_code", "without_code", "other_levels"]
+        for column, shown in (seen.get("code_rows") or {}).items():
+            levels = {
+                level: {"n": c["code"] + c["other"], "with_code": c["code"],
+                        "without_code": c["other"]}
+                for level, c in shown["levels"].items()
+            }  # fmt: skip
+            if rare := shown.get("other_levels"):
+                levels["other_levels"] = {"n": rare["code"] + rare["other"],
+                                          "with_code": rare["code"],
+                                          "without_code": rare["other"]}  # fmt: skip
+            cells[column] = {"by": shown["column"], "cramers_v": shown["cramers_v"],
+                             "levels": levels}  # fmt: skip
+            words += [column, shown["column"], *shown["levels"]]
+        return ({"code_rows": cells} if cells else {}), words
+
     @tool(
         reads_outcome=False,
         changes_data=False,
@@ -191,10 +212,13 @@ def data_toolkit(context) -> list[ToolSpec]:
                 findings=findings or [], outcome_free_evidence=True,
             )
         )  # fmt: skip
+        codes, named = {}, []
+        if made["effect"].get("cells_to_missing"):  # where the emptied code sits, measured
+            codes, named = code_cells(await run(lambda r: service.preview(r, made["id"])))
         return Result(
-            {"proposed": {made["id"]: {"n": 1}}, **effect(made)},
+            {"proposed": {made["id"]: {"n": 1}}, **effect(made), **codes},
             refs=[ref("step", made["id"])],
-            words=[made["id"]],
+            words=[made["id"], *named],
         )
 
     @tool(
@@ -279,17 +303,22 @@ def data_toolkit(context) -> list[ToolSpec]:
             words=[made["id"]],
         )  # fmt: skip
 
-    async def impact_of(step_id: str) -> dict[str, Any]:
+    async def impact_of(step_id: str) -> Result:
         """The measured effect of a step, as cells: shown with its approval."""
         seen = await run(lambda r: service.preview(r, step_id))
-        return {
-            "rows_changed": {"n": seen["rows_changed"]},
-            "rows_dropped": {"n": seen["rows_dropped"]},
-            "cells_changed": {"n": seen["cells_changed"]},
-            "findings_gone": {"n": len(seen["findings"]["gone"])},
-            "findings_new": {"n": len(seen["findings"]["new"])},
-            "learns": {"n": int(seen["locality"].get("local") is False)},
-        }
+        codes, named = code_cells(seen)
+        return Result(
+            {
+                "rows_changed": {"n": seen["rows_changed"]},
+                "rows_dropped": {"n": seen["rows_dropped"]},
+                "cells_changed": {"n": seen["cells_changed"]},
+                "findings_gone": {"n": len(seen["findings"]["gone"])},
+                "findings_new": {"n": len(seen["findings"]["new"])},
+                "learns": {"n": int(seen["locality"].get("local") is False)},
+                **codes,
+            },
+            words=named,
+        )
 
     @tool(
         reads_outcome=False,
@@ -299,8 +328,11 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Preview the effect of step {step_id}",
     )
     async def data_preview_step(step_id: str) -> Result:
-        """The measured effect of a proposed step on the exploration rows."""
+        """The measured effect of a proposed step on the exploration rows. code_rows: for each
+        column the step empties, the rows with and without the code at each level of the column
+        most tied to which rows hold it; a code said not to apply shows there where it does."""
         seen = await run(lambda r: service.preview(r, step_id))
+        codes, named = code_cells(seen)
         return Result(
             {
                 "rows_changed": {"n": seen["rows_changed"]},
@@ -308,7 +340,9 @@ def data_toolkit(context) -> list[ToolSpec]:
                 "findings_gone": {"n": len(seen["findings"]["gone"])},
                 "findings_new": {"n": len(seen["findings"]["new"])},
                 "learns": {"n": int(seen["locality"].get("local") is False)},
+                **codes,
             },
+            words=named,
         )
 
     @tool(
@@ -374,17 +408,17 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Seal by {method}",
     )
     async def data_seal(
-        method: str, fraction: float = 0.2, columns: list[str] | None = None, why: str = ""
+        method: str, fraction: float = 0.2, columns: list[str] | None = None, reason: str = ""
     ) -> Result:
         """Decide which rows stay aside for confirmation, before any look at the outcome.
         ``columns``: the group column(s) for by_group (rows of one unit stay together), the time
         column for by_time, the order column for tail_by_order. Read the sources first: rows in
         time order (a time column, or a document that says the rows are ordered by date) take
         tail_by_order or by_time, since a random seal mixes the periods; rows that repeat a unit
-        take by_group. ``why``: needed for another method when columns change along the file; it
+        take by_group. ``reason``: needed for another method when columns change along the file; it
         is carried to the handoff. A seal is decided once."""
         done = await run(
-            lambda r: service.seal_knowing(r, method, fraction, list(columns or []), why)
+            lambda r: service.seal_knowing(r, method, fraction, list(columns or []), reason)
         )
         sealed = done["seal"]
         return Result(

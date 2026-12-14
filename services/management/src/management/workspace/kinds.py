@@ -52,6 +52,9 @@ class WorkspaceKind:
     #: a Workspace downstream analyses this one's pinned rows with its methods: ``mine(app_state,
     #: workspace_id, version, method, columns, actor)`` gives what it found and the lines to keep
     mine: Callable[..., Any] | None = None
+    #: the same rows, for code a Workspace downstream writes: ``rows(app_state, workspace_id,
+    #: version, columns, comparisons, actor)`` gives the table, its outcome and the looks to keep
+    rows: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
     #: a completed Run hands on only through the kind's completion, after its independent review
@@ -90,6 +93,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.agent import phase_access as data_phases
     from management.workspace.data.jobs import mine_at as data_mine
     from management.workspace.data.jobs import readiness_level as data_readiness
+    from management.workspace.data.jobs import rows_at as data_rows
     from management.workspace.data.phase_hooks import entered as data_entered
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
@@ -116,6 +120,7 @@ def registry() -> dict[str, WorkspaceKind]:
             facts=data_facts,
             readiness=data_readiness,
             mine=data_mine,
+            rows=data_rows,
             entered=data_entered,
             prepare_completion=_data_completion,
             tutor_tools=frozenset(

@@ -247,7 +247,6 @@ class Paper:
 
 
 #: What a source's error holds when the search did not ask it because it needs a key and has none.
-SKIPPED_NO_KEY = "skipped, no key"
 
 
 @dataclass

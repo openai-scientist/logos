@@ -193,6 +193,7 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
             "roles": data.roles,
             "domain": data.domain,
             "constraints": list(data.constraints),
+            "settled": data_view.settled(record, data),
         },
         "questions": [q.model_dump(mode="json") for q in questions],
         "stop": stopped.model_dump(mode="json") if (stopped := phases.stopped_of(record)) else None,
@@ -249,8 +250,14 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
     """The review, under the Run's round policy (``final_review``); returns the critique."""
     from management.workspace import final_review
 
+    async with study_reads(app_state, workspace.id) as db:
+        new = phases.beyond_review(await store.load(db, workspace))
     return await final_review.review(
-        app_state, workspace.id, user_id, lambda: _critique(app_state, workspace, user_id)
+        app_state,
+        workspace.id,
+        user_id,
+        lambda: _critique(app_state, workspace, user_id),
+        again=bool(new),
     )
 
 
@@ -598,7 +605,7 @@ def _compare_tools(
         title="Read a full text the review read",
     )
     async def question_critic_read_fulltext(paper_id: str, start: int = 0) -> Result:
-        """The methods and results of a paper whose full text the review read (``full_texts``
+        """The text of a paper whose full text the review read (``full_texts``
         of the work), to check what a card or a claim says of it; read on from ``next``."""
         if paper_id not in texts:
             raise Refused(f"the review read no full text of {paper_id}; one of {sorted(texts)}")

@@ -50,13 +50,28 @@ class Sesoi(BaseModel):
     source: str = Field(min_length=1)
 
 
+class Expected(BaseModel):
+    """What the study's own analysis puts the tested quantity at: the ``estimate`` with its interval
+    (``low`` to ``high``), in the unit of the size that matters, and the run it comes from."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    estimate: float
+    low: float
+    high: float
+    run: str = Field(min_length=1)
+
+
 class TestPlan(BaseModel):
     """How the design stage tests a hypothesis as handed, in the shape its question takes (an
     effect, a comparison of methods, a structure, a description): what is computed to judge it
     (``quantity``: a contrast, a model's score on held-out rows, a cluster's stability, a rate),
     what one independent unit is and how rows group (``unit``), which rows test it and whether
     the split allows it (``rows``), what result supports it, refutes it or leaves it undecided,
-    and what each changes for the purpose."""
+    and what each changes for the purpose. ``direction``: which way ``quantity`` is predicted to
+    go, for a hypothesis whose question has no pair of columns a ``prediction`` reads (a model
+    against a baseline: "> 0" on the difference of their scores). ``expected``: where the study's
+    own analysis puts ``quantity``. ``needs_new_data``: no row of this study can test it."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -67,6 +82,9 @@ class TestPlan(BaseModel):
     refutes: str = Field(min_length=1)
     undecided: str = Field(min_length=1)
     decision: str = ""
+    direction: Prediction | None = None
+    expected: Expected | None = Field(default=None, exclude_if=lambda value: value is None)
+    needs_new_data: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class Question(Stored):
@@ -139,8 +157,9 @@ class HypothesisCandidate(Stored):
 
 
 class Decision(Stored):
-    """What a person decided at a stop of the stage: which stop, what, in their words. A stop
-    answered "I do not know" is a decision too; ``known`` is then False."""
+    """What was decided at a stop of the stage: which stop, what, in the person's words. Where
+    they do not know, the assistant decides: ``known`` is then False, ``by`` is the assistant and
+    ``reason`` says why it decided so."""
 
     stop: str = Field(min_length=1)
     subject: str = Field(min_length=1)
@@ -228,7 +247,7 @@ class FoundPaper(BaseModel):
 
 
 class FullText(Stored):
-    """The methods and results of a found paper's open-access full text, as read under the
+    """The whole open-access full text of a found paper, as read under the
     network guards (``literature.fulltext``): text from outside, kept so a quote is checked
     against it and the agent and the reviewer read the same words."""
 
@@ -315,6 +334,18 @@ class StudyGroup(Stored):
     by: str
 
 
+class Bearing(BaseModel):
+    """What a paper's own results say about one possible answer of the working question
+    (``candidate``), in the passage quoted; ``not_tested``: the paper reports no such result."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    candidate: str = Field(min_length=1)
+    direction: Literal["supports", "against", "mixed", "null", "not_tested", "unclear"]
+    quote: str = ""
+    effect: str = ""
+
+
 class EvidenceFinding(Stored):
     claim: str = Field(min_length=1)
     card: str
@@ -332,6 +363,7 @@ class EvidenceFinding(Stored):
         default="", exclude_if=lambda value: not value
     )
     source_version: str = Field(default="", exclude_if=lambda value: not value)
+    bears_on: list[Bearing] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class EvidenceComparison(Stored):
@@ -402,6 +434,9 @@ class Resolution(Stored):
     why: str = Field(min_length=1)
     by: str = Field(min_length=1)
     evidence: list[str] = Field(default_factory=list, exclude_if=lambda value: not value)
+    #: what a confirmed objection waits for that this study cannot give (new rows, a fact or a
+    #: choice only a person holds); empty: the study can repair it, and has not yet
+    needs: str = Field(default="", exclude_if=lambda value: not value)
 
 
 #: The checklist the critic scores against, so it judges each point instead of agreeing:
@@ -552,6 +587,35 @@ class Challenge(Stored):
     text: str = ""
 
 
+class CheckVerdict(BaseModel):
+    """The reviewer's verdict on the answer to one point of a challenge: whether the change made
+    for it (or the evidence that rejects it) resolves what the point raised, why, and the ids
+    read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    index: int = Field(ge=0)
+    resolved: bool
+    reason: str = Field(min_length=1)
+    evidence: list[str] = []
+
+
+class ChallengeCheck(Stored):
+    """The reviewer of a ``challenge`` rereads each answer against the work as it now stands:
+    ``done`` with a verdict per point, or ``not_independent``/``failed`` with its ``reason``.
+    ``answers``: the decision answering each point when it ran (by index), so an answer given
+    after it needs another recheck. A point it does not find resolved is carried as a limitation
+    of the handoff; it does not hold the study back."""
+
+    challenge: str
+    state: Literal["done", "not_independent", "failed"]
+    model: str | None = None
+    reason: str = ""
+    answers: dict[str, str] = {}
+    verdicts: list[CheckVerdict] = []
+    text: str = ""
+
+
 class Critique(Stored):
     """The independent review of the questions and hypotheses in ``on`` (their ids when it ran):
     ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model, or
@@ -653,6 +717,7 @@ for _cls in (
     ExtractionLimit,
     Critique,
     Challenge,
+    ChallengeCheck,
     BlindReview,
     Stopped,
     Purpose,

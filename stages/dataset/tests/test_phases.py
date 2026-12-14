@@ -204,3 +204,21 @@ def test_rows_in_time_order_are_kept_in_order_and_a_random_seal_says_it_mixes_pe
     assert kept and kept[0].value["reason"].startswith("the codebook")
     assert any(x.kind == SEAL_MIXES_PERIODS for x in cleaning.limitations())
     assert any(c["kind"] == "keep_row_order" for c in handoff.constraints(cleaning))
+
+
+def test_the_source_of_the_time_order_is_handed_on_when_the_seal_kept_the_order_first(tmp_path):
+    from logos_data.objects import DatasetVersion
+    from logos_data.record import MemoryRecord
+    from logos_dataset.dictionary import declare_time_order
+    from logos_dataset.study import check
+
+    path = tmp_path / "bank.csv"
+    bank_like(n=300).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="y", positive="yes", seal_text="tail_by_order:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    passage = {"ref": "doc", "quote": "ordered by date"}
+    for _ in range(2):  # settled twice, it is one constraint
+        declare_time_order(cleaning, "the codebook", "agent:a", [passage])
+    (kept,) = [c for c in handoff.constraints(cleaning) if c["kind"] == "keep_row_order"]
+    assert kept["value"]["evidence"] == [passage]

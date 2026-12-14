@@ -45,7 +45,6 @@ from logos_question.objects import (
     SearchRun,
     Sesoi,
     Stance,
-    Stopped,
 )
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -198,11 +197,6 @@ class SketchDrawn(BaseModel):
     edges: list[Arrow] = Field(min_length=1, max_length=60)
 
 
-class Stop(BaseModel):
-    why: str = Field(min_length=1, max_length=4000)
-    needs: list[str] = Field(default_factory=list, max_length=20)
-
-
 class Choice(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
 
@@ -260,7 +254,7 @@ async def _run(
     appended; a refusal of the core is 422 with its reasons."""
     readiness = await _readiness(request, workspace, principal)
     async with study_writes(request.app.state, workspace.id) as db:
-        record = await store.load(db, workspace, capture_data_handoff=True)
+        record = await store.load(db, workspace)
         try:
             result = work(record, data_view.read(record, readiness, record.facts))
         except (ValueError, HandoffRefused) as error:
@@ -817,7 +811,7 @@ async def prepare_completion(
     readiness = await store.readiness_of(app_state, data_workspace, _actor(principal))
 
     async def publish(writes, held, run, cleanup):
-        record = await store.load(writes, held, capture_data_handoff=True)
+        record = await store.load(writes, held)
         if record.question_intake:
             await intake.check_documents(writes, held.project_id, record.question_intake)
         try:
@@ -893,23 +887,3 @@ async def read_handoff(
     question that holds the hypotheses its family needs."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
     return ok(await _run(request, workspace, principal, lambda r, d: handoff.handoff(r, data=d)))
-
-
-@router.post("/stop", status_code=201, response_model=Item)
-async def stop_here(
-    project_id: UUID,
-    workspace_id: UUID,
-    body: Stop,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> Item:
-    """End the stage without a question: the data cannot answer what the researcher cares about
-    (``why``) and what would let it (``needs``). A valid result, handed on as such; choosing a main
-    question later replaces it."""
-    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-
-    def work(record, _data):
-        return _dump(record.append(Stopped(why=body.why, needs=body.needs, by=_by(principal))))
-
-    return ok(await _run(request, workspace, principal, work))

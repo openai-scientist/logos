@@ -1,12 +1,20 @@
 """Group grounded research findings by claim and study."""
 
+from collections.abc import Sequence
 from typing import Any, Literal
 
 from logos_data.reads import quoted
 from logos_data.record import StudyRecord
-from logos_question import cards, evidence_comparison, review
+from logos_question import cards, evidence_comparison, hypothesis_candidates, review
 from logos_question.literature import screening
-from logos_question.objects import EvidenceFinding, FoundPaper, Gap, SearchRun, StudyGroup
+from logos_question.objects import (
+    Bearing,
+    EvidenceFinding,
+    FoundPaper,
+    Gap,
+    SearchRun,
+    StudyGroup,
+)
 
 
 def gaps(record: StudyRecord) -> list[Gap]:
@@ -72,9 +80,13 @@ def extract(
     paper_id: str,
     quote: str,
     depth: Literal["abstract", "full_text"],
+    bears_on: Sequence[Bearing] = (),
+    stance: str = "",
     **fields: Any,
 ) -> EvidenceFinding:
-    """Check a passage and save a finding while reading the paper."""
+    """Check a passage and save a finding while reading the paper. A paper read in full says, for
+    each current candidate answer of the working question, what its results show
+    (``bears_on``), each with the passage: an answer it tested is not passed over."""
     protocol = review.protocol(record)
     paper = review.found(record).get(paper_id)
     if protocol is None or not protocol.staged or paper is None:
@@ -86,9 +98,11 @@ def extract(
     text, source_version = source_text_and_version(record, paper, depth)
     if not source_version or not quoted(quote, text):
         raise ValueError(f"Copy a passage from the {depth} of {paper_id} word for word.")
+    _checked_bearings(record, paper_id, depth, text, bears_on)
     draft = EvidenceFinding(
-        **fields, card="", passage=quote, evidence_depth=depth, source_version=source_version
-    )
+        **fields, card="", passage=quote, evidence_depth=depth, source_version=source_version,
+        bears_on=list(bears_on),
+    )  # fmt: skip
     source = next((card for card in cards.citable(record) if card.paper == paper_id), None)
     if source is None:
         selection = decisions[(paper_id, eligible)]
@@ -99,7 +113,7 @@ def extract(
             record,
             cards.card(
                 paper, included=True, reason=selection.reason, by=draft.by, quote=quote, text=text,
-                criterion=criterion, evidence_depth=depth,
+                criterion=criterion, evidence_depth=depth, stance=stance,
             ),
         )  # fmt: skip
     finding = EvidenceFinding(
@@ -108,6 +122,41 @@ def extract(
         based_on=[source.id, source_version],
     )
     return _save_finding(record, finding)
+
+
+def _checked_bearings(
+    record: StudyRecord, paper_id: str, depth: str, text: str, bears_on: Sequence[Bearing]
+) -> None:
+    current = {c["id"]: c for c in hypothesis_candidates.view(record) if c["current"]}
+    for b in bears_on:
+        if b.candidate not in current:
+            raise ValueError(
+                f"{b.candidate} is not a current candidate answer: name one of {sorted(current)}"
+            )
+        if b.direction != "not_tested" and not (b.quote.strip() and quoted(b.quote, text)):
+            raise ValueError(
+                f"Copy the passage of {paper_id} that gives its result on {b.candidate} word for "
+                "word, or say not_tested when it reports none."
+            )
+    if depth != "full_text":
+        return
+    papers = {c.id: c.paper for c in cards.citable(record)}
+    said = {b.candidate for b in bears_on} | {
+        b.candidate
+        for f in record.items(EvidenceFinding)
+        if papers.get(f.card) == paper_id and f.evidence_depth == "full_text"  # type: ignore[attr-defined]
+        for b in f.bears_on  # type: ignore[attr-defined]
+    }
+    if missing := [
+        f"{i} ({c['statement'][:160]})"
+        for i, c in current.items()
+        if not said & {i, *c["based_on"]}
+    ]:
+        raise ValueError(
+            "You read this paper in full: say in bears_on what its results show for each candidate "
+            "answer, reading its results sections and tables, with the passage quoted, or "
+            f"not_tested. Missing: {'; '.join(missing)}"
+        )
 
 
 def matrix(record: StudyRecord) -> dict[str, Any]:
@@ -167,8 +216,19 @@ def gap_issues(record: StudyRecord, gap: Gap) -> list[str]:
     sources = {*gap.justification.established_by, *gap.justification.supporting_evidence}
     if sources - cited:
         checks.append("The gap justification cites evidence that is missing or no longer eligible.")
-    if gap.corpus != review.corpus_basis(record):
-        checks.append("The corpus changed after this gap was written. Review the gap again.")
+    # only what could change the gap makes it old: other criteria, or a kept study it never saw.
+    # A paper screened out later, or a new search that kept nothing, leaves it standing.
+    seen, rules = set(gap.corpus), review.protocol(record)
+    added = [
+        c.id
+        for c in cards.current(record)
+        if c.included and c.id not in seen and not seen & set(c.based_on)
+    ]
+    if added or (rules is not None and rules.id not in seen):
+        checks.append(
+            f"The corpus changed after this gap was written ({', '.join(added) or 'criteria'}). "
+            "Review the gap again: write it again with replaces, saying what these change."
+        )
     if gap.replaces and gap.replaces not in {item.id for item in record.items(Gap)}:
         checks.append("The gap it replaces is not part of this research record.")
     return checks

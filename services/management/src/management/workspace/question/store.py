@@ -243,8 +243,6 @@ async def _product(
 async def load(
     db: AsyncSession,
     workspace: Workspace,
-    *,
-    capture_data_handoff: bool = False,
 ) -> QuestionRecord:
     run = await intake.current(db, workspace)
     data = await data_workspace(db, workspace)
@@ -284,7 +282,7 @@ async def load(
     record.question_intake = run.data["question_intake"] if run is not None else None
     record.pin_reason = pin_reason
     record.pin_status = "fail" if pin_reason else ("pass" if pinned else "na")
-    if capture_data_handoff and data is not None and made is not None:
+    if data is not None and made is not None:
         record.data_handoff = DataHandoffRef(
             workspace_id=str(data.id),
             object_id=made.object_id,
@@ -299,7 +297,7 @@ async def read_pinned(
 ) -> dict | None:
     """``read_input`` of the data handoff this Workspace pinned: what it says on ``topic``, or
     None for its publication itself (read as any object). Refused for another handoff."""
-    study = await load(db, workspace, capture_data_handoff=True)
+    study = await load(db, workspace)
     binding = study.data_handoff
     if binding is None or (binding.object_id, binding.version) != (object_id, version):
         raise Refused(study.pin_reason or "this data handoff is outside the Run's pin")
@@ -385,7 +383,7 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
 async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Handed) -> bool:
     """Check whether an accepted or pending handoff still describes the current study."""
     try:
-        record = await load(db, workspace, capture_data_handoff=True)
+        record = await load(db, workspace)
         if record.question_intake:
             await intake.check_documents(db, workspace.project_id, record.question_intake)
     except APIError:

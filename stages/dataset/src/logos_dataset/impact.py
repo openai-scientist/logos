@@ -1,7 +1,10 @@
 """The measured effect of a change of layer 2, before anyone approves it: the rows dropped or
 added, the rows and cells changed (and changed to missing), the columns added or removed, whether
-the outcome was touched, a numeric summary of each affected column before and after, and which
-findings of the suite went away or appeared. Only counts and summaries leave: never a row.
+the outcome was touched, a numeric summary of each affected column before and after, which
+findings of the suite went away or appeared, and, for a column whose cells become missing, how
+the rows that held the code fall across the column most tied to which rows hold it (``code_rows``):
+a code said to mean "does not apply" shows there the rows where it applies after all. Only counts
+and summaries leave: never a row.
 
 The suite is run without its outcome checks (no seal is given), so a preview reads no outcome
 and writes no look."""
@@ -13,7 +16,9 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy import stats
 
+from logos_data.checks import level_text
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import Params
 from logos_data.record import MemoryRecord
@@ -166,6 +171,61 @@ def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes) -
     }
 
 
+def _tie(mask: pd.Series, levels: pd.Series) -> float | None:
+    """Cramér's V between holding the code and the levels of another column."""
+    table = pd.crosstab(mask, levels)
+    if min(table.shape) < 2:
+        return None
+    chi2 = stats.chi2_contingency(table, correction=False)[0]
+    return float(np.sqrt(chi2 / (int(table.to_numpy().sum()) * (min(table.shape) - 1))))
+
+
+def code_rows(
+    before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes, p: Params
+) -> dict[str, dict[str, Any]]:
+    """For each column some cells of which become missing: among the other columns of at most
+    ``max_gate_levels`` levels (no outcome, no flag), the one whose levels are most tied to which
+    rows held the code (Cramér's V), and the rows with and without the code at each of its levels.
+    A level fewer than ``min_cell`` rows hold is counted under ``other levels``, unnamed."""
+    protected = set(protected_of(outcome))
+    flags = flag_columns(before.columns)
+    out: dict[str, dict[str, Any]] = {}
+    for column in before.columns:
+        if column in protected or column not in after.columns:
+            continue
+        coded = before[column].notna() & after[column].isna()
+        if not coded.any() or coded.all():
+            continue
+        best: tuple[float, str, pd.Series] | None = None
+        for other in before.columns:
+            if other in (column, *protected) or other in flags:
+                continue
+            levels = before[other].map(level_text, na_action="ignore").astype("object")
+            if not 2 <= levels.nunique() <= p.max_gate_levels:
+                continue
+            tie = _tie(coded, levels.fillna("(missing)"))
+            if tie is not None and (best is None or tie > best[0]):
+                best = (tie, str(other), levels.fillna("(missing)"))
+        if best is None:
+            continue
+        tie, other, levels = best
+        table = pd.crosstab(levels, coded)
+        named, rare = {}, {"code": 0, "other": 0}
+        for level, row in table.iterrows():
+            counts = {"code": int(row.get(True, 0)), "other": int(row.get(False, 0))}
+            if sum(counts.values()) >= p.min_cell:
+                named[str(level)] = counts
+            else:
+                rare = {k: rare[k] + v for k, v in counts.items()}
+        out[str(column)] = {
+            "column": other,
+            "cramers_v": round(tie, 3),
+            "levels": named,
+            **({"other_levels": rare} if any(rare.values()) else {}),
+        }
+    return out
+
+
 def impact(
     before: pd.DataFrame,
     after: pd.DataFrame,
@@ -192,4 +252,9 @@ def impact(
         findings_of(before, version, readable, outcome, p),
         findings_of(after, version, readable, outcome, p),
     )
-    return {**change, "distributions": distributions, "findings": findings}
+    return {
+        **change,
+        "distributions": distributions,
+        "findings": findings,
+        "code_rows": code_rows(before, after, outcome, p),
+    }

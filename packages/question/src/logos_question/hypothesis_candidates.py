@@ -11,7 +11,7 @@ from logos_data.record import StudyRecord
 from logos_question import cards, rules
 from logos_question.data_view import DataView, evidence_ids
 from logos_question.families import CANDIDATES
-from logos_question.objects import EvidenceFinding, HypothesisCandidate, Question
+from logos_question.objects import Decision, EvidenceFinding, HypothesisCandidate, Question
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -53,8 +53,9 @@ def _same_meaning(left: Question, right: Question) -> bool:
     return all(getattr(left, field) == getattr(right, field) for field in rules.MEANING)
 
 
-def _lineage(question: Question, questions: dict[str, Question]) -> set[str]:
-    """Only traverse predecessor links that preserve the question's meaning."""
+def _lineage(question: Question, questions: dict[str, Question], corrected: set[str]) -> set[str]:
+    """Only traverse predecessor links that preserve the question's meaning, or that a person
+    approved as a correction of it."""
     seen: set[str] = set()
     pending = [question]
     while pending:
@@ -65,7 +66,7 @@ def _lineage(question: Question, questions: dict[str, Question]) -> set[str]:
         pending.extend(
             questions[ref]
             for ref in item.based_on
-            if ref in questions and _same_meaning(item, questions[ref])
+            if ref in questions and (ref in corrected or _same_meaning(item, questions[ref]))
         )
     return seen
 
@@ -106,19 +107,15 @@ def propose(
 ) -> list[HypothesisCandidate]:
     """Save exploratory candidates for a current question; retries reuse existing statements."""
     questions = _questions(record)
-    current = _current(questions)
-    question = current.get(rules.same_meaning_now(list(questions.values()), question_id))
+    question = _current(questions).get(question_id)
     if question is None:
-        ids = ", ".join(current) or "none yet"
-        raise ValueError(
-            f"Name a current question before proposing exploratory candidates (current: {ids})."
-        )
+        raise ValueError("Name a current question before proposing exploratory candidates.")
     if not candidates:
         raise ValueError("Propose at least one exploratory candidate.")
     if not by.strip():
         raise ValueError("Identify who proposed the exploratory candidates.")
     refs = _references(record)
-    lineage = _lineage(question, questions)
+    lineage = _lineage(question, questions, rules.corrected(list(record.items(Decision))))
     held = {key: item for key, item in _held(record).items() if item.question in lineage}
     original_ids = set(held)
     superseded = _superseded(held)
@@ -214,11 +211,26 @@ def propose(
     return prepared
 
 
+def literature_of(record: StudyRecord, item: HypothesisCandidate) -> list[dict[str, Any]]:
+    """What the kept papers' own results say about a candidate or an earlier version of it."""
+    sources = {c.id: c for c in cards.citable(record)}
+    line = {item.id, *item.based_on}
+    return [
+        {"finding": f.id, "paper": sources[f.card].title, **b.model_dump(exclude={"candidate"})}
+        for f in record.items(EvidenceFinding)
+        if isinstance(f, EvidenceFinding) and f.card in sources
+        for b in f.bears_on
+        if b.candidate in line
+    ]
+
+
 def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, Any]]:
     """Show current and historical candidates without transferring changed RQ meanings."""
     questions = _questions(record)
     current = _current(questions)
-    resolved = {ref: item.id for item in current.values() for ref in _lineage(item, questions)}
+    corrected = rules.corrected(list(record.items(Decision)))
+    resolved = {ref: item.id for item in current.values()
+                for ref in _lineage(item, questions, corrected)}  # fmt: skip
     refs = _references(record)
     held = _held(record)
     superseded = _superseded(held)
@@ -240,6 +252,7 @@ def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, 
                 "superseded": item.id in superseded,
                 "ceiling": questions[question].ceiling if question in questions else None,
                 "stale_refs": stale,
+                **({"literature": said} if (said := literature_of(record, item)) else {}),
                 "grounding": "stale" if stale else "cited" if item.refs else "unreferenced",
                 "assurance_note": (
                     "Exploratory candidate; causal confirmation is not established. "

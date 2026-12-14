@@ -507,9 +507,11 @@ def unit_unknown(record: WorkspaceRecord, reason: str) -> dict[str, Any]:
     return dump(declare_unit_unknown(cleaning(record), reason))  # type: ignore[return-value]
 
 
-def time_order(record: WorkspaceRecord, reason: str, by: str) -> dict[str, Any]:
-    """Settle that the rows are in time order: the stages after keep it."""
-    return dump(declare_time_order(cleaning(record), reason, by))  # type: ignore[return-value]
+def time_order(
+    record: WorkspaceRecord, reason: str, by: str, evidence: list[dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Settle that the rows are in time order, on ``evidence``: the stages after keep it."""
+    return dump(declare_time_order(cleaning(record), reason, by, evidence or []))  # type: ignore[return-value]
 
 
 def run_of(record: WorkspaceRecord, run_id: str) -> dict[str, Any] | None:
@@ -965,6 +967,15 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
     }
 
 
+def readiness_of(record: WorkspaceRecord) -> dict[str, Any] | None:
+    """The levels the clean version reaches (``handoff``); None while the core holds no data
+    version yet."""
+    work = _work_or_none(record)
+    if work is None:
+        return None
+    return handoff_core.readiness(work, work.head(), purpose_of(record))
+
+
 def purpose_of(record: WorkspaceRecord) -> str:
     """The Workspace's purpose, which sets the conditions of the readiness (predict or test when
     it was opened with none)."""
@@ -1107,6 +1118,51 @@ def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any
 
 def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]:
     return shown(exploration(record).correct(core_id(object_id), core_id(run)))
+
+
+def _applied(record: WorkspaceRecord) -> list[dict[str, Any]]:
+    """The steps of the latest clean version, applied to the rows handed on."""
+    from logos_data.objects import CleanVersion
+
+    made = list(record.items(CleanVersion))
+    return list(made[-1].recipe) if made else []
+
+
+def exploration_rows(
+    record: WorkspaceRecord, columns: list[str], comparisons: int
+) -> dict[str, Any]:
+    """The exploration rows of the clean version now, in their order, with ``columns`` and the
+    outcome, read through the seal's gate: one ``Look`` on them, counting ``comparisons``."""
+    from logos_dataset.rebuild import table_bytes
+    from logos_dataset.study import _positive
+
+    from management.workspace.data.sandbox import levels
+
+    work = cleaning(record)
+    if work.outcome is None:
+        raise CleaningError("no outcome is declared for this data version")
+    table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
+    if unknown := [c for c in columns if c not in table.columns]:
+        raise CleaningError(
+            f"not a column of the clean version: {', '.join(unknown)} (the outcome comes with the "
+            "rows)"
+        )
+    gate = SealGate(work.frame, work.seal, record)
+    rows = gate.exploration("question_code", [work.outcome, *columns], comparisons)
+    kept = table.loc[table.index.isin(rows.index), columns]
+    frame = kept.assign(**{work.outcome: work.frame.loc[kept.index, work.outcome]})
+    return {
+        "table": table_bytes(frame),
+        "rows": len(frame),
+        "outcome": work.outcome,
+        "positive": _positive(record, work.version.id),
+        "cleaning": [
+            {k: step.get(k) for k in ("kind", "columns", "params")} for step in _applied(record)
+        ],
+        # what those steps added (a flag for each code they cleared), to read by name
+        "added_columns": sorted(set(map(str, table.columns)) - set(map(str, work.frame.columns))),
+        "words": [*map(str, frame.columns), *levels(frame, work.p.min_cell)],
+    }
 
 
 def mine(

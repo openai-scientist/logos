@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_data.objects import (
+    CleanVersion,
     Column,
     DatasetVersion,
     Feature,
@@ -45,12 +46,26 @@ def facts(record: StudyRecord) -> dict[str, Any]:
     and its current findings (none rejected) with their statistics."""
     versions = list(record.items(DatasetVersion))
     version = versions[-1].id if versions else None
+    cleans = [c for c in record.items(CleanVersion) if c.dataset_version == version]  # type: ignore[attr-defined]
     columns = [c for c in record.items(Column) if version is not None and version in c.based_on]
     context = context_of(record)
     # the seal the package hands on, and whether the outcome was looked at before it
     sealed = sealing(list(record.items()))
     seal = sealed.seal
-    current = [f for f in _current(list(record.items(Finding))) if f.source != "rejected"]  # type: ignore[attr-defined]
+    # a finding of an earlier version of the table (read again since) is not one of this one
+    earlier = {v.id for v in versions[:-1]}
+    current = [
+        f
+        for f in _current(list(record.items(Finding)))
+        if f.source != "rejected" and not earlier & set(f.based_on)  # type: ignore[attr-defined]
+    ]
+    # a check skipped once (no outcome named yet) and run later has the later run's findings
+    ran = [f.check for f in current]  # type: ignore[attr-defined]
+    current = [
+        f
+        for i, f in enumerate(current)
+        if f.kind != "skipped" or f.check not in ran[i + 1 :]  # type: ignore[attr-defined]
+    ]
     patterns = _current(list(record.items(Pattern)))
     analyses = [
         r
@@ -61,6 +76,11 @@ def facts(record: StudyRecord) -> dict[str, Any]:
         "facts_version": FACTS_VERSION,
         "version": version,
         "columns": sorted({c.name for c in columns}),  # type: ignore[attr-defined]
+        # the steps applied to the rows handed on: what a code became, before anyone looks for it
+        "cleaning": [
+            {k: step.get(k) for k in ("kind", "columns", "params")}
+            for step in (cleans[-1].recipe if cleans else [])  # type: ignore[attr-defined]
+        ],
         "roles": roles_of(record, version) if version else {},
         "confirmed": confirmed_roles(record, version) if version else {},
         "context": None

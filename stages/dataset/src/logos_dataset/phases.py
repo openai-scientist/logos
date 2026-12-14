@@ -108,7 +108,9 @@ HINTS: dict[str, str] = {
     "context_settled": "Say where the data came from and what it covers.",
     "outcome_decided": "Name the outcome, or say the data has none yet.",
     "checks_ran": "Run the checks over the whole table.",
-    "coverage": "Check every kind of error, or say why one does not apply.",
+    "coverage": "Check every kind of error the card shows unchecked (data_coverage) with code of "
+    "your own when the library has no check for it, and add what your run found with covers set "
+    "to that kind: a kind that does not apply to this table is shown so by your run.",
     "classified": "Classify each finding as an error, a signal or unknown, with its evidence.",
     "decided": "Decide what to do with each error, each code among the values and repeated rows.",
     "none_pending": "Approve or reject the steps waiting for you.",
@@ -129,9 +131,9 @@ HINTS: dict[str, str] = {
 #: phases are done in order, and these hold before the next one opens.
 MINIMUM: dict[str, tuple[str, ...]] = {
     "choose": ("data_version",),
-    "intake": ("layer_read", "seal_decided"),
+    "intake": ("layer_read", "seal_decided", "order_read"),
     "understand": ("columns_read", "unit_settled", "outcome_decided", "timing_read"),
-    "survey": ("checks_ran",),
+    "survey": ("checks_ran", "coverage"),
     "diagnose": ("classified",),
     "treat": ("decided", "none_pending"),
     "explore": ("patterns_checked", "metric_settled"),
@@ -151,6 +153,7 @@ TOOLS: dict[str, tuple[str, ...]] = {
         "data_propose_meaning", "data_extract_from_document", "data_settle_context",
         "data_confirm_role", "data_settle_timing", "data_declare_one_row_per_case",
         "data_declare_unit_unknown", "data_declare_time_order", "data_declare_no_outcome",
+        "data_declare_positive_class",
     ),
     "survey": ("data_add_finding", "data_add_range_check"),
     "diagnose": ("data_add_finding", "data_reject_finding", "data_classify_finding"),

@@ -1,4 +1,4 @@
-"""The methods and results of an open-access full text, fetched under network guards (ported
+"""An open-access full text, fetched under network guards (ported
 unchanged in substance from the old hypothesis stage, where it read cards' full texts).
 
 Only the open-access address a source gave is asked, on any public host: open copies sit in
@@ -9,8 +9,8 @@ are refused; ``allowed_hosts``, when given, narrows the hosts further. An ``http
 gave is asked over ``https``. A fetch that fails
 for any reason gives nothing. Text that can be read (HTML, XML or plain text) is used, and a PDF
 when the caller gives the reader of its platform (``pdf_text``); without one a PDF counts as no
-full text. From a PDF's plain text the part from the first methods or results heading to the
-references is kept.
+full text. The whole text is kept: a paper says what it found in its results, its discussion and
+its appendices, and the reader goes through it part by part.
 
 Known limit: the name is resolved by the guard and again by the connection, so a DNS answer that
 changes between the two (rebinding) is not caught here."""
@@ -36,18 +36,18 @@ HOSTS: tuple[str, ...] = (
     "plosone.org", "frontiersin.org", "mdpi.com", "biomedcentral.com", "springeropen.com",
     "peerj.com", "elifesciences.org", "zenodo.org", "osf.io",
 )  # fmt: skip
-#: The most bytes of one response read (a larger one is dropped), the most seconds one fetch may
-#: take with its redirects, and the most characters of methods and results kept.
-MAX_BYTES, TIMEOUT_SEC, MAX_CHARS = 5_000_000, 20.0, 30_000
+#: The most bytes of one response read (a larger one is dropped) and the most seconds one fetch may
+#: take with its redirects.
+MAX_BYTES, TIMEOUT_SEC = 25_000_000, 30.0
+#: How many characters on each side of a found word a place shows.
+AROUND = 150
 
 _READABLE = ("text/html", "application/xhtml+xml", "text/xml", "application/xml", "text/plain")
 _PDF = "application/pdf"
-#: A line of a PDF's text that ends what a study did and found.
-_AFTER = re.compile(r"^\W*(\d+\.?\s*)?(references|bibliography|acknowledge?ments?)\b", re.I)
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _SKIPPED_TAGS = frozenset({"script", "style", "nav", "header", "footer", "aside", "noscript"})
 _BLOCK_TAGS = frozenset({"p", "li", "div", "br", "tr", "td", "th", "sec", "caption"})
-#: The headings whose sections carry what a study did and found.
+#: The headings that tell a full text from a landing page.
 _WANTED = re.compile(
     r"\b(methods?|methodology|materials?|participants?|procedure|measures?|data analysis|"
     r"statistical analysis|results?|findings)\b",
@@ -140,9 +140,10 @@ class _Sections(HTMLParser):
         (self._heading if self._heading is not None else self.sections[-1][1]).append(data)
 
 
-def methods_and_results(markup: str, max_chars: int) -> str:
-    """The text under the headings that name methods or results, each led by its heading, cut at
-    ``max_chars``. Empty when the text has no such heading: it is then not read as a full text."""
+def headed_text(markup: str) -> str:
+    """The text under every heading of a page, each led by its heading, in order. Empty when no
+    heading names methods or results: the page is then a landing page or an abstract, not a full
+    text."""
     parser = _Sections()
     parser.feed(markup)
     parser.close()
@@ -150,27 +151,26 @@ def methods_and_results(markup: str, max_chars: int) -> str:
     for heading, parts in parser.sections:
         body = re.sub(r"[ \t\r\f\v]+", " ", "".join(parts))
         body = re.sub(r"\s*\n\s*", "\n", body).strip()
-        if heading and body and _WANTED.search(heading):
-            kept.append(f"{heading}\n{body}")
-    return "\n\n".join(kept)[:max_chars].strip()
-
-
-def plain_sections(text: str, max_chars: int) -> str:
-    """From a PDF's plain text: the lines from the first short line that names methods or results
-    up to the references, cut at ``max_chars``. Empty when no such heading is found."""
-    lines = text.splitlines()
-    start = next(
-        (i for i, line in enumerate(lines) if len(line.strip()) <= 60 and _WANTED.search(line)),
-        None,
-    )
-    if start is None:
+        if heading and body:
+            kept.append((heading, body))
+    if not any(_WANTED.search(heading) for heading, _ in kept):
         return ""
-    kept = []
-    for line in lines[start:]:
-        if kept and _AFTER.match(line.strip()):
-            break
-        kept.append(line)
-    return "\n".join(kept)[:max_chars].strip()
+    return "\n\n".join(f"{heading}\n{body}" for heading, body in kept)
+
+
+def places(text: str, words: str) -> list[dict[str, int | str]]:
+    """Where ``words`` stand in ``text`` (case and spacing aside): the offset to read from and the
+    words around, so a long paper is read where it speaks of them."""
+    parts = [re.escape(part) for part in words.split()]
+    if not parts:
+        return []
+    return [
+        {
+            "start": max(0, m.start() - AROUND),
+            "text": " ".join(text[max(0, m.start() - AROUND) : m.end() + AROUND].split()),
+        }
+        for m in re.finditer(r"\s+".join(parts), text, re.I)
+    ]
 
 
 async def fetch_sections(
@@ -180,14 +180,13 @@ async def fetch_sections(
     resolve: Callable[[str], Awaitable[list[str]]] = _addresses,
     max_bytes: int = MAX_BYTES,
     timeout_sec: float = TIMEOUT_SEC,
-    max_chars: int = MAX_CHARS,
     transport: httpx.AsyncBaseTransport | None = None,
     pdf_text: Callable[[bytes], Awaitable[str]] | None = None,
 ) -> str | None:
-    """The methods and results text at ``url``, or None when a guard refused a request, the
+    """The whole text at ``url``, or None when a guard refused a request, the
     fetch failed or ran over the cap, the answer is not readable text (a PDF without
-    ``pdf_text``, the platform's reader of a PDF's bytes), or no section is named methods or
-    results."""
+    ``pdf_text``, the platform's reader of a PDF's bytes), or a page has no section named methods
+    or results."""
 
     async def guard(request: httpx.Request) -> None:
         check_request(request.url, allowed_hosts)
@@ -230,5 +229,5 @@ async def fetch_sections(
         logger.info("full text not read from %s: %s", urlsplit(url).netloc, type(exc).__name__)
         return None
     if pdf:
-        return plain_sections(await pdf_text(bytes(body)), max_chars) or None
-    return methods_and_results(text, max_chars) or None
+        return (await pdf_text(bytes(body))).strip() or None
+    return headed_text(text) or None

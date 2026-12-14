@@ -51,6 +51,7 @@ from logos_agent.questions import Context
 from logos_data.objects import Document, PhaseSummary
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.context import add_range_check
+from logos_dataset.coverage import CATALOGUE
 from logos_dataset.dictionary import (
     add_document,
     confirm_role,
@@ -130,11 +131,8 @@ wait if they leave it for later.
 The researcher chooses, never types: a ``fact`` or ``value`` question offers two or more specific
 options, each with its consequence and exactly one recommended; the card adds "Other" for their
 own words, so never make an option "I will say it myself" or "I don't know". The recommended
-option is what you would decide yourself from the goal and the evidence, not the most cautious
-one. When they answer that they do not know, decide, and explain: what it rests on, what you
-assume, what would change if it is otherwise. Not knowing is no "no": never forbid, drop or leave
-out a thing only because it is not known. Write a limitation only where the assumption changes
-the result.
+option is the one you would take: when they answer that they do not know, decide it yourself on
+the evidence, as your decision, with why and what would change it; not knowing is not a no.
 
 Ask only what changes the result and that neither the documents nor the data can settle: each
 question costs the researcher time that research should have. When you can decide from the goal
@@ -223,6 +221,14 @@ class FindingItem(BaseModel):
     evidence: list[str]
     reason: str
     statistics_json: str = "{}"
+    covers: Annotated[
+        Literal[tuple(CATALOGUE)] | None,  # type: ignore[valid-type]
+        Field(
+            description="The kind of error of the coverage card (data_coverage) your check looked "
+            "for, when it is one the library left unchecked: the card then counts it checked by "
+            "your run, whatever it found."
+        ),
+    ] = None
 
 
 class ClassifyItem(BaseModel):
@@ -345,6 +351,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                         evidence_id=[core_id(e) for e in item.evidence],
                         statistics=statistics if isinstance(statistics, dict) else {},
                         reason=item.reason,
+                        covers=item.covers,
                     )
                 )
                 added.append(made)
@@ -809,7 +816,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         of times), that the rows are in time order: the handoff then says to keep the order and
         validate on later rows only. Read it from the sources: a document often says it."""
         evidence = await evidenced(evidence_json)
-        made = await run(lambda r: service.time_order(r, reason, by))
+        made = await run(lambda r: service.time_order(r, reason, by, evidence))
         await note(
             "order.settled", "The agent settled: the rows are in time order; you may change it.",
             evidence=evidence, reason=reason, by=by,
@@ -834,6 +841,21 @@ def agent_toolkit(context) -> list[ToolSpec]:
             "may change it.", metric=metric, baseline=baseline, reason=reason, by=by,
         )  # fmt: skip
         return Result({"settled": {"n": 1}}, refs=[ref("limitation", made["id"])])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=True,
+        words=["declared"],
+        title="Declare the positive class {level}",
+    )
+    async def data_declare_positive_class(level: str) -> Result:
+        """The outcome's level counted as positive (the event the study is about, such as a
+        subscription or a malignant tumour), as the documents or the researcher name it: ask the
+        researcher when no document says (ask_researcher). Never read the outcome to find it.
+        Every handoff names it, so design knows what a rate or a recall counts."""
+        made = await run(lambda r: service.cleaning(r).declare_positive(level))
+        return Result({"declared": {"n": 1}}, refs=[ref("constraint", made.id)], words=[level])
 
     @tool(
         reads_outcome=False,
@@ -1691,6 +1713,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_classify_finding,
         data_confirm_role,
         data_declare_no_outcome,
+        data_declare_positive_class,
         data_declare_one_row_per_case,
         data_declare_unit_unknown,
         data_declare_time_order,

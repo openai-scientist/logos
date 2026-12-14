@@ -11,7 +11,8 @@ REVIEW_FROM = "critique"
 
 def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
     """Start the review in the background once the Workspace enters its last phase, unless a
-    current one stands or the Run's round is spent; the agent's review tools wait for it."""
+    current one stands, or the Run's round is spent and what is handed holds nothing new to it;
+    the agent's review tools wait for it."""
     if phase != REVIEW_FROM:
         return
     from logos_question import phases
@@ -24,10 +25,12 @@ def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
 
     async def perform() -> None:
         async with study_reads(app_state, workspace_id) as db:
-            if not await final_review.rounds_available(app_state, db, workspace_id):
-                return
             workspace = await db.get(Workspace, workspace_id)
             record = await store.load(db, workspace)
+            if not phases.beyond_review(record) and not await final_review.rounds_available(
+                app_state, db, workspace_id
+            ):
+                return
         if phases.critique_state(record) in phases.CRITIQUE_DONE:
             return
         await critique(app_state, workspace, user_id)

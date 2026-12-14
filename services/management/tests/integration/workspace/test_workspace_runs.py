@@ -677,50 +677,49 @@ async def test_the_project_by_module_the_brief_history_and_each_ones_link_inbox(
             assert decided["subject_id"] == link["id"]
 
 
+def _critic(*, objection=None, reviews=1):
+    """The independent reviewer, another model: it reads and records ``objection`` if given,
+    for ``reviews`` reviews."""
+    finding = (
+        [[function_call("question_critic_object", objection, call_id="finding")]]
+        if objection
+        else []
+    )
+    model = ScriptedModel(
+        [
+            [function_call("critic_read_brief", {}, call_id="brief")],
+            [assistant_message("Locked the blind analysis.")],
+            [function_call("question_critic_read", {}, call_id="read")],
+            *finding,
+            [assistant_message("Recorded an objection." if objection else "Nothing to object.")],
+        ]
+        * reviews
+    )
+    model.model = "independent-question-critic"
+    return model
+
+
+def _objection(subject: str, text: str, clear_when: str) -> dict:
+    return {"subject": subject, "text": text, "evidence": [subject], "severity": "high",
+            "blocking": True, "clear_when": clear_when}  # fmt: skip
+
+
 @pytest.mark.parametrize("review_limit", [1, 2])
-async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness, review_limit):
+async def test_complete_question_run_hands_on_once_the_review_is_answered(
+    harness: Harness, review_limit
+):
     async with harness.client() as client:
-        s = await study(harness, client)
+        s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
         assert harness.settings.workspace_final_review_max_rounds == 1
         harness.settings.workspace_final_review_max_rounds = review_limit
-        ws = await workspace(client, s, kind="question", name="Research")
-        run = await _start(client, s, ws)
-        answer = await _post(
-            client,
-            f"{s.base}/{ws['id']}/question/stop",
-            {"why": "No suitable evidence", "needs": ["New studies"]},
-            s.headers,
-        )
-        assert answer.status_code == 201, answer.text
-        finish = f"{_runs_base(s, ws)}/{run['id']}/finish"
+        finish = f"{_runs_base(s, ws)}/{run_id}/finish"
         refused = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
         assert refused.status_code == 409 and refused.json()["error"]["code"] == "REVIEW_REQUIRED"
-        assert "Context" in refused.json()["message"] and "Critique" in refused.json()["message"]
-        stop_id = answer.json()["data"]["id"]
-        model = ScriptedModel(
-            [
-                [function_call("critic_read_brief", {}, call_id="brief")],
-                [assistant_message("Locked the blind analysis.")],
-                [function_call("question_critic_read", {}, call_id="read")],
-                [
-                    function_call(
-                        "question_critic_object",
-                        {
-                            "subject": stop_id,
-                            "text": "There is no reopening condition.",
-                            "evidence": [stop_id],
-                            "severity": "high",
-                            "blocking": True,
-                            "clear_when": "Check whether the stop names a reopening condition.",
-                        },
-                        call_id="finding",
-                    )
-                ],
-                [assistant_message("Recorded an objection.")],
-            ]
-            * review_limit
-        )
-        model.model = "independent-question-critic"
+        assert "Critique" in refused.json()["message"]
+        subject = chosen["id"]
+        objection = _objection(subject, "The question does not say which cities are compared.",
+                               "Check whether the question names the cities compared.")  # fmt: skip
+        model = _critic(objection=objection, reviews=review_limit)
         harness.app.state.workspace_models = lambda role: model if role == Role.CRITIC else s.model
         critique_url = f"{s.base}/{ws['id']}/question/critique"
         for _ in range(review_limit):
@@ -737,22 +736,19 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         assert "record_finding_recheck" in repeated.json()["message"]  # the way on, not a dead end
         draft = await client.get(f"{s.base}/{ws['id']}/question/handoff")
         assert draft.is_success, draft.text
-        assert any(
-            "There is no reopening condition." in line
-            for line in draft.json()["data"]["limitations"]
-        )
+        assert any(objection["text"] in line for line in draft.json()["data"]["limitations"])
         review_id = reviews[-1].payload["data"]["id"]
         # a decision of the manifest is evidence the agent read, like an item of the record
         async with harness.factory() as db:
             decided = await append_record(
                 db, UUID(ws["id"]), kind="ask.resolved",
-                payload={"summary": "Answered: may new studies reopen it?", "answer": "yes"},
+                payload={"summary": "Answered: compare every city?", "answer": "yes"},
                 actor_kind="user", actor_user_id=None,
             )  # fmt: skip
             await db.commit()
         decision = f"record:{decided.seq}"
         recheck = {"review_id": review_id, "version": 1, "index": 0, "verdict": "dismissed",
-                   "reason": "The stop explicitly requires new studies."}  # fmt: skip
+                   "reason": "The question compares every city the data holds."}  # fmt: skip
         assistant = ScriptedModel(
             [
                 [function_call("read_review_feedback", {}, call_id="feedback")],
@@ -766,11 +762,11 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
                 [
                     function_call(
                         "record_finding_recheck",
-                        {**recheck, "evidence": [stop_id, decision]},
+                        {**recheck, "evidence": [subject, decision]},
                         call_id="recheck",
                     )
                 ],
-                [assistant_message("The recorded stop already states what would reopen it.")],
+                [assistant_message("The question already compares every city.")],
             ]
         )
         harness.app.state.workspace_models = lambda role: (
@@ -786,9 +782,11 @@ async def test_complete_question_run_freezes_a_stopped_handoff(harness: Harness,
         (published,) = [
             row for row in await records(harness, ws["id"]) if row.object_kind == "question.handed"
         ]
-        (finding,) = published.payload["data"]["document"]["critique"]["objections"]
+        document = published.payload["data"]["document"]
+        assert document["readiness"]["level"] == "handoff"
+        (finding,) = document["critique"]["objections"]
         assert finding["answer"]["outcome"] == "disagree"
-        assert finding["answer"]["evidence"] == [stop_id, decision]
+        assert finding["answer"]["evidence"] == [subject, decision]
         assert "not found: ['nowhere']" in sent(assistant, "unread")
 
 
@@ -798,43 +796,14 @@ async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitati
     """The review finds limits, it holds nothing back: a blocking objection nobody could fix in
     the Workspace goes to the handoff in the reviewer's words, and the researcher hands on."""
     async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="question", name="Research")
-        run = await _start(client, s, ws)
-        answer = await _post(
-            client,
-            f"{s.base}/{ws['id']}/question/stop",
-            {"why": "No suitable evidence", "needs": ["New studies"]},
-            s.headers,
-        )
-        stop_id = answer.json()["data"]["id"]
-        model = ScriptedModel(
-            [
-                [function_call("critic_read_brief", {}, call_id="brief")],
-                [assistant_message("Locked the blind analysis.")],
-                [function_call("question_critic_read", {}, call_id="read")],
-                [
-                    function_call(
-                        "question_critic_object",
-                        {
-                            "subject": stop_id,
-                            "text": "The purpose asks more than this data can answer.",
-                            "evidence": [stop_id],
-                            "severity": "high",
-                            "blocking": True,
-                            "clear_when": "The purpose is narrowed to what the data can answer.",
-                        },
-                        call_id="finding",
-                    )
-                ],
-                [assistant_message("Recorded an objection.")],
-            ]
-        )
-        model.model = "independent-question-critic"
+        s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
+        text = "The purpose asks more than this data can answer."
+        narrowed = "The purpose is narrowed to what the data can answer."
+        model = _critic(objection=_objection(chosen["id"], text, narrowed))
         harness.app.state.workspace_models = lambda role: model if role == Role.CRITIC else s.model
         reviewed = await _post(client, f"{s.base}/{ws['id']}/question/critique", {}, s.headers)
         assert reviewed.json()["data"]["state"] == "done"
-        finish = f"{_runs_base(s, ws)}/{run['id']}/finish"
+        finish = f"{_runs_base(s, ws)}/{run_id}/finish"
         ended = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
         assert ended.status_code == 200, ended.text
         (published,) = [
@@ -843,19 +812,58 @@ async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitati
         document = published.payload["data"]["document"]
         (finding,) = document["critique"]["objections"]
         assert finding["answer"] is None and finding["blocking"] is True
-        assert (
-            "Open after the independent review (#0): The purpose asks more than this data can "
-            "answer." in document["limitations"]
-        )
+        assert f"Open after the independent review (#0): {text}" in document["limitations"]
 
 
+async def test_a_hypothesis_new_since_the_review_is_read_by_another_round(harness: Harness):
+    """The study goes back after its review and states a hypothesis no review read: the Run's
+    round limit does not leave it unread, and holds again once everything handed is read."""
+    async with harness.client() as client:
+        s, _, ws, _, _, chosen = await _ready_question(harness, client)
+        critic = _critic(reviews=2)
+        harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
+        question_url = f"{s.base}/{ws['id']}/question"
+
+        async def review():
+            return await _post(client, f"{question_url}/critique", {}, s.headers)
+
+        assert (await review()).status_code == 201
+        assert (await review()).json()["error"]["code"] == "REVIEW_LIMIT"
+        held = (await client.get(f"{question_url}/handoff")).json()["data"]["hypotheses"]
+        grounds = held[0]["chain"]["theory_grounds"]
+        added = await _post(
+            client,
+            f"{question_url}/hypotheses",
+            {
+                "question_id": chosen["id"],
+                "form": "effect",
+                "statement": "Income differs by city only through the kind of work.",
+                "prediction": "!= 0",
+                "rival": True,
+                "rival_prediction": "no gap once the kind of work is held",
+                "columns": {"group": ["city"], "measure": ["income"]},
+                "chain": {"theory": "Regional wage levels", "theory_grounds": grounds,
+                          "mechanism": "Cities hold different kinds of work"},
+            },
+            s.headers,
+        )  # fmt: skip
+        assert added.status_code == 201, added.text
+        again = await review()
+        assert again.status_code == 201, again.text
+        assert added.json()["data"]["id"] in again.json()["data"]["on"]
+        assert (await review()).json()["error"]["code"] == "REVIEW_LIMIT"
+
+
+@pytest.mark.parametrize("repaired", [False, True])
 async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_once(
-    harness: Harness,
+    harness: Harness, repaired: bool
 ):
-    """As the data Workspace asks to hand off, the question agent previews the package and asks
-    to hand it on in the handoff phase: the researcher approves the card, the package is published
-    under their name, and the Run's completion then hands on nothing twice."""
+    """The question agent previews the package and asks to hand it on in the handoff phase: the
+    researcher approves the card, the package is published under their name, and the Run's
+    completion then hands on nothing twice. ``repaired``: the study was repaired after the review
+    read it, so the review itself is of an earlier state."""
     from logos_data.objects import PhaseEntered
+    from logos_question import phases
     from logos_question.phases import PLAN
 
     from management.workspace.models import Workspace
@@ -863,42 +871,43 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
     from management.workspace.record import Actor, study_writes
 
     async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="question", name="Research")
-        run = await _start(client, s, ws)
-        stop = {"why": "No suitable evidence", "needs": ["New studies"]}
-        await _post(client, f"{s.base}/{ws['id']}/question/stop", stop, s.headers)
-        critic_model = ScriptedModel([
-            [function_call("critic_read_brief", {}, call_id="brief")],
-            [assistant_message("Locked the blind analysis.")],
-            [function_call("question_critic_read", {}, call_id="read")],
-            [assistant_message("Nothing to object.")],
-        ])  # fmt: skip
-        critic_model.model = "independent-question-critic"
+        s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
+        objection = _objection(chosen["id"], "A study is missing.", "The study is read.")
+        critic_model = _critic(objection=objection if repaired else None)
         harness.app.state.workspace_models = lambda role: (
             critic_model if role == Role.CRITIC else s.model
         )
         harness.app.state.workspace_toolkits = None
         reviewed = await _post(client, f"{s.base}/{ws['id']}/question/critique", {}, s.headers)
         assert reviewed.json()["data"]["state"] == "done"
+        if repaired:
+            read = {"title": "City wages", "text": "Wages differ by city.", "reason": "missed",
+                    "quote": "differ by city", "criterion": "regional income"}  # fmt: skip
+            card = await _post(client, f"{s.base}/{ws['id']}/question/sources", read, s.headers)
+            assert card.status_code == 201, card.text
         async with study_writes(harness.app.state, UUID(ws["id"])) as db:
             held = await db.get(Workspace, UUID(ws["id"]))
             record = await store.load(db, held)
+            if repaired:
+                phases.resolve(record, objection=0, outcome="fixed", why="read it", by="test",
+                               evidence=[card.json()["data"]["id"]])  # fmt: skip
+                assert phases.critique_state(record) == "stale"
             now = PLAN.current(record)
             entered = PhaseEntered(plan="question", phase="handoff", from_phase=now, by="test",
                                    number=1)  # fmt: skip
             record.append(entered)
             await store.flush(db, held, record, Actor("user", None, None))
-            basis = store.handoff_basis(record, run["id"])
+            basis = store.handoff_basis(record, run_id)
+        summary = "Income differs by city: two hypotheses for design to test."
         s.model.extend([
             [function_call("question_preview_handoff", {}, call_id="p1")],
-            [function_call("question_request_handoff",
-                           {"summary": "The study stops: no suitable evidence.", "basis": basis},
+            [function_call("question_request_handoff", {"summary": summary, "basis": basis},
                            call_id="h1")],
             [assistant_message("Handed on.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], session["id"], "Hand it on")
+        assert basis in sent(s.model, "p1")  # the preview the request is made from
         assert not [r for r in await records(harness, ws["id"])
                     if r.object_kind == "question.handed"]  # the card waits  # fmt: skip
         decided = await client.post(
@@ -910,59 +919,35 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
         (handed,) = [r for r in await records(harness, ws["id"])
                      if r.object_kind == "question.handed"]  # fmt: skip
         assert handed.actor_kind == "user"
-        assert handed.payload["data"]["document"]["outcome"] == "stopped"
-        finish = f"{_runs_base(s, ws)}/{run['id']}/finish"
+        document = handed.payload["data"]["document"]
+        assert document["outcome"] == "handed" and document["readiness"]["level"] == "handoff"
+        assert document["critique"]["state"] == ("repaired" if repaired else "done")
+        finish = f"{_runs_base(s, ws)}/{run_id}/finish"
         ended = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
         assert ended.status_code == 200, ended.text
         after = await records(harness, ws["id"])
         assert sum(r.object_kind == "question.handed" for r in after) == 1
 
 
-@pytest.mark.parametrize("outcome", ["stopped", "handed", "superseded", "evidence_changed"])
+@pytest.mark.parametrize("outcome", ["handed", "superseded", "evidence_changed"])
 async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manager_approves(
     harness: Harness,
     outcome: str,
 ):
     """The question Workspace hands its result to the design Workspace the way every link goes:
     asked from a completed Run, decided by the manager, accepted by the one who asked."""
-    from tests.integration.workspace.helpers import study
-
     async with harness.client() as client:
-        s = await study(harness, client)
+        s, _, question, _, run_id, _ = await _ready_question(harness, client)
         projects = s.base[: -len("/workspaces")]
-        question = await workspace(client, s, kind="question", name="Câu hỏi")
         design = await workspace(client, s, kind="design", name="Thiết kế")
         base = f"{s.base}/{question['id']}/question"
-        run = await _start(client, s, question, title="Chọn câu hỏi")
-        if outcome != "handed":
-            stop = await _post(
-                client,
-                f"{base}/stop",
-                {"why": "no outcome column", "needs": ["an outcome"]},
-                s.headers,
-            )
-            assert stop.status_code == 201, stop.text
-        else:
-            proposed = await _post(
-                client,
-                f"{base}/questions",
-                {"text": "What share subscribed?", "kind": "describe", "family": "describe"},
-                s.headers,
-            )
-            assert proposed.status_code == 201, proposed.text
-            candidate = proposed.json()["data"]["id"]
-            chosen = await _post(
-                client,
-                f"{base}/questions/{candidate}/choose",
-                {"reason": "measure subscription"},
-                s.headers,
-            )
-            assert chosen.status_code == 201, chosen.text
-        handed = await hand_on(harness, client, s, question["id"], run["id"])
+        critic = _critic(reviews=2)
+        harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
+        handed = await hand_on(harness, client, s, question["id"], run_id)
         asked = await _post(
             client, f"{projects}/links",
             {"source_workspace_id": question["id"], "target_workspace_id": design["id"],
-             "run_id": run["id"], "message": "Thiết kế phép đo cho dữ liệu còn thiếu"},
+             "run_id": run_id, "message": "Thiết kế phép đo cho câu hỏi đã chọn"},
             s.headers,
         )  # fmt: skip
         assert asked.status_code == 201, asked.text
@@ -980,20 +965,23 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
         if outcome == "superseded":
             changed = await _post(
                 client,
-                f"{base}/stop",
-                {"why": "the population changed", "needs": ["new data"]},
+                f"{base}/purpose",
+                {"use": "plan a regional campaign", "if_a": "plan by city",
+                 "if_b": "plan for all cities"},
                 s.headers,
-            )
+            )  # fmt: skip
             assert changed.status_code == 201, changed.text
             newer = await hand_on(harness, client, s, question["id"])  # a Run of its own
             assert newer["document_sha256"] != handed["document_sha256"]
-            source_runs = (await client.get(_runs_base(s, question))).json()["data"]
-            assert len(source_runs) == 2  # exactly one additional Run for the newer publication
         if outcome == "evidence_changed":
             changed = await _post(
                 client,
                 f"{base}/protocol",
-                {"include": ["replication"], "exclude": ["unrelated"]},
+                {
+                    "include": ["replication"],
+                    "exclude": ["unrelated"],
+                    "reason": "a replication was published",
+                },  # fmt: skip
                 s.headers,
             )
             assert changed.status_code == 201, changed.text
@@ -1012,8 +1000,8 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
         assert receipt.status_code == 200, receipt.text
         assert [r["sha256"] for r in receipt.json()["data"]] == [handed["document_sha256"]]
         target_runs = (await client.get(_runs_base(s, design))).json()["data"]
-        assert receipt.json()["data"][0]["document"]["outcome"] == outcome
-        assert receipt.json()["data"][0]["document"]["hypotheses"] == []
+        document = receipt.json()["data"][0]["document"]
+        assert document["outcome"] == "handed" and len(document["hypotheses"]) == 2
         exported = await _post(
             client,
             f"{receipt_url}/input",
@@ -1026,11 +1014,124 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
         assert target_runs == []
 
 
+async def _transfer(client, s, source, target, run, conditions=()):
+    """Link ``run`` of ``source`` to ``target`` the way every link goes: asked, approved by the
+    manager, accepted. The accepted link."""
+    project = s.base.removesuffix("/workspaces")
+
+    async def send(path, body, status=201):
+        response = await _post(client, path, body, s.headers)
+        assert response.status_code == status, response.text
+        return response.json()["data"]
+
+    link = await send(
+        f"{project}/links",
+        {
+            "source_workspace_id": source["id"],
+            "target_workspace_id": target["id"],
+            "run_id": run["id"],
+            "message": "Use the verified snapshot",
+        },
+    )
+    base = f"{project}/links/{link['id']}"
+    decision = {"version": 1, "decision": "approve", "conditions": list(conditions)}
+    await send(f"{base}/decision", decision, 200)
+    return await send(f"{base}/response", {"accept": True}, 200)
+
+
+async def _ready_question(harness, client):
+    """A question Workspace that reads a sealed data handoff and holds what design takes: a
+    chosen question with two hypotheses design can test, and the context decided. The
+    independent review is left to the test. Returns the study, the data Workspace, the question
+    Workspace, the data Run, the question Run's id and the chosen question."""
+    s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
+    question_url = f"{s.base}/{question_ws['id']}/question"
+
+    async def send(path, body, status=201):
+        response = await _post(client, path, body, s.headers)
+        assert response.status_code == status, response.text
+        return response.json()["data"]
+
+    inherited = await _transfer(client, s, data_ws, question_ws, dataset_run,
+                                ("Exploratory use only",))  # fmt: skip
+    run_id = inherited["response"]["target_run_id"]
+    for stop, choice in (("domain", "Bank clients"), ("sensitive", "no")):
+        await send(
+            f"{question_url}/decisions", {"stop": stop, "subject": "study", "choice": choice}
+        )
+    await send(
+        f"{question_url}/purpose",
+        {
+            "use": "allocate follow-up interviews",
+            "if_a": "sample by area",
+            "if_b": "sample together",
+        },
+    )
+    question = await send(
+        f"{question_url}/questions",
+        {
+            "text": "Does income differ between cities?",
+            "kind": "compare",
+            "family": "compare",
+            "unit": "client",
+            "population": "Bank clients",
+            "done_when": "report a difference interval",
+            "targets": {"group": ["city"], "measure": ["income"]},
+        },
+    )
+    await send(f"{question_url}/protocol", {"include": ["regional income"]})
+    card = await send(
+        f"{question_url}/sources",
+        {
+            "title": "Regional work",
+            "text": "Regional wages differ.",
+            "quote": "wages differ",
+            "criterion": "regional income",
+            "reason": "same population",
+        },
+    )
+    await send(
+        f"{question_url}/hypotheses",
+        {
+            "question_id": question["id"],
+            "form": "effect",
+            "statement": "Income differs by city.",
+            "prediction": "!= 0",
+            "columns": {"group": ["city"], "measure": ["income"]},
+            "chain": {
+                "theory": "Regional wage levels",
+                "theory_grounds": [card["id"]],
+                "mechanism": "Local employers share wage levels",
+            },
+        },
+    )
+    await send(
+        f"{question_url}/hypotheses",
+        {
+            "question_id": question["id"],
+            "form": "effect",
+            "statement": "Income differs by city only through the share of older workers.",
+            "prediction": "!= 0",
+            "rival": True,
+            "rival_prediction": "no gap once age is held",
+            "columns": {"group": ["city"], "measure": ["income"]},
+            "chain": {
+                "theory": "Regional wage levels",
+                "theory_grounds": [card["id"]],
+                "mechanism": "Older workers earn more and cluster in some cities",
+            },
+        },
+    )
+    chosen = await send(
+        f"{question_url}/questions/{question['id']}/choose", {"reason": "study purpose"}
+    )
+    return s, data_ws, question_ws, dataset_run, run_id, chosen
+
+
 async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(harness: Harness):
     harness.app.state.design_auto_review = False
     async with harness.client() as client:
-        s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
-        project = s.base.removesuffix("/workspaces")
+        s, data_ws, question_ws, _, run_id, _ = await _ready_question(harness, client)
         question_url = f"{s.base}/{question_ws['id']}/question"
 
         async def send(path, body, status=201):
@@ -1038,81 +1139,6 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
             assert response.status_code == status, response.text
             return response.json()["data"]
 
-        async def transfer(source, target, run, conditions=()):
-            link = await send(
-                f"{project}/links",
-                {
-                    "source_workspace_id": source["id"],
-                    "target_workspace_id": target["id"],
-                    "run_id": run["id"],
-                    "message": "Use the verified snapshot",
-                },
-            )
-            base = f"{project}/links/{link['id']}"
-            await send(
-                f"{base}/decision",
-                {
-                    "version": 1,
-                    "decision": "approve",
-                    "conditions": list(conditions),
-                },
-                200,
-            )
-            return await send(f"{base}/response", {"accept": True}, 200)
-
-        inherited = await transfer(data_ws, question_ws, dataset_run, ("Exploratory use only",))
-        run_id = inherited["response"]["target_run_id"]
-        for stop, choice in (("domain", "Bank clients"), ("sensitive", "no")):
-            await send(
-                f"{question_url}/decisions", {"stop": stop, "subject": "study", "choice": choice}
-            )
-        await send(
-            f"{question_url}/purpose",
-            {
-                "use": "allocate follow-up interviews",
-                "if_a": "sample by area",
-                "if_b": "sample together",
-            },
-        )
-        question = await send(
-            f"{question_url}/questions",
-            {
-                "text": "Does income differ between cities?",
-                "kind": "compare",
-                "family": "compare",
-                "unit": "client",
-                "population": "Bank clients",
-                "done_when": "report a difference interval",
-                "targets": {"group": ["city"], "measure": ["income"]},
-            },
-        )
-        await send(f"{question_url}/protocol", {"include": ["regional income"]})
-        card = await send(
-            f"{question_url}/sources",
-            {
-                "title": "Regional work",
-                "text": "Regional wages differ.",
-                "quote": "wages differ",
-                "criterion": "regional income",
-                "reason": "same population",
-            },
-        )
-        await send(
-            f"{question_url}/hypotheses",
-            {
-                "question_id": question["id"],
-                "form": "effect",
-                "statement": "Income differs by city.",
-                "prediction": "!= 0",
-                "columns": {"group": ["city"], "measure": ["income"]},
-                "chain": {
-                    "theory": "Regional wage levels",
-                    "theory_grounds": [card["id"]],
-                    "mechanism": "Local employers share wage levels",
-                },
-            },
-        )
-        await send(f"{question_url}/questions/{question['id']}/choose", {"reason": "study purpose"})
         critic = ScriptedModel(
             [
                 [function_call("critic_read_brief", {}, call_id="b1")],
@@ -1126,12 +1152,17 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
         assert (await send(f"{question_url}/critique", {}))["state"] == "done"
         snapshot = {"document": (await client.get(f"{question_url}/handoff")).json()["data"]}
         readiness = snapshot["document"]["readiness"]
-        (hypothesis,) = snapshot["document"]["hypotheses"]
+        main, _rival = snapshot["document"]["hypotheses"]
+        hypothesis = main
         assert readiness["level"] == "handoff", (
             [c for level in readiness["levels"] for c in level["conditions"] if not c["holds"]],
             [item for item in snapshot["document"]["question"]["feasibility"] if not item["met"]],
             hypothesis["look"],
         )
+        # the phase the agent works in reads the same gate, the pinned data included
+        phases = (await client.get(f"{s.base}/{question_ws['id']}/phases")).json()["data"]
+        critique_phase = next(p for p in phases["phases"] if p["key"] == "critique")
+        assert {e["key"]: e["met"] for e in critique_phase["exit"]}["ready"] is True
         assert (await _finish(client, s, question_ws, run_id)).status_code == 200
         (published,) = [r.payload["data"] for r in await records(harness, question_ws["id"])
                         if r.object_kind == "question.handed"]  # fmt: skip
@@ -1139,7 +1170,7 @@ async def test_a_reviewed_question_exports_ed_input_from_the_pinned_publication(
         snapshot["sha256"] = published["document_sha256"]
 
         design = await workspace(client, s, kind="design", name="Thiết kế")
-        accepted = await transfer(question_ws, design, {"id": run_id})
+        accepted = await _transfer(client, s, question_ws, design, {"id": run_id})
         endpoint = f"{s.base}/{design['id']}/design/handoff/{accepted['id']}/input"
         version_id = (await client.get(_runs_base(s, data_ws))).json()["data"][0]["outputs"][
             "published_versions"
@@ -1379,8 +1410,10 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
     record, and the run is evidence a candidate or a hypothesis may rest on."""
     from logos_question import data_view
 
+    from management.workspace.question import agent as question_agent
     from management.workspace.question import store
     from management.workspace.question.agent import question_toolkit
+    from tests.integration.workspace.test_explore_workspace import LocalSandbox
 
     async with harness.client() as client:
         s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
@@ -1413,3 +1446,59 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
         assert data_view.evidence_ids(record)[found.data["run"]] == "analyses"
     with pytest.raises(Refused, match="not a column"):
         await tools["question_analyse_data"]("subgroups", ["nope"])
+
+    # the agent's own code runs on the same rows: the pilot of a comparison no method computes
+    sandbox = LocalSandbox()
+    harness.app.state.workspace_sandbox = lambda: (sandbox, None)
+    code = (
+        "import json, pandas as pd\n"
+        "t = pd.read_parquet('exploration.parquet')\n"
+        "print(json.dumps({'n': len(t), 'columns': len(t.columns)}))\n"
+    )
+    ran = await tools["question_run_code"](code, ["city"], 2, "pilot of the question")
+    assert ran.data["execution_status"] == "succeeded" and ran.data["outcome"]
+    assert sandbox.deleted == 1
+    again = await tools["question_run_code"](code, ["city"], 2, "pilot of the question")
+    assert again.data["run_id"] == ran.data["run_id"] and len(sandbox.commands) == 1
+    other = await tools["question_run_code"](code + "\n", ["city"], 1, "once more")
+    with pytest.raises(Refused, match="not a column"):
+        await tools["question_run_code"](code, [ran.data["outcome"]], 1, "the outcome by name")
+    # a step goes on from an earlier one: its variables are there, its columns too, and only what
+    # the new step prints comes back; the whole code is kept, so the step can be run again alone
+    step = "print(json.dumps({'rows': len(t), 'has_city': int('city' in t.columns)}))"
+    went_on = await tools["question_run_code"](step, [], 1, "goes on", ran.data["run_id"])
+    assert went_on.data["output"] == {"rows": ran.data["rows"], "has_city": 1}
+    with pytest.raises(Refused, match="start afresh"):
+        await tools["question_run_code"](step, [], 1, "goes on from nothing", "run-none")
+    assert len(await records(harness, data_ws["id"])) == before
+    async with study_writes(harness.app.state, UUID(question_ws["id"])) as db:
+        record = await store.load(db, await db.get(Workspace, UUID(question_ws["id"])))
+        looks = [x for x in data_view.read(record, None, record.facts).looks
+                 if x.check == "question_code"]  # fmt: skip
+        # each run that read the outcome is a look of its own, with the contrasts it made
+        assert [x.comparisons for x in looks] == [2, 1, 1]
+        assert looks[0].rows_read == ran.data["rows"] and ran.data["run_id"] in looks[0].based_on
+        assert data_view.evidence_ids(record)[other.data["run_id"]] == "analyses"
+        timing = record.facts["known_before"]
+    assert timing.get("city") is True
+    entry = question_agent.ColumnTiming(column="city", known_before=False, reason="guess",
+                                        ref="decision-none")  # fmt: skip
+    with pytest.raises(Refused, match="already settled"):
+        await tools["question_settle_timing"]([entry])
+    unsettled = entry.model_copy(update={"column": "age"})
+    with pytest.raises(Refused, match="not the researcher's answer"):
+        await tools["question_settle_timing"]([unsettled])
+    # a researcher who does not know leaves it to the assistant's judgement, not to a source
+    from logos_question.objects import Decision
+
+    from management.workspace.record import Actor
+
+    async with study_writes(harness.app.state, UUID(question_ws["id"])) as db:
+        held = await db.get(Workspace, UUID(question_ws["id"]))
+        record = await store.load(db, held)
+        record.append(Decision(stop="timing", subject="age", choice="does not know",
+                               known=False, by="user:r"))  # fmt: skip
+        await store.flush(db, held, record, Actor("user", None, None))
+        unknown = list(record.items(Decision))[-1].id
+    with pytest.raises(Refused, match="yours to decide"):
+        await tools["question_settle_timing"]([unsettled.model_copy(update={"ref": unknown})])

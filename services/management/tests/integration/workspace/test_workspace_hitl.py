@@ -272,6 +272,63 @@ async def test_an_answer_the_documents_contradict_is_reported_with_evidence_neve
         assert answers[again["question"]]["verification"] == "not_contradicted"
 
 
+async def test_an_answer_given_after_the_evidence_stands_and_is_never_asked_a_third_time(
+    harness: Harness,
+):
+    text = "The duration is not known before a call is performed."
+    question = ask("Is the call's length known before the call?", ["yes", "no"])
+    async with harness.client() as client:
+        w = await ready(harness, client, [])
+        doc = await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(w.ws["id"]),
+            lambda r: add_document(r, "names.txt", text, "upload"), Actor("user", None, None),
+        )  # fmt: skip
+        found = json.dumps([{"ref": doc.sha256, "quote": "The duration is not known before"}])
+
+        def conclude(call_id):
+            return [function_call("critic_conclude", {
+                "verdict": "contradicts", "text": "the documentation says it is not known before",
+                "evidence_json": found, "why": "check"}, call_id=call_id)]  # fmt: skip
+
+        critic = ScriptedModel(
+            [
+                conclude("c1"),
+                [assistant_message("contradicted")],
+                conclude("c2"),
+                [assistant_message("contradicted")],
+            ]
+        )
+        critic.model = "critic-model"
+        script(harness, w, [
+            [function_call("ask_researcher", question, call_id="q")],
+            [assistant_message("Noted.")],
+        ])  # fmt: skip
+        models = {"assistant": w.s.model}
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else models["assistant"]
+        )
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _decide(client, w, "q", response="choose", answer="yes")
+        await settle(harness)
+        (first,) = _payloads(await records(harness, w.ws["id"]), "critic.answer_contradiction")
+        again = ask("Shown the passage, is the length known before the call?", ["yes", "no"],
+                    follows_check=first["check_id"])  # fmt: skip
+        models["assistant"] = w.s.model = ScriptedModel([
+            [function_call("ask_researcher", again, call_id="q2")],
+            [assistant_message("Noted.")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _decide(client, w, "q2", response="choose", answer="yes")
+        await settle(harness)
+        # checked again, and contradicted again: the record keeps it
+        rows = await records(harness, w.ws["id"])
+        assert len(_payloads(rows, "critic.answer_contradiction")) == 2
+        told = await open_text(harness.app.state, UUID(w.ws["id"]))
+        # but the agent is not sent back to ask a third time: the answer stands as a limitation
+        assert "Ask the researcher again" not in told
+        assert "do not ask it again; carry this as a limitation" in told
+
+
 async def test_a_check_that_fails_leaves_the_answer_standing_and_says_it_was_not_checked(
     harness: Harness,
 ):
