@@ -158,3 +158,30 @@ async def test_held_back_feedback_names_every_rule_and_no_value():
         "raw_string",
     }
     assert RAW not in message and "97123" not in message
+
+
+async def test_every_command_gets_the_platforms_time_and_the_model_cannot_shorten_it():
+    from agents.sandbox.capabilities.tools import ExecCommandTool
+
+    from logos_agent.sandbox import COMMAND_SECONDS, shell
+
+    asked = []
+
+    async def ran(self, ctx, raw_input):
+        asked.append(json.loads(raw_input))
+        return ""
+
+    made = shell(shell_guardrail(POLICY, lambda run: "run-1", lambda: {"age"}))
+    toolset = SimpleNamespace(
+        exec_command=SimpleNamespace(session=None, user=None), workspace_scope=None
+    )
+    made.configure_tools(toolset)
+    tool = toolset.exec_command
+    assert "yield_time_ms" not in tool.params_json_schema["properties"]
+    tool.guardrail.ran = set()
+    original, ExecCommandTool._invoke = ExecCommandTool._invoke, ran
+    try:
+        await tool._invoke(None, json.dumps({"cmd": "python3 fit.py", "yield_time_ms": 1000}))
+    finally:
+        ExecCommandTool._invoke = original
+    assert asked == [{"cmd": "python3 fit.py", "yield_time_ms": COMMAND_SECONDS * 1000}]

@@ -188,7 +188,8 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("patterns_checked", "every pattern rests on a run checked against chance or corrected"),
         (
             "patterns_challenged",
-            "every pattern about the outcome was tested against another explanation",
+            "what carries the outcome is handed on, each pattern tested against another "
+            "explanation",
         ),
         ("metric_settled", "how a class outcome is scored, and against what, is settled"),
     ),
@@ -1263,6 +1264,7 @@ def _rows(
         if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
     ]  # fmt: skip
     unchallenged = [p for p in patterns if p.reads_outcome and p.challenge_run is None]
+    outcome_read = bool(outcome_looks) or any(r.reads_outcome for r in runs.values())
     # the verification of the recipe now (an older pass says nothing of later steps); its
     # integrity is what blocks, the rest of it is carried to the handoff as limitations: no
     # data is clean on every check
@@ -1487,7 +1489,13 @@ def _rows(
                     )
                 ),  # fmt: skip
                 "patterns_challenged": (
-                    _criterion("na", "no pattern about the outcome recorded")
+                    _criterion("na", "the outcome was not looked at")
+                    if not outcome_read
+                    else _criterion(
+                        "unknown",
+                        "the outcome was looked at and nothing about it is handed on: what "
+                        "carries it, or that nothing does, with the run that says so",
+                    )
                     if not any(p.reads_outcome for p in patterns)
                     else _criterion("pass", "another explanation was tried for each")
                     if not unchallenged

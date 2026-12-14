@@ -115,7 +115,8 @@ HINTS: dict[str, str] = {
     "explored": "Explore the data with methods checked against chance.",
     "outcome_looked": "State what you expect before looking at the outcome.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
-    "patterns_challenged": "Try to break each pattern about the outcome with your own code: name "
+    "patterns_challenged": "Hand on what carries the outcome (or that nothing does, with the run "
+    "that shows it), and try to break each pattern about the outcome with your own code: name "
     "the other explanation that fits best, test it on the exploration rows with their outcome "
     "(data_load_outcome), and record the pattern again with what came out.",
     "verified": "Verify the current recipe: it must rebuild and its steps hold; what stays "

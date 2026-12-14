@@ -38,7 +38,10 @@ SHELL_TOOL = "exec_command"
 SUCCEEDED = "succeeded"
 WITHHELD = "withheld"
 TIMEOUT = "timeout"
-TIMEOUT_TEXT = "the command did not end in time"
+#: How long one command may run. A command runs to its end or is stopped (there is no session to
+#: come back to), so this is a limit of the platform, not the model's wait for output.
+COMMAND_SECONDS = 180
+TIMEOUT_TEXT = f"the command did not end within {COMMAND_SECONDS} seconds"
 TIMEOUT_ALTERNATIVE = "run a smaller piece of work per call"
 EXIT_CODE = "exit_code"
 CHECK_FAILED = "check_failed"
@@ -253,7 +256,9 @@ def shell_guardrail(
 
 
 class _Once(ExecCommandTool):
-    """``exec_command`` that does not run a call whose answer the guardrail already has."""
+    """``exec_command`` that does not run a call whose answer the guardrail already has. Every
+    command gets ``COMMAND_SECONDS``: the SDK's wait for output is the time limit of a one-shot
+    run, and the model does not choose it."""
 
     guardrail: Any = None
 
@@ -261,6 +266,13 @@ class _Once(ExecCommandTool):
         key = call_key(raw_input, self.guardrail.state())
         if key in self.guardrail.ran:
             return ""  # the guardrail answers with the first result
+        try:
+            asked = json.loads(raw_input)
+        except ValueError:
+            return await super()._invoke(ctx, raw_input)  # the SDK says what is wrong with it
+        if isinstance(asked, dict):
+            asked["yield_time_ms"] = COMMAND_SECONDS * 1000
+            raw_input = json.dumps(asked)
         return await super()._invoke(ctx, raw_input)
 
 
@@ -294,7 +306,11 @@ def shell(
             needs_approval=needs_approval,
         )
         tool.guardrail = guardrail
-        tool.params_json_schema = with_why(tool.params_json_schema)
+        schema = dict(tool.params_json_schema)
+        schema["properties"] = {
+            k: v for k, v in schema.get("properties", {}).items() if k != "yield_time_ms"
+        }
+        tool.params_json_schema = with_why(schema)
         if description:
             tool.description = description
         tool.tool_output_guardrails = [guardrail]

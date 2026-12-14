@@ -206,7 +206,7 @@ def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_p
     )  # fmt: skip
     asked = {"description": "older clients answer more", "columns": ["age"], "size": 80,
              "run": found.id, "by": "agent", "question": "Do they answer more?"}  # fmt: skip
-    assert state() == "na"
+    assert state() == "unknown"  # looked at, and nothing handed on
     plain = explore.add_pattern(**asked)
     assert state() == "unknown"
     assert explore.questions()[0]["claim"].endswith("no other explanation tried")

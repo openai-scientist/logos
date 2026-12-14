@@ -304,8 +304,9 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
                     "exploration rows: every column known at the time of the question in one "
                     "model, scored out of fold against the baseline, and what each adds given "
                     "the others; look at the shape of the strongest and whether two act "
-                    "together. The differences worth handing on come from this, not from the "
-                    "first group of the screen",
+                    "together. Record what it shows as a pattern on those columns, then test "
+                    "the differences that matter: they come from this, not from the first "
+                    "group of the screen",
                     "data_load_outcome, exec_command",
                 )  # fmt: skip
             )

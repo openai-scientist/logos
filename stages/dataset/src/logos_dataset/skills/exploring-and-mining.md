@@ -63,8 +63,11 @@ forbids), on `clean_exploration.csv`:
 - Compare a linear fit with a flexible one. A gap says a curve or columns acting together: find
   which, and write it as a ratio, a product or a threshold a person can check.
 
-Hand on the few differences that matter for the question, each with its own test. Three leads
-that hold say more than the top line of a screen, and more than ten untested.
+Record what the model shows as a pattern of its own, on the columns that carry the outcome given
+the others, with the run and what each adds: the next stage starts from it, so a column left out
+here is a question no one asks. Then hand on the differences that matter for the question, each
+with its own test. Three leads that hold say more than the top line of a screen, and more than
+ten untested.
 
 ## Trying to break a pattern about the outcome
 
