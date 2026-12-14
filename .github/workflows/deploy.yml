@@ -33,8 +33,6 @@ jobs:
             dockerfile: stages/hypothesis/Dockerfile
           - image: capstone-oversight
             dockerfile: services/oversight/Dockerfile
-          - image: capstone-execution
-            dockerfile: stages/execution/Dockerfile
           - image: capstone-writing
             dockerfile: stages/writing/Dockerfile
           - image: capstone-runner

@@ -1,6 +1,6 @@
 name: CI
 
-# One workflow, six jobs: checks, plan, test (one per project the plan selects), images, bench and
+# One workflow, five jobs: checks, plan, test (one per project the plan selects), images and
 # gate. Every pull request into dev or main runs it; a push to dev or main runs the tests of what
 # it changed, and the nightly run every test.
 on:
@@ -64,15 +64,12 @@ jobs:
   plan:
     # A pull request tests what the branch can break (the feature tier: the import graph of the
     # diff against the base, slow tests too); a push tests its own diff; the nightly and manual
-    # runs test every project. The recovery
-    # bench runs when a pull request or a push changes the registry, the judge or the bench, and
-    # on a manual run. Map: scripts/lanes.toml.
+    # runs test every project. Map: scripts/lanes.toml.
     name: plan
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.tests.outputs.matrix }}
       any: ${{ steps.tests.outputs.any }}
-      bench: ${{ steps.bench.outputs.bench }}
     steps:
       - name: Check out every commit
         uses: actions/checkout@v4
@@ -99,25 +96,6 @@ jobs:
             select="--full --tier critical"
           fi
           python scripts/lanes.py plan $select --output plan.json --github
-      - name: Decide whether the recovery bench runs
-        id: bench
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.base_ref }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          case "$EVENT" in
-            pull_request) changed=$(git diff --name-only "origin/$BASE...HEAD") ;;
-            push) changed=$(git diff --name-only "$BEFORE" HEAD 2>/dev/null) || changed=everything ;;
-            workflow_dispatch) changed=everything ;;
-            *) changed= ;;
-          esac
-          watched='^(packages/analysis/src/logos_analysis/registry/|stages/execution/src/logos_execution/report/judge\.py$|stages/execution/tests/bench/)'
-          if [ "$changed" = everything ] || printf '%s\n' "$changed" | grep -qE "$watched"; then
-            echo bench=true >> "$GITHUB_OUTPUT"
-          else
-            echo bench=false >> "$GITHUB_OUTPUT"
-          fi
       - name: Keep the plan for the test jobs
         uses: actions/upload-artifact@v4
         with:
@@ -200,7 +178,6 @@ jobs:
           - { image: sandbox, dockerfile: services/runner/sandbox/Dockerfile, context: . }
           - { image: sandboxd, dockerfile: services/runner/sandboxd/Dockerfile, context: . }
           - { image: hypothesis, dockerfile: stages/hypothesis/Dockerfile, context: . }
-          - { image: execution, dockerfile: stages/execution/Dockerfile, context: . }
           - { image: writing, dockerfile: stages/writing/Dockerfile, context: . }
           # the backup image builds from its own folder, as the production Compose file builds it
           - { image: backup, dockerfile: deploy/backup/Dockerfile, context: deploy/backup }
@@ -209,38 +186,6 @@ jobs:
         uses: actions/checkout@v4
       - name: Build the image
         run: docker build --file "${{ matrix.dockerfile }}" --tag logos-ci:test "${{ matrix.context }}"
-
-  bench:
-    # The recovery bench of the registry and the judge rules: simulated data, no model.
-    name: bench
-    needs: plan
-    if: needs.plan.outputs.bench == 'true'
-    # Reported, not blocking: a statistical calibration gate is read and fixed on its own,
-    # without holding a deploy of unrelated changes. Its report stays an artifact of the run.
-    continue-on-error: true
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - name: Check out
-        uses: actions/checkout@v4
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v6
-        with:
-          enable-cache: true
-          python-version: '3.12'
-      - name: Set up Task
-        uses: go-task/setup-task@v1
-      - name: Install the workspace
-        run: uv sync --locked --all-packages
-      - name: Recovery bench
-        run: task bench:recovery
-      - name: Keep the bench report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: recovery-report
-          path: .cache/bench/recovery.json
-          if-no-files-found: ignore
 
   gate:
     # The one check to require. A job skipped because the plan selected nothing passes; a failed

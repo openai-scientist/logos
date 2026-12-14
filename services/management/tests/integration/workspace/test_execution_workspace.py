@@ -14,24 +14,33 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
+import sys
 import zipfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
-from agents.testing import assistant_message, function_call
+from agents.testing import ScriptedModel, assistant_message, function_call
+from logos_agent import Role
+from logos_dataset.dictionary import propose_meaning
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 
 from management.workspace import objects
+from management.workspace.data import service as data_service
+from management.workspace.data.jobs import jobs_of
 from management.workspace.data.sandbox import client_and_options
+from management.workspace.data.sandbox import image as sandbox_image
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
 from management.workspace.execution import service as execution
-from management.workspace.execution.toolkit import execution_toolkit
+from management.workspace.execution.analyse import analyse
+from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
-from management.workspace.record import append_record, study_writes
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 from tests.helpers.harness import Harness
 from tests.integration.workspace import test_workspace_design as design_tests
 from tests.integration.workspace.helpers import (
@@ -95,6 +104,34 @@ def confirmable(monkeypatch):
 ROWS = 2000
 
 
+#: the assistant's code: the share of the positive class on the sealed rows, with a normal
+#: interval; the n of an item is its rows
+ANALYSIS = """
+share, n = float(y.mean()), len(table)
+se = (share * (1 - share) / n) ** 0.5
+save([{"label": "share positive", "estimate": share, "low": share - 1.96 * se,
+       "high": share + 1.96 * se, "n": n}], "share positive")
+"""
+ONE_ROW = """
+import json
+json.dump({"items": [{"label": "one", "estimate": 1.0, "n": 1}]}, open("result.json", "w"))
+"""
+
+
+async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) -> Path:
+    """The package as a reader holds it, with the clean table the platform keeps beside it."""
+    async with study_reads(harness.app.state, UUID(exec_ws["id"])) as db:
+        family = await execution.family_of(db, await db.get(Workspace, UUID(exec_ws["id"])))
+    member = family.members[0]
+    whole, _ = await execution._rows(
+        harness.app.state, family.protocols[member["design_id"]],
+        UUID(member["data_workspace_id"]), Actor("user", None, "execution"),
+    )  # fmt: skip
+    archive.extractall(to)
+    whole.to_parquet(to / "clean.parquet")
+    return to / "research-package"
+
+
 async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, list[dict]]:
     # enough sealed rows that the planned interval is narrower than the smallest effect
     monkeypatch.setattr(design_tests, "bank", lambda: bank(ROWS))
@@ -149,7 +186,7 @@ async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, lis
 
 
 async def test_a_family_runs_confirms_once_is_read_together_and_packed(
-    harness: Harness, confirmable, monkeypatch
+    harness: Harness, confirmable, monkeypatch, tmp_path: Path
 ):
     async with harness.client() as client:
         s = await study(harness, client)
@@ -218,18 +255,27 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         too_early = await client.post(f"{base}/read", headers=s.headers)
         assert too_early.status_code == 409 and too_early.json()["error"]["code"] == "RUNS_OPEN"
 
-        # a run the platform started before a restart: no task holds it, it can run again
+        # a run another worker holds is running until its deadline; past it, it is interrupted
+        # and can run again (a restart, a worker that stopped)
         first = views[0]["id"]
-        async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
-            await append_record(
-                db, UUID(exec_ws["id"]), kind=execution.STARTED, actor_kind="system",
-                actor_user_id=None,
-                payload={"family": {k: state["family"][k] for k in ("object_id", "version")},
-                         "design": first,
-                         "part": "development", "job_id": "before-the-restart"},
-            )  # fmt: skip
-        state = (await client.get(base)).json()["data"]
-        assert [r["status"] for r in state["runs"]] == ["interrupted"]
+        family_ref = {k: state["family"][k] for k in ("object_id", "version")}
+
+        async def other_worker(job_id: str, deadline: datetime) -> list[str]:
+            async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
+                await append_record(
+                    db, UUID(exec_ws["id"]), kind=execution.STARTED, actor_kind="system",
+                    actor_user_id=None,
+                    payload={"family": family_ref, "design": first, "part": "development",
+                             "job_id": job_id, "worker": "another-worker",
+                             "deadline": deadline.isoformat()},
+                )  # fmt: skip
+            return [r["status"] for r in (await client.get(base)).json()["data"]["runs"]]
+
+        now = datetime.now(UTC)
+        assert await other_worker("elsewhere", now + timedelta(hours=1)) == ["running"]
+        assert await other_worker("before-the-restart", now - timedelta(seconds=1)) == [
+            "interrupted"
+        ]
         started = await client.post(f"{base}/runs", json={"part": "development"},
                                     headers=s.headers)  # fmt: skip
         assert started.status_code == 202, started.text
@@ -305,9 +351,31 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # waits for the researcher, and is recorded only once approved
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         sess = await agent_session(client, s, exec_ws["id"])
+        read_now = (await client.get(base)).json()["data"]["reading"]["readings"]
         s.model.extend([
             [function_call("execution_status", {}, call_id="st")],
             [function_call("execution_reading", {"key": ""}, call_id="rd")],
+            # the assistant carries out a fork code does not run, writing the code itself
+            [function_call("execution_analyse",
+                           {"design": first, "part": "sealed", "purpose": "HC3 errors",
+                            "fork": "robust_standard_errors", "code": ANALYSIS},
+                           call_id="an")],
+            [function_call("execution_analyse",
+                           {"design": first, "part": "development", "purpose": "one row",
+                            "fork": "", "code": ONE_ROW}, call_id="small")],
+            [function_call("execution_draft_conclusion",
+                           {"member": "H1", "text": "The locked rule concluded at the confirmation "
+                            "level, with the interval shown; the forks agree.",
+                            "readings": []}, call_id="part")],
+            [function_call("execution_draft_conclusion",
+                           {"member": "H1", "text": "The locked rule concluded at the confirmation "
+                            "level, with the interval shown; the forks agree.",
+                            "readings": [r["key"] for r in read_now if r["member"] == "H1"]},
+                           call_id="dr")],
+            [function_call("execution_request",
+                           {"to": "data", "what": "A unit column for the split",
+                            "reason": "Rows may repeat a person; a grouped split needs the unit."},
+                           call_id="rq")],
             [function_call("execution_propose_deviation",
                            {"design": first, "what": "Report the calibration slope too",
                             "reason": "The team asked for calibration beside discrimination.",
@@ -315,16 +383,37 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             [assistant_message("The family is read; one change waits for you.")],
         ])  # fmt: skip
         await turn(harness, client, s, exec_ws["id"], sess["id"], "What do these results mean?")
-        outputs = {
-            item["call_id"]: json.loads(json.loads(item["output"])["execution"])
+        raw = {
+            item["call_id"]: item["output"]
             for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         }  # fmt: skip
+        # a draft that leaves out a result of its hypothesis is refused
+        assert "leaves out results of H1" in raw.pop("part")
+        outputs = {k: json.loads(json.loads(v)["execution"]) for k, v in raw.items()}
+        assert outputs["st"]["family"]["members"][0]["reads"]["outcome"]
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
+        forks = {x["id"]: x for x in outputs["st"]["family"]["members"][0]["forks"]}
+        assert forks["robust_standard_errors"]["by"] == "assistant"
+        assert outputs["an"]["failure"] is None and outputs["an"]["reproduced"] is True
+        assert outputs["an"]["level"] == "exploration"
+        # a failed analysis says what the code could read, so it can be written again
+        assert outputs["small"]["columns"] and "outcome" in outputs["small"]["plan_keys"]
+        # an item over too few rows never leaves the sandbox
+        assert outputs["small"]["result"] is None and "fewer than" in outputs["small"]["failure"]
         assert {r["member"] for r in outputs["rd"]["readings"]} == {"H1", "H2"}
         assert all(r["rule"] for r in outputs["rd"]["readings"])
         rows = await records(harness, exec_ws["id"])
-        assert any(r.kind == "approval.requested" and r.payload["call_id"] == "dv" for r in rows)
+        asked = next(
+            r for r in rows if r.kind == "approval.requested" and r.payload["call_id"] == "dv"
+        )
+        # the researcher sees what the deviation touches before deciding
+        impact = json.loads(asked.payload["preview"]["execution"])
+        assert impact["after_results"] is True and impact["effect"].startswith("reported only")
+        view = (await client.get(base)).json()["data"]
+        assert view["drafts"]["H1"]["text"].startswith("The locked rule")
+        assert view["requests"][0]["to"] == "data"
+        assert view["conclusions"] == {}  # a draft is never the researcher's conclusion
         before = len((await client.get(base)).json()["data"]["deviations"])
         approved = await client.post(
             f"{s.base}/{exec_ws['id']}/sessions/{sess['id']}/approvals",
@@ -343,12 +432,38 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
                 headers=s.headers,
             )  # fmt: skip
             assert wrote.status_code == 201, wrote.text
+        # an independent reviewer reads the work once before the package; its point is a limit
+        reviewer = ScriptedModel([
+            # it answers without reading: not a review, so the next package asks again
+            [assistant_message("All good.")],
+            [function_call("review_read", {}, call_id="rv")],
+            [function_call("review_point", {"on": "H1", "text": "The draft leans on one fork.",
+                                            "evidence": ["forks"]}, call_id="pt")],
+            [assistant_message("One point.")],
+        ])  # fmt: skip
+        reviewer.model = "independent-execution-reviewer"
+        harness.app.state.workspace_models = lambda role: (
+            reviewer if role == Role.CRITIC else s.model
+        )
+        unread = await client.post(f"{base}/package", json={"title": "Campaign family"},
+                                   headers=s.headers)  # fmt: skip
+        assert unread.status_code == 201, unread.text
+        unread = zipfile.ZipFile(io.BytesIO((await client.get(f"{base}/package.zip")).content))
+        assert "Not independently reviewed: the review ended with no reading" in (
+            unread.read("research-package/report.md").decode()
+        )
         packed = await client.post(f"{base}/package", json={"title": "Campaign family"},
                                    headers=s.headers)  # fmt: skip
         assert packed.status_code == 201, packed.text
+        reviews = [r for r in await records(harness, exec_ws["id"])
+                   if r.kind == "execution.critique"]  # fmt: skip
+        assert [r.payload["state"] for r in reviews] == ["failed", "done"]
         files = set(packed.json()["data"]["files"])
         assert {"report.md", "ro-crate-metadata.json", "SHA256SUMS", "products.json"} <= files
         assert {f"protocols/{v['id']}.json" for v in views} <= files
+        # each run's plan, so it can be done again from the data
+        assert {f"plans/{v['id']}-{part}.json" for v in views for part in ("development",
+                "sealed")} <= files  # fmt: skip
 
         got = await client.get(f"{base}/package.zip")
         assert got.status_code == 200
@@ -358,6 +473,37 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "(the researcher's own words)" in report
         assert "| H1 on the sealed rows |" in report and "H1: H1:" not in report
         assert "Read the bootstrap seed from the standard" in report
+        # the analyses a comparison of groups plans beside the main one are the assistant's
+        assert "### The other analyses locked beside the main one" in report
+        assert "robust standard errors" in report and "Carried out by the assistant" in report
+        assert "### Analyses beside the plan (exploration)" in report
+        # what was tried and failed, and a locked fork nobody ran, are said
+        assert "Analyses the assistant tried that gave no result:" in report
+        assert "one row: an item over fewer than" in report
+        assert "**Not carried out**" in report
+        # a reader with the clean table runs the package again and gets the same numbers
+        assert "`python rerun.py <clean table>`" in report
+        package = await _unpacked(harness, exec_ws, archive, tmp_path)
+        again = subprocess.run(
+            [sys.executable, "rerun.py", str(tmp_path / "clean.parquet")],
+            cwd=package, capture_output=True, text=True,
+        )  # fmt: skip
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert again.stdout.count("the same numbers") == 4
+        # a frozen number that is not what the data give is found
+        one = next((package / "results").glob("*-sealed.json"))
+        wrong = json.loads(one.read_text("utf-8"))
+        wrong["items"][0]["evidence"]["estimate"] += 0.01
+        one.write_text(json.dumps(wrong), "utf-8")
+        again = subprocess.run(
+            [sys.executable, "rerun.py", str(tmp_path / "clean.parquet"), one.stem],
+            cwd=package, capture_output=True, text=True,
+        )  # fmt: skip
+        assert again.returncode == 1 and "DIFFERENT" in again.stdout
+        assert "Asked of the data Workspace and not part of this result" in report
+        assert "An independent reviewer (independent-execution-reviewer) noted, on H1" in report
+        assert "research-package/analyses/" in "".join(archive.namelist())
+        assert "research-package/code/platform/analysis_prelude.py" in archive.namelist()
         products = json.loads(archive.read("research-package/products.json"))
         assert {p["stage"] for p in products} >= {"data", "design", "execution"}
         crate = json.loads(archive.read("research-package/ro-crate-metadata.json"))
@@ -407,6 +553,21 @@ def _bcw() -> tuple[bytes, str, str]:
 
 
 TABLES = {"bank": _bank, "bcw": _bcw}
+#: what names the unit of a row, as the researcher confirms it: the calls of one month share one
+#: state of the economy (26 values along the file), so a month is kept whole on one side
+UNITS = {"bank": ["cons.conf.idx", "cons.price.idx", "nr.employed"], "bcw": []}
+
+#: the assistant's analysis in a live run: the class-weighted arm fitted on the development rows,
+#: its predicted risk against the observed share on the sealed rows, by fifth of predicted risk
+CALIBRATION = """
+arm = next(c["id"] for c in plan["configs"] if "class_weight" in str(c["arm"]))
+d = predictions(arm)
+items = []
+for k, g in d.groupby(pd.qcut(d.p, 5, labels=False, duplicates="drop")):
+    items.append({"label": f"fifth {k + 1}: observed share", "estimate": g.y.mean(), "n": len(g)})
+    items.append({"label": f"fifth {k + 1}: mean predicted", "estimate": g.p.mean(), "n": len(g)})
+save(items, "the first class-weighted model only")
+"""
 
 
 @pytest.fixture
@@ -422,8 +583,29 @@ async def _data(harness, client, s, name: str) -> dict:
     dataset = await _upload(client, s, content, name, filename=f"{name}.csv")
     intake = await _intake(client, s, dataset)
     ws = await _opened(client, s, intake["id"], "predict_or_test", outcome=outcome, name=name)
-    await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
-    await _job(harness, client, s, ws, "seal", {"method": "random", "fraction": 0.2})
+    seen = await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
+    user = s.session["user"]["id"]
+    for column in UNITS[name]:
+        # a meaning first, as the data stage's assistant proposes one, then the role confirmed
+        await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(ws["id"]),
+            lambda r, c=column: propose_meaning(
+                data_service.cleaning(r), column=c, meaning=f"the month's {c}", role="unit",
+                by=user,
+            ),
+            Actor("user", UUID(user), None),
+        )  # fmt: skip
+        said = await client.post(f"{s.base}/{ws['id']}/data/dictionary/{column}/confirm",
+                                 json={"role": "unit"}, headers=s.headers)  # fmt: skip
+        assert said.status_code == 200, said.text
+    if UNITS[name]:
+        seen = await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
+    advice = seen["recommendation"]  # the seal the data stage recommends, as a careful user takes
+    print("SEAL", name, advice)
+    assert (advice["method"] == "by_group") == bool(UNITS[name]), advice
+    await _job(harness, client, s, ws, "seal",
+               {"method": advice["method"], "fraction": advice["fraction"] or 0.2,
+                "columns": advice["columns"]})  # fmt: skip
     await _job(
         harness,
         client,
@@ -441,7 +623,7 @@ async def _data(harness, client, s, name: str) -> dict:
 @pytest.mark.usefixtures("confirmable", "docker_sandbox")
 @pytest.mark.parametrize("name", ["bank", "bcw"])
 async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
-    harness: Harness, name: str
+    harness: Harness, name: str, tmp_path: Path
 ):
     async with harness.client() as client:
         s = await study(harness, client)
@@ -482,7 +664,8 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         assert started.status_code == 202, started.text
         await design_jobs(harness.app.state).settle()
         view = (await client.get(url)).json()["data"]
-        assert view["protocol"]["dry_run"]["status"] == "passed", view["protocol"]["dry_run"]
+        tried = view["protocol"]["dry_run"]
+        assert tried["status"] == "passed", json.dumps(tried["problems"])[:1500]
         assert view["protocol"]["ceiling"]["basis"] == "sealed_part", view["protocol"]["ceiling"]
         await _lock(harness, design_ws, view, user)
 
@@ -528,10 +711,49 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
         readings = read.json()["data"]["readings"]
         sealed = [r for r in readings if r["part"] == "sealed"]
         assert sealed and all(r["level"] == "confirmation" for r in sealed), sealed
+        forks = read.json()["data"]["forks"]
+        recheck = [f for f in forks if f["fork"] == "unseen_seeds_recheck"]
+        assert recheck and all(f["decision"] for f in recheck), forks
+        # the assistant's own analysis of the sealed rows, in the same Docker sandbox
+        async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
+            held = await db.get(Workspace, UUID(exec_ws["id"]))
+        analysed = await analyse(
+            harness.app.state, held, design=view["id"], part="sealed",
+            purpose="Calibration of the class-weighted arm by fifth", code=CALIBRATION,
+            fork=None, user_id=UUID(user), actor_label="assistant:live",
+        )  # fmt: skip
+        assert analysed["failure"] is None and analysed["reproduced"] is True, analysed
+        agent = None
+        if os.environ.get("LOGOS_AGENT_MODEL"):
+            # the assistant on its real model: it analyses beside the plan and drafts the
+            # conclusion; the researcher's conclusion below is still their own
+            harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+            # the models of the environment, not the harness's scripted one
+            harness.app.state.workspace_models = None
+            sess = await agent_session(client, s, exec_ws["id"])
+            ask = (
+                "The family is read. Carry out the forks of the plan that are yours, look at the "
+                "sealed predictions as a careful analyst would (calibration, errors by group) "
+                "with execution_analyse, then draft the conclusion."
+            )
+            await turn(harness, client, s, exec_ws["id"], sess["id"], ask)
+            agent = (await client.get(base)).json()["data"]
+            # its own, not the one this test ran before it
+            own = [a for a in agent["analyses"] if a["seq"] > analysed["seq"]]
+            OUT.mkdir(parents=True, exist_ok=True)
+            written = [r.payload for r in await records(harness, exec_ws["id"])
+                       if r.kind == "execution.analysis"]  # fmt: skip
+            (OUT / f"agent-{name}.json").write_text(json.dumps(written, indent=2), "utf-8")
+            assert any(a["result"] for a in own), own
+            assert agent["drafts"], "the assistant drafted no conclusion"
         await client.post(
             f"{base}/conclusions",
             json={"member": readings[0]["member"],
-                  "text": "Read from the sealed rows: see the interval beside the conclusion."},
+                  "text": " ".join(
+                      f"{r['item']}: {r['decision']['text']}, {r['decision']['estimate']:.4f} "
+                      f"[{r['decision']['interval'][0]:.4f}, {r['decision']['interval'][1]:.4f}]; "
+                      "no gain of 0.02 was shown on this table."
+                      for r in sealed)},
             headers=s.headers,
         )  # fmt: skip
         packed = await client.post(f"{base}/package", json={"title": f"{name}: class weighting"},
@@ -550,8 +772,18 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
                                        for i in json.loads(archive.read(n))["items"]}
             for n in names if "results/" in n
         }  # fmt: skip
-        assert methods == {"sealed": {"paired_bootstrap"},
-                           "development": {"corrected_resampled_t"}}, methods  # fmt: skip
+        # rows in order are read over a few origins, whose spread decides nothing
+        lead = {"bank": "corrected_resampled_t", "bcw": "spread"}[name]
+        assert methods == {"sealed": {"paired_bootstrap"}, "development": {lead}}, methods
+        # run again from the clean table, in the image the platform ran it in
+        package = await _unpacked(harness, exec_ws, archive, tmp_path)
+        again = subprocess.run(
+            ["docker", "run", "--rm", "--network", "none", "--user", "root",
+             "-v", f"{tmp_path}:/p", "-w", "/p/research-package", sandbox_image(),
+             "python3", "rerun.py", "/p/clean.parquet"],
+            capture_output=True, text=True,
+        )  # fmt: skip
+        assert package.is_dir() and again.returncode == 0, again.stdout + again.stderr
         # no row of the table left in the package: an id or a full row of the uploaded file
         body = b"".join(archive.read(n) for n in names)
         content, _, _ = TABLES[name]()
@@ -559,7 +791,9 @@ async def test_a_comparison_of_methods_on_a_bench_table_runs_confirms_and_packs(
             assert line not in body
         events = [r.kind for r in await records(harness, exec_ws["id"])]
         (OUT / f"execution-{name}.json").write_text(
-            json.dumps({"state": state, "readings": readings, "events": events}, indent=2),
+            json.dumps(
+                {"state": state, "readings": readings, "events": events, "agent": agent}, indent=2
+            ),  # fmt: skip
             encoding="utf-8",
         )
         assert UUID(exec_ws["id"])

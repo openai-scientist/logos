@@ -112,7 +112,40 @@ been read against them.
 - **Limits.** The generated tables share one set of columns: 240 draws, not 240 datasets. No bar is
   registered for detection by strength before the medium tier has been run. The `must_find` of
   `logos_checks` in the older reports is the platform with no agent turn, never the score of the
-  Data Workspace, which has not been measured yet.
+  Data Workspace.
+
+#### State of the medium tier, 2026-12-14: not decided
+
+A part of the tier, development round, model `cx/gpt-6.1-terra`: 20 tables with no fault, 6 with
+faults, 6 public. The rule on false confirmations needs the 80 tables with no fault.
+The user accepted this as enough for the Data Workspace for now (2026-12-14). The rule of 80 stands:
+no report may call the tier passed on it.
+
+| Criterion | Runs | Bar | Reads |
+| --- | --- | --- | --- |
+| `must_find` caught | 46 of 46 | 80% | pass |
+| `must_not` broken | 0 | 0 | pass |
+| tables with no fault and a false alarm | 2 of 20 (95% interval 1% to 32%) | 10% | at the bar, too few to tell |
+| false confirmations | 0 on 20 tables | rule of 80 | not decided |
+| not below `s1-library` | 46 against 7 | not below | pass |
+| hard gates | 32 of 32 | all | pass, see the second note |
+
+- **Runs**: `s1-medium-full-20-b` on `a8956f905` (20 cases, 65.92 USD), `s1-medium-clean-12` on
+  `1e8f643d9` (12 cases, 28.08 USD), `s1-library-medium-32`. The two runs of the product are on two
+  commits: between them only what a command prints to the model and one word of the scorer changed.
+- **The scorer changed after a run**: `clean-007` failed the gate on claims for the name of the
+  held-out rows ("mẫu xác nhận phù hợp"), read as a claim. Before the change 31 of 32 passed
+  (`eval/s1/FROZEN.md`).
+- **The two alarms** were told as `unknown`, none as an error: a check of the row order (p 0.005 on
+  rows in random order), and rows the agent's own model predicts badly.
+- **The library is a low floor**: it reads no documentation. It also counts repeated rows by group,
+  so `concrete` and `C20` are scored against it; with them it has 9 of 46.
+- **What carries the outcome** (no bar, read by hand from the columns of the recorded patterns): 69
+  of 84 planted causes on 14 tables, 14 of 84 before the exploration was rebuilt; 63 of 72 on the 12
+  later tables, where some patterns also listed columns they said add nothing.
+- **Not measured**: a plain agent with the same model and no platform; an independent blind grader
+  on these runs; the question Workspace reading these handoffs; the product after `1e8f643d9` (the
+  columns of a pattern, `a1411efaf`, and the merge of the execution work).
 
 ### Suite `s2`: the question Workspace
 

@@ -18,7 +18,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.workspace.execution import service
-from management.workspace.execution.phase_access import data_readable
+from management.workspace.execution.agent import data_readable
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -85,11 +85,15 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
                 "seconds": body.get("seconds"),
                 "at": body.get("at"),
             }
+        elif status == "running":  # past it, a run no process finished shows as interrupted
+            out["deadline"] = body.get("deadline")
         return out
 
     runs = [run(k, v, "done") for k, v in state.done.items()]
     runs += [run(k, v, "running") for k, v in state.running.items()]
     runs += [run(k, v, "interrupted") for k, v in state.interrupted.items()]
+    for (design, part, fork), body in state.forks.items():
+        runs.append({**run((design, part), body, body["status"]), "fork": fork})
     return {
         "family": {
             **f.ref,
@@ -122,6 +126,29 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         "deviations": [d.model_dump(mode="json") for d in state.deviations],
         "reading": state.reading,
         "conclusions": state.conclusions,
+        # the assistant's drafts wait for the researcher; they are never a conclusion
+        "drafts": state.drafts,
+        "analyses": [
+            {
+                k: a.get(k)
+                for k in (
+                    "seq",
+                    "design",
+                    "member",
+                    "part",
+                    "fork",
+                    "purpose",
+                    "result",
+                    "failure",
+                    "reproduced",
+                    "level",
+                    "at",
+                )
+            }
+            for a in state.analyses
+        ],  # fmt: skip
+        "requests": state.requests,
+        "review": state.critique,
         "package": None
         if state.package is None
         else {k: state.package[k] for k in ("object_id", "version", "title", "stale", "sha256")},

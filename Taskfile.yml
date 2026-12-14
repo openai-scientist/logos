@@ -16,7 +16,6 @@ vars:
   DIR_logos-data: packages/data
   DIR_logos-question: packages/question
   DIR_logos-runner: services/runner
-  DIR_logos-execution: stages/execution
   DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
   DIR_logos-connectors: packages/connectors
@@ -115,11 +114,6 @@ tasks:
         msg: set PLATFORM_POSTGRES_TEST_URL (postgresql+asyncpg://...), else the tests are skipped
     cmds:
       - uv run --package management pytest services/management/tests -q -k "concurrency or heavy_work" -p no:cacheprovider -p no:xdist {{.CLI_ARGS}}
-
-  bench:recovery:
-    desc: "Full recovery bench of the registry and the judge rules (about 10 minutes on 4 worker processes); report in .cache/bench/recovery.json"
-    cmds:
-      - uv run --package logos-execution pytest stages/execution/tests/bench -m bench -q -s
 
   bench:
     desc: "One runner for every bench suite, run by hand, in no test tier: task bench -- run --suite S --tier small|medium|large (--fake-model | --max-usd X) [--repeats K] [--jobs N] [--case ID...] [--run NAME] (needs a running stack; a real model costs money) | estimate --suite S --tier T [--from RUN] | register --suite S | report --run NAME [--before NAME] [--baseline NAME] | rescore --run NAME | salt --to FILE | fetch | packet --run NAME... --to DIR | marks --packet DIR --first A --second B; suites s1, s1-library, s2, s2-plain, s2-sheet; see eval/BENCHMARKS.md"

@@ -5,8 +5,9 @@ Its state is the Study Record, folded (nothing else holds it):
 - the family is the ``design.handed`` object an accepted link pinned (``family_of``);
 - ``execution.run_started`` / ``execution.run_done``: each run of one design on one part of the
   rows, the second holding the frozen result with its hash, the code check, the environment and
-  the hashes of every file the sandbox ran. A run started with no end and no task alive in this
-  process was interrupted (a restart): it may be started again, and nothing it began is kept;
+  the hashes of every file the sandbox ran. A run started with no end is interrupted once its
+  task is gone from the process that started it, or, seen from another process, once its
+  deadline passed (``_lost``): it may be started again, and nothing it began is kept;
 - ``execution.seal_opened``: the sealed rows opened once for the family, with the reason, also
   read by every other Workspace of the project (a seal opened here is spent for a later design);
 - ``execution.deviation``: a change from a locked Protocol, with what, why and when;
@@ -22,26 +23,29 @@ conclusion depends on the order the runs finished in."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import io
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 from logos_design.standard import load
-from logos_execution_core import package, report
-from logos_execution_core.family import Member, read_family
-from logos_execution_core.label import Deviation, label
-from logos_execution_core.phases import Progress
-from logos_execution_core.plan import Part, run_plan
-from logos_execution_core.results import Result, read
+from logos_execution import package, report
+from logos_execution.family import Member, read_family
+from logos_execution.forks import ForkReading, plan_of, read_forks, source_of, variants
+from logos_execution.label import Deviation, label
+from logos_execution.phases import Progress
+from logos_execution.plan import Part, run_plan
+from logos_execution.results import Arm, Result, read
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -59,8 +63,19 @@ DEVIATION = "execution.deviation"
 READ = "execution.read"
 CONCLUSION = "execution.conclusion"
 PACKAGE = "execution.package"
+#: an analysis the assistant wrote beside the locked one (``analyse``)
+ANALYSIS = "execution.analysis"
+#: the assistant's draft of a conclusion, for the researcher; a request to an earlier Workspace
+DRAFTED = "execution.conclusion_drafted"
+REQUEST = "execution.request"
+#: the independent reviewer's reading of the work, before the package (``critic``)
+CRITIQUE = "execution.critique"
 #: the sandbox slots the runs of every Workspace share in one process
 SLOTS = 4
+#: past a run's time budget, what a run may still take to write its end (reading, scoring, writing)
+GRACE_SECONDS = 300
+#: this process: a run it started and no longer runs was cut short by a crash
+WORKER = uuid4().hex
 _tasks: dict[str, asyncio.Task] = {}
 
 
@@ -150,6 +165,23 @@ class State:
     done: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     running: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
     interrupted: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    #: the runs of the forks the code carries out, by (design, part, fork)
+    forks: dict[tuple[str, str, str], dict[str, Any]] = field(default_factory=dict)
+    #: the assistant's analyses, in the order they ran
+    analyses: list[dict[str, Any]] = field(default_factory=list)
+    drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    requests: list[dict[str, Any]] = field(default_factory=list)
+    critique: dict[str, Any] | None = None
+
+    def basis(self) -> str:
+        """What a review reads: it is done again once any of it changed."""
+        return check.sha256(json.dumps({
+            "reading": self.reading, "conclusions": self.conclusions,
+            "deviations": [d.model_dump(mode="json") for d in self.deviations],
+            "analyses": [a["seq"] for a in self.analyses],
+            "requests": [q["seq"] for q in self.requests],
+        }, sort_keys=True, default=str))  # fmt: skip
+
     seal: dict[str, Any] | None = None
     deviations: list[Deviation] = field(default_factory=list)
     reading: dict[str, Any] | None = None
@@ -165,6 +197,19 @@ class State:
     def needed(self) -> list[tuple[str, str]]:
         f = self.family
         return [] if f is None else [(d, p) for d in f.protocols for p in f.parts(d)]
+
+    def forks_needed(self) -> list[tuple[str, str, str]]:
+        """The fork runs code carries out: on the design's last part (the sealed rows of a
+        confirmation, else the development rows), beside its main run."""
+        f = self.family
+        if f is None:
+            return []
+        return [
+            (d, f.parts(d)[-1], v.id)
+            for d, p in f.protocols.items()
+            for v in variants(p)
+            if v.kind == "run"
+        ]
 
 
 def _mine(payload: dict[str, Any], family: Family) -> bool:
@@ -193,6 +238,25 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             continue
         if not _mine(body, family):
             continue
+        if row.kind == CRITIQUE:
+            state.critique = {**body, "seq": row.seq}
+            continue
+        if row.kind == DRAFTED:
+            state.drafts[body["member"]] = {**body, "seq": row.seq}
+            continue
+        if row.kind == REQUEST:
+            state.requests.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
+            continue
+        if row.kind == ANALYSIS:
+            state.analyses.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
+            continue
+        if body.get("fork"):
+            fork_key = (body.get("design"), body.get("part"), body["fork"])
+            if row.kind == STARTED:
+                state.forks[fork_key] = {**body, "status": "running"}
+            elif row.kind == DONE:
+                state.forks[fork_key] = {**body, "status": "done", "at": row.created_at.isoformat()}
+            continue
         key = (body.get("design"), body.get("part"))
         if row.kind == STARTED:
             state.running[key] = {**body, "seq": row.seq}
@@ -209,11 +273,26 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             state.reading = {**body, "seq": row.seq}
         elif row.kind == CONCLUSION:
             state.conclusions[body["member"]] = {**body, "seq": row.seq}
+    now = datetime.now(UTC)
     for key, started in list(state.running.items()):
-        task = _tasks.get(started["job_id"])
-        if task is None or task.done():
+        if _lost(started, now):
             state.interrupted[key] = state.running.pop(key)
+    for key, body in state.forks.items():
+        if body["status"] == "running" and _lost(body, now):
+            body["status"] = "interrupted"
     return state
+
+
+def _lost(started: dict[str, Any], now: datetime) -> bool:
+    """Whether a run with no end in the record will never write one. A run of this process is
+    lost once its task is gone; a run of another process (another worker, or this server before
+    a restart) once its deadline passed: its time budget for each wave of runs ahead of it in its
+    process's slots, and the grace to write its end."""
+    if started.get("worker") == WORKER:
+        task = _tasks.get(started["job_id"])
+        return task is None or task.done()
+    deadline = started.get("deadline")
+    return deadline is None or now > datetime.fromisoformat(deadline)
 
 
 def progress(state: State, *, data_readable: bool | None = None) -> Progress:
@@ -334,6 +413,15 @@ async def _write(
         )
 
 
+def _split(whole: pd.DataFrame, development: pd.DataFrame) -> dict[str, Any]:
+    """Which rows of the version are sealed, by position: one bit a row, never a value."""
+    sealed = ~whole.index.isin(development.index)
+    return {
+        "rows": int(len(whole)),
+        "sealed": base64.b64encode(np.packbits(sealed).tobytes()).decode("ascii"),
+    }
+
+
 async def _execute(
     app_state,
     workspace_id: UUID,
@@ -342,12 +430,19 @@ async def _execute(
     part: Part,
     job_id: str,
     user_id: UUID,
+    fork: str | None = None,
 ) -> None:
     from management.workspace.design.run import UNAVAILABLE, _sandbox
 
     member = family.member(design)
     protocol = family.protocols[design]
     base = {"family": family.ref, "design": design, "part": part, "job_id": job_id}
+    variant = None
+    run_source = member["run_source"]
+    if fork is not None:
+        variant = next(v for v in variants(protocol) if v.id == fork)
+        base["fork"] = fork
+        run_source = source_of(protocol, variant) or run_source
     started = datetime.now(UTC)
     try:
         async with _semaphore(app_state):
@@ -358,12 +453,15 @@ async def _execute(
             table, train_rows, read_facts = await run_in_threadpool(
                 _table, protocol, part, whole, development
             )
+            split = _split(whole, development)
             s = load(protocol.standard)
             plan = run_plan(protocol, part, train_rows=train_rows, standard=s)
+            if variant is not None:
+                plan = plan_of(protocol, variant, plan)
             sent = check.sandbox_files()
             files = {
                 **sent,
-                "runfn.py": member["run_source"].encode("utf-8"),
+                "runfn.py": run_source.encode("utf-8"),
                 "plan.json": json.dumps(plan).encode("utf-8"),
                 "table.parquet": table,
             }
@@ -399,9 +497,7 @@ async def _execute(
     result = read(
         protocol, design=design, member=member["member"], part=part, facts=facts, scores=scores
     )
-    checked = check.report(
-        protocol, facts, scores, run_source=member["run_source"], sent=sent, attempt=1
-    )
+    checked = check.report(protocol, facts, scores, run_source=run_source, sent=sent, attempt=1)
     payload = {
         **base,
         "summary": f"{design} ran on the {part} rows: {len(result.items)} result(s) frozen.",
@@ -417,6 +513,9 @@ async def _execute(
             name: check.sha256(body) for name, body in files.items() if name != "table.parquet"
         },
         "plan_sha256": check.sha256(json.dumps(plan, sort_keys=True)),
+        # what the sandbox was told to do, so the run can be done again from the data
+        "plan": plan,
+        "split": split,
         "data": read_facts,
         "seconds": round((datetime.now(UTC) - started).total_seconds(), 2),
     }
@@ -447,13 +546,24 @@ async def start_runs(
                 )
         await runs.ensure_open(db, app_state, held, actor_user_id=user_id, title="Execution")
         started = []
+        now = datetime.now(UTC)
+        jobs: list[tuple[str, str | None]] = []
         for design in wanted:
             family.member(design)
-            key = (design, part)
-            done = state.done.get(key)
-            if key in state.running or (done is not None and "failure" not in done):
-                continue
+            done = state.done.get((design, part))
+            if (design, part) not in state.running and (done is None or "failure" in done):
+                jobs.append((design, None))
+        for design, at, fork in state.forks_needed():
+            if design in wanted and at == part:
+                had = state.forks.get((design, part, fork))
+                if had is None or had["status"] == "interrupted" or "failure" in had:
+                    jobs.append((design, fork))
+        for design, fork in jobs:
             job_id = str(uuid4())
+            budget = float(load(family.protocols[design].standard).execution["budget_minutes"]) * 60
+            waves = (len(_tasks) + len(started)) // SLOTS + 1
+            deadline = now + timedelta(seconds=waves * budget + GRACE_SECONDS)
+            what = f"{design} on the {part} rows" + (f" ({fork})" if fork else "")
             await append_record(
                 db,
                 workspace.id,
@@ -465,16 +575,20 @@ async def start_runs(
                     "design": design,
                     "part": part,
                     "job_id": job_id,
-                    "summary": f"Started {design} on the {part} rows.",
+                    "worker": WORKER,
+                    "deadline": deadline.isoformat(),
+                    **({"fork": fork} if fork else {}),
+                    "summary": f"Started {what}.",
                 },
             )
-            started.append({"design": design, "part": part, "job_id": job_id})
+            started.append({"design": design, "part": part, "job_id": job_id, "fork": fork})
     for job in started:
         task = asyncio.create_task(
             _execute(
-                app_state, workspace.id, family, job["design"], job["part"], job["job_id"], user_id
+                app_state, workspace.id, family, job["design"], job["part"], job["job_id"],
+                user_id, job["fork"],
             )
-        )
+        )  # fmt: skip
         _tasks[job["job_id"]] = task
         task.add_done_callback(lambda t, j=job["job_id"]: _tasks.pop(j, None))
     return started
@@ -642,6 +756,11 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
         if state.reading is not None:
             return state.reading
         open_ = [f"{d} ({p})" for d, p in state.needed() if (d, p) not in state.done]
+        open_ += [
+            f"{d} ({p}, {k})"
+            for d, p, k in state.forks_needed()
+            if (state.forks.get((d, p, k)) or {}).get("status") != "done"
+        ]
         if open_:
             raise APIError(
                 409,
@@ -650,9 +769,11 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
             )
         members, missing = members_of(state)
         readings = read_family(members)
+        forks = _fork_readings(state, members, readings)
         body = {
             "family": state.family.ref,
             "readings": [r.model_dump(mode="json") for r in readings],
+            "forks": [f.model_dump(mode="json") for f in forks],
             "not_computed": missing,
             "results": {
                 f"{m.design}/{m.result.part}": state.done[(m.design, m.result.part)][
@@ -666,6 +787,65 @@ async def read_results(app_state, workspace: Workspace, *, user_id: UUID) -> dic
             db, workspace.id, kind=READ, payload=body, actor_kind="user", actor_user_id=user_id
         )
         return body
+
+
+def _fork_readings(state: State, members: list[Member], readings) -> list:
+    """Every fork of each design on each part it runs, beside the main conclusion."""
+    from logos_execution.family import _alpha
+
+    out = []
+    for m in members:
+        main = {
+            r.key.rsplit("/", 1)[1]: (r.decision.conclusion if r.decision else None)
+            for r in readings
+            if r.design == m.design and r.part == m.result.part
+        }
+        runs = {
+            k: Result.model_validate(body["result"])
+            for (d, part, k), body in state.forks.items()
+            if d == m.design and part == m.result.part and "result" in body
+        }
+        found = read_forks(
+            m.protocol, design=m.design, member=m.result.member, part=m.result.part,
+            main=m.result, main_conclusions=main, runs=runs, alpha=_alpha(m.protocol),
+        )  # fmt: skip
+        # a run fork runs on the design's last part, the Bayesian t reads the development
+        # folds, and a fork code does not run is listed once, on the last part
+        last = state.family.parts(m.design)[-1]
+        out += [
+            f for f in found
+            if (f.kind == "computed" and m.result.part == "development")
+            or (f.kind != "computed" and m.result.part == last)
+        ]  # fmt: skip
+    return out
+
+
+def _carried_out(state: State) -> list[ForkReading]:
+    """The forks as read, each one the assistant carried out pointing to its analysis."""
+    done_by = {
+        (a["design"], a["fork"]): a["seq"]
+        for a in state.analyses
+        if a.get("fork") and a.get("result")
+    }
+    out = []
+    for raw in (state.reading or {}).get("forks") or []:
+        f = ForkReading.model_validate(raw)
+        seq = done_by.get((f.design, f.fork))
+        if f.kind == "agent" and seq is not None:
+            f = f.model_copy(update={"why": f"Carried out by the assistant: analysis #{seq}, "
+                                            "an exploration (see below)."})  # fmt: skip
+        elif f.kind == "agent":
+            tried = [
+                f"#{a['seq']}"
+                for a in state.analyses
+                if a["design"] == f.design and a.get("fork") == f.fork
+            ]
+            why = f"**Not carried out**: {', '.join(tried)} gave no result." if tried else (
+                "**Not carried out**: locked beside the main analysis and never run."
+            )  # fmt: skip
+            f = f.model_copy(update={"why": why})
+        out.append(f)
+    return out
 
 
 async def conclude(
@@ -770,29 +950,100 @@ async def _products(db: AsyncSession, workspace: Workspace, state: State) -> lis
     return found
 
 
+def render(state: State, products: list[package.Product], title: str) -> str:
+    """The report: what the reviewer reads, and with its points, what the package holds."""
+    from logos_execution.family import Reading
+
+    f = state.family
+    assert f is not None and state.reading is not None
+    readings = [Reading.model_validate(r) for r in state.reading["readings"]]
+    limitations = [x for r in readings for x in r.reasons if r.level != "confirmation"]
+    # what Execution asked of an earlier Workspace stays open in this package
+    limitations += [
+        f"Asked of the {q['to']} Workspace and not part of this result: {q['what']} ({q['why']})"
+        for q in state.requests
+    ]
+    review = state.critique
+    if review is not None and review["state"] == "done":
+        limitations += [
+            f"An independent reviewer ({review['model']}) noted, on {p['on']}: {p['text']}"
+            for p in review["points"]
+        ]
+        if not review["points"]:
+            limitations.append(
+                f"An independent reviewer ({review['model']}) read the work and noted no point."
+            )
+    elif review is not None:
+        limitations.append(f"Not independently reviewed: {review['reason']}")
+    return report.render(
+        title=title,
+        products=products,
+        protocols=f.protocols,
+        readings=readings,
+        deviations=state.deviations,
+        conclusions={k: v["text"] for k, v in state.conclusions.items()},
+        limitations=limitations,
+        not_computed=state.reading["not_computed"],
+        forks=_carried_out(state),
+        analyses=state.analyses,
+        arms=[
+            (str(done["result"]["member"]), part, Arm.model_validate(a))
+            for (_, part), done in sorted(state.done.items())
+            for a in (done.get("result") or {}).get("arms") or []
+        ],
+    )
+
+
+def _splits(state: State) -> dict[str, Any] | None:
+    """``splits.json``: the rows each run read, for ``rerun.py``; None for runs made before the
+    split was kept."""
+    f = state.family
+    runs = {k: d for k, d in state.done.items() if "result" in d}
+    if f is None or not runs or any("split" not in d for d in runs.values()):
+        return None
+    first = next(iter(runs.values()))["split"]
+    if any(d["split"] != first for d in runs.values()):
+        return None
+    return {
+        "clean_version_id": f.data["clean_version_id"],
+        "clean_sha256": f.data["clean_sha256"],
+        **first,
+        "runs": {
+            f"{design}-{part}": {
+                "design": design,
+                "part": part,
+                "columns": d["data"]["columns"],
+                # a registered method reads the sealed rows alone, a model the development ones too
+                "sealed_only": "train_rows" not in d["plan"],
+            }
+            for (design, part), d in runs.items()
+        },
+    }
+
+
 async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
-    """The research package, as a committed object holding its files (text, no row of data)."""
+    """The research package, as a committed object holding its files (text, no row of data).
+    The independent reviewer reads the work first, once for what it is now (``critic``)."""
+    from management.workspace.execution import critic
+
+    async with study_reads(app_state, workspace.id) as db:
+        state = await state_of(db, workspace)
+    if state.reading is not None and (
+        state.critique is None
+        or state.critique["basis"] != state.basis()
+        or state.critique["state"] == "failed"
+    ):
+        await critic.review(app_state, workspace, user_id=user_id)
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
         f = state.family
         if f is None or state.reading is None:
             raise APIError(409, "NOT_READ", "Read the results before assembling the package")
+        if state.critique is None or state.critique["basis"] != state.basis():
+            raise APIError(409, "NOT_REVIEWED", "The work changed since its review: review again")
         products = await _products(db, held, state)
-        from logos_execution_core.family import Reading
-
-        readings = [Reading.model_validate(r) for r in state.reading["readings"]]
-        limitations = [x for r in readings for x in r.reasons if r.level != "confirmation"]
-        text = report.render(
-            title=title,
-            products=products,
-            protocols=f.protocols,
-            readings=readings,
-            deviations=state.deviations,
-            conclusions={k: v["text"] for k, v in state.conclusions.items()},
-            limitations=limitations,
-            not_computed=state.reading["not_computed"],
-        )
+        text = render(state, products, title)
         files: dict[str, bytes] = {
             "report.md": text.encode("utf-8"),
             "readings.json": json.dumps(state.reading["readings"], indent=2).encode("utf-8"),
@@ -800,6 +1051,29 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 [d.model_dump(mode="json") for d in state.deviations], indent=2
             ).encode("utf-8"),
         }
+        for (design, part), done in state.done.items():
+            if "plan" in done:
+                files[f"plans/{design}-{part}.json"] = json.dumps(done["plan"], indent=2).encode()
+        splits = _splits(state)
+        if splits is not None:
+            files["splits.json"] = json.dumps(splits, indent=2).encode("utf-8")
+        if state.analyses:  # the names every analysis starts with
+            from management.workspace.execution.analyse import PRELUDE
+
+            files["code/platform/analysis_prelude.py"] = PRELUDE.encode("utf-8")
+        for a in state.analyses:
+            files[f"analyses/{a['seq']}.json"] = json.dumps(
+                {k: a.get(k) for k in ("design", "member", "part", "fork", "purpose", "result",
+                 "failure", "reproduced", "level", "code_sha256", "table_sha256", "at")},
+                indent=2,
+            ).encode("utf-8")  # fmt: skip
+            files[f"analyses/{a['seq']}.py"] = str(a.get("code") or "").encode("utf-8")
+        for (design, part, fork), done in state.forks.items():
+            if "result" in done:
+                fork_name = fork.replace(":", "-")
+                files[f"forks/{design}-{part}-{fork_name}.json"] = json.dumps(
+                    {"result": done["result"], "plan": done.get("plan")}, indent=2
+                ).encode("utf-8")
         if state.seal is not None:  # the one opening of the sealed rows, as the record holds it
             files["seal.json"] = json.dumps(
                 {k: state.seal.get(k) for k in

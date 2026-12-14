@@ -1,0 +1,28 @@
+"""The Bayesian correlated t against the corrected resampled t it shares its scale with."""
+
+import pytest
+from scipy import stats
+
+from logos_execution.evidence import corrected_t
+from logos_execution.forks import correlated_t
+
+
+@pytest.mark.parametrize("diffs", [[0.01, 0.03, 0.02, 0.04, 0.0], [-0.02, 0.01, -0.01, 0.0, -0.03]])
+def test_the_posterior_shares_the_corrected_t_scale(diffs):
+    ev = corrected_t(diffs, 0.25)
+    post = correlated_t(ev.estimate, ev.se, ev.df, 0.0)
+    # with no region of practical equivalence, P(better) is one minus the one-sided p of > 0
+    assert post["better"] == pytest.approx(1 - ev.p_above(0.0), abs=1e-12)
+    assert post["equivalent"] == pytest.approx(0.0, abs=1e-12)
+    wide = correlated_t(ev.estimate, ev.se, ev.df, 1.0)
+    assert wide["equivalent"] > 0.99 and sum(wide.values()) == pytest.approx(1.0)
+
+
+def test_the_posterior_of_a_known_case():
+    post = correlated_t(0.02, 0.01, 9, 0.01)
+    assert post["better"] == pytest.approx(stats.t.sf(-1.0, 9), abs=1e-12)
+    assert post["worse"] == pytest.approx(stats.t.cdf(-3.0, 9), abs=1e-12)
+
+
+def test_no_spread_reads_the_estimate_alone():
+    assert correlated_t(0.05, 0.0, 4, 0.01) == {"worse": 0.0, "equivalent": 0.0, "better": 1.0}
