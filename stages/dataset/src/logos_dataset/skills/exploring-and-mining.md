@@ -36,8 +36,9 @@ The null must remove exactly what the claim says is there:
   each column and breaks every relation.
 - Groups of rows: `gaussian`, one cloud with the same covariance. Shuffled columns keep each
   column's own modes, so they still look grouped and hide real groups.
-- A difference in the outcome: use `data_mine_subgroups` or the outcome chart; the outcome
-  never reaches your code.
+- A difference in the outcome: `data_mine_subgroups` corrects it for the groups it tried; what
+  `data_check_pattern` runs never sees the outcome. Your own code does, once
+  `data_load_outcome` has put the exploration rows with their outcome in the sandbox.
 
 ## Reading the result
 
@@ -47,6 +48,22 @@ The null must remove exactly what the claim says is there:
 - A large lift or a strong subgroup on few rows is fragile; read its row count first.
 - Many methods tried on one table: later p values pay for all of them. The record counts the
   looks; say how many you tried.
+
+## Trying to break a pattern about the outcome
+
+A subgroup that stands out is where the work starts. Before you record it, ask what else would
+give the same numbers, choose the explanation that fits this data best, and test that one:
+
+- Another column carries it: compare within its levels, or fit a model with and without it.
+- The order or the period of the rows carries it: look within periods, not across them.
+- The cut made it: look at the shape over the whole range, not at one bin.
+- A few rows or one group carry it: leave them out and look again.
+
+Run it with your own code on `clean_exploration.csv`, the rows after your approved steps
+(`exploration.csv` holds them as uploaded). Report the size of the difference before and after with its interval, not only a
+p value. Then write what came out in `challenge`: it held, it shrank, or it fell. A pattern that
+fell is worth as much to the next stage as one that held. Running the same computation again is
+no test.
 
 ## Recording
 

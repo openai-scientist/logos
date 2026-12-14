@@ -1100,6 +1100,8 @@ def reject_feature(
 def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     if asked.get("run"):
         asked["run"] = core_id(asked["run"])
+    if asked.get("challenge_run"):
+        asked["challenge_run"] = core_id(asked["challenge_run"])
     return shown(exploration(record).add_pattern(by=by, **asked))
 
 

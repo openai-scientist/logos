@@ -57,7 +57,8 @@ ROLES: dict[str, Roles] = {
     "explore": Roles(
         code="computes the views, checks patterns against chance and keeps the look ledger",
         agent="chooses how to look, mines when it fits and writes each observation as a "
-        "hypothesis, never a conclusion",
+        "hypothesis, never a conclusion; tries to break the ones about the outcome with its own "
+        "code",
         researcher="says what they expect before looking and picks what is worth pursuing",
     ),
     "verify": Roles(
@@ -114,6 +115,9 @@ HINTS: dict[str, str] = {
     "explored": "Explore the data with methods checked against chance.",
     "outcome_looked": "State what you expect before looking at the outcome.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
+    "patterns_challenged": "Try to break each pattern about the outcome with your own code: name "
+    "the other explanation that fits best, test it on the exploration rows with their outcome "
+    "(data_load_outcome), and record the pattern again with what came out.",
     "verified": "Verify the current recipe: it must rebuild and its steps hold; what stays "
     "unclean is carried to the handoff as a limitation.",
     "critique": "Have the independent critique run on this version.",

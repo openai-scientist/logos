@@ -528,15 +528,27 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Record a pattern on {columns}",
     )
     async def data_add_pattern(
-        description: str, run_id: str, columns: list[str], size: int, question: str = ""
+        description: str,
+        run_id: str,
+        columns: list[str],
+        size: int,
+        question: str = "",
+        challenge: str = "",
+        challenge_run_id: str = "",
     ) -> Result:
         """Record a pattern with the run that computed it, and the open question it raises
-        (ending with '?'). It is labelled "exploratory, not corrected"; write no hypothesis."""
+        (ending with '?'). It is labelled "exploratory, not corrected"; write no hypothesis.
+        A pattern about the outcome also says how you tried to break it: ``challenge``, the other
+        explanation you tested and what came out, for or against (a pattern that falls is a
+        result too), and ``challenge_run_id``, the run of your own code that tested it on the
+        exploration rows with their outcome (data_load_outcome, then exec_command). Without
+        them it is recorded and handed on as a pattern no other explanation was tried for."""
         who = proposer()
         made = await run(
             lambda r: service.add_pattern(
                 r, who, description=description, run=run_id, columns=columns, size=size,
-                question=question or None,
+                question=question or None, challenge=challenge or None,
+                challenge_run=challenge_run_id or None,
             )
         )  # fmt: skip
         return Result({"recorded": {"n": 1}, **attempts(made)}, refs=[ref("pattern", made["id"])])

@@ -230,7 +230,10 @@ def preview(row: StudyRecord) -> dict[str, Any]:
             for x in [*(label.get("limitations") or []), *(contract.get("limitations") or [])]
             if isinstance(x, dict) and x.get("text")
         ][:20],
-        "candidate_questions": [q.get("text") for q in contract.get("candidate_questions") or []],
+        "candidate_questions": [
+            f"{q.get('text')} ({q['claim']})" if q.get("claim") else q.get("text")
+            for q in contract.get("candidate_questions") or []
+        ],
     }
 
 

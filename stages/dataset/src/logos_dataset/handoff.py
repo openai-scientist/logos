@@ -186,6 +186,10 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("explored", "the data was explored with methods checked against chance"),
         ("outcome_looked", "the outcome was looked at after a prediction"),
         ("patterns_checked", "every pattern rests on a run checked against chance or corrected"),
+        (
+            "patterns_challenged",
+            "every pattern about the outcome was tested against another explanation",
+        ),
         ("metric_settled", "how a class outcome is scored, and against what, is settled"),
     ),
     "verify": (
@@ -1258,6 +1262,7 @@ def _rows(
         p for p in patterns
         if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
     ]  # fmt: skip
+    unchallenged = [p for p in patterns if p.reads_outcome and p.challenge_run is None]
     # the verification of the recipe now (an older pass says nothing of later steps); its
     # integrity is what blocks, the rest of it is carried to the handoff as limitations: no
     # data is clean on every check
@@ -1479,6 +1484,18 @@ def _rows(
                         f"{len(unchecked_patterns)} patterns not checked against chance: "
                         + ", ".join(p.id for p in unchecked_patterns[:12]),
                         patterns=[p.id for p in unchecked_patterns],
+                    )
+                ),  # fmt: skip
+                "patterns_challenged": (
+                    _criterion("na", "no pattern about the outcome recorded")
+                    if not any(p.reads_outcome for p in patterns)
+                    else _criterion("pass", "another explanation was tried for each")
+                    if not unchallenged
+                    else _criterion(
+                        "unknown",
+                        f"{len(unchallenged)} patterns about the outcome with no other "
+                        "explanation tried",
+                        patterns=[p.id for p in unchallenged],
                     )
                 ),  # fmt: skip
                 "metric_settled": settled(

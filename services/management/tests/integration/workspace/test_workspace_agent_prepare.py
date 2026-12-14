@@ -310,6 +310,7 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
     criteria = {c["key"]: c["state"] for c in explore["exit"]}
     assert criteria == {
         "explored": "pass", "outcome_looked": "pass", "patterns_checked": "unknown",
+        "patterns_challenged": "na",
         "metric_settled": "unknown",  # y is a class: how it is scored is not settled
     }, explore["exit"]  # fmt: skip
     assert explore["decision"] == "open"

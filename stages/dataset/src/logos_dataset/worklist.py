@@ -17,6 +17,7 @@ from typing import Any
 
 import pandas as pd
 
+from logos_data.reads import current
 from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
@@ -279,37 +280,33 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
         if str(c) not in numeric and 2 <= table[c].nunique() <= cleaning.p.max_levels
     ]
     items = []
-    if len(numeric) >= 3:
-        items.append(
-            _item(
-                "Shared dimensions of the measured columns (parallel analysis), then whether "
-                "the rows form groups beyond one cloud",
-                "data_mine components, clusters",
-                columns=numeric[:SHOWN],
-            )  # fmt: skip
-        )
-    if len(levels) >= 2:
-        items.append(
-            _item(
-                "Rules between levels of the categorical columns, corrected over all tested",
-                "data_mine rules",
-                columns=levels[:SHOWN],
-            )  # fmt: skip
-        )
-    if cleaning.outcome is not None:
-        if cleaning.seal is not None and not handoff.outcome_open(cleaning):
+    recorded = current(list(cleaning.record.items(_pattern_type())))
+    if cleaning.outcome is not None and cleaning.seal is not None:
+        if not handoff.outcome_open(cleaning):
             items.append(
                 _item(
                     "Ask what the researcher expects of the outcome, then open its chart",
                     "ask_researcher, data_outcome_chart",
                 )  # fmt: skip
             )
-        if cleaning.seal is not None:
+        items.append(
+            _item(
+                "Screen for rows where the outcome differs: where the study starts, not what it "
+                "finds",
+                "data_mine_subgroups",
+                columns=(levels + numeric)[:SHOWN],
+            )  # fmt: skip
+        )
+        open_ = [p for p in recorded if p.reads_outcome and p.challenge_run is None]
+        if open_ or not any(p.reads_outcome for p in recorded):
             items.append(
                 _item(
-                    "Groups of rows where the outcome differs (a hypothesis each)",
-                    "data_mine_subgroups",
-                    columns=(levels + numeric)[:SHOWN],
+                    "Take the difference that matters most for the research question and try to "
+                    "break it with your own code on the cleaned exploration rows: name the other "
+                    "explanation that fits this data best (another column, the order of the rows, "
+                    "the cut, a few rows), test it, and follow what comes out until you can say "
+                    "what is left of the difference",
+                    "data_load_outcome, exec_command",
                 )  # fmt: skip
             )
     if any(d["key"] == "class_metric" and d["state"] == "open" for d in decisions(cleaning)):
@@ -320,11 +317,26 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
                 "data_settle_metric",
             )  # fmt: skip
         )
-    patterns = sum(1 for _ in cleaning.record.items(_pattern_type()))
+    methods = [
+        *(["components (do the measured columns move together), clusters (are there kinds of rows)"]
+          if len(numeric) >= 3 else []),
+        *(["rules (which levels go together)"] if len(levels) >= 2 else []),
+    ]  # fmt: skip
+    if methods:
+        asked = "" if cleaning.outcome is None else "Only where the research question asks it: "
+        items.append(
+            _item(
+                f"{asked}the structure of the features themselves, by the method that answers the "
+                f"question: {'; '.join(methods)}",
+                "data_mine",
+                columns=(numeric + levels)[:SHOWN],
+            )  # fmt: skip
+        )
     items.append(
         _item(
-            f"{patterns} patterns recorded: write each that holds as an open question with its "
-            "run; a method that found nothing is a result too",
+            f"{len(recorded)} patterns recorded: write each that holds as an open question with "
+            "its run, and each about the outcome with how you tried to break it; one that fell, "
+            "or a method that found nothing, is a result too",
             "data_add_pattern",
         )  # fmt: skip
     )
