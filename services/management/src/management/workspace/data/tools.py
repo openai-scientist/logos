@@ -557,6 +557,9 @@ def data_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Record a pattern with the run that computed it, and the open question it raises
         (ending with '?'). It is labelled "exploratory, not corrected"; write no hypothesis.
+        ``columns`` are the ones the pattern is about: the next stage reads them as what carries
+        it, so of a model name the columns its run shows adding something, never every column it
+        was given; those that add about nothing belong in the description.
         A pattern about the outcome also says how you tried to break it: ``challenge``, the other
         explanation you tested and what came out, for or against (a pattern that falls is a
         result too), and ``challenge_run_id``, the run of your own code that tested it on the
