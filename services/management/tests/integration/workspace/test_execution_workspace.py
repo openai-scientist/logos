@@ -23,7 +23,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
+import httpx
 import numpy as np
+import openai
 import pandas as pd
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
@@ -569,6 +571,13 @@ async def _received(harness, client, s, design_ws, key) -> str:
     return f"{s.base}/{exec_ws['id']}"
 
 
+def _provider_down():
+    request = httpx.Request("POST", "http://router.test/v1/responses")
+    return openai.InternalServerError(
+        "Service Unavailable", response=httpx.Response(503, request=request), body=None
+    )
+
+
 async def _quiet(harness: Harness) -> None:
     """Until nothing goes on by itself: runs, steps and turns start one another."""
     for _ in range(50):
@@ -602,6 +611,8 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
             [function_call("review_read", {}, call_id="r1")],
             [function_call("review_point", {"on": "H1", "text": "The draft leaves out the time.",
                                             "evidence": ["drafts"]}, call_id="p1")],
+            # the model provider goes away mid-review: the point stands and the review goes on
+            _provider_down(),
             [assistant_message("One point.")],
             [function_call("review_read", {}, call_id="r2")],
             [assistant_message("No point left.")],

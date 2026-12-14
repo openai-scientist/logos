@@ -6,8 +6,10 @@ to treat missing values), an error analysis, a calibration, a subgroup. The assi
 code; the platform runs it in the sandbox the runs use (the data stage's image, network off), on
 the rows the family may read now: the development rows, and once the seal is open the sealed
 rows after them. The code starts as in a notebook (``PRELUDE``): ``table``, ``plan``, ``y``,
-``runfn`` (the locked run function), ``predictions(config)`` (the locked model fitted on the
-development rows, scoring the sealed ones), ``interval(statistic, rows)`` (a bootstrap that
+``runfn`` (the locked run function), ``folds(config)`` (the run's own predictions of the part:
+the platform's harness, sent beside the code, run again on the same splits and seeds),
+``predictions(config)`` (the locked model fitted on the development rows, scoring the sealed
+ones), ``interval(statistic, rows)`` (a bootstrap that
 draws whole units, as the plan splits them) and ``save(items, notes, tables)``, which writes
 ``result.json``:
 
@@ -95,6 +97,35 @@ def predictions(config, seed=None, without=()):
     return pd.DataFrame({"y": y.iloc[n:].to_numpy(), "p": p}, index=rest.index)
 
 
+_folds = {}
+
+
+def folds(config):
+    if not _folds:
+        import os
+        import shutil
+        import subprocess
+        import sys
+        os.makedirs("run", exist_ok=True)
+        for name in ("harness.py", "plan.json", "runfn.py", "table.parquet"):
+            shutil.copy(name, os.path.join("run", name))
+        done = subprocess.run([sys.executable, "harness.py"], cwd="run", capture_output=True,
+                              text=True)
+        if done.returncode:
+            raise RuntimeError("the platform's harness stopped: " + done.stderr[-400:])
+        for c in plan["configs"]:
+            path = os.path.join("run", f"pred_{c['id']}.parquet")
+            if os.path.exists(path):
+                _folds[c["id"]] = pd.read_parquet(path)
+    if config not in _folds:
+        raise ValueError(f"no predictions of {config}: one of {sorted(_folds)}")
+    got = _folds[config]
+    at = table.index[got["row"].to_numpy()]
+    truth = None if y is None else y.loc[at].to_numpy()
+    return pd.DataFrame({"repeat": got["repeat"].to_numpy(), "fold": got["fold"].to_numpy(),
+                         "y": truth, "p": got["value"].to_numpy()}, index=at)
+
+
 units = (
     pd.Series(pd.factorize(pd.MultiIndex.from_frame(table[plan["group_by"]].astype(str)))[0],
               index=table.index)
@@ -153,7 +184,7 @@ def save(items=(), notes="", tables=()):
 
 
 names = {"np": np, "pd": pd, "json": json, "plan": plan, "table": table, "y": y, "runfn": runfn,
-         "predictions": predictions, "units": units, "interval": interval,
+         "predictions": predictions, "folds": folds, "units": units, "interval": interval,
          "save": save, "__name__": "__main__"}
 exec(compile(open("analysis.py", encoding="utf-8").read(), "analysis.py", "exec"), names)
 """
@@ -388,6 +419,7 @@ async def analyse(
         "table.parquet": table,
         "plan.json": json.dumps(plan).encode("utf-8"),
         "runfn.py": member["run_source"].encode("utf-8"),
+        "harness.py": check.sandbox_files()["harness.py"],
     }
     async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
         source = await db.get(Workspace, UUID(member["data_workspace_id"]))

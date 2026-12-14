@@ -33,6 +33,8 @@ from management.workspace.turns import (
     settings_for,
 )
 
+#: times a review cut off by the model provider goes on, keeping what it noted
+RETRIES = 2
 INSTRUCTIONS = (
     "You are a rigorous reviewer on another model than the assistant who did the work, reading "
     "a study's results before they are packaged. Read the work with review_read: the report as "
@@ -139,6 +141,16 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         skills=await skill_source(app_state, workspace, actor, platform_only=True),
     )
     status, output = await _ran(runtime, "Review the results before they are packaged.")
+    for _ in range(RETRIES):
+        # the model provider went away mid-review: what was noted stands, the review goes on
+        if status != "interrupted":
+            break
+        noted = "; ".join(f"[{p['on']}] {p['text'][:200]}" for p in points) or "nothing yet"
+        status, output = await _ran(
+            runtime,
+            "Your review was cut off by the model provider. You had noted: "
+            f"{noted}. Read the work again and note only what is left.",
+        )
     if status == "done" and not read:
         status = "no reading of the work"
     if status != "done":

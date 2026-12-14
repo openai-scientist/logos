@@ -326,18 +326,20 @@ def execution_toolkit(context) -> list[ToolSpec]:
         notebook, with these ready: ``np``, ``pd``,
         ``table`` (the rows, the development rows first), ``plan`` (the locked plan:
         ``plan["features"]``, ``plan["outcome"]``), ``y`` (the outcome, 1 for the positive
-        class), ``predictions(config_id)`` (on the sealed part: the locked model fitted on the
-        development rows, a frame with ``y`` and ``p`` for each sealed row, indexed as
-        ``table``; on the development rows, split them yourself and fit
-        ``runfn.build(config_id, seed)``), ``units`` (the unit each row belongs to: split and
-        resample by it) and ``interval(statistic, rows)`` (low, high: a bootstrap of whole
-        units). End with ``save(items, notes, tables)``: each item is {"label", "estimate",
-        "low", "high", "n"}, n the rows behind it, low and high only when you computed an
+        class), ``folds(config_id)`` (the run's own predictions of the part, as the platform made
+        them: on the development rows each row's out-of-fold prediction, with ``repeat``,
+        ``fold``, ``y`` and ``p``, indexed as ``table``), ``predictions(config_id)`` (on the
+        sealed part: the locked model fitted on the development rows, a frame with ``y`` and
+        ``p`` for each sealed row; ``without=[...]`` refits it without some columns),
+        ``units`` (the unit each row belongs to: split and resample by it) and
+        ``interval(statistic, rows)`` (low, high: a bootstrap of whole units). End with
+        ``save(items, notes, tables)``: each item is {"label", "estimate", "low", "high", "n"},
+        n the rows behind it, low and high only when you computed an
         interval; each table is {"title", "rows", "x", "y"}, its rows a DataFrame or dicts
         with a column ``n``, and with ``x`` and ``y`` (two of its columns) it is a curve the
         researcher sees drawn. For example, where the errors are:
 
-            d = predictions("C2")
+            d = folds("C2")
             d["miss"] = (d.y - d.p).abs(); d["group"] = table.loc[d.index, "region"]
             t = d.groupby("group").agg(miss=("miss", "mean"), n=("miss", "size")).reset_index()
             low, high = interval(lambda r: r.miss.mean(), d)
