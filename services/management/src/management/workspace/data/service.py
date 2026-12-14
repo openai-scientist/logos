@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -153,7 +154,9 @@ def _check(
     positive: str | None,
     seal_text: str | None,
     allow_unsealed: bool = False,
+    dataset_name: str | None = None,
 ) -> dict[str, Any]:
+    had_prior_version = any(True for _ in record.items(DatasetVersion))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / Path(file_name).name
         path.write_bytes(data)
@@ -169,12 +172,23 @@ def _check(
             # the Platform takes only CSV files whose first row names the columns
             header=True,
         )
+    version = latest(record)
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
+    by_check = dict(Counter(f.check for f in found).most_common())
+    affected_columns = len({col for f in found for col in f.columns})
     return {
-        "dataset_version": latest(record).id,
+        "dataset_version": version.id,
+        "dataset_name": (dataset_name or Path(file_name).stem or "").strip() or None,
+        "rows": version.rows,
+        "columns": version.columns,
+        "outcome": outcome,
+        "rerun": had_prior_version,
         "findings": len(found),
+        "clear": sum(1 for f in checked.findings if f.kind == "clear"),
         "skipped": sum(1 for f in checked.findings if f.kind == "skipped"),
+        "affected_columns": affected_columns,
+        "by_check": by_check,
         "looks": checked.looks,
         "recommendation": {
             "method": rec.method,
@@ -195,6 +209,7 @@ def run_checks(
     outcome: str | None,
     positive: str | None,
     allow_unsealed: bool = False,
+    dataset_name: str | None = None,
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
     ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
@@ -209,6 +224,7 @@ def run_checks(
         positive=positive,
         seal_text=None,
         allow_unsealed=allow_unsealed,
+        dataset_name=dataset_name,
     )
 
 

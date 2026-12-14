@@ -868,8 +868,13 @@ def _outcome_relation(
 def separation(test: dict) -> float:
     """An effect size on one scale from 0 (none) to 1: twice the distance of an AUC from one
     half, or the size of Cramér's V, epsilon squared or Spearman's rho."""
-    value = float(test["value"])
-    return 2 * abs(value - 0.5) if test["effect"] == "auc" else abs(value)
+    raw = test.get("value")
+    if raw is None:
+        return 0.0
+    value = float(raw)
+    if not np.isfinite(value):
+        return 0.0
+    return 2 * abs(value - 0.5) if test.get("effect") == "auc" else abs(value)
 
 
 def strengths(findings: list[Finding]) -> dict[str, float]:

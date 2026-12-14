@@ -16,6 +16,7 @@ from uuid import UUID
 
 import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, UploadFile
+from logos_contract.delimited import delimiter_of
 from logos_data.review import split_review_work
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -260,13 +261,21 @@ async def submit_checks(
         name = version.original_filename
     chosen = f"{version.id}#{resource_name}" if resource_name else str(version.id)
     unsealed = await opening(db, workspace) is not None
+    dataset_name = dataset.name
     await db.commit()
     return await jobs_of(app_state).submit(
         app_state,
         workspace.id,
         "checks",
         lambda r: service.run_checks(
-            r, data, name, chosen, outcome=outcome, positive=positive, allow_unsealed=unsealed
+            r,
+            data,
+            name,
+            chosen,
+            outcome=outcome,
+            positive=positive,
+            allow_unsealed=unsealed,
+            dataset_name=dataset_name,
         ),
         _user(principal),
     )
@@ -327,11 +336,13 @@ async def read_version_schema(
         if resource.format not in ("csv", "tsv"):
             raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
         content = await resource_bytes(request.app.state.file_store, resource)
+        first_line = content.decode("utf-8-sig", errors="replace").partition("\n")[0]
+        sep = "\t" if resource.format == "tsv" else delimiter_of(first_line, resource.name or "data.csv")
         try:
             frame = pd.read_csv(
                 io.BytesIO(content),
                 nrows=SCHEMA_SAMPLE_ROWS,
-                sep="\t" if resource.format == "tsv" else ",",
+                sep=sep,
             )
         except (ValueError, pd.errors.ParserError) as error:
             raise APIError(409, "DATA_REFUSED", "The table could not be read.") from error
@@ -364,8 +375,10 @@ async def read_version_schema(
             break
     if len(head) >= SCHEMA_SAMPLE_BYTES:
         head = head[: head.rfind(b"\n") + 1] or head
+    first_line = head.decode("utf-8-sig", errors="replace").partition("\n")[0]
+    sep = delimiter_of(first_line, version.original_filename or "data.csv")
     try:
-        frame = pd.read_csv(io.BytesIO(head), nrows=SCHEMA_SAMPLE_ROWS)
+        frame = pd.read_csv(io.BytesIO(head), nrows=SCHEMA_SAMPLE_ROWS, sep=sep)
     except (ValueError, pd.errors.ParserError) as error:
         raise APIError(
             409, "DATA_REFUSED", "The file of this version cannot be read as a table."
