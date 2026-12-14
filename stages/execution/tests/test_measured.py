@@ -22,6 +22,7 @@ def _protocol(groups: bool):
         validation=N(group_by=["unit"]),
         features=["age", "town"],
         adjust_for=[],
+        tables=[N(rows=["age", "town"])],
         question_type="compare_groups",
     )
 
@@ -49,6 +50,13 @@ def test_no_count_under_the_minimum_and_two_groups_side_by_side():
     assert [x["level"] for x in town["levels"]] == ["big"]  # the rare level is not shown alone
     assert set(town["groups"]) == {"A", "B"} and town["apart"] is not None
     assert {g["group"] for g in found["outcome"]} == {"A", "B"}
+
+
+def test_groups_with_nothing_adjusted_are_described_by_the_columns_the_plan_names():
+    p = _protocol(True)
+    p.features = []
+    found = describe(p, _table(), rows_total=400, rows_sealed=0, min_rows=10, part="sealed")
+    assert [c["column"] for c in found["columns"]] == ["age", "town"]
 
 
 def test_the_standardized_difference_reads_a_number_and_a_category():

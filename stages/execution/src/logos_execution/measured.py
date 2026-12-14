@@ -174,6 +174,8 @@ def describe(
     used = table[keep]
     masks = {k: m[keep] for k, m in masks.items()}
     columns = list(protocol.features or protocol.adjust_for)
+    if not columns and groups is not None:  # the first table of the plan names them
+        columns = list(protocol.tables[0].rows) if protocol.tables else []
     columns = [c for c in columns if c in used]
     out: dict[str, Any] = {
         "part": part,

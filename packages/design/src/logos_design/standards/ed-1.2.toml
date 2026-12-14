@@ -568,49 +568,33 @@ ok_direction = "A direction is predicted"
 name = "Marginal standardization (g-computation)"
 model = "A logistic regression of {outcome} on the group{covariates}"
 contrast = "The risk of each row is predicted as if in {a} and as if in {b}, and averaged over the analysed rows; the estimate is the first average minus the second (with no covariate, the crude difference of the two shares)"
-interval = "95% interval by the delta method on the model's covariance (clustered by unit when rows repeat)"
-source = "Hernán & Robins 2020, ch. 13"
-executed_as = "The registry's logistic regression, read as its average marginal effect (metric standardized_risk_difference), checked on the twin in the dry run"
+interval = "95% interval by the delta method on the model's covariance; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
+source = "Hernán & Robins 2020, ch. 13; MacKinnon, Nielsen & Webb 2023"
+executed_as = "The platform's harness: a logistic regression standardized over the rows, checked on the twin in the dry run"
 
 [estimators.ancova]
 name = "Covariate-adjusted difference in means (ANCOVA)"
 model = "A linear regression of {outcome} on the group{covariates}"
 contrast = "With a linear model the standardized difference is the coefficient of the group: {a} minus {b}"
-interval = "95% interval from heteroscedasticity-robust (HC3) standard errors"
-source = "Hernán & Robins 2020, ch. 13; Long & Ervin 2000"
-executed_as = "The registry's linear regression with HC3 standard errors, checked on the twin in the dry run"
+interval = "95% interval from heteroscedasticity-robust (HC3) standard errors; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
+source = "Hernán & Robins 2020, ch. 13; Long & Ervin 2000; MacKinnon, Nielsen & Webb 2023"
+executed_as = "The platform's harness: a linear regression with HC3 standard errors, checked on the twin in the dry run"
 
 [estimators.two_proportions]
 name = "Difference of two proportions"
 model = "No model: the share of {outcome} in each group"
 contrast = "The share under {a} minus under {b}"
-interval = "95% Newcombe hybrid score interval"
-source = "Newcombe 1998"
-executed_as = "The registry's difference of two proportions (Newcombe), checked on the twin in the dry run"
+interval = "95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
+source = "Welch 1947; MacKinnon, Nielsen & Webb 2023"
+executed_as = "The platform's harness: the difference of the two shares, checked on the twin in the dry run"
 
 [estimators.two_means]
 name = "Difference of two means"
 model = "No model: the mean of {outcome} in each group"
 contrast = "The mean under {a} minus under {b}"
-interval = "95% Welch interval (unequal spreads)"
-source = "Welch 1947"
-executed_as = "The registry's Welch difference of means, checked on the twin in the dry run"
-
-[estimators.crude_risk]
-name = "Difference of two proportions (crude)"
-model = "No adjustment: a logistic regression of {outcome} on the 0/1 group alone, which is saturated, so it reproduces the two shares exactly"
-contrast = "The share under {a} minus under {b}, read as the model's average marginal effect"
-interval = "95% Wald interval by the delta method on the model's covariance (clustered by unit when rows repeat)"
-source = "Agresti 2013; Hernán & Robins 2020, ch. 13"
-executed_as = "The registry's logistic regression on the derived 0/1 group, read as its average marginal effect (metric standardized_risk_difference), checked on the twin in the dry run"
-
-[estimators.crude_mean]
-name = "Difference of two means (crude)"
-model = "No adjustment: a linear regression of {outcome} on the 0/1 group alone"
-contrast = "The coefficient of the group is the mean under {a} minus under {b}"
-interval = "95% interval from heteroscedasticity-robust (HC3) standard errors, which allow unequal spreads as Welch's interval does"
-source = "Long & Ervin 2000"
-executed_as = "The registry's linear regression on the derived 0/1 group with HC3 standard errors, checked on the twin in the dry run"
+interval = "95% Welch interval (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
+source = "Welch 1947; MacKinnon, Nielsen & Webb 2023"
+executed_as = "The platform's harness: the difference of the two means, checked on the twin in the dry run"
 
 [estimators.cross_validated]
 name = "Cross-validated comparison of configurations"
@@ -640,7 +624,7 @@ executed_as = "The run function in the sandbox and the platform's scorer, checke
 
 [tables.characteristics_groups]
 title = "Characteristics of the two groups"
-note = "Mean (SD) or share of each adjusted column in each group, with the standardized difference."
+note = "Mean (SD) or share of each column in each group, with the standardized difference: the columns adjusted for or, with none, every column known before the outcome."
 
 [tables.characteristics_all]
 title = "Characteristics of the rows analysed"

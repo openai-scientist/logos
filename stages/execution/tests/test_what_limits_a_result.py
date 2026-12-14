@@ -15,7 +15,7 @@ from logos_execution.family import (
     read_family,
     with_forks,
 )
-from logos_execution.forks import ForkReading
+from logos_execution.forks import ForkReading, variants
 from logos_execution.label import label
 from logos_execution.report import render
 from logos_execution.results import Arm, Item, Result
@@ -54,7 +54,23 @@ def test_the_fewest_units_are_those_whose_full_agreement_is_rare():
 def test_too_few_independent_units_never_confirm(units, level):
     _, _, (one,) = _read(units)
     assert one.level == level and one.units == units
+    # no power is read from a spread that so few units cannot tell
+    assert (one.sensitivity is None) == (level == "exploration")
     assert ("independent units" in " ".join(one.reasons)) == (level == "exploration")
+
+
+@pytest.mark.parametrize(("share", "kind"), [(0.0, "same"), (0.1, "agent")])
+def test_an_analysis_that_would_repeat_the_main_one_is_left_to_nobody(share, kind):
+    from logos_design.model import Fork, MissingPlan, MissingRow
+
+    p = _protocols()["D-H1"]
+    forks = [Fork(id=i, name=i, change="x", why="x", source="standard")
+             for i in ("robust_standard_errors", "missing_handling_alternatives")]  # fmt: skip
+    missing = MissingPlan(rows=[MissingRow(column="x", use="predictor", share=share)],
+                          primary="none", primary_text="x")  # fmt: skip
+    robust, other = variants(p.model_copy(update={"forks": forks, "missing": missing}))
+    assert robust.kind == "same" and robust.why
+    assert other.kind == kind
 
 
 def test_a_gain_the_scale_has_no_room_for_is_said_before_and_after_the_seal():

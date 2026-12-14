@@ -221,14 +221,15 @@ def test_the_estimator_names_the_method_execution_runs():
 
 
 def test_a_crude_threshold_comparison_is_named_as_crude():
-    """Live run v5: with no covariate the threshold groups are still computed by a regression on
-    the derived 0/1 group, but the plan names the crude difference, not a standardization."""
+    """Live run v5: with no covariate the plan names the crude difference, not a standardization,
+    and shows every column known before the outcome in both groups."""
     p = _gpa(variables=[]).protocol
     assert not p.adjust_for
     est = p.estimator
-    assert est is not None and est.name == "Difference of two means (crude)"
+    assert est is not None and est.name == "Difference of two means"
     assert "standardiz" not in (est.name + est.contrast).lower()
-    assert est.executed_as and "linear regression" in est.executed_as
+    assert "Welch" in est.interval and "over the units" in est.interval  # as the harness does
+    assert p.tables[0].rows and p.data.outcome not in p.tables[0].rows
 
 
 def test_the_analytic_diagnosis_shows_the_counts_it_came_from():

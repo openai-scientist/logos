@@ -34,6 +34,10 @@ def test_a_label_or_a_note_cannot_carry_a_value_out():
         _checked({"items": [{**ITEM, "low": 0.5, "high": 0.5}]}, 5, code=code)
     with pytest.raises(ValueError, match="fewer than 5"):
         _checked({"items": [{**ITEM, "n": 4}]}, 5, code=code)
+    # what interval() drew is said by the platform, whatever the code's notes claim
+    call = {"draws": 1000, "units": 22, "rows": 28325}
+    drew = _checked({"items": [ITEM], "intervals": [call, call, {"units": "x"}]}, 5)["intervals"]
+    assert drew == ["interval(): 1000 bootstrap draws of 22 whole units, over 28325 rows"]
 
 
 def test_a_table_leaves_only_as_groups_and_a_curve_names_its_columns():

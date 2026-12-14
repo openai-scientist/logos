@@ -899,7 +899,7 @@ def _characteristics(work: Work, design: str, p: Protocol) -> tuple[list, list]:
                     }
                 )
     if not rows:
-        raise NotDelivered("no_row_counts", "The runs were made before the counts were kept.")
+        raise NotDelivered("no_column", "The plan names no column to describe the rows by.")
     return rows, []
 
 

@@ -7,7 +7,8 @@ Code carries out the forks the standard makes part of the contract, the same way
   defaults the platform generates (``no_tuning``);
 - ``computed``: read from the frozen evidence of the main run, with no run
   (``bayesian_correlated_t``: Benavoli et al. 2017, on the same folds);
-- ``same``: the main analysis already is this one (``no_tuning`` when nothing is tuned).
+- ``same``: the main analysis already is this one (``no_tuning`` when nothing is tuned,
+  ``robust_standard_errors``, ``missing_handling_alternatives`` when nothing is missing).
 
 Every other fork (a data limit, a rival's check, another way to handle missing values...) is
 ``agent``: the assistant writes its code and runs it in the sandbox, and the result is recorded
@@ -46,6 +47,11 @@ class Variant(_M):
     why: str | None = None
 
 
+def _complete(protocol: Protocol) -> bool:
+    found = protocol.missing
+    return found is not None and bool(found.rows) and not any(r.share for r in found.rows)
+
+
 def variants(protocol: Protocol) -> list[Variant]:
     """Every fork the design kept, with how Execution carries it out."""
     out: list[Variant] = []
@@ -63,6 +69,15 @@ def variants(protocol: Protocol) -> list[Variant]:
             else:
                 why = "Nothing is tuned in the main analysis: it is this one."
                 out.append(Variant(**base, kind="same", why=why))
+        elif f.id == "robust_standard_errors":
+            why = (
+                "The main interval already does not rely on equal spread (Welch, HC3, the "
+                "model's own, or over the units where rows repeat them): it is this one."
+            )
+            out.append(Variant(**base, kind="same", why=why))
+        elif f.id == "missing_handling_alternatives" and _complete(protocol):
+            why = "No value the plan reads was missing when it was locked: nothing to treat."
+            out.append(Variant(**base, kind="same", why=why))
         else:
             why = "Not a check of the standard's contract: the assistant carries it out."
             out.append(Variant(**base, kind="agent", why=why))

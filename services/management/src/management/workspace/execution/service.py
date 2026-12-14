@@ -1015,17 +1015,19 @@ def _fork_readings(state: State, members: list[Member], readings) -> list:
 def _carried_out(state: State) -> list[ForkReading]:
     """The forks as read, each one the assistant carried out pointing to its analysis."""
     done_by = {
-        (a["design"], a["fork"]): a["seq"]
-        for a in state.analyses
-        if a.get("fork") and a.get("result")
+        (a["design"], a["fork"]): a for a in state.analyses if a.get("fork") and a.get("result")
     }
     out = []
     for raw in (state.reading or {}).get("forks") or []:
         f = ForkReading.model_validate(raw)
-        seq = done_by.get((f.design, f.fork))
-        if f.kind == "agent" and seq is not None:
-            f = f.model_copy(update={"why": f"Carried out by the assistant: analysis #{seq}, "
-                                            "an exploration (see below)."})  # fmt: skip
+        done = done_by.get((f.design, f.fork))
+        if f.kind == "agent" and done is not None:
+            # the rows it read, not those of the main result it stands beside
+            f = f.model_copy(update={
+                "part": done["part"],
+                "why": f"Carried out by the assistant: analysis #{done['seq']}, an exploration "
+                       "(see below).",
+            })  # fmt: skip
         elif f.kind == "agent":
             tried = [
                 f"#{a['seq']}"

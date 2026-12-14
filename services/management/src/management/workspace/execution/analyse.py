@@ -141,6 +141,9 @@ units = (
 )
 
 
+_intervals = []
+
+
 def interval(statistic, rows=None, draws=1000, level=0.95):
     rows = table if rows is None else rows
     positions = list(pd.Series(np.arange(len(rows))).groupby(units.loc[rows.index].to_numpy())
@@ -156,6 +159,7 @@ def interval(statistic, rows=None, draws=1000, level=0.95):
     drawn = np.array([d for d in drawn if np.isfinite(d)])
     if len(positions) < 2 or len(drawn) < draws / 2:
         raise ValueError("too few units, or the statistic failed on most draws: no interval")
+    _intervals.append({"draws": len(drawn), "units": len(positions), "rows": len(rows)})
     return tuple(float(q) for q in np.quantile(drawn, [(1 - level) / 2, (1 + level) / 2]))
 
 
@@ -187,7 +191,8 @@ def save(items=(), notes="", tables=()):
                 row[key] = float(row[key])
         row["n"] = int(row["n"])
         plain.append(row)
-    json.dump({"items": plain, "notes": notes, "tables": shown}, open("result.json", "w"))
+    json.dump({"items": plain, "notes": notes, "tables": shown, "intervals": _intervals},
+              open("result.json", "w"))
 
 
 names = {"np": np, "pd": pd, "json": json, "plan": plan, "table": table, "y": y, "runfn": runfn,
@@ -240,7 +245,10 @@ def _tables(raw: Any, min_cell: int, words: frozenset[str] | None) -> list[dict[
         for r in rows:
             n = r.get("n")
             if not isinstance(n, int) or isinstance(n, bool):
-                raise ValueError("each row of a table has n, the rows of data it is computed over")
+                raise ValueError(
+                    "each row of a table has n, the rows of the data (not the units) it is "
+                    "computed over"
+                )
             if n < min_cell:
                 raise ValueError(
                     f"a table row over fewer than {min_cell} rows does not leave the sandbox"
@@ -279,7 +287,10 @@ def _checked(
         if words is not None and not set(re.findall(r"\w+", label)) <= words:
             raise ValueError("a label holds only words of the code and the column names")
         if n < min_cell:
-            raise ValueError(f"an item over fewer than {min_cell} rows does not leave the sandbox")
+            raise ValueError(
+                f"an item over fewer than {min_cell} rows does not leave the sandbox: n counts "
+                "the rows of the data behind it, not the units"
+            )
         numbers = {}
         for key in ("estimate", "low", "high"):
             value = item.get(key)
@@ -297,7 +308,22 @@ def _checked(
         out.append({"label": label, "n": n, **numbers})
     notes = str(raw.get("notes") or "")[:2000]
     found = {"items": out, "notes": notes if notes in code else ""}
+    if drawn := _drawn(raw.get("intervals")):
+        found["intervals"] = drawn
     return {**found, "tables": tables} if tables else found
+
+
+def _drawn(raw: Any) -> list[str]:
+    """What each call of ``interval()`` drew, in words: a reader of the code sees only its name."""
+    keys = ("draws", "units", "rows")
+    if not isinstance(raw, list):
+        return []
+    calls = [tuple(x.get(k) for k in keys) for x in raw if isinstance(x, dict)]
+    return [
+        f"interval(): {draws} bootstrap draws of {units} whole units, over {rows} rows"
+        for draws, units, rows in dict.fromkeys(calls)
+        if all(type(v) is int for v in (draws, units, rows))
+    ][:MAX_ITEMS]
 
 
 async def _run_once(

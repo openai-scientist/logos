@@ -169,6 +169,8 @@ def _sensitivity(protocol: Protocol, item: Item, alpha: float) -> Sensitivity | 
     rule = protocol.analysis.rule
     if rule.template != "comparison_min_effect_equivalence" or not rule.sesoi:
         return None
+    if few_for(item, alpha) is not None:
+        return None  # the spread of so few units is itself too uncertain to read a power from
     se = spread_of(item.evidence)
     if not se:
         return None

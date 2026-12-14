@@ -1164,7 +1164,7 @@ def _science(
         "sample_size": size,
         "subgroups": subgroups,
         "tables": science.tables(
-            question, d, features, adjust_for, analysis.sensitivity, subgroups, s
+            question, data, d, features, adjust_for, analysis.sensitivity, subgroups, s
         ),
         "estimator": science.estimator(question, data, d, adjust_for, analysis.test, s),
     }

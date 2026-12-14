@@ -200,6 +200,11 @@ def render(
                     "Whether that confirms is the level each result carries below. "
                     "The summary above is the development rows' lead."
                 ]
+                if p.ceiling.basis == "sealed_part" and p.matrix
+                else [
+                    "- The sealed rows: the same method is computed once on the sealed rows alone. "
+                    "Whether that confirms is the level each result carries below."
+                ]
                 if p.ceiling.basis == "sealed_part"
                 else []
             ),
@@ -244,14 +249,29 @@ def render(
             ),
         )  # fmt: skip
     )
+    intervals = "; ".join(
+        text
+        for asked, text in (
+            (
+                any(p.matrix for p in protocols.values()),
+                "a t interval over the folds, corrected for their overlapping training sets "
+                "(Nadeau & Bengio 2003), on the development rows; where the rows are read in "
+                "order, the lowest and highest of the few origins, which is no test; a paired "
+                "bootstrap over the independent units on the sealed rows",
+            ),
+            (
+                any(not p.matrix for p in protocols.values()),
+                "for an estimate with no model compared, the t interval of the method the plan "
+                "names, over the independent units where rows repeat them",
+            ),
+        )
+        if asked
+    )
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        "study. The interval is the 95% interval before the family's adjustment (a t interval "
-        "over the folds, corrected for their overlapping training sets (Nadeau & Bengio 2003), "
-        "on the development rows; where the rows are read in order, the lowest and highest of the "
-        "few origins, which is no test; a paired bootstrap over the independent units on the "
-        "sealed rows); the conclusion follows the tests after it.",
+        f"study. The interval is the 95% interval before the family's adjustment ({intervals}); "
+        "the conclusion follows the tests after it.",
         "",
     ]
     noted = [(r, x) for r in readings for x in r.notes]
@@ -271,7 +291,9 @@ def render(
             "difference. A low power and a large exaggeration say a significant estimate of this "
             "design overstates the effect. It is read after the run; the diagnosis before it, on "
             "folds with the outcome shuffled, is in the protocol. Where a margin says 'a loss "
-            "only', no gain of that size could exist, so its power says nothing of a gain.",
+            "only', no gain of that size could exist, so its power says nothing of a gain. "
+            "A result over too few independent units to confirm has no row: its spread is itself too "
+            "uncertain to read a power from.",
             "",
             _table(
                 ["Hypothesis", "Result", "Rows", "Margin", "Power", "Wrong sign", "Exaggeration"],
