@@ -19,7 +19,7 @@ from logos_data.facts import FACTS_VERSION
 from logos_data.facts import facts as facts_of
 from logos_data.objects import Look, Run
 from logos_data.record import StudyRecord
-from logos_question.objects import Decision, Question
+from logos_question.objects import Decision
 
 #: The stop where the researcher gives the domain (``phases.DOMAIN``).
 DOMAIN = "domain"
@@ -49,7 +49,7 @@ def _looks(record: StudyRecord, facts: Mapping[str, Any]) -> tuple[Look, ...]:
     return tuple(ledger.values())
 
 
-#: The stop where the agent notes why a lead of the data handoff is not pursued.
+#: The stop where the agent may note why a lead of the data handoff is not pursued.
 LEAD = "lead"
 
 
@@ -77,14 +77,15 @@ def _found(run_id: str, output: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
-#: a mining run of the data core, as its command names it, and the columns it searched
-_MINED = re.compile(r"mining\.(subgroups|rules)\(columns=(\[[^\]]*\])")
+#: a search for groups the outcome differs in, as its command names it, and the columns it took in;
+#: co-occurrence rules never read the outcome, so a column only they took in was not searched
+_MINED = re.compile(r"mining\.(subgroups)\(columns=(\[[^\]]*\])")
 
 
 def searched(facts: Mapping[str, Any]) -> set[str] | None:
-    """The columns some subgroup or rule search of the data stage took in, read from the commands
-    of its runs; None when it ran no such search. A column outside every search has no kept
-    group because nobody looked for one, not because none was found."""
+    """The columns some subgroup search of the data stage took in, read from the commands of its
+    runs; None when it ran no such search. A column outside every search has no kept group
+    because nobody looked for one, not because none was found."""
     found: set[str] | None = None
     for a in facts.get("analyses") or []:
         if m := _MINED.search(str(a.get("command") or "")):
@@ -97,15 +98,13 @@ def searched(facts: Mapping[str, Any]) -> set[str] | None:
 
 
 def unsearched(record: StudyRecord) -> list[str]:
-    """The columns a finding of the data handoff ties to the outcome that no subgroup or rule
-    search took in, neither the data stage's nor one this study ran (``question_analyse_data``):
+    """The columns a finding of the data handoff ties to the outcome that no subgroup search
+    took in, neither the data stage's nor one this study ran (``question_analyse_data``):
     what the handoff leaves unexamined, for the question stage to search or to say why not."""
     from logos_data.objects import Run
 
     facts = getattr(record, "facts", None) or facts_of(record)
-    scope = searched(facts)
-    if scope is None:
-        return []
+    scope = searched(facts) or set()
     mine = searched({"analyses": [{"command": r.command} for r in record.items(Run)]}) or set()
     return sorted(_tied(facts) - scope - mine)
 
@@ -123,16 +122,17 @@ def _tied(facts: Mapping[str, Any]) -> set[str]:
 
 
 def left_out(record: StudyRecord, data: DataView) -> dict[str, bool | None]:
-    """The columns the data handoff ties to the outcome that the question the study works on
-    predicts without, each with whether it is known before the outcome (None: nobody settled it).
-    One known only after is rightly out. Empty unless that question predicts."""
+    """The columns the data handoff ties to the outcome that the main question, or before it is
+    chosen every open one, predicts without, each with whether it is known before the outcome
+    (None: nobody settled it). One known only after is rightly out. Empty unless one predicts."""
     from logos_question import proposals
 
-    chosen = [q for q in record.items(Question) if q.main and q.chosen_by]  # type: ignore[attr-defined]
-    on = chosen[-1] if chosen else proposals.working_question(record)
-    if on is None or on.family != "predict":  # type: ignore[attr-defined]
+    still = proposals.questions(record)
+    chosen = [q for q in still if q.main and q.chosen_by]
+    on = [q for q in chosen[-1:] or still if q.family == "predict"]
+    if not on:
         return {}
-    used = {c for columns in on.targets.values() for c in columns}  # type: ignore[attr-defined]
+    used = {c for q in on for columns in q.targets.values() for c in columns}
     facts = getattr(record, "facts", None) or facts_of(record)
     return {
         c: data.known_before.get(c)
@@ -141,20 +141,77 @@ def left_out(record: StudyRecord, data: DataView) -> dict[str, bool | None]:
     }
 
 
+#: The findings that say how the columns move with time or with each other, not with the outcome:
+#: they open questions of when, how stable and through what.
+_MOVES = ("drift", "change_point", "linear_combination", "co_missing")
+
+
 def leads(record: StudyRecord) -> dict[str, str]:
-    """What the data handoff found, each item a lead the question stage answers for (id ->
-    what it is): every pattern the data stage wrote, every finding whose test passed its own
-    level (or that gives no level, in a package older than the level), and every subgroup or
-    rule its mining runs kept. The thresholds are the engines' own; none is set here."""
+    """What the data handoff found, each item a lead a question may rest on (id -> what it is):
+    every pattern the data stage wrote, every finding whose test passed its own level (or that
+    gives no level, in a package older than the level), every signal of how the columns move
+    with time or together, and every subgroup or rule its mining runs kept, a rule found in both
+    directions once. The thresholds are the engines' own; none is set here."""
+    found = _leads(record)
+    pairs: set[frozenset[str]] = set()
+    out = {}
+    for key, what in found.items():
+        head, arrow, then = key.partition(" -> ")
+        run, _, first = head.partition("#")
+        if arrow:
+            pair = frozenset((run, first, then))
+            if pair in pairs:
+                continue
+            pairs.add(pair)
+        out[key] = what
+    return out
+
+
+def _reversed(lead: str) -> str:
+    """The other direction of a rule, the lead itself for anything else."""
+    head, arrow, then = lead.partition(" -> ")
+    run, _, first = head.partition("#")
+    return f"{run}#{then} -> {first}" if arrow else lead
+
+
+def unused_leads(record: StudyRecord) -> list[str]:
+    """The leads no question, candidate answer or hypothesis of this study rests on: what is left
+    of the package to open, said by code so nobody has to account for each."""
+    from logos_question import hypothesis_candidates, proposals
+
+    used = {r for q in proposals.questions(record) for r in q.refs}
+    used |= {r for c in hypothesis_candidates.view(record) if c["current"] for r in c["refs"]}
+    used |= {r for h in proposals.hypotheses(record) for r in h.grounds}
+    return [k for k in leads(record) if not {k, _reversed(k)} & used]
+
+
+def package_ids(record: StudyRecord) -> set[str]:
+    """Every item of the data handoff that has an id (a look, a limitation, an answer about
+    timing as well as a finding): what a question may say it rests on."""
+    facts = getattr(record, "facts", None) or facts_of(record)
+    return {
+        str(item["id"])
+        for items in facts.values()
+        if isinstance(items, list)
+        for item in items
+        if isinstance(item, Mapping) and item.get("id")
+    }
+
+
+def _leads(record: StudyRecord) -> dict[str, str]:
+    """``leads``, each rule in the directions its run gives."""
     facts = getattr(record, "facts", None)
     if facts is None:
         facts = facts_of(record)
     out: dict[str, str] = {}
-    scope = searched(facts)
+    scope = searched(facts) or set()
     outcome = {c for c, role in (facts.get("roles") or {}).items() if role == "outcome"}
     for p in facts.get("patterns") or []:
         out[p["id"]] = f"pattern on {', '.join(p.get('columns') or [])}: {p.get('description')}"
     for f in facts.get("findings") or []:
+        if f.get("kind") in _MOVES and f.get("status") == "signal":
+            out[f["id"]] = f"{f['kind']} on {', '.join(f.get('columns') or [])}"
+            continue
         p_value = (f.get("statistics") or {}).get("p_value")
         level = (f.get("params") or {}).get("level")
         if not f.get("reads_outcome") or p_value is None:
@@ -165,10 +222,10 @@ def leads(record: StudyRecord) -> dict[str, str]:
             out[f["id"]] = (
                 f"{f.get('kind')} on {', '.join(f.get('columns') or [])}: p {p_value}{at}"
             )
-            unsearched = sorted(set(f.get("columns") or []) - outcome - (scope or set()))
-            if scope is not None and unsearched:
+            unsearched = sorted(set(f.get("columns") or []) - outcome - scope)
+            if unsearched:
                 out[f["id"]] += (
-                    "; no subgroup or rule search of the data stage took in "
+                    "; no subgroup search of the data stage took in "
                     f"{', '.join(unsearched)}: having no kept group says nothing about it"
                 )
     for a in facts.get("analyses") or []:
@@ -188,7 +245,7 @@ def evidence_ids(record: StudyRecord) -> dict[str, str]:
         for item in facts.get(topic) or []
         if isinstance(item, Mapping) and item.get("id")
     }
-    found |= {lead: "leads" for lead in leads(record) if lead not in found}
+    found |= {lead: "leads" for lead in _leads(record) if lead not in found}
     # what this stage computed itself on the pinned version (question_analyse_data)
     for run in record.items(Run):
         found.setdefault(run.id, "analyses")
@@ -218,7 +275,7 @@ def evidence_of(record: StudyRecord, ids: list[str]) -> dict[str, Any]:
             run.id,
             {"id": run.id, "command": run.command, "output": run.output},  # type: ignore[attr-defined]
         )
-    found = leads(record)
+    found = _leads(record)
     for run in record.items(Run):
         found |= _found(run.id, run.output or {})  # type: ignore[attr-defined]
     return {
@@ -405,10 +462,10 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
     if out := left_out(record, data):
         unsettled = [c for c, known in out.items() if known is None]
         lines.append(
-            f"the data stage ties these to the outcome, but your question predicts without them: "
-            f"{', '.join(out)}. A result on a model without them may not hold for the model the "
-            "researcher would use: take them in, or compare with and without them and say what "
-            "changes"
+            f"the data stage ties these to the outcome, but no question you predict with takes "
+            f"them in: {', '.join(out)}. A result on a model without them may not hold for the "
+            "model the researcher would use: take them in, or compare with and without them "
+            "and say what changes"
             + (
                 f". Nobody settled whether {', '.join(unsettled)} are known when the prediction "
                 "is made: judge it at that moment (question_settle_timing, or ask); unsettled is "

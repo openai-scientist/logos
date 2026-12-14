@@ -115,36 +115,16 @@ async def test_question_decision_is_applied_once_to_the_snapshot_previewed(harne
         question = proposed.json()["data"]["id"]
         harness.app.state.workspace_toolkits = None
         s.model.extend([
-            [call("question_request_choose", "working", question_id=question,
-                  reason="Guide the search", selection_level="working")],
-            [assistant_message("Working question selected.")],
             [call("question_request_choose", "primary", question_id=question,
-                  reason="Finalize the question", selection_level="primary")],
+                  reason="Finalize the question")],
             [assistant_message("The approval was checked.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
         approval_url = f"{base}/sessions/{session['id']}/approvals"
-        await turn(harness, client, s, ws["id"], session["id"], "Select the working question.")
-        requested = [
-            row.payload
-            for row in await records(harness, ws["id"])
-            if row.kind == "approval.requested" and row.payload.get("call_id") == "working"
-        ]
-        assert len(requested) == 1 and requested[0]["preview"]["proposed"]["id"] == question
-        approved = await client.post(
-            approval_url,
-            headers=s.headers,
-            json={"decisions": [{"call_id": "working", "approve": True}]},
-        )
-        assert approved.status_code == 202, approved.text
-        await settle(harness)
-        canvas = (await client.get(f"{base}/question/canvas")).json()["data"]
-        assert canvas["working_question_id"] == question
-        assert not any(
-            q["main"]
-            for q in (await client.get(f"{base}/question/progress")).json()["data"]["questions"]
-        )
         await turn(harness, client, s, ws["id"], session["id"], "Select the primary question.")
+        (requested,) = [row.payload for row in await records(harness, ws["id"])
+                        if row.kind == "approval.requested"]  # fmt: skip
+        assert requested["preview"]["proposed"]["id"] == question
         edited = await client.post(
             f"{base}/question/purpose",
             headers=s.headers,
@@ -167,7 +147,7 @@ async def test_question_decision_is_applied_once_to_the_snapshot_previewed(harne
             for row in await records(harness, ws["id"])
             if row.object_kind == "question.decision"
         ]
-        assert [d["choice"] for d in saved if d["stop"] == "choose"] == ["working"]
+        assert [d["choice"] for d in saved if d["stop"] == "choose"] == []
         assert "changed" in sent(s.model, "primary")
 
 
@@ -192,17 +172,19 @@ async def test_a_choice_of_an_earlier_version_is_refused_naming_the_latest(harne
         harness.app.state.workspace_toolkits = None
         s.model.extend([
             [call("question_request_choose", "stale", question_id=old,
-                  reason="Guide the search", selection_level="working")],
+                  reason="Guide the search")],
             [assistant_message("Use the latest version.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], session["id"], "Select the working question.")
+        await turn(harness, client, s, ws["id"], session["id"], "Select the main question.")
         assert not [r for r in await records(harness, ws["id"])
                     if r.kind == "approval.requested"]  # no empty card  # fmt: skip
         assert f"latest version of this question is {new}" in sent(s.model, "stale")
 
 
-async def test_a_question_of_the_agent_is_offered_only_weighed_against_another(harness: Harness):
+async def test_a_question_of_the_agent_is_offered_with_why_not_the_others(
+    harness: Harness,
+):
     async with harness.client() as client:
         s = await study(harness, client)
         ws = await workspace(client, s, kind="question", name="Research")
@@ -221,26 +203,24 @@ async def test_a_question_of_the_agent_is_offered_only_weighed_against_another(h
             ids.append(made.json()["data"]["id"])
         chosen, other = ids
         harness.app.state.workspace_toolkits = None
-        lost = {"question_id": other, "lost_because": "narrower than the purpose",
-                "evidence": ["record:1"]}  # fmt: skip
+        why = {"question_id": other, "why_not": "Price is one barrier among several."}
         s.model.extend([
-            [call("question_request_choose", "alone", question_id=chosen,
-                  reason="Guide the search", selection_level="working")],
-            [call("question_request_choose", "uncited", question_id=chosen,
-                  reason="Guide the search", selection_level="working",
-                  weighed=[{**lost, "evidence": ["nothing-real"]}])],
-            [call("question_request_choose", "weighed", question_id=chosen,
-                  reason="Guide the search", selection_level="working", weighed=[lost])],
-            [assistant_message("Offered with its alternative.")],
+            [call("question_request_choose", "silent", question_id=chosen, reason="Broadest")],
+            [call("question_request_choose", "unknown", question_id=chosen, reason="Broadest",
+                  weighed=[why, {**why, "question_id": "nothing-real"}])],
+            [call("question_request_choose", "weighed", question_id=chosen, reason="Broadest",
+                  weighed=[why])],
+            [assistant_message("Offered with the other direction.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], session["id"], "Select the working question.")
-        assert "weigh the chosen question against at least one other" in sent(s.model, "alone")
-        assert f"say why {other} lost, citing ids" in sent(s.model, "uncited")
+        await turn(harness, client, s, ws["id"], session["id"], "Select the main question.")
+        assert "say for each other open question" in sent(s.model, "silent")
+        assert "are not other open questions" in sent(s.model, "unknown")
         (card,) = [r.payload for r in await records(harness, ws["id"])
                    if r.kind == "approval.requested"]  # fmt: skip
         assert card["call_id"] == "weighed"
-        assert card["preview"]["weighed"] == [lost]
+        (alternative,) = card["preview"]["alternatives"]
+        assert alternative["id"] == other and alternative["why_not"] == why["why_not"]
 
 
 async def test_auto_question_turn_can_finish_without_advancing_the_workspace(harness: Harness):
@@ -698,8 +678,13 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
     ]
     decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decisions == [
-        {**decisions[0], "stop": "domain", "subject": "data", "choice": "a bank's phone campaign",
-         "known": True}
+        {
+            **decisions[0],
+            "stop": "domain",
+            "subject": "data",
+            "choice": "a bank's phone campaign",
+            "known": True,
+        }
     ]
 
 

@@ -62,7 +62,7 @@ def kept(
     """The points code keeps, and why each other one is set aside: a point stands on ids of the
     record (or of the context the reviewer read); a reference code cannot find is dropped from
     it, and a point left with none is set aside."""
-    known = independent._known(record, None, data)
+    known = independent.known_ids(record, None, data)
     out: list[ChallengePoint] = []
     aside: list[str] = []
     for p in points:
@@ -111,7 +111,7 @@ def scored(
 ) -> tuple[list[Score], list[str]]:
     """The scores code keeps: one per subject of the challenge (the latest given), each citing
     ids of the record; and why each other one is set aside."""
-    known = independent._known(record, None, data)
+    known = independent.known_ids(record, None, data)
     on = set(subjects(record))
     out: dict[str, Score] = {}
     aside: list[str] = []
@@ -141,13 +141,16 @@ def score_of(record: StudyRecord, item_id: str) -> Score | None:
 
 
 def subjects(record: StudyRecord) -> list[str]:
-    """What a challenge is on: the chosen main question, the current candidates of the working
-    question and the current hypotheses."""
+    """What a challenge is on: the chosen main question, its current candidates and its current
+    hypotheses. The other directions travel with the handoff; they are not what is fixed here."""
     from logos_question.phases import latest as current
 
     main = [q.id for q in current(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
-    candidates = [c["id"] for c in hypothesis_candidates.view(record) if c["current"]]
-    return [*main[-1:], *candidates, *(h.id for h in proposals.hypotheses(record))]
+    if not main:
+        return []
+    candidates = [c["id"] for c in hypothesis_candidates.view(record, main[-1]) if c["current"]]
+    mine = [h.id for h in proposals.hypotheses(record) if h.question == main[-1]]
+    return [main[-1], *candidates, *mine]
 
 
 def answer(

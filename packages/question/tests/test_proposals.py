@@ -291,7 +291,7 @@ def test_what_the_data_stage_computed_grounds_a_candidate_and_the_hypothesis_gro
         )  # fmt: skip
 
 
-def test_every_lead_of_the_data_handoff_is_answered_for_by_a_candidate_or_a_note():
+def test_code_lists_the_leads_no_question_candidate_or_hypothesis_rests_on():
     from logos_data.objects import Run
     from logos_question import phases
 
@@ -310,10 +310,10 @@ def test_every_lead_of_the_data_handoff_is_answered_for_by_a_candidate_or_a_note
     assert set(found) == {hours, year} and "80 rows" in found[hours]
 
     def open_leads():
-        state = phases.rows(record, data_view.read(record))["question"].criteria["leads"]
-        return state.state, set(state.evidence.get("leads", []))
+        row = phases.rows(record, data_view.read(record))["question"]
+        return set(row.counts["leads_unused"])
 
-    assert open_leads() == ("fail", {hours, year})
+    assert open_leads() == {hours, year}
     data = data_view.read(record)
     effect = _effect(record, data)
     hypothesis_candidates.propose(record, data, effect.id, [
@@ -322,11 +322,17 @@ def test_every_lead_of_the_data_handoff_is_answered_for_by_a_candidate_or_a_note
             expected_observation="Lower GPA in the subgroup", distinguishes="Holds by year",
             check="Unseen rows", refs=[hours],
         )], by=BY)  # fmt: skip
-    assert open_leads() == ("fail", {year})
-    why = "The final year is when most students already left."
-    record.append(Decision(stop=data_view.LEAD, subject=year, choice="not_pursued", reason=why,
-                           by=BY))  # fmt: skip
-    assert open_leads()[0] == "pass"
+    assert open_leads() == {year}
+    opened = proposals.new_question(
+        record, data, text="Does the share differ in the final year?", source="agent",
+        kind="describe", family="describe", proposed_by=BY, refs=[year],
+        targets={"target": ["gpa"]},
+    )  # fmt: skip
+    assert open_leads() == set()
+    # a direction taken back gives its lead back, and leaves the open set
+    proposals.withdraw_question(record, opened.id, "The same as the hours question", BY)
+    assert open_leads() == {year}
+    assert opened.id not in {q.id for q in proposals.questions(record)}
     # a reader of the work gets each lead it names whole, the run by its command and output
     shown = data_view.evidence_of(record, [hours, mined.id, "nowhere"])
     assert list(shown) == [hours, mined.id] and "80 rows" in shown[hours]
@@ -361,11 +367,56 @@ def test_a_lead_on_a_column_no_search_took_in_says_so():
     }
     shown = data_view.leads(SimpleNamespace(facts=facts))
     # a column outside every search has no kept group because nobody looked, not because none is
-    assert "no subgroup or rule search of the data stage took in visits" in shown["finding-v"]
+    assert "no subgroup search of the data stage took in visits" in shown["finding-v"]
     assert "search" not in shown["finding-s"]
-    # without any search there is no scope to speak of
-    unsearched = data_view.leads(SimpleNamespace(facts={**facts, "analyses": []}))
-    assert "search" not in unsearched["finding-v"]
+    # without any search, or with one for rules that never read the outcome, every column is open
+    rules = {**run, "command": "logos_dataset.mining.rules(columns=['spend', 'visits'])"}
+    for analyses in ([], [rules]):
+        bare = data_view.leads(SimpleNamespace(facts={**facts, "analyses": analyses}))
+        assert all("no subgroup search" in what for what in bare.values())
+
+
+def test_a_rule_found_both_ways_is_one_lead_and_a_drift_is_a_lead():
+    from types import SimpleNamespace
+
+    both = [{"if": {"a": "1"}, "then": {"b": "1"}, "confidence": 0.9, "lift": 2.0},
+            {"if": {"b": "1"}, "then": {"a": "1"}, "confidence": 0.8, "lift": 2.0}]  # fmt: skip
+    facts = {
+        "analyses": [{"id": "run-r", "command": "logos_dataset.mining.rules(columns=['a', 'b'])",
+                      "output": {"rules": both}}],
+        "findings": [{"id": "finding-d", "kind": "drift", "columns": ["a"], "status": "signal",
+                      "statistics": {"p_value": 0.001}},
+                     {"id": "finding-c", "kind": "drift", "columns": ["b"], "status": "clear"}],
+    }  # fmt: skip
+    held = SimpleNamespace(facts=facts)
+    assert list(data_view.leads(held)) == ["finding-d", "run-r#a=1 -> b=1"]
+    assert data_view._reversed("run-r#a=1 -> b=1") == "run-r#b=1 -> a=1"
+
+
+def test_an_open_question_is_revised_with_its_refs_and_the_chosen_one_is_not():
+    record = _record()
+    data = data_view.read(record)
+    fields = dict(source="agent", kind="describe", family="describe", proposed_by=BY,
+                  targets={"target": ["work_hours"]})  # fmt: skip
+    with pytest.raises(ValueError, match="are none"):
+        proposals.new_question(record, data, text="Who works?", refs=["nowhere"], **fields)
+    first = proposals.new_question(record, data, text="Who works?", refs=["column:gpa"], **fields)
+    second = proposals.new_question(record, data, text="Who works in term?", replaces=first.id,
+                                    refs=["column:work_hours"], **fields)  # fmt: skip
+    assert second.refs == ["column:gpa", "column:work_hours"]
+    assert [q.id for q in proposals.questions(record)] == [second.id]
+    other = proposals.new_question(record, data, text="When do they work?", **fields)
+    main = proposals.choose(record, data, second.id, by="person:dat", reason="Worth it",
+                            why_not={other.id: "No time column"})  # fmt: skip
+    assert main.refs == second.refs
+    for act in (lambda: proposals.new_question(record, data, text="x", replaces=main.id, **fields),
+                lambda: proposals.withdraw_question(record, main.id, "no", BY)):  # fmt: skip
+        with pytest.raises(ValueError, match="chosen main question"):
+            act()
+    from logos_question import rules
+
+    kept = [d for d in record.items(Decision) if d.stop == rules.NOT_CHOSEN]
+    assert [(d.subject, d.reason) for d in kept] == [(other.id, "No time column")]
 
 
 def test_a_column_the_data_stage_never_searched_stays_open_until_this_study_searches_it():

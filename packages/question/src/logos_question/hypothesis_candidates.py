@@ -44,9 +44,10 @@ def _questions(record: StudyRecord) -> dict[str, Question]:
     return {item.id: item for item in record.items(Question) if isinstance(item, Question)}
 
 
-def _current(questions: dict[str, Question]) -> dict[str, Question]:
-    replaced = {ref for item in questions.values() for ref in item.based_on}
-    return {key: item for key, item in questions.items() if key not in replaced}
+def _current(record: StudyRecord, questions: dict[str, Question]) -> dict[str, Question]:
+    gone = {ref for item in questions.values() for ref in item.based_on}
+    gone |= rules.withdrawn(list(record.items(Decision)))
+    return {key: item for key, item in questions.items() if key not in gone}
 
 
 def _same_meaning(left: Question, right: Question) -> bool:
@@ -107,7 +108,7 @@ def propose(
 ) -> list[HypothesisCandidate]:
     """Save exploratory candidates for a current question; retries reuse existing statements."""
     questions = _questions(record)
-    question = _current(questions).get(question_id)
+    question = _current(record, questions).get(question_id)
     if question is None:
         raise ValueError("Name a current question before proposing exploratory candidates.")
     if not candidates:
@@ -201,7 +202,7 @@ def propose(
     most = CANDIDATES[1]
     if len([i for i in held if i not in superseded]) > most:
         raise ValueError(
-            f"a working question holds at most {most} exploratory candidates: revise one "
+            f"a question holds at most {most} exploratory candidates: revise one "
             "(revises) rather than add another"
         )
     for item in prepared:
@@ -227,7 +228,7 @@ def literature_of(record: StudyRecord, item: HypothesisCandidate) -> list[dict[s
 def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, Any]]:
     """Show current and historical candidates without transferring changed RQ meanings."""
     questions = _questions(record)
-    current = _current(questions)
+    current = _current(record, questions)
     corrected = rules.corrected(list(record.items(Decision)))
     resolved = {ref: item.id for item in current.values()
                 for ref in _lineage(item, questions, corrected)}  # fmt: skip

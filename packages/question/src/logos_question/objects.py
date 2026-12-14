@@ -101,6 +101,8 @@ class Question(Stored):
     population: str = ""
     targets: dict[str, list[str]] = {}
     done_when: str = ""
+    #: what opened the question: items of the data handoff, this study's own analyses, cards
+    refs: list[str] = Field(default=[], exclude_if=lambda value: not value)
     ceiling: Claim
     ceiling_reasons: list[str] = []
     threats: list[str] = []
@@ -335,7 +337,7 @@ class StudyGroup(Stored):
 
 
 class Bearing(BaseModel):
-    """What a paper's own results say about one possible answer of the working question
+    """What a paper's own results say about one possible answer of an open question
     (``candidate``, its id: hypothesiscandidate-...), in the passage quoted; ``not_tested``: the
     paper reports no such result."""
 

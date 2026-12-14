@@ -159,7 +159,7 @@ def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Obje
     return out
 
 
-def _known(record: StudyRecord, blind: BlindReview | None, data: DataView | None) -> set[str]:
+def known_ids(record: StudyRecord, blind: BlindReview | None, data: DataView | None) -> set[str]:
     """Every id a finding may cite: the record's items, the blind analysis and what it names,
     the found papers, the items and leads of the data handoff, and the data's columns as
     ``column:<name>``."""
@@ -187,7 +187,7 @@ def adjudicate(
     data: DataView | None,
 ) -> list[Objection]:
     """Each finding of the reviewer as code judges what it can check (see the module)."""
-    known = _known(record, blind, data)
+    known = known_ids(record, blind, data)
     cards = {c.id for c in current_cards(record)}
     # a support finding may rest on a kept card or on what the data handoff computed
     supports = cards | set(evidence_ids(record))

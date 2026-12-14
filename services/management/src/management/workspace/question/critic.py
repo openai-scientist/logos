@@ -106,7 +106,7 @@ COMPARE_INSTRUCTIONS = (
     "not measure the concept), feasible (the data cannot answer it). Support covers the data "
     "too: does each item of the data handoff a claim rests on (data_evidence) say what the claim "
     "says, with its numbers? Is a lead of data_leads the data supports more strongly left "
-    "without a real reason (leads_not_pursued)? "
+    "out of every question (leads_unused), so a direction worth more was missed? "
     "Record each difference that matters with question_critic_object, on the id it concerns, "
     "citing the ids it rests on (cards, questions, hypotheses, gaps, the papers you expected, "
     "the data handoff's items and leads, column:<name>); code rejects "
@@ -205,6 +205,7 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
         "hypothesis_candidates": hypothesis_candidates.view(record),
         "data_evidence": _data_evidence(record),
         "data_leads": data_view.leads(record),
+        "leads_unused": data_view.unused_leads(record),
         "leads_not_pursued": [
             {"lead": d.subject, "why": d.reason}
             for d in record.items(Decision)

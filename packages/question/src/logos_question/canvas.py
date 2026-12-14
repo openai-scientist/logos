@@ -178,13 +178,11 @@ def pieces(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
 def canvas(record: StudyRecord, data: DataView | None) -> dict[str, Any]:
     """The run screen's ``MapContent``: ``stage``, ``nodes``, ``edges`` and ``pieces``."""
     nodes, edges = graph(record)
-    working = proposals.working_question(record)
     return {
         "stage": "map",
         "nodes": nodes,
         "edges": edges,
         "pieces": pieces(record, data),
-        "working_question_id": working.id if working else None,
         "hypothesis_candidates": hypothesis_candidates.view(record),
         "evidence_matrix": synthesis.matrix(record),
         "review_scope": (note.model_dump() if (note := review.scoped(record)) else None),

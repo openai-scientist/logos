@@ -52,7 +52,7 @@ from logos_data.review import open_blockers as unmet_findings
 from logos_question import ethics, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.cards import current as current_cards
 from logos_question.data_view import LEAD, DataView, evidence_ids, leads
-from logos_question.families import CANDIDATES, FORMS, HYPOTHESES
+from logos_question.families import FORMS, HYPOTHESES
 from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
     Appraisal,
@@ -185,17 +185,18 @@ PLAN = PhasePlan(
         Phase(
             "question",
             "Question: define the questions",
-            "Turn the problem into questions the data and the evidence can answer, each knowing "
-            "its type, when it is answered and how far its answer may claim. No outcome and no "
-            "hypothesis is required: describing or exploring is a question too.",
+            "Open the directions the data handoff, your own analysis of its rows and the problem "
+            "give, each a question that says what it rests on, its type and how far its answer "
+            "may claim. None is chosen here: the literature and the synthesis come first. No "
+            "outcome and no hypothesis is required: describing or exploring is a question too.",
             Roles(
                 code=(
                     "sets each question's claim ceiling from its type and the data, and refuses a "
                     "question that names columns the data lacks"
                 ),
                 agent=(
-                    "proposes a few candidate questions, each with its type, its columns and when "
-                    "it is answered"
+                    "reads the whole data handoff, analyses the rows itself and opens questions "
+                    "in different directions, each with what it rests on"
                 ),
                 researcher=(
                     "keeps, edits or adds questions; no outcome and no hypothesis is required"
@@ -204,9 +205,9 @@ PLAN = PhasePlan(
             (
                 Output("questions", "Research Questions", "the candidate questions"),
                 Output(
-                    "early_hypotheses",
-                    "Exploratory Hypotheses",
-                    "plausible answers and what would distinguish them before literature review",
+                    "grounds",
+                    "Grounds",
+                    "what each question rests on, and what of the data handoff opens none yet",
                 ),
                 Output(
                     "type", "Question Type", "each question's type and the columns its type needs"
@@ -228,38 +229,20 @@ PLAN = PhasePlan(
                     "directions, or add your own; say why each matters.",
                 ),
                 Exit(
-                    "leads",
-                    "early_hypotheses",
-                    "every lead the data handoff holds (a pattern, a finding its "
-                    "test kept, a subgroup or rule its mining kept) has an exploratory candidate "
-                    "resting on it, or a note why it is not pursued",
-                    "Read the data handoff by topic (analyses, findings, patterns); build "
-                    "candidates on the leads with their ids as refs, and note the others with "
-                    "question_note_leads.",
+                    "grounded",
+                    "grounds",
+                    "every question says what opened it: items of the data handoff, your own "
+                    "analyses, a document or a paper",
+                    "Give each question the ids it rests on (refs).",
                 ),
                 Exit(
                     "examined",
-                    "early_hypotheses",
+                    "grounds",
                     "the data handoff is input, not the answer: every column it ties "
-                    "to the outcome that no subgroup or rule search took in was searched in this "
+                    "to the outcome that no subgroup search took in was searched in this "
                     "study, or noted why not",
                     "Search the columns the data stage left out with question_analyse_data on the "
                     "exploration rows, or say why not.",
-                ),
-                Exit(
-                    "working",
-                    "questions",
-                    "the researcher chose a working question for the literature review",
-                    "Compare the candidates and offer a working question on a decision card.",
-                ),
-                Exit(
-                    "early_hypotheses",
-                    "early_hypotheses",
-                    "the working question holds 2 to 4 exploratory answers, from the data and the "
-                    "literature together: its leading answer and its rivals, each saying what "
-                    "observation would tell them apart",
-                    "Give each candidate a mechanism, expected observation and distinguishing "
-                    "check. State which evidence is available and which remains to be gathered.",
                 ),
                 Exit(
                     "framed",
@@ -382,18 +365,24 @@ PLAN = PhasePlan(
         Phase(
             "synthesis",
             "Synthesis: put the evidence together",
-            "Set the evidence side by side, so the gap the study fills rests on the studies, the "
-            "theory that explains the expected answer is chosen, and the concepts are related "
-            "before anything is predicted.",
+            "Set what the data handoff shows, your own analyses and the papers side by side for "
+            "each open question; add, revise or take back questions with what they teach "
+            "together; then the researcher chooses the main one, with the gap it fills and the "
+            "theory that explains its expected answer.",
             Roles(
                 code="checks every gap rests on kept cards and draws the evidence matrix",
                 agent=(
                     "names the gaps and their grounds, proposes a theory and drafts the causal "
                     "graph of an effect question"
                 ),
-                researcher="chooses the gap worth the study and the theory",
+                researcher="chooses the main question, the gap it fills and the theory",
             ),
             (
+                Output(
+                    "main_question",
+                    "Main Question",
+                    "the question chosen among the open ones, and why the others were not",
+                ),
                 Output(
                     "matrix",
                     "Evidence Matrix",
@@ -417,6 +406,14 @@ PLAN = PhasePlan(
                 ),
             ),
             (
+                Exit(
+                    "question_chosen",
+                    "main_question",
+                    "the researcher chose the main question among the open ones, and it says "
+                    "when it is answered",
+                    "Compare the open questions on what the data, your analyses and the papers "
+                    "show for each, then choose one; the others go on with the handoff.",
+                ),
                 Exit(
                     "evidence",
                     "matrix",
@@ -752,9 +749,9 @@ PLAN = PhasePlan(
 #: The exit conditions each phase cannot be left forward without (``Exit.minimum``).
 MINIMUM: dict[str, tuple[str, ...]] = {
     "context": ("goal", "domain", "sensitive", "ethics"),
-    "question": ("candidates", "leads", "working", "typed", "done_when", "within_ceiling"),
+    "question": ("candidates", "typed", "within_ceiling"),
     "literature": ("protocol", "screened", "assessment", "quotes"),
-    "synthesis": ("evidence", "gaps", "grounded", "gap_chosen"),
+    "synthesis": ("evidence", "gaps", "grounded", "question_chosen"),
     "hypothesis": (
         "standing",
         "measured",
@@ -772,11 +769,13 @@ MINIMUM: dict[str, tuple[str, ...]] = {
 #: Tools displayed with each phase's work. Research drafts can be written across phases.
 TOOLS: dict[str, tuple[str, ...]] = {
     "context": ("question_write_purpose",),
-    "question": ("question_propose", "question_propose_hypothesis_candidates",
-                 "question_note_leads", "question_settle_timing", "question_run_code"),
+    "question": ("question_propose", "question_withdraw", "question_analyse_data",
+                 "question_run_code", "question_settle_timing", "question_note_leads"),
     "literature": ("question_note_paper", "question_screen_round", "question_write_protocol",
                    "question_record_review_scope"),
     "synthesis": ("question_note_paper", "question_add_gap", "question_draw_dag",
+                  "question_propose", "question_withdraw",
+                  "question_propose_hypothesis_candidates", "question_request_choose",
                   "question_record_review_scope", "question_link_study_reports",
                   "question_compare_evidence"),
     "hypothesis": ("question_run_code", "question_settle_timing",
@@ -809,21 +808,29 @@ PLAN = replace(
         "decisions are refused in a phase. You end each phase (propose_phase_change): its minimum "
         "says only that you may leave, and the exit conditions still open there are carried to "
         "the handoff as limitations. Propose the move once more work there would no longer "
-        "change the question, the gap, the rivals or the size you expect. Spend your calls on "
-        "that work, not on records: analyse the rows in your notebook (question_run_code) "
-        "until you know the size, the uncertainty and the baseline of what the question compares,"
-        " read the papers closest to the question in full and note each "
-        "once (question_note_paper), and let code keep the bookkeeping. With a data handoff, its "
-        "whole package is the ground the study stands on: read it to the last page before you "
-        "word a question (dictionary, profile, findings, patterns, subgroups, relations between "
-        "columns, limits, the questions it left), see which different directions it opens, and "
-        "let the literature explain, contradict, bound or extend each. Propose questions that "
-        "ask different things of it (who, when, under what condition, through what, how stable, "
-        "how measured), not one question reworded; the main one serves the purpose and takes in "
-        "what the package shows could change its answer, and the others travel with the handoff "
-        "as directions. Its hypotheses differ in what explains the result, not only in which "
-        "side wins. Without a data handoff the literature is the ground: search it freely, and "
-        "let its gaps and disagreements open the directions. Go back to an earlier phase "
+        "change the question, the gap, the rivals or the size you expect. This is the most open "
+        "of the Workspaces: follow what the evidence opens. Spend your calls on that work, not "
+        "on records: analyse the rows in your notebook (question_run_code, "
+        "question_analyse_data) to open directions as well as to check them, read in full the "
+        "papers that could change a direction and note each once (question_note_paper), and let "
+        "code keep the bookkeeping. With a data handoff, its whole package is the ground the "
+        "study stands on: read it to the last page before you word a question (dictionary, "
+        "profile, findings, patterns, subgroups, relations between columns, limits, the "
+        "questions it left), go on from it with your own analysis, and open a question for each "
+        "different thing it shows could be learnt (who, when, under what condition, through "
+        "what, how stable, how measured), each with the ids it rests on; one question reworded "
+        "is not a second direction, and a question opened only to have another one beside the "
+        "first is worth nothing. Keep them open while you read: search the literature for each "
+        "direction, to explain, contradict, bound or extend it, and open new ones where a paper "
+        "and the data disagree or a paper asks what these rows can answer. In synthesis set the "
+        "package, your analyses and the papers side by side, add, revise (replaces) or take "
+        "back questions, then ask for the choice of the main one on what each would teach; its "
+        "fit to the stated purpose is one reason among others, and the researcher decides. Only "
+        "the main question takes formal hypotheses, because the rows held out are read once; "
+        "they differ in what explains the result, not only in which side wins. The other "
+        "directions go on with the handoff, with what they rest on and why they were not "
+        "chosen. Without a data handoff the literature is the ground: search it freely, and let "
+        "its gaps and disagreements open the directions. Go back to an earlier phase "
         "(propose_phase_change with a reason) only for work there that would change the result. "
         "A minimum condition you truly cannot meet may be left open with propose_phase_change and "
         "your reason for it (open_reasons): say what was tried and what is missing; the "
@@ -855,6 +862,12 @@ THREATENED = frozenset({"compare", "associate", "effect"})
 #: The families framed by PICO(T): a population, a group or exposure, an outcome.
 FRAMED = frozenset({"compare", "associate", "predict", "effect"})
 CRITIQUE_DONE = ("done", "not_independent")
+
+
+def current_questions(record: StudyRecord) -> list[Question]:
+    """The latest version of each question, without those taken back."""
+    gone = rules.withdrawn(list(record.items(Decision)))  # type: ignore[arg-type]
+    return [q for q in latest(list(record.items(Question))) if q.id not in gone]  # type: ignore[arg-type,attr-defined]
 
 
 def latest[T](items: list[T]) -> list[T]:
@@ -1375,56 +1388,36 @@ def _context_row(
     )  # fmt: skip
 
 
-def _leads(record: StudyRecord) -> tuple[dict[str, str], list[str]]:
-    """The leads of the data handoff and those nothing answers for yet: no current candidate or
-    hypothesis rests on it, and no note says why it is not pursued."""
-    found = leads(record)
-    used = {r for c in hypothesis_candidates.view(record) if c["current"] for r in c["refs"]}
-    used |= {r for h in current_hypotheses(record) for r in h.grounds}
-    noted = {d.subject for d in record.items(Decision) if d.stop == LEAD and d.reason.strip()}  # type: ignore[attr-defined]
-    return found, [k for k in found if k not in used | noted]
-
-
-def _leads_criterion(record: StudyRecord) -> tuple[Criterion, list[str]]:
-    found, unanswered = _leads(record)
-    if not found:
-        return na("the data handoff holds no lead (no data, or nothing its tests kept)"), []
-    return check(not unanswered, f"{len(found)} leads of the data handoff, each answered for",
-                 f"{len(unanswered)} of {len(found)} leads of the data handoff have no candidate "
-                 "and no note", leads=unanswered), unanswered  # fmt: skip
-
-
 def _question_row(record: StudyRecord, data: DataView | None, questions: list[Question]) -> Row:
-    from logos_question import proposals
+    from logos_question.data_view import unsearched, unused_leads
 
-    lead_state, unanswered = _leads_criterion(record)
-    lead_work = (
-        [_work("answer for each lead of the data handoff: a candidate resting on it (its id in "
-               "refs), or a note why it is not pursued", "question_note_leads", unanswered)]
-        if unanswered else []
-    )  # fmt: skip
-    from logos_question.data_view import unsearched
-
+    found, unused = leads(record), unused_leads(record)
+    # what the package still holds that opens nothing: said for the agent and the reader to see,
+    # never a debt to write off one by one
+    opened = {"leads": len(found), "leads_unused": unused}
+    lead_work = []
     noted = {d.subject for d in record.items(Decision) if d.stop == LEAD}  # type: ignore[attr-defined]
     left = [c for c in unsearched(record) if f"column:{c}" not in noted]
     examined = check(not left, "every column the handoff ties to the outcome was searched",
-                     "the data handoff ties these columns to the outcome but no subgroup or rule "
+                     "the data handoff ties these columns to the outcome but no subgroup "
                      "search took them in", columns=left)  # fmt: skip
     if left:
         lead_work.append(_work(
             "the handoff is input, not the answer: search these columns yourself "
-            "(question_analyse_data, subgroups or rules, with the columns already searched) "
+            "(question_analyse_data, subgroups, with the columns already searched) "
             "or note why not (question_note_leads, lead column:<name>)",
             "question_analyse_data", left))  # fmt: skip
     if not questions:
         none_yet = unknown("no question is proposed yet")
         return Row(
             {"candidates": failed("no question is proposed yet"), "framed": none_yet,
-             "leads": lead_state, "examined": examined, "early_hypotheses": none_yet,
-             "working": none_yet,
+             "grounded": none_yet, "examined": examined,
              "typed": none_yet, "done_when": none_yet, "within_ceiling": none_yet},
-            False, {"questions": 0},
-            work=[_work("propose a few candidate questions", "question_propose"), *lead_work],
+            False, {"questions": 0, **opened},
+            work=[_work("read the whole data handoff, analyse its rows and open the questions they "
+                        "give, each with what it rests on" if found else
+                        "open the questions the problem and the sources give", "question_propose"),
+                  *lead_work],
         )  # fmt: skip
     purpose = framing.purpose(record)
     aimless = [] if purpose else [q.id for q in questions if not q.why_it_matters.strip()]
@@ -1433,34 +1426,15 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
     untyped = [q.id for q in questions if rules.type_problems(q, data)]
     open_ended = [q.id for q in questions if not q.done_when.strip()]
     above = [q.id for q in questions if rules.ceiling_problems(q, data)]
-    working = proposals.working_question(record) or next(
-        (question for question in questions if question.main and question.chosen_by), None
-    )
-    selected = (
-        check(working is not None, "a working question guides the review",
-              "the researcher has not chosen a working question")
-        if getattr(record, "question_intake", None)
-        else na("this study predates working-question decisions")
-    )  # fmt: skip
-    exploratory = hypothesis_candidates.view(record, working.id) if working else []
-    early = (
-        # a rival is what makes an answer testable against something: one answer alone is not
-        check(CANDIDATES[0] <= len(exploratory) <= CANDIDATES[1],
-              f"{len(exploratory)} exploratory answers, each saying what tells it apart",
-              f"the working question holds {len(exploratory)} exploratory answers, not "
-              f"{CANDIDATES[0]} to {CANDIDATES[1]}: its leading answer and its rivals",
-              current=len(exploratory))
-        if working and getattr(record, "question_intake", None)
-        else na("exploratory hypotheses follow a working question")
-    )  # fmt: skip
+    bare = [q.id for q in questions if q.source == "agent" and not q.refs]
     criteria = {
         "candidates": check(not aimless, f"{len(questions)} questions, each with its aim",
                             "some questions say neither why they matter nor under which purpose",
                             questions=aimless),
-        "working": selected,
-        "leads": lead_state,
+        "grounded": check(not bare, "every question says what opened it",
+                          "some questions do not say what opened them", questions=bare)
+        if found else na("the data handoff holds no lead (no data, or nothing its tests kept)"),
         "examined": examined,
-        "early_hypotheses": early,
         "framed": check(not unframed, "every comparative question names its population",
                         "some comparative questions name no population", questions=unframed)
         if framed_qs else na("no comparison, association, prediction or effect question: no "
@@ -1474,37 +1448,42 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
                                 "some questions claim more than their ceiling", questions=above),
     }  # fmt: skip
     work = []
-    if selected.state == "fail":
-        work.append(_work("offer a working question with its scope and alternatives",
-                          "question_request_choose", [q.id for q in questions]))  # fmt: skip
-    open_time = [
+    if bare and found:
+        work.append(_work("say what opened each question (refs), in its next version",
+                          "question_propose (replaces)", bare))  # fmt: skip
+    if unused:
+        work.append(_work(f"{len(unused)} of {len(found)} leads of the data handoff open no "
+                          "question yet: look whether one gives a direction of its own or changes "
+                          "the answer of one you hold (nothing is owed for the rest)",
+                          "question_propose", unused))  # fmt: skip
+    open_time = sorted({
         item["key"].removeprefix("time:")
-        for item in (feasibility(working, [], data) if working and data is not None else [])
+        for q in questions if data is not None
+        for item in feasibility(q, [], data)
         if item["key"].startswith("time:") and item["met"] is None
-    ]
+    })  # fmt: skip
     if open_time:
         work.append(_work("settle whether each predictor the data stage left open is known before "
                           "the outcome, from the data's documents, else by asking the researcher",
                           "question_settle_timing", open_time))  # fmt: skip
-    if early.state == "fail" and working:
-        work.append(_work("draft the leading answer and its rivals, each with the observation "
-                          "that tells them apart",
-                          "question_propose_hypothesis_candidates", [working.id]))  # fmt: skip
     if aimless:
         work.append(_work("say why each question matters (why_it_matters), or write the purpose",
-                          "question_propose", aimless))  # fmt: skip
+                          "question_propose (replaces)", aimless))  # fmt: skip
     if unframed:
-        work.append(_work("name the population of the comparative question", "question_propose",
+        work.append(_work("name the population of the comparative question",
+                          "question_propose (replaces)",
                           unframed))  # fmt: skip
     if untyped:
-        work.append(_work("name the columns the question's type needs, in a new proposal or by "
-                          "the researcher's edit", "question_propose", untyped))  # fmt: skip
+        work.append(_work("name the columns the question's type needs, in its next version or "
+                          "by the researcher's edit",
+                          "question_propose (replaces)", untyped))  # fmt: skip
     if open_ended:
-        work.append(_work("say when the question is answered (done_when)", "question_propose",
+        work.append(_work("say when the question is answered (done_when)",
+                          "question_propose (replaces)",
                           open_ended))  # fmt: skip
     if above:
         work.append(_work("lower the claim or change the question", None, above))
-    return Row(criteria, True, {"questions": len(questions)}, work=[*lead_work, *work])
+    return Row(criteria, True, {"questions": len(questions), **opened}, work=[*lead_work, *work])
 
 
 def _literature_row(record: StudyRecord) -> Row:
@@ -1680,8 +1659,16 @@ def _synthesis_row(
         found |= {"gaps": failed("no gap is named yet; the review recorded its scope instead")
                   if scoped else failed("no gap is named yet"), "grounded": no_gap,
                   "novelty": no_gap}  # fmt: skip
+    main = next((q for q in questions if q.main and q.chosen_by), None)
+    # the choice card names the gap the question fills: a choice made with the gaps on the record
+    # is a choice of them too
+    seen = {b for d in decisions if d.stop == "choose" and d.choice == "main" for b in d.based_on}
+    gap_chosen = _stopped(decisions, GAP) or bool(main and seen & {g.id for g in every_gap})
     found |= {
-        "gap_chosen": check(_stopped(decisions, GAP), "the researcher chose the gap",
+        "question_chosen": failed("no main question is chosen yet") if main is None
+        else check(bool(main.done_when.strip()), "the main question is chosen",
+                   "the main question does not say when it is answered", questions=[main.id]),
+        "gap_chosen": check(gap_chosen, "the researcher chose the gap",
                             "no gap is chosen yet"),
         "theory": check(theory, "the researcher chose a theory", "no theory is chosen yet")
         if applies else na("no question needs a hypothesis"),
@@ -1717,9 +1704,19 @@ def _synthesis_row(
     if found["novelty"].state == "fail":
         work.append(_work("say where and up to when each gap was searched", "question_add_gap",
                           _scope_of(found["novelty"])))  # fmt: skip
-    if grounded_gaps and not _stopped(decisions, GAP):
-        work.append(_work("ask which gap is worth the study", "ask_researcher (stop gap)",
-                          [g.id for g in grounded_gaps]))  # fmt: skip
+    if news := {g.id: said for g in every_gap if (said := synthesis.gap_news(record, g))}:
+        work.append(_work("look whether what was kept since changes a gap: "
+                          + "; ".join(f"{k} {v}" for k, v in news.items()),
+                          "question_add_gap (replaces)", list(news)))  # fmt: skip
+    if main is None:
+        work.append(_work("set the data handoff, your analyses and the papers side by side for "
+                          "each open question; add, revise or take back questions with what they "
+                          "teach together; then ask the researcher to choose the main one, naming "
+                          "the gap it fills", "question_request_choose",
+                          [q.id for q in questions]))  # fmt: skip
+    elif not main.done_when.strip():
+        work.append(_work("say when the main question is answered",
+                          "question_request_correct (done_when)", [main.id]))  # fmt: skip
     if applies and not theory:
         work.append(_work("propose a theory and its mechanism, then ask",
                           "ask_researcher (stop theory)"))  # fmt: skip
@@ -2148,22 +2145,22 @@ def _rows(
     rests on, whether the phase started, its counts, whether it applies (HYPOTHESIS does not when
     no question holds hypotheses) and the work the record shows is left in it. What only a
     benchmark or an expert can judge stays ``unknown``, naming how it is measured."""
-    questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
+    questions = current_questions(record)
     hypotheses = current_hypotheses(record)
     decisions: list[Decision] = list(record.items(Decision))  # type: ignore[arg-type]
-    checks = {q.id: feasibility(q, hypotheses, data) for q in questions}
-    infeasible = [k for k, items in checks.items() if not feasible(items)]
     # no question yet: whether hypotheses are needed is not known, so they are not ruled out
     chosen = next((q for q in questions if q.main and q.chosen_by), None)
     focus = [chosen] if chosen else questions
+    checks = {q.id: feasibility(q, hypotheses, data) for q in focus}
+    infeasible = [k for k, items in checks.items() if not feasible(items)]
     applies = not focus or any(HYPOTHESES[q.family][1] > 0 for q in focus)
     return {
         "context": _context_row(record, data, decisions, questions, sensitive, context),
         "question": _question_row(record, data, questions),
         "literature": _literature_row(record),
-        "synthesis": _synthesis_row(record, decisions, questions, applies),
+        "synthesis": _synthesis_row(record, decisions, focus, applies),
         "hypothesis": _hypothesis_row(record, data, decisions, focus, applies, infeasible),
-        "critique": _critique_row(record, data, questions, sensitive, critique, checks, infeasible),
+        "critique": _critique_row(record, data, focus, sensitive, critique, checks, infeasible),
         "handoff": _handoff_row(record),
     }
 

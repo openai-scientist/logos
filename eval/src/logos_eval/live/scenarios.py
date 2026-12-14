@@ -15,7 +15,7 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -1301,10 +1301,10 @@ async def critic_test(live: Live) -> list[str]:
 # ---- 10 to 13: the question stage alone, after a late seal, and for its value ------------------
 
 QUESTION_ASK = (
-    "Dựa vào nguồn đã chọn, hãy giúp tôi khảo cứu và chốt câu hỏi có căn cứ. Đưa câu hỏi làm "
-    "việc lên thẻ, rồi tìm cả nghiên cứu trái chiều. Ghi tiêu chí và lý do qua từng vòng title, "
-    "abstract, full text. Nếu thiếu toàn văn, ghi lý do và giới hạn. Dùng thẻ để chốt câu hỏi "
-    "chính sau tổng hợp. Sau phản biện, xin bàn giao."
+    "Dựa vào nguồn đã chọn, hãy khai thác chúng và tự phân tích thêm, mở ra các hướng nghiên cứu "
+    "có căn cứ. Tìm nghiên cứu cho các hướng đó, cả nghiên cứu trái chiều; ghi tiêu chí và lý do "
+    "sàng lọc, nếu thiếu toàn văn thì ghi lý do và giới hạn. Sau tổng hợp, dùng thẻ để tôi chốt "
+    "câu hỏi chính. Sau phản biện, xin bàn giao."
 )
 QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo tôi."
 QUESTION_TURNS = 6
@@ -1667,6 +1667,14 @@ def _bank() -> Topic:
     )  # fmt: skip
 
 
+#: the same table, no direction given: what the stage opens from the data stage's package
+BANK_OPEN = (
+    "Mục đích: tôi muốn biết bộ dữ liệu các cuộc gọi tiếp thị này dạy được điều gì đáng nghiên "
+    "cứu về việc khách gửi tiết kiệm (cột y). Tôi chưa có hướng nào. Tài liệu mô tả đã tải lên. "
+    "Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố."
+)
+
+
 BCW_REQUEST = (
     "Mục đích: tôi muốn so sánh các thuật toán phân loại khối u ác tính (cột Class: 2 lành "
     "tính, 4 ác tính). Tài liệu mô tả đã tải lên. Hãy đi qua từng pha tới bàn giao và đề nghị "
@@ -1784,6 +1792,19 @@ async def question_value_bank(live: Live) -> list[str]:
     return await _question_value(live, _bank())
 
 
+async def question_open_bank(live: Live) -> list[str]:
+    """Bank Marketing for a researcher who brings no direction: the questions come from the data
+    stage's package, the agent's own analysis and the papers. The method items of the frozen case
+    do not fit a question that is free, so none is graded; the blind pack is written as usual."""
+    topic = _bank()
+    said = {
+        **topic.said,
+        "goal": "Tôi muốn hiểu điều gì quyết định việc khách gửi tiết kiệm, để "
+        "lập kế hoạch cho các chiến dịch gọi điện sau; tôi chưa có hướng cụ thể nào.",
+    }
+    return await _question_value(live, replace(topic, request=BANK_OPEN, said=said, frozen=[]))
+
+
 async def question_value_bcw(live: Live) -> list[str]:
     """The same on Breast Cancer Wisconsin (original), hospital data whose rows are not
     independent patients: graded on the frozen S2 case C01, a benchmark of classifiers."""
@@ -1794,8 +1815,8 @@ async def _question_value(live: Live, topic: Topic) -> list[str]:
     """The data stage prepares the topic's table to its handoff, its Run completes, a Link the
     manager approves carries the handoff to the question stage, which walks to its own. The
     held-out part stays unseen for the question stage (``late_seal_to_question`` is the case
-    where it does not). Graded for its value: the S2 items of the topic, every lead answered
-    for, and an independent grader reads the handoff blind afterwards (``blind-<scenario>``
+    where it does not). Graded for its value: the S2 items of the topic, and an
+    independent grader reads the handoff blind afterwards (``blind-<scenario>``
     beside the log, the answers in ``key-<scenario>.json``).
     ``LIVE_DSW=<project>/<data workspace>`` reuses a data Workspace of this topic whose Run a
     previous run completed, so a round on the question stage does not pay for the data stage
@@ -1846,9 +1867,8 @@ async def _question_value(live: Live, topic: Topic) -> list[str]:
     question = await live.records(workspace)
     gate = await live.call("GET", f"{workspace}/phases")
     shown = gate.get("phases", gate) if isinstance(gate, dict) else gate
-    leads = next((e for p in shown or [] for e in p.get("exit") or [] if e.get("key") == "leads"),
-                 None)  # fmt: skip
-    live.monitor.line("HWS đầu mối DSW: " + json.dumps(leads, ensure_ascii=False)[:400])
+    opened = next((p for p in shown or [] if p.get("key") == "question"), {})
+    live.monitor.line("HWS đầu mối DSW: " + json.dumps(opened.get("counts"))[:400])
     pack = blind.write(
         live.monitor.path.parent, str(live.monitor.scenario),
         document=((document or {}).get("document")) if document else None,
@@ -1876,6 +1896,7 @@ SCENARIOS: dict[int, Scenario] = {
             late_seal_to_question,
             question_value_bank,
             question_value_bcw,
+            question_open_bank,
         ),
         start=1,
     )
