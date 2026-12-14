@@ -35,7 +35,9 @@ class Sensitivity(BaseModel):
     exaggeration: float | None
     note: str = (
         "If the true difference were the smallest that matters (Gelman & Carlin 2014), before "
-        "any adjustment; the estimate taken as normal."
+        "any adjustment; the estimate taken as normal. It says nothing of an estimate that lies "
+        "many standard errors beyond the margin: the exaggeration holds only if the truth is the "
+        "margin itself."
     )
 
 

@@ -69,10 +69,12 @@ def variants(protocol: Protocol) -> list[Variant]:
             else:
                 why = "Nothing is tuned in the main analysis: it is this one."
                 out.append(Variant(**base, kind="same", why=why))
-        elif f.id == "robust_standard_errors":
+        elif f.id == "robust_standard_errors" and not (
+            protocol.adjust_for and protocol.data.outcome_kind == "binary"
+        ):
+            own = protocol.estimator.interval if protocol.estimator else "unequal spreads allowed"
             why = (
-                "The main interval already does not rely on equal spread (Welch, HC3, the "
-                "model's own, or over the units where rows repeat them): it is this one."
+                f"The main interval already does not rely on equal spread ({own}): it is this one."
             )
             out.append(Variant(**base, kind="same", why=why))
         elif f.id == "missing_handling_alternatives" and _complete(protocol):

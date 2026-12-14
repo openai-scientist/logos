@@ -88,7 +88,12 @@ def estimand(
     outcome = d.outcome or data.outcome
     metric = d.primary_metric
     units = sorted({c for r in data.constrained("split_by_group") for c in r.columns})
-    unit = f"one {', '.join(units)}" if units else "one row"
+    unit = (
+        f"one row; the rows that share {', '.join(units)} are one independent unit, so the "
+        "estimate weighs rows and its uncertainty is over the units"
+        if units
+        else "one row"
+    )
     baseline = next((c for c in matrix if c.role == "baseline"), None)
     if qtype == "compare_groups" and d.groups is not None:
         g = d.groups

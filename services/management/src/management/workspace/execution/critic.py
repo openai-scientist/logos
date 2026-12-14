@@ -56,6 +56,19 @@ INSTRUCTIONS = (
 )
 
 
+#: what the platform's own names in an analysis do, which its code does not show
+HELPERS = {
+    "folds(config_id)": "the run's own out-of-fold predictions of the part; every configuration "
+    "has the same rows in the same order (the platform's splits and seeds), so two are rightly "
+    "compared by position",
+    "predictions(config_id)": "the locked model fitted on the development rows only, on the "
+    "sealed rows in the order of the table",
+    "units": "the independent unit of each row, as the plan splits them",
+    "interval(statistic, rows)": "a percentile bootstrap that draws whole units, never rows "
+    "alone; the result's intervals says how many",
+}
+
+
 async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str, Any]:
     """Run the review of the work as it is now and record it; returns it."""
     await check_api(app_state, Role.CRITIC)
@@ -76,6 +89,11 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
     work = {
         "report": service.render(state, products, "Draft"),
         "readings": state.reading["readings"] if state.reading else [],
+        "rows_read": {
+            f"{design}/{part}": ((x.get("shown") or {}).get("rows") or {}).get("flow")
+            for (design, part), x in state.done.items()
+        },
+        "helpers": HELPERS,
         "forks": state.reading.get("forks") if state.reading else [],
         "analyses": [
             {

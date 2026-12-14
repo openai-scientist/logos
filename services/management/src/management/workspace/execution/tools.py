@@ -337,8 +337,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         ``interval(statistic, rows)`` (low, high: a bootstrap of whole units). End with
         ``save(items, notes, tables)``: each item is {"label", "estimate", "low", "high", "n"},
         n the rows behind it, low and high only when you computed an interval;
-        each table is {"title", "rows", "x", "y"}, its rows a DataFrame or dicts
-        with a column ``n``, and with ``x`` and ``y`` (two of its columns) it is a curve the
+        each table is {"title", "rows", "x", "y"}, its rows a DataFrame or dicts, each
+        with a column named exactly ``n``, the rows of data behind it, and with ``x`` and ``y`` (two of its columns) it is a curve the
         researcher sees drawn. For example, where the errors are:
 
             d = folds("C2")
