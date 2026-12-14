@@ -351,7 +351,7 @@ def new_hypothesis(
         if sides is None:
             raise ValueError(
                 f"a {question.family} question has no pair a prediction reads: leave prediction "
-                "out and state refuted_if in words"
+                'out, give "direction" in test_json and state refuted_if in words'
             )
         if fields.get("refuted_if"):
             raise ValueError("code writes refuted_if from the prediction: leave it out")

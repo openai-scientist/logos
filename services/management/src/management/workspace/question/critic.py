@@ -31,6 +31,7 @@ from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, To
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
 from logos_data.objects import Run
+from logos_data.review import Severity
 from logos_question import (
     cards,
     data_view,
@@ -259,8 +260,8 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
 
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
-    last = phases.critique_of(record)
-    changed = last is None or bool(phases.beyond_review(record) or phases.made_since(record, last))
+    # another round reads something new: the last one did not end, or what it read changed
+    changed = phases.critique_state(record) != "done" or bool(phases.beyond_review(record))
     return await final_review.review(
         app_state,
         workspace.id,
@@ -362,7 +363,11 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
                 snapshot,
                 allowed,
                 findings,
-                {t.paper: t.text for t in review.full_texts(record).values()},
+                {
+                    paper_id: text
+                    for paper_id, paper in review.found(record).items()
+                    if (text := review.source_text(record, paper).strip())
+                },
                 notes.code,
             ),
             COMPARE_INSTRUCTIONS,
@@ -415,7 +420,7 @@ async def _save(app_state, workspace: Workspace, actor: Actor, made: Critique) -
 
 class _BlindNotes:
     """What the reviewer notes blind, and the tools it notes it with: none reads the assistant's
-    work. The papers it may expect are those its own searches returned, kept here."""
+    work. The papers it may expect come from its own searches or the review's."""
 
     def __init__(self, record, code: str) -> None:
         self.record = record
@@ -504,7 +509,9 @@ class _BlindNotes:
             decision=False,
             title="Follow citations",
         )
-        async def critic_follow_citations(paper_ids: list[str], directions: list[str]) -> Result:
+        async def critic_follow_citations(
+            paper_ids: list[str], directions: list[Literal["references", "cited_by"]]
+        ) -> Result:
             """The papers that papers of your searches cite (``references``) or that cite them
             (``cited_by``), framed."""
             if (notes.record.question_intake or {}).get("public_sources") in (
@@ -617,13 +624,14 @@ def _compare_tools(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Read a full text the review read",
+        title="Read the text the review has of a paper",
     )
     async def question_critic_read_fulltext(paper_id: str, start: int = 0) -> Result:
-        """The text of a paper whose full text the review read (``full_texts``
-        of the work), to check what a card or a claim says of it; read on from ``next``."""
+        """What the review has of a paper it found: its abstract, then its full text when the
+        review read one (``full_texts`` of the work), the text a card's quote is checked
+        against; read on from ``next``."""
         if paper_id not in texts:
-            raise Refused(f"the review read no full text of {paper_id}; one of {sorted(texts)}")
+            raise Refused(f"the review holds no text of {paper_id}; one of {sorted(texts)}")
         part = texts[paper_id][max(0, start) : max(0, start) + READ_CHARS]
         rest = max(0, start) + len(part)
         return Result(
@@ -642,7 +650,7 @@ def _compare_tools(
         text: str,
         evidence: list[str],
         check: str = "other",
-        severity: str = "medium",
+        severity: Severity = "medium",
         blocking: bool = False,
         clear_when: str = "",
     ) -> Result:
@@ -660,14 +668,12 @@ def _compare_tools(
             raise Refused("say what the finding is")
         if check not in CHECKS:
             raise Refused(f"check is one of {sorted(CHECKS)}")
-        if severity not in {"high", "medium", "low"}:
-            raise Refused("severity is high, medium, or low")
         findings.append(
             Objection(
                 subject=subject,
                 check=check,
                 text=text.strip(),
-                severity=severity,  # type: ignore[arg-type]
+                severity=severity,
                 blocking=blocking,
                 clear_when=clear_when.strip(),
                 evidence=[e.strip() for e in evidence if e.strip()],

@@ -939,6 +939,7 @@ class Runtime:
         # call of a tool, by the assistant, the critic and any agent under it alike
         self.budget = budget
         self._ran: dict[str, str] = {}  # the last read-only call made: its hash -> its result
+        self._calls = 0  # the calls started on this runtime: a read is kept only if none followed
         # the SDK's Session of this conversation: the next turn gets what the model saw before
         # (every tool result in it passed ``Disclosure``)
         self.session = session
@@ -1904,6 +1905,9 @@ class Runtime:
                 )
         if labels.reads_outcome:
             await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
+        # any call that runs may change what an earlier read showed, even one run beside it
+        self._ran, self._calls = {}, self._calls + 1
+        started = self._calls
         token = _ANSWER.set(turn.answers.get(call_id))
         caller = _CALLER.set((who or (str(self.role), ""))[0])
         try:
@@ -1952,9 +1956,9 @@ class Runtime:
                 refs=refs,
                 extra={"result_sha256": result_sha256},
             )
-        # only the call just made answers its twin: any other call in between (a write of the
-        # record, a decision, a review) may have changed what it read
-        self._ran = {again: text} if again is not None and not labels.reads_outcome else {}
+        # only the call just made answers its twin, and only if no other call started since
+        if again is not None and not labels.reads_outcome and self._calls == started:
+            self._ran = {again: text}
         turn.titles.append(title)
         await self._progress(turn, spec.name)
         return await finish(

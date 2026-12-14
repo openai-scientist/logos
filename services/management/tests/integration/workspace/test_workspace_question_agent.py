@@ -444,7 +444,7 @@ async def test_the_agent_screens_grounds_a_gap_and_proposes_a_question(harness: 
 
         async def work_in(phase, actions):
             flow = (await client.get(f"{base}/phases", headers=s.headers)).json()["data"]
-            if flow["current"] != phase:  # code moves on once a minimum holds
+            if flow["current"] != phase:  # the agent ends a phase by proposing the next
                 moved = await client.post(
                     f"{base}/phases",
                     headers=s.headers,
