@@ -42,8 +42,10 @@ def infinite_values(table: Table) -> list[Found]:
 
 def mixed_types(table: Table) -> list[Found]:
     """Each measured column whose cells are both numbers and words, the rarer kind holding at least
-    ``min_cell`` cells and ``mixed_type_min_share`` of the cells. A column of mostly words with
-    more than ``max_levels`` distinct cells is free text, and is not read."""
+    ``min_cell`` cells; numbers among words also ``mixed_type_min_share`` of the cells. A word in a
+    column of numbers is a value every number check drops without a word (a decimal comma), so no
+    share hides it. A column of mostly words with more than ``max_levels`` distinct cells is free
+    text, and is not read."""
     a = table.args
     found: list[Found] = []
     for column in [*table.numeric, *table.categorical]:
@@ -53,7 +55,8 @@ def mixed_types(table: Table) -> list[Found]:
         if words > numbers and text.nunique() > a.max_levels:
             continue  # free text: a number is one more thing someone typed
         minority = min(numbers, words)
-        if minority >= a.min_cell and minority / len(text) >= a.mixed_type_min_share:
+        rare = words < numbers or minority / len(text) >= a.mixed_type_min_share
+        if minority >= a.min_cell and rare:
             share = shown_share(minority, len(text), a.min_cell)
             counts = {"n_rows": len(text), "n_minority": minority}
             found.append(Hit([column], counts, {"name": "minority_share", "value": share}))

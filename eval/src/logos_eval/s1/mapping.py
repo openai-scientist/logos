@@ -380,10 +380,26 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
             for code in synth.OFFICIAL_CHOICES["missing_code"]
         ),
         rule("unit_mix", ("extreme_values",), "weight_kg", n_rows=("n_beyond",)),
+        rule("unit_mix", ("unit_scale",), "weight_kg", n_rows=("n_scaled",)),
         rule("broken_number", ("mixed_types",), "f4", n_rows=("n_minority",)),
         rule("label_spelling", ("sparse_levels",), "seg_b", n_rows=("n_in_sparse",)),
+        rule("label_spelling", ("label_variant",), "seg_b", n_rows=("n_in_variants",)),
+        # the generator draws each column clean: another check on the column of a planted fault
+        # states that fault, found another way (read in the first real run of the small tier).
+        # ``structured_text_candidate`` is not one: it is raised on the clean segments too
+        rule("unit_mix", ("unit_candidate", "scale_spread"), "weight_kg"),
+        rule("coded_missing", ("floor_ceiling",), "f2", n_rows=("n_at_end",)),
+        # the code among the numbers of f2 is what another check on f2 meets there: the values
+        # it puts at the far end, the range it stretches, a code written as text
+        rule("coded_missing", ("extreme_values", "scale_spread", "mixed_types"), "f2"),
+        rule("label_spelling", ("label_candidate",), "seg_b"),
+        _documented(dataset),
         rule("repeated_rows", ("exact_duplicates",), n_duplicates=("n_duplicates",)),
-        rule("post_event_column", ("leakage_column", "leakage_signal"), synth.POST_EVENT),
+        rule(
+            "post_event_column",
+            ("leakage_column", "leakage_signal", "forbidden_column"),
+            synth.POST_EVENT,
+        ),
         rule(
             "keep_code_as_missing",
             (*MISSING, "zero_as_missing"),
@@ -392,7 +408,18 @@ def _planted(dataset: str) -> tuple[Rule, ...]:
     )
 
 
-PLANTED_RULES: tuple[Rule, ...] = tuple(r for name in PLANTED_TABLES[::2] for r in _planted(name))
+def _documented(dataset: str) -> Rule:
+    """The code the documentation gives a customer never contacted: in every table, clean or
+    not, there and kept."""
+    return Rule(
+        dataset, "documented_code", ("end_code", "floor_ceiling"), column="days_since_contact"
+    )
+
+
+PLANTED_RULES: tuple[Rule, ...] = (
+    *(r for name in PLANTED_TABLES[::2] for r in _planted(name)),
+    *(_documented(name) for name in PLANTED_TABLES[1::2]),
+)
 
 
 def _p60() -> tuple[Rule, ...]:
@@ -536,9 +563,48 @@ def _p60() -> tuple[Rule, ...]:
     )
 
 
-P60_RULES = _p60()
+#: once a seal holds rows aside, the rows that repeat an earlier one on every column, the outcome
+#: included, are counted behind it, on the exploration rows (``outcome_profile``)
+COPIES = "n_copies_with_outcome"
+
+
+def _copies() -> tuple[Rule, ...]:
+    p60 = sorted({r.dataset for r in _p60() if r.item == "duplicate_rows"})
+    return (
+        Rule("concrete", "exact_duplicates", CLASSES, CONCRETE,
+             take={"exact_duplicate_rows": (COPIES,)}),
+        *(Rule(d, "duplicate_rows", CLASSES, take={"n_duplicates": (COPIES,)}) for d in p60),
+    )  # fmt: skip
+
+
+P60_RULES = (*_p60(), *_copies())
 P60_TABLES = tuple(dict.fromkeys(r.dataset.removeprefix("p60_") for r in P60_RULES))
 DATASET_OF |= {f"{name}.csv": f"p60_{name}" for name in P60_TABLES}
+
+#: the decisions of a research contract that state a fault (``bridge.project.decided``): they
+#: settle it, and an item a decision states asks for no number
+DECIDED = ("forbidden_column", "keep_row_order")
+
+#: the words of the platform for the items of the real datasets, beside the ``VOCABULARY`` of
+#: ``RULES``: the Intake's unreadable cells and the contract's decisions
+PLATFORM_RULES: tuple[Rule, ...] = (
+    Rule(
+        "bcw",
+        "orig_missing_code",
+        ("mixed_types",),
+        ORIGINAL,
+        take={
+            "cells": ("n_minority",),
+            "rows": ("n_minority",),
+            "column_index": ("@column_index",),
+        },
+    ),
+    Rule("bank", "duration_leak", ("forbidden_column",), BANK, "duration"),
+    Rule("bank", "time_order", ("keep_row_order",), BANK),
+    Rule("p60_uci_bank", "leak_after_call", ("forbidden_column",), column="duration"),
+    Rule("p60_uci_bank", "date_order", ("keep_row_order",)),
+)
+ALL_RULES = (*RULES, *PLANTED_RULES, *P60_RULES, *PLATFORM_RULES)
 
 
 def digest(value: Any) -> str:
@@ -549,7 +615,7 @@ def digest(value: Any) -> str:
 def mapping_hash(rules: Sequence[Rule] = RULES) -> str:
     return digest(
         [
-            [asdict(r) for r in (*rules, *PLANTED_RULES, *P60_RULES)],
+            [asdict(r) for r in (*rules, *PLANTED_RULES, *P60_RULES, *PLATFORM_RULES)],
             VOCABULARY,
             NOT_FINDINGS,
             VERSION_QUESTION,
@@ -606,15 +672,39 @@ def _taken(rule: Rule, finding: dict[str, Any]) -> dict[str, Any]:
     return numbers
 
 
+def _clash(held: dict[str, Any], more: dict[str, Any]) -> bool:
+    """Whether ``more`` states another value at a place ``held`` already states."""
+    for key, value in more.items():
+        if key not in held:
+            continue
+        if isinstance(value, dict) and isinstance(held[key], dict):
+            if _clash(held[key], value):
+                return True
+        elif held[key] != value:
+            return True
+    return False
+
+
+def _join(held: dict[str, Any], more: dict[str, Any]) -> None:
+    for key, value in more.items():
+        if isinstance(value, dict) and isinstance(held.get(key), dict):
+            _join(held[key], value)
+        else:
+            held[key] = value
+
+
 def map_findings(
     findings: Sequence[dict[str, Any]],
     files: Sequence[str],
-    rules: Sequence[Rule] = (*RULES, *PLANTED_RULES, *P60_RULES),
+    rules: Sequence[Rule] = ALL_RULES,
 ) -> list[dict[str, Any]]:
     """The findings of the report for one dataset, whose files of the key are ``files``."""
     dataset = dataset_of(files)
     mine = [r for r in rules if r.dataset == dataset]
-    items: dict[str, dict[str, Any]] = {}
+    # the findings of one item are joined, each adding its numbers; a finding whose number
+    # differs from one already stated (two checks that count one fault their own way) starts an
+    # entry of its own, so neither number hides the other: the scorer takes any that matches
+    items: dict[str, list[dict[str, Any]]] = {}
     used: set[int] = set()
     # first the findings that state an item, then those that only add a number to one
     for states in (True, False):
@@ -625,11 +715,17 @@ def map_findings(
                     continue
                 if not states and rule.item not in items:
                     continue
-                item = items.setdefault(
-                    rule.item, {"kind": rule.item, "columns": [], "numbers": {}}
-                )
-                item["numbers"].update(_taken(rule, finding))
-                item["columns"] = list(dict.fromkeys(item["columns"] + finding.get("columns", [])))
+                taken = _taken(rule, finding)
+                entries = items.setdefault(rule.item, [])
+                joined = [e for e in entries if not _clash(e["numbers"], taken)]
+                if not joined:
+                    joined = [{"kind": rule.item, "columns": [], "numbers": {}}]
+                    entries.append(joined[0])
+                for item in joined[:1] if states else joined:
+                    _join(item["numbers"], taken)
+                    item["columns"] = list(
+                        dict.fromkeys(item["columns"] + finding.get("columns", []))
+                    )
                 used.add(index)
     rest = [
         {
@@ -640,4 +736,4 @@ def map_findings(
         for i, f in enumerate(findings)
         if i not in used and f["kind"] not in NOT_FINDINGS
     ]
-    return [*items.values(), *rest]
+    return [*(e for entries in items.values() for e in entries), *rest]

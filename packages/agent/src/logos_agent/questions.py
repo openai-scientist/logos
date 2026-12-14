@@ -4,7 +4,7 @@ put to the researcher; the agent only words it.
 A question states what must be decided (``question``), what the agent already knows and the
 records it knows it from (``context``), why the researcher and not the agent must decide
 (``explanation``), and the valid choices, each with its consequence (``options``). The
-recommended option is the safe default: what applies while the question is not answered. An
+recommended option is what the agent would decide from the goal and the evidence. An
 optional ``detail`` explains the question in plain words to someone new to it.
 
 Its ``kind`` says who answers:

@@ -468,16 +468,25 @@ class Feature(Stored):
     review_reason: str | None = None
 
 
+#: What is left of a pattern after the test of another explanation.
+Standing = Literal["holds", "weaker", "falls", "cannot_tell"]
+
+
 class Pattern(Stored):
     """A pattern the exploration found: what it is, the ``run`` that computed it, its columns and
     its size (rows), with the open question it raises (generated after looking). ``runs`` and
-    ``looks`` as for a feature; ``claim`` as for a feature."""
+    ``looks`` as for a feature; ``claim`` as for a feature. ``challenge``: the other explanation
+    of it the agent tried to break it with, and what came out; ``challenge_run``: its run;
+    ``stands``: what is left of the pattern after it."""
 
     description: str
     run: str
     columns: list[str]
     size: int = Field(ge=0)
     question: str | None = None
+    challenge: str | None = None
+    challenge_run: str | None = None
+    stands: Standing | None = None
     reads_outcome: bool
     after_outcome: bool
     runs: int = Field(ge=0)

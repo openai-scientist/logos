@@ -47,7 +47,10 @@ def test_exploration_offers_the_methods_the_columns_allow_and_never_the_outcome(
     cleaning = _fresh(tmp_path)
     items = worklist.worklist(cleaning, "explore", [])
     tools = " ".join(str(i["tool"]) for i in items)
-    assert "data_mine rules" in tools and "data_mine_subgroups" in tools
+    texts = " ".join(i["text"] for i in items)
+    assert "data_mine_subgroups" in tools and "try to break it" in texts
+    # with an outcome, the structure of the features is work only where the question asks it
+    assert "rules (" in texts and "Only where the research question asks it" in texts
     assert all("y" not in (i.get("columns") or []) for i in items)
 
 

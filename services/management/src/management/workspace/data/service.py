@@ -153,6 +153,7 @@ def _check(
     positive: str | None,
     seal_text: str | None,
     allow_unsealed: bool = False,
+    unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / Path(file_name).name
@@ -168,6 +169,7 @@ def _check(
             p=params_of(record),
             # the Platform takes only CSV files whose first row names the columns
             header=True,
+            unreadable=unreadable,
         )
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
@@ -195,10 +197,15 @@ def run_checks(
     outcome: str | None,
     positive: str | None,
     allow_unsealed: bool = False,
+    unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
     ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
-    outcome read every row, each read recorded as a Look."""
+    outcome read every row, each read recorded as a Look. With no ``outcome`` asked for, the one
+    the Workspace was opened on is set aside: no check takes it for a feature, and the checks
+    that read it wait for the seal."""
+    if outcome is None and record.outcome is not None:
+        outcome, allow_unsealed = record.outcome, False
     source = f"{SOURCE_PREFIX}{platform_version_id}"
     return _check(
         record,
@@ -209,6 +216,7 @@ def run_checks(
         positive=positive,
         seal_text=None,
         allow_unsealed=allow_unsealed,
+        unreadable=unreadable,
     )
 
 
@@ -253,6 +261,8 @@ def seal(
         outcome=outcome,
         positive=positive,
         seal_text=text,
+        # read again with the cells the Intake could not read, or it is another data version
+        unreadable=version.reader_options.get("unreadable_by_column"),
     )
 
 
@@ -630,6 +640,8 @@ COVERAGE_SKILLS = {
     "disguised_missing": "codes-and-zeros",
     "zero_inflation": "codes-and-zeros",
     "sparse_levels": "codes-and-zeros",
+    "label_variants": "codes-and-zeros",
+    "unit_errors": "dataset-context",
     "repeated_units": "unit-of-observation",
     "clustering": "unit-of-observation",
     "leakage": "leakage-and-timing",
@@ -1099,6 +1111,8 @@ def reject_feature(
 def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     if asked.get("run"):
         asked["run"] = core_id(asked["run"])
+    if asked.get("challenge_run"):
+        asked["challenge_run"] = core_id(asked["challenge_run"])
     return shown(exploration(record).add_pattern(by=by, **asked))
 
 

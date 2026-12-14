@@ -13,9 +13,9 @@ public dataset.
   plain words) or ``value`` (a goal or a value: a recommended option and each option's
   consequence). A question already answered in this Workspace is refused with its answer. The
   response is one of four: ``choose``, ``answer`` (Other: "I don't know" too, and the agent then
-  applies its recommended option, the safe default, under its own name), ``clarify`` (the agent
-  answers, then asks again) or ``defer`` (the question stays open and the tools that depend on
-  it are refused until it is answered). An answer of fact is
+  decides what the goal and the evidence best support, under its own name, and explains it),
+  ``clarify`` (the agent answers, then asks again) or ``defer`` (the question stays open and the
+  tools that depend on it are refused until it is answered). An answer of fact is
   checked by the independent critic against the documents and the data (``answer_check``);
   a contradiction comes back with its evidence and the answer is never overwritten.
 - The agent settles a column's role (``data_confirm_role``) and when a column is known
@@ -134,6 +134,9 @@ own words, so never make an option "I will say it myself" or "I don't know". The
 option is the one you would take: when they answer that they do not know, decide it yourself on
 the evidence, as your decision, with why and what would change it; not knowing is not a no.
 
+Ask only what changes the result and that neither the documents nor the data can settle: each
+question costs the researcher time that research should have. When you can decide from the goal
+and the evidence, decide, say it as a ``method`` (it does not wait) and go on.
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
 leaks the outcome) yourself, with evidence.
@@ -163,6 +166,15 @@ def _graded(cleaning, evidence: list[dict[str, Any]]) -> str:
         item.get("quote") or str(item.get("ref", "")).startswith("answer:") for item in evidence
     )
     return "sourced" if sourced else "measured"
+
+
+def _looked(evidence: list[dict[str, Any]]) -> bool:
+    """Whether the evidence holds something looked at beyond the findings themselves: a run of
+    the agent's, a quote of a source or the researcher's answer."""
+    return any(
+        str(item.get("ref", "")).startswith(("run-", "answer:")) or item.get("quote")
+        for item in evidence
+    )
 
 
 class MeaningItem(BaseModel):
@@ -318,8 +330,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_add_finding(items: list[FindingItem]) -> Result:
         """Add findings of yours, many in one call, each backed by evidence on this data version:
         run ids of your code (that ended ok) or ids of findings of the library. Write only numbers
-        they give. An item that is refused is refused alone, with why; put every finding you have
-        ready in one call."""
+        they give. A finding is what no finding of the library reports: rows or values a check
+        already reports (your run counts them again, on fewer columns or under another name) are
+        that finding's, classified with data_classify_finding citing your run, never a second
+        line of the label. An item that is refused is refused alone, with why; put every finding
+        you have ready in one call."""
         added: list[Any] = []
         refused: list[str] = []
         for item in items:
@@ -573,17 +588,25 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Classify the findings",
     )
     async def data_classify_finding(items: list[ClassifyItem]) -> Result:
-        """Classify findings of the checks yourself, many in one call, each from its evidence:
-        error (the data is wrong here, or right but in a form an analysis would misread, such as
-        a code among numbers: a step must answer it), signal (it is real and usable as it is),
-        unknown (the evidence leaves it open: it stays, goes into the multiverse and the
-        limitations). Evidence as for data_confirm_role: a finding id, column:<name>, a
-        document's sha256 with a word-for-word quote, a run id of yours, answer:<call_id> of
-        the researcher, or "message" with a "quote" of what the researcher wrote, word for word.
-        An item without evidence or reason is refused alone. Findings that one
-        reason and one evidence decide alike (the same kind and reading on several columns) go
-        in one item: the first as finding_id, the others in ``also``; write each its own item
-        when the reason differs. The researcher may correct any; you never need their
+        """Classify findings of the checks yourself, many in one call, each from its evidence: error
+        (the data is wrong here, or right but in a form an analysis would misread, such as a code
+        among numbers: a step must answer it; the finding's own measure may be its evidence), signal
+        (it is real and usable as it is: the values you looked at are what the column's meaning
+        allows and show no sign of an error, even when no document vouches for them; so a signal,
+        like an unknown, cites a run of yours on the rows, a quote of the source or the researcher's
+        answer: calling an alarm real is a reading of the rows; a text with no sign of an order or a
+        structure is a plain category; a value that is only rare, large or far from the others, with
+        nothing that shows an error, is a signal: say what you assume and what would change it),
+        unknown (what you looked at points both ways: a sign of an error you can name and a sign of
+        a real value alike, never only that an error cannot be ruled out; it stays, goes into the
+        multiverse and the limitations; so an unknown cites a run of yours on the rows or a quote of
+        the source, not the finding alone, and a silent source is no reason for it). Evidence as for
+        data_confirm_role: a finding id, column:<name>, a document's sha256 with a word-for-word
+        quote, a run id of yours, answer:<call_id> of the researcher, or "message" with a "quote" of
+        what the researcher wrote, word for word. An item without evidence or reason is refused
+        alone. Findings that one reason and one evidence decide alike (the same kind and reading on
+        several columns) go in one item: the first as finding_id, the others in ``also``; write each
+        its own item when the reason differs. The researcher may correct any; you never need their
         confirmation for a technical classification."""
         if not items:
             raise Refused("give at least one item")
@@ -593,6 +616,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 if not item.reason.strip():
                     raise Refused("a classification needs its reason")
                 evidence: list[dict[str, Any]] | str = await evidenced(item.evidence_json)
+                if item.status in ("unknown", "signal") and not _looked(evidence):
+                    raise Refused(
+                        f"a{'n' if item.status == 'unknown' else ''} {item.status} cites what you "
+                        "looked at: a run of yours on these rows, a quote of the source or the "
+                        "researcher's answer; the finding alone is not that"
+                    )
             except Refused as refused:
                 evidence = refused.reason
             for finding_id in dict.fromkeys([item.finding_id, *item.also]):
@@ -698,7 +727,13 @@ def agent_toolkit(context) -> list[ToolSpec]:
         outcome, with evidence (as for data_confirm_role); a column known only after it is
         handed on as a forbidden predictor. Each item is checked on its own. Ask the researcher
         about the context in plain words ("when is this value written down: before or after the
-        moment you want to predict?"), never "is this column leakage"; they may correct it."""
+        moment you want to predict?"), never "is this column leakage"; they may correct it.
+        Settle only the columns whose time something gives (a document, what the column means, a
+        leakage signal); say the moment of prediction you assume once, not again for every
+        column. When neither they nor the documents say the moment of prediction, decide the one
+        the question and the columns best fit and say it in ``reason`` with what would change
+        otherwise; ``known_before`` false needs a sign that the value is written after that moment
+        (what the column means, a document), never only that its time is not known."""
         if not items:
             raise Refused("give at least one item")
         settled = forbidden = 0

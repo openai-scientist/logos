@@ -1,7 +1,8 @@
 """The nine phases through the API with a scripted model: a new Workspace is choosing its data and
 is in the intake once it has some; the agent's instructions name the current phase and change
-when it changes; ``propose_phase_change`` waits for the researcher in every mode and, approved,
-writes ``phase.summary`` and ``phase.entered``; the phases go in order, so a move past the next
+when it changes; ``propose_phase_change`` moves forward at once when nothing is left open, and
+waits for the researcher in every mode when it goes back or leaves a condition open; a move writes
+``phase.summary`` and ``phase.entered``; the phases go in order, so a move past the next
 phase is refused; going back needs a reason; a tool that reads runs in any phase and records it,
 a tool that writes another phase's outputs is refused; ``data_propose_meaning`` takes several
 columns, each checked on its own."""
@@ -63,7 +64,9 @@ async def test_a_new_workspace_chooses_its_data_then_is_in_the_intake(harness: H
 
 
 @pytest.mark.parametrize("mode", MODES)
-async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness: Harness, mode):
+async def test_a_move_forward_with_nothing_open_is_made_at_once_and_one_back_waits(
+    harness: Harness, mode
+):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
         sess = await agent_session(client, s, ws["id"], mode=mode)
@@ -72,33 +75,37 @@ async def test_a_change_of_phase_waits_for_the_researcher_in_every_mode(harness:
             {"to": "understand", "summary": "The data is sealed and read."}, call_id="move",
         ))  # fmt: skip
         rows = await records(harness, ws["id"])
-        (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
-        assert asked["call_id"] == "move"
-        preview = asked["preview"]
-        assert preview["from"] == "intake" and preview["to"] == "understand"
-        assert preview["direction"] == "forward" and preview["open"] == []
-        assert not [r for r in rows if r.kind == "phase.entered"]
-        assert _current(await _progress(client, base))["key"] == "intake"
-
-        await _approve(harness, client, s, ws, sess, "move", mode)
-        rows = await records(harness, ws["id"])
         progress = await _progress(client, base)
-    assert _finished(rows)["move"]["status"] == "ran", _received(s, "move")
-    assert _current(progress)["key"] == "understand"
-    (entered,) = [r.payload for r in rows if r.kind == "phase.entered"]
-    (summary,) = [r.payload for r in rows if r.kind == "phase.summary"]
-    assert entered["phase"] == "understand" and entered["from_phase"] == "intake"
-    assert summary["text"] == "The data is sealed and read."
-    assert summary["open"] == [] and summary["counts"] == {"sealed": True}
-    # the model call after the approval read the new phase in its instructions
-    assert "(intake)" in s.model.calls[0].system_instructions
-    # the Skills of the phase head the index: the unit of observation in the intake
-    assert "unit-of-observation:" in s.model.calls[0].system_instructions
-    first = s.model.calls[0].system_instructions
-    assert first.index("unit-of-observation:") < first.index("codes-and-zeros:")
-    assert "dataset-context" in first
-    assert "Current phase: 3 of 9" in s.model.calls[-1].system_instructions
-    assert "(understand)" in s.model.calls[-1].system_instructions
+        assert not [r for r in rows if r.kind == "approval.requested"]
+        assert _finished(rows)["move"]["status"] == "ran", _received(s, "move")
+        assert _current(progress)["key"] == "understand"
+        (entered,) = [r.payload for r in rows if r.kind == "phase.entered"]
+        (summary,) = [r.payload for r in rows if r.kind == "phase.summary"]
+        assert entered["phase"] == "understand" and entered["from_phase"] == "intake"
+        assert entered["by"].startswith("agent:")  # the agent's move, told to the researcher
+        assert summary["text"] == "The data is sealed and read."
+        assert summary["open"] == [] and summary["counts"] == {"sealed": True}
+        # the call read the intake in its instructions, the next one the new phase
+        first = s.model.calls[0].system_instructions
+        assert "(intake)" in first
+        assert first.index("unit-of-observation:") < first.index("codes-and-zeros:")
+        assert "dataset-context" in first
+        assert "Current phase: 3 of 9" in s.model.calls[-1].system_instructions
+        assert "(understand)" in s.model.calls[-1].system_instructions
+
+        await _say(harness, client, s, ws, sess, function_call(
+            "propose_phase_change",
+            {"to": "intake", "summary": "Back.", "reason": "the seal must change"},
+            call_id="back",
+        ))  # fmt: skip
+        rows = await records(harness, ws["id"])
+        (asked,) = [r.payload for r in rows if r.kind == "approval.requested"]
+        assert asked["call_id"] == "back" and asked["preview"]["direction"] == "back"
+        assert _current(await _progress(client, base))["key"] == "understand"
+
+        await _approve(harness, client, s, ws, sess, "back", mode)
+        now = _current(await _progress(client, base))
+    assert now["key"] == "intake"
 
 
 async def test_a_change_of_phase_with_its_minimum_open_is_refused_without_asking(

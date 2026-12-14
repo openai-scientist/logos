@@ -209,6 +209,11 @@ async def submit_checks(
         data = b"".join([chunk async for chunk in store.open(version.storage_key)])
         name = version.original_filename
     chosen = str(version.id)
+    # the cells the Intake kept as text are empty in its table: the checks name them
+    unreadable = (
+        (version.source_details or {}).get("unreadable_by_column") if version.kind == "intake"
+        else None
+    )  # fmt: skip
     unsealed = await opening(db, workspace) is not None
     await db.commit()
     return await jobs_of(app_state).submit(
@@ -216,8 +221,15 @@ async def submit_checks(
         workspace.id,
         "checks",
         lambda r: service.run_checks(
-            r, data, name, chosen, outcome=outcome, positive=positive, allow_unsealed=unsealed
-        ),
+            r,
+            data,
+            name,
+            chosen,
+            outcome=outcome,
+            positive=positive,
+            allow_unsealed=unsealed,
+            unreadable=unreadable,
+        ),  # fmt: skip
         _user(principal),
     )
 

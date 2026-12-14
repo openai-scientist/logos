@@ -20,6 +20,18 @@ def test_a_quote_found_word_for_word_is_checked():
     assert kept.quote_checked and kept.doi == "10.1/x"
 
 
+def test_a_quote_typed_with_plain_dashes_and_quote_marks_is_word_for_word():
+    printed = "OA articles received more citations than non\u2010OA ones \u201cin year one\u201d."
+    kept = card(
+        _paper().model_copy(update={"abstract": printed}),
+        included=True,
+        reason="on topic",
+        by="agent:q",
+        quote='more citations than non-OA ones "in year one"',
+    )
+    assert kept.quote_checked
+
+
 def test_a_paraphrase_is_no_quote():
     kept = card(
         _paper(),

@@ -544,9 +544,10 @@ class Cleaning:
             raise CleaningError("keeping a finding as it is needs the reason")
         finding = self.finding(finding_id)
         columns = [c for c in finding.columns[:1] if c in self.frame.columns]
+        # who decided stays in the record: the text goes on a published label, with no user id
         return self.add_limitation(
-            KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is "
-            f"({by}): {reason.strip()}", columns, about=finding.id,
+            KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is: "
+            f"{reason.strip()}", columns, about=finding.id,
         )  # fmt: skip
 
     def limitations(self) -> list[Limitation]:

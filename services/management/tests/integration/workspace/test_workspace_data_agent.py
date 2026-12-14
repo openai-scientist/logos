@@ -384,6 +384,36 @@ async def test_the_researchers_own_words_in_a_message_are_evidence(harness: Harn
     assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)
 
 
+@pytest.mark.parametrize("status", ["unknown", "signal"])
+async def test_an_unknown_or_a_signal_cites_what_was_looked_at_not_the_finding_alone(
+    harness: Harness, status
+):
+    said = "previous counts the earlier visits of the client"
+    async with harness.client() as client:
+        w = await ready(harness, client, [])
+        await at_phase(harness, w.ws["id"], "diagnose")
+        found = next(
+            r.payload["data"]["id"]
+            for r in await records(harness, w.ws["id"])
+            if r.object_kind == "data.finding"
+        )
+
+        def classify(call_id, evidence):
+            item = {"finding_id": found, "status": status, "reason": "it may be either",
+                    "evidence_json": json.dumps(evidence)}  # fmt: skip
+            return [function_call("data_classify_finding", {"items": [item]}, call_id=call_id)]
+
+        script(harness, w, [
+            classify("alone", [{"ref": found}]),
+            classify("looked", [{"ref": found}, {"ref": "message", "quote": said}]),
+            [assistant_message("classified")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"], text=said)
+    alone = json.loads(sent(w.s.model, "alone"))
+    assert alone["classified"]["n"] == 0 and "looked at" in alone["why_refused"][0]
+    assert json.loads(sent(w.s.model, "looked"))["classified"]["n"] == 1
+
+
 @needs_docker
 async def test_in_an_open_workspace_code_shows_rows_and_its_own_errors(harness: Harness):
     head = "import pandas as pd, json; d = pd.read_parquet('features.parquet'); "

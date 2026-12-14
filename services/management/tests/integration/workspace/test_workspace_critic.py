@@ -491,6 +491,14 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
         body = {"method": "tail_by_order", "fraction": 0.2}
         await _job(harness, client, base, await client.post(f"{base}/seal", json=body,
                                                             headers=s.headers))  # fmt: skip
+
+        def clean(r):
+            work = service.cleaning(r)
+            asked = {"values": [999], "reason": "not_applicable"}
+            step = work.propose("to_missing", ["pdays"], asked, reason="a code", by="agent:a")
+            work.approve(step.id, "ana", "a code")
+
+        await _work(harness, ws, "assistant:m", clean)
         _critic(
             harness,
             s,
@@ -524,8 +532,10 @@ async def test_the_critic_runs_code_in_its_sandbox_under_the_seal_and_its_runs_r
         kind="data", user_id=None, role="critic", model="critic-model",
     )  # fmt: skip
     actor = Actor("agent", None, CRITIC)
-    again = await critic_module.replay(harness.app.state, context, actor, runs[0].payload["data"])
-    assert again == "reproduced"
+    for run in runs:  # the second read the cleaned rows with their outcome too
+        again = await critic_module.replay(harness.app.state, context, actor, run.payload["data"])
+        assert again == "reproduced"
+    assert "clean_exploration.csv" in runs[1].payload["data"]["tables"]
 
 
 def _output(critic: ScriptedModel, call_id: str) -> str:

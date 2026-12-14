@@ -17,7 +17,7 @@ import io
 import json
 import platform
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib import metadata
 from pathlib import Path
@@ -446,10 +446,14 @@ def ingest(
     source: str | None = None,
     license: str | None = None,
     header: bool | None = None,
+    unreadable: Mapping[str, int] | None = None,
 ) -> Ingested:
     """Keep the file as layer 0, read it into layer 1, check layer 1 against the file cell by cell,
     and record the data version (once: the same file and settings give the same version).
-    ``header``: whether a text file's first row names its columns (None guesses)."""
+    ``header``: whether a text file's first row names its columns (None guesses).
+    ``unreadable``: cells of each column an earlier read could not take as values and left empty
+    in this file (a platform Intake's ledger); the version keeps them, and the suite reports
+    them, since the file itself no longer shows them."""
     path = Path(path)
     data = path.read_bytes()
     raw_sha = hashlib.sha256(data).hexdigest()
@@ -460,6 +464,7 @@ def ingest(
         "file_name": path.name,
         "value_labels": readable.value_labels,
         "declared_missing": readable.declared_missing,
+        **({"unreadable_by_column": dict(sorted(unreadable.items()))} if unreadable else {}),
     }
     version = DatasetVersion(
         raw_sha256=raw_sha,

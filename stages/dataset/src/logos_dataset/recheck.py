@@ -10,12 +10,40 @@ finding on a column the table no longer holds counts zero (the column was droppe
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Callable
 
 import pandas as pd
 
 from logos_data.objects import Finding
 from logos_dataset.profile import declared_mask
+
+#: Marks a typist leaves at the end or the start of a label. A sign that carries meaning there
+#: ("A+", "<5", "-1", ".5") is none of them.
+_AFTER, _BEFORE = " .,;:_", " ,;:_"
+
+
+def spelled(cell: object) -> str:
+    """The key two spellings of one label share: NFC, case folded, white space collapsed, no
+    stray mark at its ends. A cell of marks only keeps them."""
+    text = " ".join(unicodedata.normalize("NFC", str(cell)).casefold().split())
+    return text.rstrip(_AFTER).lstrip(_BEFORE) or text
+
+
+def label_variants(cells: pd.Series) -> tuple[int, int]:
+    """(rows in another spelling of a label, labels written more than one way): a label is
+    the cells that share ``spelled``; its most frequent form is the one it goes by."""
+    forms = cells.dropna().astype(str).value_counts()
+    forms = forms[forms.index.str.strip() != ""]
+    if forms.empty:
+        return 0, 0
+    keys = forms.index.map(spelled)
+    rows = groups = 0
+    for _key, sizes in forms.groupby(keys):
+        if len(sizes) > 1:
+            groups += 1
+            rows += int(sizes.sum() - sizes.max())
+    return rows, groups
 
 
 def _end_code(frame: pd.DataFrame, finding: Finding) -> int:
@@ -44,6 +72,18 @@ def _exact_duplicates(frame: pd.DataFrame, finding: Finding) -> int:
     return int(frame.duplicated(subset=finding.columns).sum())
 
 
+def _label_variant(frame: pd.DataFrame, finding: Finding) -> int:
+    return label_variants(frame[finding.columns[0]])[0]
+
+
+def _unit_scale(frame: pd.DataFrame, finding: Finding) -> int:
+    """The rows still past the bound between the two units."""
+    numbers = pd.to_numeric(frame[finding.columns[0]], errors="coerce")
+    bound = float(finding.statistics["bound"])
+    past = numbers > bound if finding.statistics.get("side") == "above" else numbers < bound
+    return int(past.sum())
+
+
 #: the kinds whose condition is a count, by kind; the count is -1 when the finding does not say
 #: what it counted (it cannot be checked again)
 COUNTS: dict[str, Callable[[pd.DataFrame, Finding], int]] = {
@@ -51,6 +91,8 @@ COUNTS: dict[str, Callable[[pd.DataFrame, Finding], int]] = {
     "zero_at_end": _end_code,
     "missing_word": _missing_word,
     "exact_duplicates": _exact_duplicates,
+    "label_variant": _label_variant,
+    "unit_scale": _unit_scale,
 }
 
 

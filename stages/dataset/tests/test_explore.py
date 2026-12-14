@@ -27,6 +27,7 @@ from logos_dataset.explore import (
     shown,
 )
 from logos_dataset.multiverse import multiverse
+from logos_dataset.runs import add_run
 from logos_dataset.seal import NotSealed
 from logos_dataset.steps import OutcomeUsed
 from logos_dataset.study import check
@@ -187,6 +188,60 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
         explore.add_pattern(
             run=plain.id, by="agent", question="Older clients answer more.", **asked
         )
+
+
+def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_path):
+    from tests.phasing import progress
+
+    def state():
+        explored = next(p for p in progress(cleaning) if p["key"] == "explore")
+        return next(c["state"] for c in explored["exit"] if c["key"] == "patterns_challenged")
+
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    explore = Exploration(cleaning)
+    found = add_run(
+        record, command="subgroups", image="logos_dataset", status="ok", version_id=version.id,
+        output={"tests": []}, reads_outcome=True,
+    )  # fmt: skip
+    asked = {"description": "older clients answer more", "columns": ["age"], "size": 80,
+             "run": found.id, "by": "agent", "question": "Do they answer more?"}  # fmt: skip
+    assert state() == "unknown"  # looked at, and nothing handed on
+    plain = explore.add_pattern(**asked)
+    assert state() == "unknown"
+    assert explore.questions()[0]["claim"].endswith("no other explanation tried")
+
+    blind = _run(record, version.id, {"n": 80})
+    for run, said, reason in (
+        (None, "the job explains it", "challenge_incomplete"),
+        (found.id, "the job explains it", "not_a_challenge"),
+        (blind.id, "the job explains it", "challenge_without_outcome"),
+    ):
+        with pytest.raises(ExploreRefused) as refused:
+            explore.add_pattern(**asked, challenge=said, challenge_run=run, stands="holds")
+        assert refused.value.reason == reason
+    mine = add_run(
+        record, command="c", image="sandbox", status="ok", version_id=version.id,
+        output={"n": 80}, reads_outcome=True,
+    )  # fmt: skip
+    tested = explore.add_pattern(
+        **asked, challenge="within each job the gap is gone", challenge_run=mine.id,
+        stands="falls",
+    )  # fmt: skip
+    # the pattern recorded before is the one tested, not a second one left open
+    assert [p.id for p in explore.patterns()] == [tested.id] and plain.id in tested.based_on
+    assert state() == "pass"
+    claim = explore.questions()[0]["claim"]
+    assert "it falls" in claim and "within each job the gap is gone" in claim
+    again = add_run(
+        record, command="c2", image="sandbox", status="ok", version_id=version.id,
+        output={"n": 80}, reads_outcome=True,
+    )  # fmt: skip
+    explore.add_pattern(
+        **asked, challenge="the jobs overlap in age", challenge_run=again.id, stands="cannot_tell"
+    )
+    (last,) = explore.patterns()  # a further test is a new version of the same pattern
+    assert last.stands == "cannot_tell" and tested.id in last.based_on
 
 
 def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):

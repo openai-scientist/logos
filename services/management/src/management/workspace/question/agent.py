@@ -390,7 +390,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             record, basis = await card_state(db, workspace)
-            data = {"basis": basis, **build(record)}
+            try:
+                data = {"basis": basis, **build(record)}
+            except ValueError as error:  # the decision cannot be made: no card is asked
+                raise Refused(str(error)) from error
         return Result(data, words=_strings(data))
 
     async def apply_card(tool_name: str, work) -> Result:

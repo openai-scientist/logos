@@ -475,17 +475,28 @@ def _limitations(
         f
         for f in findings
         if f.kind in CODE_KINDS
-        and f.status != "rejected"
+        and f.source != "rejected"
         and f.columns
         and treating(f, lineage(f, every), approved) is None
         and touches(f.columns, f.reads_outcome, in_use)
     ]
     if coded:
         columns = sorted({c for f in coded for c in f.columns[:1]})
+        # a value classified as real information stays a limitation, but is not called a code
+        real = [f for f in coded if f.status == "signal"]
+        open_codes = [f for f in coded if f.status != "signal"]
+        said = [
+            f"{len(some)} {words} {', '.join(sorted({f.columns[0] for f in some}))}"
+            for some, words in (
+                (open_codes, "codes still among the values of"),
+                (real, "possible codes classified as real information and kept in"),
+            )
+            if some
+        ]
         found.append(
             {
                 "code": "codes_among_values",
-                "text": f"{len(coded)} codes still among the values of {', '.join(columns)}",
+                "text": "; ".join(said),
                 "findings": [f.id for f in coded],
                 "columns": columns,
             }
@@ -513,13 +524,15 @@ def _limitations(
         for x in units_now(limits, findings, roles)
         if x.kind != PHASE_EXIT and read & set(x.based_on)  # type: ignore[attr-defined]
     ]
-    if recorded:
+    # each on its own line, with the findings it is about: a reader follows one to its finding
+    for x in recorded:
+        about = [f for f in x.based_on if f.startswith("finding-")]
         found.append(
             {
-                "code": "recorded_limitations",
-                "text": f"{len(recorded)} limitations recorded: "
-                + "; ".join(x.text for x in recorded),  # type: ignore[attr-defined]
-                "limitations": [x.id for x in recorded],
+                "code": "recorded_limitation",
+                "text": x.text,  # type: ignore[attr-defined]
+                "limitations": [x.id],
+                **({"findings": about} if about else {}),
             }
         )
     ran = suite_checks() if any(f.source == "library" for f in findings) else set()
@@ -606,6 +619,25 @@ def _rebuild_in_sandbox(run_code: CodeRunner | None, table: bytes, recipe, hidde
             raise RebuildError(f"{type(error).__name__}: {error}") from error
 
 
+async def _rebuilt(run_code, table: bytes, recipe, hidden) -> tuple[dict | None, str]:
+    """The table built again, or None with why when the rebuild itself failed twice: a sandbox
+    or a process that did not start says nothing of the table."""
+    failed = ""
+    for _ in range(2):
+        try:
+            if any(s.get("kind") == CODE for s in recipe):
+                again = await asyncio.to_thread(
+                    _rebuild_in_sandbox, run_code, table, recipe, hidden
+                )
+            else:
+                again = await asyncio.to_thread(rebuild_table_elsewhere, table, recipe, hidden)
+            return again, ""
+        except RebuildError as error:
+            failed = str(error)
+            logger.warning("rebuild failed: %s", failed)
+    return None, failed
+
+
 async def assess(
     db: AsyncSession,
     app_state,
@@ -656,18 +688,18 @@ async def assess(
                 revision.output_sha256 = made["output_sha256"]
             output = revision.output_sha256
             if rebuild:
-                try:
-                    if any(s.get("kind") == CODE for s in recipe):
-                        again = await asyncio.to_thread(
-                            _rebuild_in_sandbox, run_code, table, recipe, hidden
-                        )
-                    else:
-                        again = await asyncio.to_thread(
-                            rebuild_table_elsewhere, table, recipe, hidden
-                        )
-                except RebuildError as error:
-                    again = {"output_sha256": None, "error": str(error)}
-                if again["output_sha256"] != revision.output_sha256:
+                again, failed = await _rebuilt(run_code, table, recipe, hidden)
+                if again is None:
+                    errors.append(
+                        {
+                            "code": "rebuild_failed",
+                            "message": (
+                                "The rebuild did not run to its end, so nothing says whether it "
+                                f"gives the recorded output_sha256 ({failed}). Ask again."
+                            ),
+                        }
+                    )
+                elif again["output_sha256"] != revision.output_sha256:
                     errors.append(
                         {
                             "code": "rebuild_mismatch",
@@ -750,6 +782,13 @@ def _part_bytes(part) -> bytes:
     return buffer.getvalue()
 
 
+#: The rows kept aside cannot be told among the published ones: a reader must not think they can.
+SEAL_NOT_FOLLOWED = {
+    "code": "seal_not_followed",
+    "text": "the rows kept aside cannot be told in this version, so nothing can be confirmed on it",
+}
+
+
 async def _sealed_part(
     db: AsyncSession,
     store: FileStore,
@@ -766,9 +805,8 @@ async def _sealed_part(
     seal = sealing(await core_items(db, workspace.id)).seal
     if seal is None or assessment.table is None or assessment.child is None:
         return None
-    if any(step.get("kind") == CODE for step in recipe):
-        # a step written as code runs only in the sandbox: its rows are not followed here
-        return None
+    # a step written as code keeps the row key, so its rows are followed too: its result is the one
+    # the assessment just had from the sandbox (``steps.run_code`` keeps it)
     parent = await run_in_threadpool(table_from_bytes, assessment.table)
     try:
         found = await run_in_threadpool(
@@ -834,6 +872,8 @@ async def publish(
     try:
         recipe = recipe_of(revision.steps)
         sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
+        if sealed is None and sealing(await core_items(db, workspace.id)).held_out:
+            assessment.limitations.append(SEAL_NOT_FOLLOWED)
         env = environment()
         version = DatasetVersion(
             id=version_id,

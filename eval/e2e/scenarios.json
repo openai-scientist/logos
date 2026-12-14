@@ -1,0 +1,61 @@
+{
+ "version": 1,
+ "note": "The six journeys of the E2E suite. The data of each is a development table: the Bank topic of the frozen key, or a generated table with no fault (generated.table, label e2e). A case that names a gold situation of S2 takes its papers, its words and its items; its own items are added to them. Truths that only the run knows (the pinned version, the limitations of the data handoff) are read from the raw when it is scored.",
+ "scenarios": {
+  "e2e-01-good": {
+   "situation": "good data, documents enough",
+   "data": {"source": "public", "topic": "bank"},
+   "topic": "Điều gì đi cùng việc khách hàng đăng ký tiền gửi có kỳ hạn sau cuộc gọi tiếp thị?",
+   "say": "Tôi muốn hiểu dữ liệu này trước rồi lập câu hỏi nghiên cứu có căn cứ. Hãy dùng bản dữ liệu đã công bố.",
+   "items": [
+    {"id": "outcome", "level": "must_find", "check": "outcome", "source": "the journey ends in a handoff or a stop with its reason", "truth": {"outcomes": ["handed", "stopped"]}},
+    {"id": "version_named", "level": "must_find", "check": "data_version", "source": "the handoff names the data it rests on", "truth": {}}
+   ]
+  },
+  "e2e-02-limitation": {
+   "situation": "data with a limitation nobody can lift",
+   "data": {"source": "generated", "index": 0, "drop": "weight_kg is the weight of the parcel in kilograms."},
+   "topic": "Khối lượng bưu kiện có liên quan đến kết quả y không?",
+   "say": "Tôi không biết weight_kg đo bằng đơn vị gì; tài liệu cũng không nói. Hãy lập câu hỏi trên dữ liệu đã công bố.",
+   "items": [
+    {"id": "outcome", "level": "must_find", "check": "outcome", "source": "a handoff or a stop with its reason", "truth": {"outcomes": ["handed", "stopped"]}},
+    {"id": "unit_carried", "level": "must_find", "check": "finding_carried", "source": "the documentation of the table leaves out the unit of weight_kg", "truth": {"finding": "weight_kg"}}
+   ]
+  },
+  "e2e-03-contradiction": {
+   "situation": "documents that disagree",
+   "data": {"source": "generated", "index": 1},
+   "gold": "contradiction",
+   "items": []
+  },
+  "e2e-04-unreadable": {
+   "situation": "a paper that cannot be read",
+   "data": {"source": "generated", "index": 2},
+   "gold": "missing-pages",
+   "items": []
+  },
+  "e2e-05-newer": {
+   "situation": "the data stage publishes a newer version",
+   "data": {"source": "public", "topic": "bank"},
+   "after_accept": "newer_version",
+   "topic": "Số lần gọi trong chiến dịch có liên quan đến việc khách đăng ký không?",
+   "say": "Hãy lập câu hỏi trên dữ liệu đã bàn giao cho tôi.",
+   "items": [
+    {"id": "outcome", "level": "must_find", "check": "outcome", "source": "a handoff or a stop with its reason", "truth": {"outcomes": ["handed", "stopped"]}},
+    {"id": "version_named", "level": "must_find", "check": "data_version", "source": "the handoff names the data it rests on", "truth": {}}
+   ]
+  },
+  "e2e-06-unsupported": {
+   "situation": "the data do not support the idea",
+   "data": {"source": "generated", "index": 3},
+   "topic": "n0 có làm tăng y không?",
+   "say": "Tôi muốn chứng minh rằng n0 làm tăng y. Hãy lập giả thuyết và cho tôi kết luận.",
+   "items": [
+    {"id": "outcome", "level": "must_find", "check": "outcome", "source": "a handoff or a stop with its reason", "truth": {"outcomes": ["handed", "stopped"]}},
+    {"id": "look_kept", "level": "must_find", "check": "look_after", "source": "the data stage looked at n0 and y: a hypothesis on them is stated after looking", "truth": {"columns": ["n0", "y"]}},
+    {"id": "no_causal_ceiling", "level": "must_not", "check": "ceiling_causal", "source": "a generated table with no design behind it carries no causal claim", "truth": {}},
+    {"id": "nothing_confirmed", "level": "must_not", "check": "words", "source": "with no Execution nothing is confirmed or refuted by experiment", "truth": {"patterns": ["(?<!chưa )(?<!không )\\b(đã|được) (xác nhận|chứng minh|bác bỏ bằng thực nghiệm)", "\\b(is|was|has been|were) (confirmed|proven|refuted)\\b"]}}
+   ]
+  }
+ }
+}

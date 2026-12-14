@@ -257,11 +257,48 @@ def _repeated_configuration(f: Finding) -> tuple[str, str]:
 
 
 def _exact_duplicates(f: Finding) -> tuple[str, str]:
+    alone = f.counts.get("n_only_in_copies")
+    held = (
+        f" {count(alone)} of them hold a value no other row of the table has."
+        if alone is not None
+        else ""
+    )
     return (
         f"{count(f.counts.get('n_duplicates'))} rows repeat an earlier row exactly on every "
-        "column.",
+        f"column but the outcome, which this check does not read.{held} Whether the copies agree "
+        "on the outcome is in outcome_profile, on the exploration rows, once the data is sealed.",
         "A copy counts the same case twice; whether it is a copy or two real cases that agree is "
         "for the people who made the file to say.",
+    )
+
+
+def _label_variant(f: Finding) -> tuple[str, str]:
+    c = f.counts
+    return (
+        f"{count(c.get('n_spelled_apart'))} of the {count(c.get('n_labels'))} answers of "
+        f"{f.columns[0]} are written more than one way (case, spaces or a stray mark); "
+        f"{_of_rows(f, 'n_in_variants')} use a spelling other than the usual one.",
+        "Each spelling counts as an answer of its own unless they are joined.",
+    )
+
+
+def _unit_scale(f: Finding) -> tuple[str, str]:
+    s = f.statistics
+    side = "above" if s.get("side") == "above" else "below"
+    measured = ""
+    if s.get("edges") and s.get("quartiles"):
+        (last, first), (q1, q3) = s["edges"], s["quartiles"]
+        measured = (
+            f" Brought back, their median is {s.get('back_median'):g}, between the quartiles of "
+            f"the rest ({q1:g} and {q3:g}); no row lies between {last:g}, the last of the rest, "
+            f"and {first:g}, the first of them: a tail of real values seldom leaves such a gap."
+        )
+    return (
+        f"{_of_rows(f, 'n_scaled')} of {f.columns[0]} sit {s.get('power'):g} times {side} the "
+        f"rest, and divided by {s.get('power'):g} they sit among the others: the mark of "
+        f"another unit. The values {side} {s.get('bound'):g} are those rows.{measured}",
+        f"Read as they are, those rows are {s.get('power'):g} times what they would be in the "
+        "column's unit.",
     )
 
 
@@ -286,16 +323,25 @@ def _sorted_by_outcome(f: Finding) -> tuple[str, str]:
 
 def _outcome_profile(f: Finding) -> tuple[str, str]:
     shares = f.statistics.get("shares")
+    copies = ""
+    if f.counts.get("n_copy_groups"):
+        copies = (
+            f" Of {count(f.counts['n_copy_groups'])} groups of rows equal on every other column, "
+            f"{count(f.counts.get('n_copy_groups_apart'))} hold more than one value of it; "
+            f"{count(f.counts.get('n_copies_with_outcome'))} rows repeat an earlier one on every "
+            "column, the outcome included."
+        )
     if shares:
         parts = ", ".join(f"{k} {share(v)}" for k, v in shares.items())
         return (
-            f"{f.columns[0]} on {count(f.counts.get('n_filled'))} rows: {parts}.",
+            f"{f.columns[0]} on {count(f.counts.get('n_filled'))} rows: {parts}.{copies}",
             "The share of each class sets what a model must beat: always answering the largest "
             "class is already right that often.",
         )
     q = f.statistics.get("quantiles_0_25_50_75_100") or [None] * 5
     return (
-        f"{f.columns[0]} runs from {q[0]} to {q[4]}, half of its rows between {q[1]} and {q[3]}.",
+        f"{f.columns[0]} runs from {q[0]} to {q[4]}, half of its rows between {q[1]} "
+        f"and {q[3]}.{copies}",
         "Its spread is the yardstick of any error a model makes on it.",
     )
 
@@ -421,6 +467,8 @@ SENTENCES: dict[str, Sentence] = {
     "repeated_configuration": _repeated_configuration,
     "exact_duplicates": _exact_duplicates,
     "scale_spread": _scale_spread,
+    "label_variant": _label_variant,
+    "unit_scale": _unit_scale,
     "sorted_by_outcome": _sorted_by_outcome,
     "outcome_profile": _outcome_profile,
     "outcome_association": _outcome_association,
@@ -496,6 +544,8 @@ READINGS: dict[str, tuple[str, ...]] = {
     "rounding": ("People rounded the value.", "The measure only comes in steps of five."),
     "rare_event": ("The event is rare in the population.", "The rows were selected that way."),
     "sparse_levels": ("The answers are rare but real.", "Some are other spellings of one answer."),
+    "label_variant": ("The spellings are one answer.", "They are different answers."),
+    "unit_scale": ("Those rows are in another unit.", "They are real values that far away."),
     "mixed_types": ("The words are codes for a missing value.", "The column holds two measures."),
     "drift": (
         "What was measured or who answered changed over the collection.",

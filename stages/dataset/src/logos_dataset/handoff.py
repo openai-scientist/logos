@@ -187,6 +187,11 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
         ("explored", "the data was explored with methods checked against chance"),
         ("outcome_looked", "the outcome was looked at after a prediction"),
         ("patterns_checked", "every pattern rests on a run checked against chance or corrected"),
+        (
+            "patterns_challenged",
+            "what carries the outcome is handed on, each pattern tested against another "
+            "explanation",
+        ),
         ("metric_settled", "how a class outcome is scored, and against what, is settled"),
     ),
     "verify": (
@@ -1191,7 +1196,7 @@ def _rows(
     reference = ("clear", "skipped", "leakage_reference", "noise_reference", "outcome_profile")
     problems = [
         f for f in findings
-        if f.kind not in reference and not f.reads_outcome and f.status != "rejected"
+        if f.kind not in reference and not f.reads_outcome and f.source != "rejected"
     ]  # fmt: skip
     unclassified = [f for f in problems if f.status == "unknown" and not f.reason]
     steps: list[Step] = cleaning.steps()
@@ -1266,6 +1271,8 @@ def _rows(
         p for p in patterns
         if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
     ]  # fmt: skip
+    unchallenged = [p for p in patterns if p.reads_outcome and p.challenge_run is None]
+    outcome_read = bool(outcome_looks) or any(r.reads_outcome for r in runs.values())
     # the verification of the recipe now (an older pass says nothing of later steps); its
     # integrity is what blocks, the rest of it is carried to the handoff as limitations: no
     # data is clean on every check
@@ -1487,6 +1494,24 @@ def _rows(
                         f"{len(unchecked_patterns)} patterns not checked against chance: "
                         + ", ".join(p.id for p in unchecked_patterns[:12]),
                         patterns=[p.id for p in unchecked_patterns],
+                    )
+                ),  # fmt: skip
+                "patterns_challenged": (
+                    _criterion("na", "the outcome was not looked at")
+                    if not outcome_read
+                    else _criterion(
+                        "unknown",
+                        "the outcome was looked at and nothing about it is handed on: what "
+                        "carries it, or that nothing does, with the run that says so",
+                    )
+                    if not any(p.reads_outcome for p in patterns)
+                    else _criterion("pass", "another explanation was tried for each")
+                    if not unchallenged
+                    else _criterion(
+                        "unknown",
+                        f"{len(unchallenged)} patterns about the outcome with no other "
+                        "explanation tried",
+                        patterns=[p.id for p in unchallenged],
                     )
                 ),  # fmt: skip
                 "metric_settled": settled(

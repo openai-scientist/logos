@@ -288,6 +288,16 @@ async def test_a_workspace_opens_from_an_intake_or_a_published_version_never_fro
         assert body["seal_suggestion"]["suggested"] is True and body["warnings"] == []
         again = await _open(client, s, ws, intake["id"])
         assert again.json()["error"]["code"] == "WORKSPACE_ALREADY_OPENED"
+        # the three cells the Intake kept as text are empty in its table: the checks name them
+        await _job(harness, client, s, ws, "checks", {"dataset_version_id": intake["id"]})
+        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
+        lost = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
+        assert [(f["columns"], f["counts"]["n_minority"]) for f in lost] == [(["score"], 3)]
+        # the seal reads the table again: the same data version, so the finding stands
+        await _job(harness, client, s, ws, "seal", {"method": "random", "fraction": 0.2})
+        listed = await client.get(f"{s.base}/{ws['id']}/data/findings", headers=s.headers)
+        still = [f for f in listed.json()["data"] if f["check"] == "intake_cells"]
+        assert [f["id"] for f in still] == [f["id"] for f in lost]
 
         explore = await _opened(client, s, intake["id"], name="Explore")
         published = await _published(harness, client, s, explore, 1)
@@ -668,6 +678,25 @@ async def test_a_table_rebuilt_to_another_hash_refuses_the_publication(harness: 
         assert _blocked(await _publish(harness, client, s, ws, revision["number"])) == {
             "rebuild_mismatch"
         }
+
+
+async def test_a_rebuild_that_did_not_run_is_tried_again_and_is_no_mismatch(monkeypatch):
+    from logos_dataset.rebuild import RebuildError
+
+    from management.workspace.data import lifecycle
+
+    calls = []
+
+    def flaky(table, recipe, hidden):
+        calls.append(table)
+        if len(calls) != 2:
+            raise RebuildError("no container")
+        return {"output_sha256": "a"}
+
+    monkeypatch.setattr(lifecycle, "rebuild_table_elsewhere", flaky)
+    assert await lifecycle._rebuilt(None, b"", [], None) == ({"output_sha256": "a"}, "")
+    calls.extend([b"", b""])
+    assert await lifecycle._rebuilt(None, b"", [], None) == (None, "no container")
 
 
 async def test_an_unreadable_parent_refuses_the_publication(harness: Harness):

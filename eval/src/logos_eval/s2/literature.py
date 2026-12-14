@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import csv
 import json
-import re
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -20,22 +19,12 @@ from typing import Any
 
 import httpx
 
+from logos_eval.s2.score import same_title
+
 Doc = dict[str, Any]
-#: share of the handoff title's words a resolved title must hold for the citation to be the same
-TITLE_OVERLAP = 0.5
 #: how many cards precision@k reads, in the order the handoff lists them
 TOP_K = 10
 LABELS = "labels.csv"
-_WORD = re.compile(r"[\w]+", re.U)
-
-
-def _words(text: str) -> set[str]:
-    return {w for w in _WORD.findall(text.lower()) if len(w) > 2}
-
-
-def same_title(given: str, found: str) -> bool:
-    mine = _words(given)
-    return bool(mine) and len(mine & _words(found)) / len(mine) >= TITLE_OVERLAP
 
 
 def _get(url: str, tries: int = 5) -> httpx.Response:

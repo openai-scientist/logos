@@ -439,6 +439,10 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
                     if version := await objects.latest_version(db, context.study_id, candidate):
                         object_id = candidate
                         break
+        if version is None and core_id(object_id) == object_id:  # the core id of an object here
+            candidate = record_object_id(object_id, context.workspace_id)
+            if version := await objects.latest_version(db, context.study_id, candidate):
+                object_id = candidate
         if version is None:
             if context.design_id is not None:
                 raise Refused(f"No readable object {object_id!r} in this design session.")

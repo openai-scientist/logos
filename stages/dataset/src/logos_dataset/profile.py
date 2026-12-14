@@ -136,7 +136,10 @@ def _is_number_column(series: pd.Series) -> tuple[bool, pd.Series]:
     if present.empty:
         return False, text
     numbers = numbers_of(text)
-    return bool(numbers[present.index].notna().mean() >= NUMERIC_SHARE), numbers
+    # a number written with a leading zero ("00123") is a code: as a number it would lose it
+    padded = present.str.strip().str.match(r"^[+-]?0\d")
+    read = numbers[present.index].notna() & ~padded
+    return bool(read.mean() >= NUMERIC_SHARE), numbers
 
 
 def _is_date(series: pd.Series) -> bool:

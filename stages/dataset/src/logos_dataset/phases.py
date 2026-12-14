@@ -57,7 +57,8 @@ ROLES: dict[str, Roles] = {
     "explore": Roles(
         code="computes the views, checks patterns against chance and keeps the look ledger",
         agent="chooses how to look, mines when it fits and writes each observation as a "
-        "hypothesis, never a conclusion",
+        "hypothesis, never a conclusion; tries to break the ones about the outcome with its own "
+        "code",
         researcher="says what they expect before looking and picks what is worth pursuing",
     ),
     "verify": Roles(
@@ -116,6 +117,10 @@ HINTS: dict[str, str] = {
     "explored": "Explore the data with methods checked against chance.",
     "outcome_looked": "State what you expect before looking at the outcome.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
+    "patterns_challenged": "Hand on what carries the outcome (or that nothing does, with the run "
+    "that shows it), and try to break each pattern about the outcome with your own code: name "
+    "the other explanation that fits best, test it on the exploration rows with their outcome "
+    "(data_load_outcome), and record the pattern again with what came out.",
     "verified": "Verify the current recipe: it must rebuild and its steps hold; what stays "
     "unclean is carried to the handoff as a limitation.",
     "critique": "Have the independent critique run on this version.",
@@ -142,7 +147,8 @@ MINIMUM: dict[str, tuple[str, ...]] = {
 #: and each look is recorded in the look ledger and lowers the claim when it is early.
 TOOLS: dict[str, tuple[str, ...]] = {
     "choose": ("data_choose", "data_intake"),
-    "intake": ("data_seal",),
+    # the order of the rows decides which seal fits, so it may be settled here already
+    "intake": ("data_seal", "data_declare_time_order"),
     "understand": (
         "data_propose_meaning", "data_extract_from_document", "data_settle_context",
         "data_confirm_role", "data_settle_timing", "data_declare_one_row_per_case",

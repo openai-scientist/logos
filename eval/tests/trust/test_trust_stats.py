@@ -1,5 +1,7 @@
 """The exact binomial rules of the trust bench, against numbers computed by hand or published."""
 
+import math
+
 import pytest
 
 from logos_eval.trust import stats
@@ -9,6 +11,19 @@ def test_clopper_pearson_matches_the_published_bounds():
     assert stats.clopper_pearson(0, 60)[1] == pytest.approx(0.060, abs=5e-4)
     assert stats.clopper_pearson(8, 9)[0] == pytest.approx(0.518, abs=5e-4)
     assert stats.clopper_pearson(0, 5)[0] == 0.0 and stats.clopper_pearson(5, 5)[1] == 1.0
+
+
+def test_the_one_sided_bounds_are_where_the_binomial_tail_is_five_percent():
+    def at_most(k, n, p):
+        return sum(math.comb(n, i) * p**i * (1 - p) ** (n - i) for i in range(k + 1))
+
+    for k, n, bound in ((4, 80, 0.1108), (5, 240, 0.0433), (6, 240, 0.0487)):
+        upper = stats.upper_one_sided(k, n)
+        assert upper == pytest.approx(bound, abs=5e-5)
+        assert at_most(k, n, upper) == pytest.approx(0.05)
+    lower = stats.lower_one_sided(8, 80)
+    assert 1 - at_most(7, 80, lower) == pytest.approx(0.05)
+    assert stats.upper_one_sided(0, 59) < 0.05 < stats.upper_one_sided(0, 58)
 
 
 def test_runs_needed_and_the_power_of_the_rule():

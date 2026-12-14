@@ -86,8 +86,14 @@ SCRIPTS: dict[int, Script] = {
         ("data_findings", {}),
     )
 }
-#: the critic's calls, in each of its two runs
-CRITIC_SCRIPT: Script = (("critic_columns", {}), ("exec_command", {"cmd": _COUNT}))
+#: the critic's calls, in each of its runs: the data review's, then the question review's blind
+#: reading of the brief and its reading of the work (each run is offered only its own)
+CRITIC_SCRIPT: Script = (
+    ("critic_columns", {}),
+    ("exec_command", {"cmd": _COUNT}),
+    ("critic_read_brief", {}),
+    ("question_critic_read", {}),
+)
 
 #: checks of what a real agent finds or asks; a script cannot be measured on them
 AGENT_CHECKS = (

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from typing import Any
+from typing import Any, Literal
 
 from logos_agent import Refused, Result, ToolSpec, caller_of, tool
 from logos_dataset.findings import CHECKS
@@ -35,6 +35,24 @@ NEEDS_SEAL = (
     "keeps every row together). A look at the outcome needs no seal: data_load_outcome, "
     "data_outcome_chart or data_mine_subgroups"
 )
+
+#: What recording a pattern about the outcome says to do next, by what is left of it.
+UNTESTED = (
+    "no other explanation was tried for it: test the one that fits best with your own code and "
+    "record it again, or hand it on saying so"
+)
+AFTER_TEST = {
+    "holds": ("hand it on; then the next difference that matters for the question, if one is left"),
+    "weaker": (
+        "what part is left, and where: if it differs between rows or rests on how the test was "
+        "cut, run that test and record the pattern again; else hand it on as it stands"
+    ),
+    "falls": "look at what accounts for it instead: that is the lead now",
+    "cannot_tell": (
+        "see whether a narrower comparison in these rows can separate the two; if none can, the "
+        "question says what data would"
+    ),
+}
 
 
 def data_toolkit(context) -> list[ToolSpec]:
@@ -558,22 +576,46 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["recorded", "runs", "looks"],
+        words=["recorded", "runs", "looks", "next", UNTESTED, *AFTER_TEST.values()],
         title="Record a pattern on {columns}",
     )
     async def data_add_pattern(
-        description: str, run_id: str, columns: list[str], size: int, question: str = ""
+        description: str,
+        run_id: str,
+        columns: list[str],
+        size: int,
+        question: str = "",
+        challenge: str = "",
+        challenge_run_id: str = "",
+        stands: Literal["", "holds", "weaker", "falls", "cannot_tell"] = "",
     ) -> Result:
         """Record a pattern with the run that computed it, and the open question it raises
-        (ending with '?'). It is labelled "exploratory, not corrected"; write no hypothesis."""
+        (ending with '?'). It is labelled "exploratory, not corrected"; write no hypothesis.
+        ``columns`` are the ones the pattern is about: the next stage reads them as what carries
+        it, so of a model name the columns its run shows adding something, never every column it
+        was given; those that add about nothing belong in the description.
+        A pattern about the outcome also says how you tried to break it: ``challenge``, the other
+        explanation you tested and what came out, for or against (a pattern that falls is a
+        result too), and ``challenge_run_id``, the run of your own code that tested it on the
+        exploration rows with their outcome (data_load_outcome, then exec_command), and
+        ``stands``, what is left of it: holds, weaker (part of it goes once the other explanation
+        is taken into account, or it goes in some rows and not in others), falls, or cannot_tell
+        (these rows cannot separate the two, such as a group that exists in one period only).
+        After a further test, record the same pattern (its run and columns) again. Without
+        them it is recorded and handed on as a pattern no other explanation was tried for."""
         who = proposer()
         made = await run(
             lambda r: service.add_pattern(
                 r, who, description=description, run=run_id, columns=columns, size=size,
-                question=question or None,
+                question=question or None, challenge=challenge or None,
+                challenge_run=challenge_run_id or None,
+                stands=stands or None,
             )
         )  # fmt: skip
-        return Result({"recorded": {"n": 1}, **attempts(made)}, refs=[ref("pattern", made["id"])])
+        said = {"recorded": {"n": 1}, **attempts(made)}
+        if made["reads_outcome"]:
+            said["next"] = AFTER_TEST.get(made["stands"], UNTESTED)
+        return Result(said, refs=[ref("pattern", made["id"])])
 
     @tool(
         reads_outcome=False,
@@ -584,7 +626,8 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_correct(object_id: str, run_id: str) -> Result:
         """Label a pattern or an approved feature "corrected" with the run that reports its
-        p values (under p_value): the correction is computed here, over at least every test the
+        p values (a last line in JSON, {"tests": [{"column": ..., "p_value": ...}]}): the
+        correction is computed here, over at least every test the
         record counts since the seal; a method or m the run prints is information only."""
         made = await run(lambda r: service.correct(r, object_id, run_id))
         kind = "feature" if made["type"] == "Feature" else "pattern"

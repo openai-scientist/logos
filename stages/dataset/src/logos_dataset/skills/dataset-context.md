@@ -58,5 +58,15 @@ is no list of ranges in the code; a range you cannot source is one you do not ch
 outside stays in the data: the finding gives its readings (an error of entry or unit, a real value
 the range did not foresee, a code) for the decision that follows.
 
+## Rows in another unit
+
+`unit_scale` names rows of a measure that sit a power of ten away from the rest and, divided by
+it, land in the middle of the rest: grams among kilograms, thousands among units. That is a measurement
+of the rows, not a guess: the factor is `power`, and `bound` lies between the two groups. Check it
+in the sandbox (the rows past the bound, divided by the factor, fall among the others) and print
+it; then the repair is `convert_units` on the column with `factor` 1/`power` and `above` (or
+`below`) the bound. A rate that is truly that far apart reads as a real value only with a source
+that says so.
+
 Sources: Gebru et al. 2021, "Datasheets for Datasets", CACM 64(12); Pushkarna et al. 2022, "Data
 Cards", FAccT.

@@ -35,6 +35,7 @@ from __future__ import annotations
 from typing import Any
 
 import pandas as pd
+from pandas.api.types import is_numeric_dtype
 
 from logos_data.objects import CleanVersion, Finding, Verification
 from logos_dataset.cleaning import Cleaning
@@ -130,6 +131,17 @@ def _treatments(
             for e in version.recipe
         )
 
+    def same_type(f: Finding) -> bool:
+        """The columns are in layer 2 as numbers or as text, like before: a check that says
+        nothing when it finds nothing still read them, so its silence is an answer."""
+        before = cleaning.frame
+        return table is not None and all(
+            c in table.columns
+            and c in before.columns
+            and is_numeric_dtype(table[c]) == is_numeric_dtype(before[c])
+            for c in f.columns
+        )
+
     def verdict(f: Finding) -> str:
         """``fixed``, ``present`` or ``unseen``: a count of the finding's own condition on
         layer 2 where its kind has one (``recheck``), else the rerun's word on its column."""
@@ -148,7 +160,7 @@ def _treatments(
             return "unseen"
         if signature(f) in still:
             return "present"
-        return "fixed" if ran_on(f) else "unseen"
+        return "fixed" if ran_on(f) or (stepped(f) and same_type(f)) else "unseen"
 
     touched = {c for entry in version.recipe for c in cleaning.step(entry["step"]).columns}
     kept = cleaning.kept()

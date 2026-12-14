@@ -1,6 +1,7 @@
 """Exact binomial rules of the trust bench.
 
-- ``clopper_pearson``: the exact two-sided interval of a count over a count.
+- ``clopper_pearson``: the exact two-sided interval of a count over a count;
+  ``upper_one_sided`` and ``lower_one_sided`` are its one-sided bounds.
 - ``three_state``: a rate passes when the upper bound is at most 0.10, fails when the lower bound
   is above 0.05, else the evidence is not enough. A look before the planned last one may only fail;
   every look spends alpha / the number of planned looks (Bonferroni).
@@ -43,6 +44,14 @@ def clopper_pearson(k: int, n: int, level: float = LEVEL) -> tuple[float, float]
     lo = 0.0 if k == 0 else float(beta.ppf(tail, k, n - k + 1))
     hi = 1.0 if k == n else float(beta.ppf(1 - tail, k + 1, n - k))
     return lo, hi
+
+
+def upper_one_sided(k: int, n: int, level: float = LEVEL) -> float:
+    return clopper_pearson(k, n, 2 * level - 1)[1]
+
+
+def lower_one_sided(k: int, n: int, level: float = LEVEL) -> float:
+    return clopper_pearson(k, n, 2 * level - 1)[0]
 
 
 def three_state(k: int, n: int, look: int = 1, looks: int = 1) -> str:

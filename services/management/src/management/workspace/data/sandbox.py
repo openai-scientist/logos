@@ -6,7 +6,8 @@ outcome column, so code there cannot read the outcome; and, once the recipe has 
 it made. The critic's blind analysis gets no ``clean.parquet``: it is the assistant's work.
 ``data_load_outcome`` (``reads_outcome``: the runtime refuses it before the seal) adds
 ``exploration.csv``, the exploration rows with the outcome, read through the core's ``SealGate``,
-which records one ``Look``.
+which records one ``Look``, and, once steps are approved, ``clean_exploration.csv``, the same rows
+after them.
 
 Every shell call is a ``Run`` of the Study Record (``on_run``): its command, the tables the sandbox
 held, the image, how it ended and its output after ``CellDisclosure`` (a cell of fewer than
@@ -79,6 +80,8 @@ DEFAULT_IMAGE = "logos-data-sandbox:latest"
 FEATURES = "features.parquet"
 CLEAN = "clean.parquet"
 EXPLORATION = "exploration.csv"
+#: The same rows after the approved cleaning steps, loaded with it once there are any.
+CLEAN = "clean_exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
 NO_CODE_TEXT = "cannot be investigated with code"
@@ -93,8 +96,9 @@ INSTRUCTIONS = (
     "statsmodels, ruptures or cleanlab through exec_command, in /workspace. features.parquet "
     "holds the table without the outcome; clean.parquet, when present, the same table after the "
     "approved steps of the recipe (the flags they add included); after the seal, "
-    "data_load_outcome adds exploration.csv (the exploration rows with the outcome). The "
-    "sandbox has no network. Your code must print one JSON object on its last line: cells "
+    "data_load_outcome adds exploration.csv (the exploration rows with the outcome) and, once "
+    "steps are approved, clean_exploration.csv (the same rows cleaned). The sandbox has no "
+    "network. Your code must print one JSON object on its last line: cells "
     "({'n': rows, 'mean': ...}) and summary statistics under their names, never rows or raw "
     "values; a field that breaks the disclosure policy (see exec_command) comes back as a "
     "placeholder with a reason_code and safe_alternative. Each call gives a run_id: cite it as "
@@ -107,10 +111,11 @@ OPEN_INSTRUCTIONS = (
     "holds the table without the outcome; clean.parquet, when present, the same table after the "
     "approved steps of the recipe (the flags they add included); data_load_outcome adds "
     "exploration.csv with the outcome: after the seal the exploration rows, before it every row "
-    "(a look before the seal makes a later seal late, so what rests on it stays exploratory). "
-    "The sandbox has no network. You may see this Workspace's data: print what you need (rows, "
-    "values, distinct levels, errors) and read it; every run is recorded with what it showed. "
-    "Each call gives a run_id: cite it as evidence when you add or reject a finding."
+    "(a look before the seal makes a later seal late, so what rests on it stays exploratory), "
+    "and, once steps are approved, clean_exploration.csv, the same rows cleaned. The sandbox has "
+    "no network. You may see this Workspace's data: print what you need (rows, values, distinct "
+    "levels, errors) and read it; every run is recorded with what it showed. Each call gives a "
+    "run_id: cite it as evidence when you add or reject a finding."
 )
 
 
@@ -269,6 +274,13 @@ def _csv(frame) -> bytes:
     buffer = io.BytesIO()
     frame.to_csv(buffer, index=False)
     return buffer.getvalue()
+
+
+def clean_rows(cleaning, version, rows) -> bytes:
+    """The exploration rows ``rows`` (read through the seal's gate) as ``version``'s steps leave
+    them, with the outcome."""
+    table = cleaning.tier2(version)
+    return _csv(table.loc[table.index.isin(rows.index)])
 
 
 def _sha(data: bytes) -> str:
@@ -478,27 +490,36 @@ class DataSandbox:
             reads_outcome=True,
             changes_data=False,
             decision=False,
-            words=["loaded"],
+            words=["loaded", "clean"],
             title="Load the outcome into the sandbox",
         )
         async def data_load_outcome() -> Result:
             """Add exploration.csv (the rows with their outcome) to the sandbox: after the seal
             the exploration rows, before it every row. Each call is one look at the outcomes,
-            recorded; a look before the seal makes a later seal late (its claims exploratory)."""
+            recorded; a look before the seal makes a later seal late (its claims exploratory).
+            Once cleaning steps are approved it adds clean_exploration.csv too, the same rows
+            after them: analyse that one, and call again after a new step."""
             if self.session is None:
                 raise Refused(UNAVAILABLE)
 
-            def read(record: WorkspaceRecord) -> bytes:
+            def read(record: WorkspaceRecord) -> tuple[bytes, bytes | None]:
                 cleaning = service.cleaning(record)
                 if cleaning.outcome is None:
                     raise CleaningError("no outcome is declared for this data version")
                 gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=self.unsealed)
-                return _csv(gate.exploration("agent_sandbox", cleaning.protected))
+                rows = gate.exploration("agent_sandbox", cleaning.protected)
+                clean = clean_rows(cleaning, cleaning.head(), rows) if cleaning.recipe() else None
+                return _csv(rows), clean
 
-            data = await self._work(read)
+            data, clean = await self._work(read)
             await self.session.write(Path(EXPLORATION), io.BytesIO(data))
             self.tables[EXPLORATION] = _sha(data)
-            return Result({"loaded": {"n": data.count(b"\n") - 1}})
+            loaded = {"loaded": {"n": data.count(b"\n") - 1}}
+            if clean is not None:
+                await self.session.write(Path(CLEAN), io.BytesIO(clean))
+                self.tables[CLEAN] = _sha(clean)
+                loaded["clean"] = {"n": clean.count(b"\n") - 1}
+            return Result(loaded)
 
         return data_load_outcome
 

@@ -124,7 +124,7 @@ async def test_the_options_of_several_findings_come_side_by_side_in_one_call(har
                 {"finding_id": code["id"], "status": "signal", "reason": "no evidence",
                  "evidence_json": "[]"},
                 # one reason and one evidence decide two findings of one kind alike
-                {"finding_id": outliers[0], "status": "unknown", "reason": "rare, not wrong",
+                {"finding_id": outliers[0], "status": "error", "reason": "apart from the rest",
                  "evidence_json": json.dumps([{"ref": "column:age"}]), "also": outliers[1:]},
             ]}, call_id="classify")],
             [assistant_message("weighed")],
@@ -141,8 +141,7 @@ async def test_the_options_of_several_findings_come_side_by_side_in_one_call(har
         assert options["change"][f"{dup['id']}:drop_duplicates"]["statistic"] > 0
         classified = json.loads(sent(w.s.model, "classify"))
         assert len(outliers) == 2
-        assert classified["classified"] == {"n": 3} and classified["error"] == {"n": 1}
-        assert classified["unknown"] == {"n": 2}
+        assert classified["classified"] == {"n": 3} and classified["error"] == {"n": 3}
         assert classified["refused"] == {"n": 1} and "evidence" in classified["why_refused"][0]
         made_missing = options["columns"][missing]["pdays"]["missing"]
         assert made_missing == options["change"][missing]["missing"] > 0
