@@ -829,7 +829,7 @@ async def _designed(harness, client, s, design_ws: dict, url: str, trace: dict) 
     stops = [i for i in critique["items"] if i["blocking"] and i["resolution"] is None]
     assert not stops, f"the critique stops this plan: {json.dumps(stops)[:2000]}"
     for item in critique["items"]:
-        if item["resolution"] is not None:
+        if item["resolution"] is not None or item["verdict"] == "pass":
             continue
         done = await client.put(
             f"{url}/critique/{item['id']}",

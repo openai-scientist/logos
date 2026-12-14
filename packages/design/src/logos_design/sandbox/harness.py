@@ -114,9 +114,10 @@ def order_key():
     by = PLAN.get("time_by") or []
     if not by:
         # the data stage may say the rows are in order with no column that names it: then the
-        # row order is the order, and a rolling split follows it
-        rolling = PLAN["scheme"].startswith("rolling")
-        return pd.Series(np.arange(len(TABLE)), index=TABLE.index) if rolling else None
+        # row order is the order, and a rolling split follows it; on the sealed part the
+        # development rows come first, so their positions are that order too
+        ordered = PLAN["scheme"].startswith("rolling") or PLAN["scheme"] == "sealed_part"
+        return pd.Series(np.arange(len(TABLE)), index=TABLE.index) if ordered else None
     key = TABLE[by[0]]
     if pd.api.types.is_numeric_dtype(key) or pd.api.types.is_datetime64_any_dtype(key):
         return key
