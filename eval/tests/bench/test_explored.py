@@ -55,3 +55,12 @@ def test_a_seal_by_class_is_found_again_class_by_class():
     seal = {"method": "random", "fraction": 0.2, "columns": [], "seed": 7, "strata": "y"}
     mask = explored.kept_aside(frame.astype(str), seal)
     assert mask is not None and mask[:30].sum() == 6 and mask[30:].sum() == 4
+
+
+def test_a_claim_the_key_leaves_open_is_no_alarm():
+    from logos_eval.bench.suites import s1
+
+    truth = {"claims": {"data:forbidden_column:spend": {"type": "data", "open": True}},
+             "default": {"data": {"fault_present": 0}}}  # fmt: skip
+    assert s1._there("data:forbidden_column:spend", truth)
+    assert not s1._there("data:forbidden_column:age", truth)

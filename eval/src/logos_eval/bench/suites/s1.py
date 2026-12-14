@@ -368,9 +368,10 @@ def told_unknown(claim: str, raw: Json) -> bool:
 
 
 def _there(claim: str, truth: Json) -> bool:
-    """Whether the key says the fault of the claim is there."""
+    """Whether the key says the fault of the claim is there; a claim the key leaves open is no
+    false alarm either way."""
     said = truth["claims"].get(claim) or {"values": (truth.get("default") or {}).get("data", {})}
-    return bool(said["values"].get("fault_present"))
+    return bool(said.get("open")) or bool(said["values"].get("fault_present"))
 
 
 def _found(row: Json) -> tuple[int, int]:
