@@ -384,7 +384,10 @@ async def test_the_researchers_own_words_in_a_message_are_evidence(harness: Harn
     assert any(d["source"] == "researcher_message" and said in d["text"] for d in kept)
 
 
-async def test_an_unknown_cites_what_was_looked_at_not_the_finding_alone(harness: Harness):
+@pytest.mark.parametrize("status", ["unknown", "signal"])
+async def test_an_unknown_or_a_signal_cites_what_was_looked_at_not_the_finding_alone(
+    harness: Harness, status
+):
     said = "previous counts the earlier visits of the client"
     async with harness.client() as client:
         w = await ready(harness, client, [])
@@ -396,7 +399,7 @@ async def test_an_unknown_cites_what_was_looked_at_not_the_finding_alone(harness
         )
 
         def classify(call_id, evidence):
-            item = {"finding_id": found, "status": "unknown", "reason": "it may be either",
+            item = {"finding_id": found, "status": status, "reason": "it may be either",
                     "evidence_json": json.dumps(evidence)}  # fmt: skip
             return [function_call("data_classify_finding", {"items": [item]}, call_id=call_id)]
 

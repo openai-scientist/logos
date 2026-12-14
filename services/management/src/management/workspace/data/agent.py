@@ -583,10 +583,12 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_classify_finding(items: list[ClassifyItem]) -> Result:
         """Classify findings of the checks yourself, many in one call, each from its evidence:
         error (the data is wrong here, or right but in a form an analysis would misread, such as
-        a code among numbers: a step must answer it), signal (it is real and usable as it is:
-        the values you looked at are what the column's meaning allows and show no sign of an
-        error, even when no document vouches for them; a text with no sign of an order or a
-        structure is a plain category), unknown (what you looked at points both ways: a sign of
+        a code among numbers: a step must answer it; the finding's own measure may be its
+        evidence), signal (it is real and usable as it is: the values you looked at are what the
+        column's meaning allows and show no sign of an error, even when no document vouches for
+        them; so a signal, like an unknown, cites a run of yours on the rows, a quote of the
+        source or the researcher's answer: calling an alarm real is a reading of the rows; a
+        text with no sign of an order or a structure is a plain category), unknown (what you looked at points both ways: a sign of
         an error and a sign of a real value alike; it stays, goes into the multiverse and the
         limitations; so an unknown cites a run of yours on the rows or a quote of the source,
         not the finding alone, and a silent source is no reason for it). Evidence as for
@@ -606,11 +608,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 if not item.reason.strip():
                     raise Refused("a classification needs its reason")
                 evidence: list[dict[str, Any]] | str = await evidenced(item.evidence_json)
-                if item.status == "unknown" and not _looked(evidence):
+                if item.status in ("unknown", "signal") and not _looked(evidence):
                     raise Refused(
-                        "an unknown cites what you looked at that leaves it open: a run of "
-                        "yours on these rows or a quote of the source; the finding alone is not "
-                        "that"
+                        f"a{'n' if item.status == 'unknown' else ''} {item.status} cites what you "
+                        "looked at: a run of yours on these rows, a quote of the source or the "
+                        "researcher's answer; the finding alone is not that"
                     )
             except Refused as refused:
                 evidence = refused.reason
