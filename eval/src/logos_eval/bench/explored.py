@@ -1,10 +1,11 @@
 """The key's counts that read the outcome, counted again on the rows the agent could read.
 
-Once a Workspace holds rows aside, its checks count the outcome's classes, and the rows copied
-with their outcome, on the exploration rows only. The key counts them on the whole file, so a run
-that kept its seal could never state them. Here the exploration rows are found again from the seal the run recorded, without the system's
-code, and are used only when their positions give the digest the seal wrote; the classes are then
-counted on the file that was uploaded. Nothing found again: the key stays as it is."""
+Once a Workspace holds rows aside, its checks count the outcome's classes, and the rows copied with
+their outcome, on the exploration rows only. The key counts them on the whole file, so a run that
+kept its seal could never state them. Here the exploration rows are found again from the seal the
+run recorded, without the system's code, and are used only when their positions give the digest the
+seal wrote; the classes are then counted on the file that was uploaded. Nothing found again: the key
+stays as it is."""
 
 from __future__ import annotations
 
