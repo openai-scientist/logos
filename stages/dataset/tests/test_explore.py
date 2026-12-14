@@ -218,19 +218,30 @@ def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_p
         (blind.id, "the job explains it", "challenge_without_outcome"),
     ):
         with pytest.raises(ExploreRefused) as refused:
-            explore.add_pattern(**asked, challenge=said, challenge_run=run)
+            explore.add_pattern(**asked, challenge=said, challenge_run=run, stands="holds")
         assert refused.value.reason == reason
     mine = add_run(
         record, command="c", image="sandbox", status="ok", version_id=version.id,
         output={"n": 80}, reads_outcome=True,
     )  # fmt: skip
     tested = explore.add_pattern(
-        **asked, challenge="within each job the gap is gone", challenge_run=mine.id
-    )
+        **asked, challenge="within each job the gap is gone", challenge_run=mine.id,
+        stands="falls",
+    )  # fmt: skip
     # the pattern recorded before is the one tested, not a second one left open
     assert [p.id for p in explore.patterns()] == [tested.id] and plain.id in tested.based_on
     assert state() == "pass"
-    assert "within each job the gap is gone" in explore.questions()[0]["claim"]
+    claim = explore.questions()[0]["claim"]
+    assert "it falls" in claim and "within each job the gap is gone" in claim
+    again = add_run(
+        record, command="c2", image="sandbox", status="ok", version_id=version.id,
+        output={"n": 80}, reads_outcome=True,
+    )  # fmt: skip
+    explore.add_pattern(
+        **asked, challenge="the jobs overlap in age", challenge_run=again.id, stands="cannot_tell"
+    )
+    (last,) = explore.patterns()  # a further test is a new version of the same pattern
+    assert last.stands == "cannot_tell" and tested.id in last.based_on
 
 
 def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_path):

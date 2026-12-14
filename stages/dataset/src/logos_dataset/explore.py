@@ -63,6 +63,13 @@ LABELS: dict[Learning, str] = {"local": LOCAL, "data": LEARNS, "outcome": LEARNS
 CLAIMS = {"exploratory_uncorrected": "exploratory, not corrected", "corrected": "corrected"}
 AFTER_LOOKING = "raised after looking"
 UNCHALLENGED = "no other explanation tried"
+#: What is left of a pattern after the test of another explanation, in words.
+STANDS = {
+    "holds": "it holds against another explanation",
+    "weaker": "weaker once another explanation is taken into account",
+    "falls": "it falls: another explanation accounts for it",
+    "cannot_tell": "these data cannot tell it from another explanation",
+}
 #: The images the ready-made methods run under; a run of any other is code the agent wrote.
 LIBRARY_IMAGES = frozenset({"logos_data", "logos_dataset"})
 CLEANING_STEP = "that is a cleaning step"
@@ -447,6 +454,7 @@ class Exploration:
         question: str | None = None,
         challenge: str | None = None,
         challenge_run: str | None = None,
+        stands: str | None = None,
     ) -> Pattern:
         """A pattern with the run that computed it; refused without one. ``challenge`` goes with
         the run of the agent's own code that tried it (``_challenged``)."""
@@ -462,19 +470,21 @@ class Exploration:
             raise ExploreRefused(
                 "not_a_question", "a candidate question is an open question, ending with '?'"
             )
-        tried = self._challenged(computed.id, challenge, challenge_run)
+        tried = self._challenged(computed.id, challenge, challenge_run, stands)
         strange = unknown(f"{description} {question or ''}", computed.output or {})
         looks = self.record.count(Look)
         known = next(
             (p for p in self.patterns()
-             if p.run == computed.id and set(p.columns) == set(columns) and not p.challenge_run),
+             if p.run == computed.id and set(p.columns) == set(columns)
+             and (tried is None or p.challenge_run != tried.id)),
             None,
         )  # fmt: skip
-        if tried is not None and known is not None:  # the same pattern, now tested
+        if tried is not None and known is not None:  # the same pattern, tested (again)
             made = self._append(
                 _next(known, description=description, size=size,
                       question=question.strip() if question else known.question,
-                      challenge=str(challenge).strip(), challenge_run=tried.id, _also=[tried.id])
+                      challenge=str(challenge).strip(), challenge_run=tried.id,
+                      stands=stands, _also=[tried.id])
             )  # fmt: skip
             warn(self.record, made, strange)
             return made
@@ -486,6 +496,7 @@ class Exploration:
             question=question.strip() if question else None,
             challenge=challenge.strip() if tried and challenge else None,
             challenge_run=tried.id if tried else None,
+            stands=stands if tried else None,
             reads_outcome=self.reads_outcome(computed.id),
             after_outcome=looks > 0,
             **attempts(self.record),
@@ -496,15 +507,19 @@ class Exploration:
         warn(self.record, made, strange)
         return made
 
-    def _challenged(self, run: str, challenge: str | None, by_run: str | None) -> Run | None:
+    def _challenged(
+        self, run: str, challenge: str | None, by_run: str | None, stands: str | None
+    ) -> Run | None:
         """The run that tried another explanation of a pattern: the agent's own code, another
         run than the pattern's, and one that read the outcome when the pattern did."""
-        if not (challenge or "").strip() and not by_run:
+        given = [(challenge or "").strip(), by_run, stands]
+        if not any(given):
             return None
-        if not (challenge or "").strip() or not by_run:
+        if not all(given) or stands not in STANDS:
             raise ExploreRefused(
                 "challenge_incomplete",
-                "a challenge is the other explanation tried with what came out, and its run",
+                "a challenge is the other explanation tried with what came out, its run, and what "
+                f"is left of the pattern: one of {', '.join(STANDS)}",
             )
         tried = self.run(by_run)
         if tried.id == run or tried.image in LIBRARY_IMAGES:
@@ -568,7 +583,8 @@ def challenged(pattern: Pattern) -> str:
     """What was done to break a pattern, in words after its claim; nothing for a pattern that
     did not read the outcome and that nobody tried to break."""
     if pattern.challenge is not None:
-        return f"; other explanation tried: {pattern.challenge}"
+        left = STANDS.get(pattern.stands or "", "another explanation was tried")
+        return f"; {left}: {pattern.challenge}"
     return f"; {UNCHALLENGED}" if pattern.reads_outcome else ""
 
 

@@ -297,6 +297,18 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
                 columns=(levels + numeric)[:SHOWN],
             )  # fmt: skip
         )
+        if len([p for p in recorded if p.reads_outcome]) < 2:
+            items.append(
+                _item(
+                    "See what carries the outcome together, with your own code on the cleaned "
+                    "exploration rows: every column known at the time of the question in one "
+                    "model, scored out of fold against the baseline, and what each adds given "
+                    "the others; look at the shape of the strongest and whether two act "
+                    "together. The differences worth handing on come from this, not from the "
+                    "first group of the screen",
+                    "data_load_outcome, exec_command",
+                )  # fmt: skip
+            )
         open_ = [p for p in recorded if p.reads_outcome and p.challenge_run is None]
         if open_ or not any(p.reads_outcome for p in recorded):
             items.append(

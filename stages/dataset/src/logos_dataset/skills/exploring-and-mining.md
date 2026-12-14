@@ -49,6 +49,23 @@ The null must remove exactly what the claim says is there:
 - Many methods tried on one table: later p values pay for all of them. The record counts the
   looks; say how many you tried.
 
+## What carries the outcome, taken together
+
+A screen looks at one or two columns at a time: it shows the loudest group and hides the rest.
+Before choosing what to hand on, fit one model with every column known at the time of the
+question (leave out identifiers, what is measured after the outcome, and the columns the record
+forbids), on `clean_exploration.csv`:
+
+- Score it out of fold against the baseline you settled, with its spread. A model that does not
+  beat the baseline says the columns carry little: that is the result.
+- Read what each column adds given the others (permutation on the held-out folds, or a fit with
+  and without it), not its rank alone: two columns that tell the same thing share the credit.
+- Compare a linear fit with a flexible one. A gap says a curve or columns acting together: find
+  which, and write it as a ratio, a product or a threshold a person can check.
+
+Hand on the few differences that matter for the question, each with its own test. Three leads
+that hold say more than the top line of a screen, and more than ten untested.
+
 ## Trying to break a pattern about the outcome
 
 A subgroup that stands out is where the work starts. Before you record it, ask what else would
@@ -61,8 +78,9 @@ give the same numbers, choose the explanation that fits this data best, and test
 
 Run it with your own code on `clean_exploration.csv`, the rows after your approved steps
 (`exploration.csv` holds them as uploaded). Report the size of the difference before and after with its interval, not only a
-p value. Then write what came out in `challenge`: it held, it shrank, or it fell. A pattern that
-fell is worth as much to the next stage as one that held. Running the same computation again is
+p value. Then write what came out in `challenge` and what is left of the pattern in `stands`. When the
+test opens a question (the gap differs between groups, the two explanations never overlap), run
+the test that question asks for. A pattern that fell is worth as much to the next stage as one that held. Running the same computation again is
 no test.
 
 ## Recording
