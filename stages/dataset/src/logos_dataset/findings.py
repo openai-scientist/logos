@@ -34,7 +34,7 @@ CHECKS: dict[str, str] = {
     "missing_words": "1",
     "exact_duplicates": "1",
     "scale_spread": "1",
-    "label_variants": "1",
+    "label_variants": "2",  # 2: a stray mark at the ends of a label is a spelling
     "unit_scale": "1",
     "intake_cells": "1",
     "sorted_by_outcome": "1",

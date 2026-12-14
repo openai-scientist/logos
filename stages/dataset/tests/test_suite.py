@@ -84,7 +84,19 @@ def test_copies_that_do_not_agree_on_the_outcome_are_counted_behind_the_gate(tmp
     checked = _run(tmp_path, pd.concat([frame, copies]), outcome="y", seal_text="none")
     (outcome,) = _of(checked, "outcome_profile")
     assert (outcome.counts["n_copy_groups"], outcome.counts["n_copy_groups_apart"]) == (6, 2)
+    assert outcome.counts["n_copies_with_outcome"] == 4
     assert "6 groups of rows equal on every other column, 2 hold" in explain(outcome).see
+    assert "4 rows repeat an earlier one on every column, the outcome" in explain(outcome).see
+    (copied,) = _of(checked, "exact_duplicates")
+    assert "every column but the outcome" in explain(copied).see
+
+
+def test_a_stray_mark_is_a_spelling_and_a_sign_with_meaning_is_not():
+    from logos_dataset.recheck import spelled
+
+    assert len({spelled(x) for x in ("north", "north.", "_North", " north ;")}) == 1
+    apart = ("A", "A+", "A-", "<5", ">5", "5", ".5", "-5", "?", ".")
+    assert len({spelled(x) for x in apart}) == len(apart)
 
 
 def test_a_mix_measured_at_several_ages_is_a_repeated_configuration(tmp_path):

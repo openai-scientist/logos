@@ -18,11 +18,16 @@ import pandas as pd
 from logos_data.objects import Finding
 from logos_dataset.profile import declared_mask
 
+#: Marks a typist leaves at the end or the start of a label. A sign that carries meaning there
+#: ("A+", "<5", "-1", ".5") is none of them.
+_AFTER, _BEFORE = " .,;:_", " ,;:_"
+
 
 def spelled(cell: object) -> str:
-    """The key two spellings of one label share: NFC, case folded, white space collapsed."""
-    text = unicodedata.normalize("NFC", str(cell))
-    return " ".join(text.casefold().split())
+    """The key two spellings of one label share: NFC, case folded, white space collapsed, no
+    stray mark at its ends. A cell of marks only keeps them."""
+    text = " ".join(unicodedata.normalize("NFC", str(cell)).casefold().split())
+    return text.rstrip(_AFTER).lstrip(_BEFORE) or text
 
 
 def label_variants(cells: pd.Series) -> tuple[int, int]:

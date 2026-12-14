@@ -354,7 +354,7 @@ def _only_in_copies(rows: pd.DataFrame, repeated: pd.Series) -> int:
 
 def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     """Each text column of at most ``max_levels`` labels with a label written more than one way
-    (" East", "EAST", "east"): its rows in a spelling other than the label's most frequent one.
+    (" East", "EAST", "east."): its rows in a spelling other than the label's most frequent one.
     The labels are not named: a rare spelling can single out a row."""
     read = [c for c in _texts(view) if c not in view.numeric]
     found = []
@@ -911,16 +911,26 @@ def _outcome_profile(
     ]
 
 
+#: the outcome beside the features for one comparison: no column of a file has this name
+OUTCOME_CELLS = "\x00outcome"
+
+
 def _outcomes_of_copies(view: View, rows: pd.DataFrame) -> dict[str, int]:
-    """Over the rows the gate gave: the groups of rows equal on every other column, and those
-    whose rows do not agree on the outcome. Empty with no copy among them."""
+    """Over the rows the gate gave: the groups of rows equal on every other column, those whose
+    rows do not agree on the outcome, and the rows that repeat an earlier one, outcome included.
+    Empty with no copy among them."""
     features = view.raw.loc[rows.index, view.features]
     copied = features.duplicated(keep=False)
     if not copied.any():
         return {}
     group = features[copied].groupby(list(features.columns), dropna=False, sort=False).ngroup()
     answers = view.raw.loc[group.index, view.outcome].groupby(group).nunique(dropna=False)
-    return {"n_copy_groups": len(answers), "n_copy_groups_apart": int((answers > 1).sum())}
+    whole = features[copied].assign(**{OUTCOME_CELLS: view.raw.loc[group.index, view.outcome]})
+    return {
+        "n_copy_groups": len(answers),
+        "n_copy_groups_apart": int((answers > 1).sum()),
+        "n_copies_with_outcome": int(whole.duplicated().sum()),
+    }
 
 
 def _outcome_relation(

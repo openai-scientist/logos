@@ -265,7 +265,8 @@ def _exact_duplicates(f: Finding) -> tuple[str, str]:
     )
     return (
         f"{count(f.counts.get('n_duplicates'))} rows repeat an earlier row exactly on every "
-        f"column.{held}",
+        f"column but the outcome, which this check does not read.{held} Whether the copies agree "
+        "on the outcome is in outcome_profile, on the exploration rows, once the data is sealed.",
         "A copy counts the same case twice; whether it is a copy or two real cases that agree is "
         "for the people who made the file to say.",
     )
@@ -275,7 +276,7 @@ def _label_variant(f: Finding) -> tuple[str, str]:
     c = f.counts
     return (
         f"{count(c.get('n_spelled_apart'))} of the {count(c.get('n_labels'))} answers of "
-        f"{f.columns[0]} are written more than one way (case or spaces); "
+        f"{f.columns[0]} are written more than one way (case, spaces or a stray mark); "
         f"{_of_rows(f, 'n_in_variants')} use a spelling other than the usual one.",
         "Each spelling counts as an answer of its own unless they are joined.",
     )
@@ -326,7 +327,9 @@ def _outcome_profile(f: Finding) -> tuple[str, str]:
     if f.counts.get("n_copy_groups"):
         copies = (
             f" Of {count(f.counts['n_copy_groups'])} groups of rows equal on every other column, "
-            f"{count(f.counts.get('n_copy_groups_apart'))} hold more than one value of it."
+            f"{count(f.counts.get('n_copy_groups_apart'))} hold more than one value of it; "
+            f"{count(f.counts.get('n_copies_with_outcome'))} rows repeat an earlier one on every "
+            "column, the outcome included."
         )
     if shares:
         parts = ", ".join(f"{k} {share(v)}" for k, v in shares.items())
