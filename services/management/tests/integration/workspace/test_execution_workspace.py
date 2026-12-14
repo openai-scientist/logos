@@ -826,6 +826,11 @@ async def _designed(harness, client, s, design_ws: dict, url: str, trace: dict) 
     """From the decisions to the lock, by the routes a researcher and a Project Manager use, the
     agents on the models of the environment. The researcher's answers are set here beforehand:
     each item is stated as a limit, and an item the critic says breaks a level 1 rule stops."""
+    # the Project Manager joins first: adding a member asks the lead to confirm it is them
+    # again once the sign-in is older than the reauth window, and the agents take longer
+    async with harness.client() as other:
+        await login(harness, other, uid="pm2", email="pm2@example.com")
+        await add_member(client, s.session, s.project["id"], "pm2@example.com", "project_manager")
     started = await client.post(f"{url}/steps/plan/review", headers=s.headers)
     assert started.status_code == 200, started.text
     await settle_reviews(harness.app.state)
@@ -866,7 +871,6 @@ async def _designed(harness, client, s, design_ws: dict, url: str, trace: dict) 
     assert submitted.status_code == 200, submitted.text
     async with harness.client() as other:
         pm = await login(harness, other, uid="pm2", email="pm2@example.com")
-        await add_member(client, s.session, s.project["id"], "pm2@example.com", "project_manager")
         approved = await other.post(f"{url}/approve", headers=mutation_headers(pm["csrf_token"]))
     assert approved.status_code == 200, approved.text
     locked = approved.json()["data"]
@@ -1028,24 +1032,30 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
         assert opened.status_code == 200, opened.text
         await _quiet(harness)
         state = (await client.get(base)).json()["data"]
-        for r in state["runs"]:
-            assert r["status"] == "done" and r["failure"] is None, r
-            assert r["check"]["status"] == "passed", r["check"]
-        readings = state["reading"]["readings"]
-        sealed = [r for r in readings if r["part"] == "sealed"]
-        assert sealed and all(r["level"] == "confirmation" for r in sealed), sealed
-        models = question["question_type"] == "compare_methods"
-        if models:
-            forks = state["reading"]["forks"]
-            recheck = [f for f in forks if f["fork"] == "unseen_seeds_recheck"]
-            assert recheck and all(f["decision"] for f in recheck), forks
         OUT.mkdir(parents=True, exist_ok=True)
-        # what the assistant did and said, in order, for a reader to judge
+        # what the assistant did and said, in order, for a reader to judge: kept before the
+        # checks, so a failed run leaves its record
         walked = [{"seq": r.seq, "kind": r.kind, "by": r.actor_kind, "payload": r.payload}
                   for r in await records(harness, exec_ws["id"])]  # fmt: skip
         (OUT / f"agent-{name}-{SEED}.json").write_text(
             json.dumps(walked, indent=2, default=str), encoding="utf-8"
         )
+        (OUT / f"state-{name}-{SEED}.json").write_text(
+            json.dumps(state, indent=2, default=str), encoding="utf-8"
+        )
+        for r in state["runs"]:
+            assert r["status"] == "done" and r["failure"] is None, r
+            assert r["check"]["status"] == "passed", r["check"]
+        readings = state["reading"]["readings"]
+        sealed = [r for r in readings if r["part"] == "sealed"]
+        assert sealed and all(r["level"] == "confirmation" for r in sealed), [
+            (r["item"], r["level"], r.get("reasons")) for r in sealed
+        ]
+        models = question["question_type"] == "compare_methods"
+        if models:
+            forks = state["reading"]["forks"]
+            recheck = [f for f in forks if f["fork"] == "unseen_seeds_recheck"]
+            assert recheck and all(f["decision"] for f in recheck), forks
         assert [a["moment"] for a in state["asked"]][:2] == ["developed", "read"], state["asked"]
         assert any(a["result"] for a in state["analyses"]), state["analyses"]
         assert state["drafts"], "the assistant drafted no conclusion"
