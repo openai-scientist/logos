@@ -101,24 +101,29 @@ _folds = {}
 
 
 def folds(config):
-    if not _folds:
+    known = [c["id"] for c in plan["configs"]]
+    if config not in known:
+        raise ValueError(f"no configuration {config}: one of {known}")
+    if config not in _folds:
         import os
         import shutil
         import subprocess
         import sys
         os.makedirs("run", exist_ok=True)
-        for name in ("harness.py", "plan.json", "runfn.py", "table.parquet"):
+        for name in ("harness.py", "runfn.py", "table.parquet"):
             shutil.copy(name, os.path.join("run", name))
+        # this configuration alone: the splits and seeds do not depend on the others
+        only = {**plan, "configs": [c for c in plan["configs"] if c["id"] == config]}
+        with open(os.path.join("run", "plan.json"), "w") as handle:
+            json.dump(only, handle)
         done = subprocess.run([sys.executable, "harness.py"], cwd="run", capture_output=True,
                               text=True)
         if done.returncode:
             raise RuntimeError("the platform's harness stopped: " + done.stderr[-400:])
-        for c in plan["configs"]:
-            path = os.path.join("run", f"pred_{c['id']}.parquet")
-            if os.path.exists(path):
-                _folds[c["id"]] = pd.read_parquet(path)
-    if config not in _folds:
-        raise ValueError(f"no predictions of {config}: one of {sorted(_folds)}")
+        path = os.path.join("run", f"pred_{config}.parquet")
+        if not os.path.exists(path):
+            raise RuntimeError(f"the run made no prediction with {config}")
+        _folds[config] = pd.read_parquet(path)
     got = _folds[config]
     at = table.index[got["row"].to_numpy()]
     truth = None if y is None else y.loc[at].to_numpy()
@@ -189,6 +194,8 @@ names = {"np": np, "pd": pd, "json": json, "plan": plan, "table": table, "y": y,
 exec(compile(open("analysis.py", encoding="utf-8").read(), "analysis.py", "exec"), names)
 """
 TIMEOUT_SECONDS = 600
+#: the exit code of a process the kernel killed (128 + SIGKILL)
+KILLED = 137
 
 
 def _printed(stdout: str, stderr: str, scope: str, columns: list[str]) -> Any:
@@ -314,6 +321,8 @@ async def _run_once(
                 done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"),
                 scope, columns or [],
             )  # fmt: skip
+            if done.exit_code == KILLED:
+                return "the code was killed: it ran out of the sandbox's memory", printed
             if done.exit_code != 0:
                 # the last line names the error; its message may quote data, so only its type
                 # and the line of analysis.py it was raised on

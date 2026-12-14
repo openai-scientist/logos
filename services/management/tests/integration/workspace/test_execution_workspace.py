@@ -33,6 +33,7 @@ from logos_agent import Role
 from logos_dataset.dictionary import propose_meaning
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
+from logos_execution.family import few_units
 
 from management.workspace import objects
 from management.workspace.data import service as data_service
@@ -1048,7 +1049,14 @@ async def test_a_bench_table_goes_from_design_to_package_with_the_right_answer(
             assert r["check"]["status"] == "passed", r["check"]
         readings = state["reading"]["readings"]
         sealed = [r for r in readings if r["part"] == "sealed"]
-        assert sealed and all(r["level"] == "confirmation" for r in sealed), [
+        # a confirmation, unless too few whole units were sealed: then a lead that says so
+        few = [few_units(r["units"], 0.05) if r["units"] else None for r in sealed]
+        assert sealed and all(
+            r["level"] == "confirmation"
+            if why is None
+            else r["level"] == "exploration" and why in r["reasons"]
+            for r, why in zip(sealed, few, strict=True)
+        ), [  # fmt: skip
             (r["item"], r["level"], r.get("reasons")) for r in sealed
         ]
         models = question["question_type"] == "compare_methods"

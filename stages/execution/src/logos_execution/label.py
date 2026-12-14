@@ -76,7 +76,7 @@ def label(
             level = "exploration"
             reasons.append(
                 "The development rows chose the plan's details: their result is a lead; the "
-                "sealed rows confirm."
+                "claim is read on the sealed rows."
             )
         elif basis == "sealed_part" and seal_opened_before:
             level = "exploration"

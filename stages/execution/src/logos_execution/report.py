@@ -193,9 +193,10 @@ def render(
             f"- Rule: {p.analysis.rule.said()}",
             *(
                 [
-                    "- Confirmation: the models fitted on the development rows score the sealed "
+                    "- The sealed rows: the models fitted on the development rows score the sealed "
                     "rows once; each comparison is one difference there, with a paired bootstrap "
                     "interval. "
+                    "Whether that confirms is the level each result carries below. "
                     "The summary above is the development rows' lead."
                 ]
                 if p.ceiling.basis == "sealed_part"

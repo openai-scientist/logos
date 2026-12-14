@@ -70,11 +70,13 @@ def test_folds_gives_every_development_row_its_out_of_fold_prediction(tmp_path):
     (tmp_path / "runfn.py").write_text(source(protocol))
     (tmp_path / "harness.py").write_bytes(sandbox_files()["harness.py"])
     (tmp_path / "prelude.py").write_text(PRELUDE)
-    config = plan["configs"][0]["id"]
+    config, other = (c["id"] for c in plan["configs"][:2])
     (tmp_path / "analysis.py").write_text(
-        f"d = folds({config!r})\n"
+        f"d, e = folds({config!r}), folds({other!r})\n"
         "print(json.dumps({'rows': len(d), 'unique': int(d.index.nunique()),\n"
         "    'repeats': int(d['repeat'].nunique()), 'cols': list(d.columns),\n"
+        "    'paired': bool(d.index.equals(e.index) and d[['repeat', 'fold', 'y']].equals(\n"
+        "        e[['repeat', 'fold', 'y']])), 'differ': bool((d.p != e.p).any()),\n"
         "    'y_matches': bool((d.y == y.loc[d.index]).all())}))\n"
     )
     done = subprocess.run(
@@ -83,5 +85,6 @@ def test_folds_gives_every_development_row_its_out_of_fold_prediction(tmp_path):
     assert done.returncode == 0, done.stderr[-2000:]
     seen = json.loads(done.stdout.strip().splitlines()[-1])
     assert seen["cols"] == ["repeat", "fold", "y", "p"] and seen["y_matches"]
+    assert seen["paired"] and seen["differ"]  # two configurations compare by position
     # each development row is scored once in each repeat of the folds, never trained on there
     assert seen["unique"] == DEV and seen["rows"] == DEV * seen["repeats"] == DEV * 2

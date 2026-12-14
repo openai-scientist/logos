@@ -328,7 +328,9 @@ def execution_toolkit(context) -> list[ToolSpec]:
         ``plan["features"]``, ``plan["outcome"]``), ``y`` (the outcome, 1 for the positive
         class), ``folds(config_id)`` (the run's own predictions of the part, as the platform made
         them: on the development rows each row's out-of-fold prediction, with ``repeat``,
-        ``fold``, ``y`` and ``p``, indexed as ``table``), ``predictions(config_id)`` (on the
+        ``fold``, ``y`` and ``p``, indexed as ``table``; every configuration has the same
+        rows in the same order, so compare two by position, never by a merge),
+        ``predictions(config_id)`` (on the
         sealed part: the locked model fitted on the development rows, a frame with ``y`` and
         ``p`` for each sealed row; ``without=[...]`` refits it without some columns),
         ``units`` (the unit each row belongs to: split and resample by it) and
