@@ -68,6 +68,15 @@ def holds(protocol: Protocol, rule: str) -> bool:
     return all(found.get(c) in ("pass", "not_applicable") for c in CHECKED_BY[rule])
 
 
+def code_saw(protocol: Protocol, rule: str) -> str:
+    """What code's own check found of ``rule``, said beside a note on it: the reader weighs the
+    critic's doubt against it."""
+    items = {x.code: x for x in (protocol.dry_run.leakage if protocol.dry_run else [])}
+    said = [f"{c} {items[c].status}: {items[c].detail}" for c in CHECKED_BY.get(rule, ())
+            if c in items]  # fmt: skip
+    return "; ".join(said)
+
+
 INSTRUCTIONS = (
     "You are the independent critic of an experiment design for quantitative research on "
     "tabular data, on another model than the assistant who helped design it. You read only the "
@@ -173,13 +182,15 @@ async def run_critic(
         if level_one is not None and level_one not in LEVEL_ONE:
             raise Refused("level_one is one of: " + ", ".join(LEVEL_ONE))
         unsourced = sorted(_numbers(text) - known)
+        saw = code_saw(protocol, level_one) if level_one and holds(protocol, level_one) else ""
         notes.append(
             {
                 "id": f"critic:{len(notes) + 1}",
                 "source": "critic",
                 "ref": ref.strip()[:80] or "Critic",
                 "text": text.strip()[:1200]
-                + (f" (numbers not in the Protocol: {', '.join(unsourced)})" if unsourced else ""),
+                + (f" (numbers not in the Protocol: {', '.join(unsourced)})" if unsourced else "")
+                + (f" (Code's own check: {saw}.)" if saw else ""),
                 "verdict": verdict,
                 "blocking": level_one is not None and not holds(protocol, level_one),
             }

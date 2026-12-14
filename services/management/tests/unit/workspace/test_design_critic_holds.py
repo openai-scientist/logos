@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from types import SimpleNamespace as N
 
-from management.workspace.design.critic import holds
+from management.workspace.design.critic import code_saw, holds
 
 
 def _protocol(leakage=(), roles=("baseline",), rule="Conclude a gain beyond 0.01."):
     return N(
-        dry_run=N(leakage=[N(code=c, status=s) for c, s in leakage]) if leakage else None,
+        dry_run=N(leakage=[N(code=c, status=s, detail=f"{c} read") for c, s in leakage])
+        if leakage
+        else None,
         matrix=[N(role=r) for r in roles],
         analysis=N(rule=N(text=rule)),
     )
@@ -29,3 +31,9 @@ def test_a_rule_code_could_not_check_or_saw_failing_stops_it():
     assert not holds(_protocol([("L1.1", "pass"), ("L1.2", "warn")]), "learning_in_folds")
     assert not holds(_protocol(roles=("compared",)), "baseline")
     assert not holds(_protocol(rule=" "), "rule_before_results")
+
+
+def test_a_note_on_a_rule_code_saw_holding_carries_what_code_found():
+    checked = _protocol([("L1.1", "pass"), ("L1.2", "pass")])
+    assert code_saw(checked, "learning_in_folds") == "L1.1 pass: L1.1 read; L1.2 pass: L1.2 read"
+    assert code_saw(checked, "baseline") == ""
