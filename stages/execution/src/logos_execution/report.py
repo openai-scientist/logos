@@ -118,6 +118,11 @@ def _concluded(r: Reading) -> str:
     )
 
 
+def _models(p: Protocol) -> bool:
+    """Whether the design compares models, not a registered estimate."""
+    return any(c.role != "estimate" for c in p.matrix)
+
+
 def _fork_row(f: ForkReading) -> list[str]:
     if f.posterior is not None:
         p = f.posterior
@@ -200,7 +205,7 @@ def render(
                     "Whether that confirms is the level each result carries below. "
                     "The summary above is the development rows' lead."
                 ]
-                if p.ceiling.basis == "sealed_part" and p.matrix
+                if p.ceiling.basis == "sealed_part" and _models(p)
                 else [
                     "- The sealed rows: the same method is computed once on the sealed rows alone. "
                     "Whether that confirms is the level each result carries below."
@@ -253,14 +258,14 @@ def render(
         text
         for asked, text in (
             (
-                any(p.matrix for p in protocols.values()),
+                any(_models(p) for p in protocols.values()),
                 "a t interval over the folds, corrected for their overlapping training sets "
                 "(Nadeau & Bengio 2003), on the development rows; where the rows are read in "
                 "order, the lowest and highest of the few origins, which is no test; a paired "
                 "bootstrap over the independent units on the sealed rows",
             ),
             (
-                any(not p.matrix for p in protocols.values()),
+                any(not _models(p) for p in protocols.values()),
                 "for an estimate with no model compared, the t interval of the method the plan "
                 "names, over the independent units where rows repeat them",
             ),

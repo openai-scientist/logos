@@ -208,6 +208,15 @@ def test_the_package_names_every_product_by_hash_and_writes_the_report(family_ru
     )  # fmt: skip
     assert "Stale" in text and "Better by a meaningful amount" in text
     assert "TRIPOD+AI" in text and "(the researcher's own words)" in text
+    # a design of models says how its sealed rows are scored; an estimate of groups would not
+    assert "paired bootstrap interval" in text
+    from logos_design.model import Config
+
+    one = next(iter(protocols.values()))
+    groups = one.model_copy(
+        update={"matrix": [Config(id="E1", role="estimate", model="registered:risk_difference")]}
+    )
+    assert not report._models(groups) and report._models(one)
     results = json.dumps([r.model_dump(mode="json") for r in readings]).encode()
     files = package.assemble(
         title="Can x predict y?", description="A test package", created_at="2026-12-13",

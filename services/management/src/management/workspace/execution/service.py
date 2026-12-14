@@ -1171,8 +1171,10 @@ def render(
             if p["id"] not in now
         ]
         if not review["points"]:
+            new = " new" if len(state.reviews) > 1 else ""
             limitations.append(
-                f"An independent reviewer ({review['model']}) read the work and noted no point."
+                f"An independent reviewer ({review['model']}) read the work and noted no{new} "
+                "point."
             )
     elif review is not None:
         limitations.append(f"Not independently reviewed: {review['reason']}")
