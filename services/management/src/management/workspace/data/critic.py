@@ -95,7 +95,6 @@ from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
     independent_critic,
     settings_for,
 )
@@ -402,8 +401,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
-    await check_api(app_state, Role.CRITIC)
-    critic, name, reason = independent_critic(app_state)
+    critic, name, reason = await independent_critic(app_state)
     context = WorkspaceContext(
         app_state=app_state,
         workspace_id=workspace_id,

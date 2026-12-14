@@ -1,0 +1,75 @@
+"""Read dataset seals and outcomes without opening data files."""
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from management.workspace.models import StudyRecord, Workspace
+
+SOURCE_PREFIX = "platform:"
+_CORE_KINDS = ("data.datasetversion", "data.seal", "data.constraint")
+
+
+@dataclass
+class Holding:
+    """How the data Workspaces of the project hold one dataset version."""
+
+    sealed: dict[UUID, str] = field(default_factory=dict)  # workspace id -> its name
+    #: outcome columns declared (not yet behind a seal) in Workspaces that hold the version
+    outcomes: set[str] = field(default_factory=set)
+
+
+async def holdings(db: AsyncSession, project_id: UUID) -> dict[str, Holding]:
+    """By platform version id: which data Workspaces sealed it, read from their records without
+    reading a table."""
+    names = {
+        w.id: w.name
+        for w in await db.scalars(
+            select(Workspace).where(Workspace.project_id == project_id, Workspace.kind == "data")
+        )
+    }
+    if not names:
+        return {}
+    rows = await db.execute(
+        select(StudyRecord.workspace_id, StudyRecord.payload)
+        .where(StudyRecord.study_id == project_id, StudyRecord.object_kind.in_(_CORE_KINDS))
+        .order_by(StudyRecord.workspace_id, StudyRecord.seq)
+    )
+    versions: dict[UUID, list[dict[str, Any]]] = {}
+    seals: dict[UUID, list[dict[str, Any]]] = {}
+    outcomes: dict[UUID, list[dict[str, Any]]] = {}
+    for workspace_id, payload in rows:
+        if workspace_id not in names or "core" not in (payload or {}):
+            continue
+        entry = json.loads(payload["core"])
+        item = entry["object"]
+        match entry["type"]:
+            case "DatasetVersion":
+                versions.setdefault(workspace_id, []).append(item)
+            case "Seal":
+                seals.setdefault(workspace_id, []).append(item)
+            case "Constraint" if item.get("kind") == "outcome":
+                outcomes.setdefault(workspace_id, []).append(item)
+    held: dict[str, Holding] = {}
+    for workspace_id, found in versions.items():
+        for version in found:
+            source = str(version.get("source") or "")
+            if not source.startswith(SOURCE_PREFIX):
+                continue
+            entry = held.setdefault(source.removeprefix(SOURCE_PREFIX).partition("#")[0], Holding())
+            sealed = any(
+                s.get("raw_sha256") == version["raw_sha256"]
+                or s.get("tier1_sha256") == version["tier1_sha256"]
+                for s in seals.get(workspace_id, [])
+            )
+            if sealed:
+                entry.sealed[workspace_id] = names[workspace_id]
+                continue
+            for o in outcomes.get(workspace_id, []):
+                if version["id"] in (o.get("based_on") or []) and o.get("columns"):
+                    entry.outcomes.add(o["columns"][0])
+    return held

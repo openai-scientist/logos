@@ -29,6 +29,7 @@ from management.db.session import get_db
 from management.workspace import exposure, objects, runs, skill_context, tutor
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
+from management.workspace.data.threads_routes import router as threads_router
 from management.workspace.design.routes import router as design_router
 from management.workspace.execution.routes import router as execution_router
 from management.workspace.explore.routes import router as explore_router
@@ -58,6 +59,7 @@ logger = logging.getLogger("management.workspace")
 
 router = APIRouter(prefix="/projects", tags=["workspaces"])
 router.include_router(data_router)
+router.include_router(threads_router)
 router.include_router(lifecycle_router)
 router.include_router(runs_router)
 router.include_router(phases_router)
@@ -378,6 +380,22 @@ async def read_graph(
     return ok(
         Graph(workspaces=[workspace_item(w) for w in workspaces], inputs=inputs, requests=requests)
     )
+
+
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/sessions",
+    response_model=ApiResponse[list[SessionItem]],
+)
+async def list_sessions(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[SessionItem]]:
+    await require_project_access(db, principal, project_id)
+    await _workspace(db, project_id, workspace_id)
+    rows = await db.scalars(select(AgentSession).where(AgentSession.workspace_id == workspace_id))
+    return ok([session_item(row) for row in rows])
 
 
 @router.post(

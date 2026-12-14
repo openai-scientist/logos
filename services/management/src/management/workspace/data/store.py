@@ -41,7 +41,10 @@ from logos_dataset.explore import CLAIMS
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.errors import APIError
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.datasets.models import DatasetVersionResource
 from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, workspace_table
 from management.workspace.models import StudyRecord, Workspace
@@ -57,7 +60,6 @@ from management.workspace.record import (
 )
 
 KIND_PREFIX = "data."
-SOURCE_PREFIX = "platform:"
 SEAL_DECIDED = "seal.decided"
 #: The Study Record's own records of a change of phase, beside the core objects that hold it.
 PHASE_ENTERED = "phase.entered"
@@ -196,7 +198,14 @@ def projections_of(app_state) -> Projections:
 
 
 async def _bytes(file_store, key: str) -> bytes:
-    chunks = [chunk async for chunk in file_store.open(key)]
+    try:
+        chunks = [chunk async for chunk in file_store.open(key)]
+    except FileNotFoundError as error:
+        raise APIError(
+            409,
+            "DATASET_FILE_MISSING",
+            "The file of this dataset version is no longer in storage; upload it again.",
+        ) from error
     return b"".join(chunks)
 
 
@@ -227,8 +236,23 @@ async def _raws(
         source = str(item.get("source") or "")
         if item["raw_sha256"] in raws or not source.startswith(SOURCE_PREFIX):
             continue
-        platform = await db.get(PlatformVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
-        if platform is not None and platform.kind != "raw":
+        version_ref, _, resource_name = source.removeprefix(SOURCE_PREFIX).partition("#")
+        platform = await db.get(PlatformVersion, UUID(version_ref))
+        if platform is not None and platform.layout == "package":
+            resource = await db.scalar(
+                select(DatasetVersionResource)
+                .where(
+                    DatasetVersionResource.version_id == platform.id,
+                    DatasetVersionResource.sha256 == item["raw_sha256"],
+                    DatasetVersionResource.name == resource_name,
+                )
+                .limit(1)
+            )
+            if resource is not None:
+                from management.datasets.package import resource_bytes
+
+                raws[item["raw_sha256"]] = await resource_bytes(app_state.file_store, resource)
+        elif platform is not None and platform.kind != "raw":
             # an intake or a published version: its table, read as the checks read it
             try:
                 raws[item["raw_sha256"]] = await workspace_table(

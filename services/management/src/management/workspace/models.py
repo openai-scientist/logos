@@ -15,6 +15,7 @@ from sqlalchemy import (
     TIMESTAMP,
     BigInteger,
     Boolean,
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -183,6 +184,64 @@ class StudyRecord(Base):
     schema_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     correlation_id: Mapped[str | None] = mapped_column(String(64))
     causation_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
+class WorkspaceExplorationThread(Base):
+    """One line of exploration of a data Workspace's table with Data Formulator, a side branch
+    outside the phases: its steps never enter the study's findings."""
+
+    __tablename__ = "workspace_exploration_threads"
+    __table_args__ = (Index("ix_workspace_exploration_threads_ws", "workspace_id", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    workspace_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
+
+
+class WorkspaceExplorationStep(Base):
+    """One question of a thread and its answer (``status`` "ok" or "error" with a short
+    ``message``). A step with a ``parent_step_id`` was asked as a follow-up on the parent's answer;
+    several steps may share a parent. ``dialog`` is Data Formulator's conversation, kept to ask
+    follow-ups and never returned by a route. ``rows`` are at most 200; ``row_count`` is the
+    size of the whole result."""
+
+    __tablename__ = "workspace_exploration_steps"
+    __table_args__ = (
+        CheckConstraint("status IN ('ok', 'error')", name="ck_workspace_exploration_steps_status"),
+        Index("ix_workspace_exploration_steps_thread", "thread_id", "created_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    thread_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("workspace_exploration_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    parent_step_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("workspace_exploration_steps.id", ondelete="CASCADE")
+    )
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    message: Mapped[str | None] = mapped_column(String(300))
+    code: Mapped[str | None] = mapped_column(Text)
+    rows: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    columns: Mapped[list[str] | None] = mapped_column(JSON)
+    chart: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    refined_goal: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    part: Mapped[str] = mapped_column(String(20), nullable=False)
+    rows_read: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    with_outcome: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    df_version: Mapped[str | None] = mapped_column(String(40))
+    #: A plain-language reading of the result (1-2 sentences), never of rows that are held back.
+    explanation: Mapped[str | None] = mapped_column(String(600))
+    dialog: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON)
+    created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 # The Study Record is only added to: a kept record of a Workspace (``data.store.Projections``)

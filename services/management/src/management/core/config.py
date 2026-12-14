@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     r2_access_key_id: str | None = None
     r2_secret_access_key: SecretStr | None = None
     dataset_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
+    # Aggregate file bytes in a dataset package (multipart framing is allowed separately).
+    dataset_package_max_upload_bytes: int = Field(default=268_435_456, ge=1024, le=1_073_741_824)
     artifact_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     project_file_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     avatar_max_upload_bytes: int = Field(default=4_194_304, ge=65_536, le=5_242_880)
@@ -159,7 +161,14 @@ class Settings(BaseSettings):
     # The explorer service that answers a researcher's question about the exploration rows of a
     # run's table. Empty: the exploration routes answer 503 EXPLORER_OFF.
     explorer_url: str = ""
+    # Comma-separated project UUIDs allowed to use Explore Data; empty holds rollout.
+    explore_data_project_ids: str = ""
     explorer_timeout_seconds: float = Field(default=180.0, gt=0, le=1800)
+    # Both values must be set for the internal paper service to be enabled.
+    papers_service_url: str | None = None
+    papers_service_token: SecretStr | None = None
+    papers_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
+    papers_poll_interval_seconds: float = Field(default=5.0, ge=0.5, le=300)
     # How many times the PI may ask the explorer a question at one stage outcome before it must
     # accept or send the stage back. 0 turns the PI's exploring off.
     pi_explore_per_stage: int = Field(default=2, ge=0, le=10)
@@ -247,6 +256,8 @@ class Settings(BaseSettings):
         "writing_bank_key",
         "audit_checkpoint_key",
         "alert_webhook_url",
+        "papers_service_url",
+        "papers_service_token",
         "monitoring_error_rate_alert_threshold_percent",
         "monitoring_error_rate_alert_recovery_percent",
         "monitoring_error_rate_alert_min_samples",

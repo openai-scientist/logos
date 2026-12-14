@@ -15,6 +15,7 @@ from alembic.operations import Operations
 from sqlalchemy import delete, select, update
 
 from management.datasets.models import DatasetClassification
+from management.identity.bootstrap_admin import bootstrap_admin
 from management.research.models import ModelLease
 from management.workspace import objects
 from management.workspace.model_lease import (
@@ -27,6 +28,7 @@ from management.workspace.models import Workspace, WorkspaceInput
 from management.workspace.record import study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
+from tests.helpers.identity import login, mutation_headers
 from tests.integration.workspace.helpers import study, workspace
 
 GATEWAY = "/api/v1/model-gateway"
@@ -131,6 +133,40 @@ async def test_a_workspace_calls_its_model_through_the_gateway_and_its_tokens_ar
             "input_tokens": 0,
             "output_tokens": 0,
         }
+
+
+async def test_a_workspace_calls_the_admins_explore_model_before_the_agents(
+    harness: Harness, agent_env
+):
+    seen: list[httpx.Request] = []
+    provider_into(harness, seen)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        reader, _ = await pinned_workspace(harness, client, s)
+    async with harness.client() as admin:
+        session = await login(harness, admin, uid="admin", email="admin@example.com")
+        await bootstrap_admin(
+            "admin@example.com", settings=harness.settings, session_factory=harness.factory
+        )
+        saved = await admin.put(
+            "/api/v1/admin/models/explore",
+            json={
+                "provider": "openai_compatible",
+                "base_url": "https://explore.test/v1",
+                "model": "explore-model",
+                "api_key": "explore-test-secret",
+            },
+            headers=mutation_headers(session["csrf_token"]),
+        )
+        assert saved.status_code == 200, saved.text
+    async with harness.client() as client:
+        token = await lease_of(harness, reader["id"])
+        assert (await call(client, token)).status_code == 200
+
+    (sent,) = seen
+    assert str(sent.url) == "https://explore.test/v1/chat/completions"
+    assert sent.headers["authorization"] == "Bearer explore-test-secret"
+    assert json.loads(sent.content)["model"] == "explore-model"
 
 
 async def test_a_workspace_lease_is_refused_once_ended_on_another_role_or_without_its_data(

@@ -1,0 +1,355 @@
+"""Questions in plain words about a data Workspace's table, answered by Data Formulator.
+
+A side branch of the Workspace, outside its phases: the explorer service (``services/explorer``)
+runs Data Formulator's agent on a table this adapter hands it, and nothing it answers enters the
+study's findings, patterns or handoff.
+
+The adapter reads the table of the Workspace's current data version and follows the seal:
+
+- no outcome declared (a Workspace loaded without one, or before it is declared): every row and
+  every column; no look. Unlike the sandbox's code, which waits for the declaration, the explorer
+  only reads: with no outcome there is nothing to keep out;
+- an outcome before the seal: every row, without the outcome column; no look;
+- after the seal (or a Workspace that goes without one): the outcome is read through the gate,
+  which gives the exploration rows only and writes a ``Look`` to the study record.
+
+The model is the admin's "explore" profile when saved, else the data agent's (``LOGOS_AGENT_*``),
+else the Platform's stage model (the admin's profiles are in the database); its key is never
+logged nor answered back.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+from logos_agent.config import AgentConfig, ConfigError
+from logos_dataset.seal import SealGate
+from sqlalchemy import select
+
+from management.core.errors import APIError
+from management.infra.secret_box import SecretBoxError
+from management.research.models import CredentialVersion, ModelProfile
+from management.workspace.data import service
+from management.workspace.data.store import WorkspaceRecord
+
+logger = logging.getLogger("management.workspace.formulator")
+
+TABLE_NAME = "data"
+#: The check a look of the explorer is recorded under.
+LOOK_CHECK = "data_formulator"
+#: The most result rows an answer shows.
+ROWS_SHOWN = 200
+#: The longest explanation kept on an answer.
+EXPLANATION_CHARS = 600
+
+
+@dataclass(frozen=True)
+class Table:
+    parquet: bytes
+    rows: int
+    columns: list[str]
+    #: "all" (every row, no outcome) or "exploration" (the rows the gate gave, with the outcome).
+    part: str
+    with_outcome: bool
+
+
+def table(record: WorkspaceRecord, *, allow_unsealed: bool, check: str = LOOK_CHECK) -> Table:
+    """The table the explorer may read now, under the seal's rules (see the module)."""
+    work = service.cleaning(record)
+    outcome = work.outcome
+    if outcome is None or (work.seal is None and not allow_unsealed):
+        frame = work.frame.drop(columns=[outcome]) if outcome else work.frame
+        part, with_outcome = "all", False
+    else:
+        gate = SealGate(work.frame, work.seal, record, allow_unsealed=allow_unsealed)
+        frame = gate.exploration(check, list(work.frame.columns))
+        part, with_outcome = ("exploration" if work.seal is not None else "all"), True
+    frame = frame.reset_index(drop=True)
+    frame.columns = [str(c) for c in frame.columns]
+    buffer = io.BytesIO()
+    frame.to_parquet(buffer, index=False)
+    return Table(buffer.getvalue(), len(frame), list(frame.columns), part, with_outcome)
+
+
+@dataclass(frozen=True)
+class Model:
+    base_url: str
+    api_key: str
+    model: str
+
+
+async def _profile_model(db, app_state, role: str) -> Model | None:
+    """The role's saved profile with its newest key, or None when it has no usable one."""
+    profile = await db.scalar(
+        select(ModelProfile).where(ModelProfile.scope == "global", ModelProfile.role == role)
+    )
+    version = await db.scalar(
+        select(CredentialVersion)
+        .where(CredentialVersion.role == role)
+        .order_by(CredentialVersion.version.desc())
+        .limit(1)
+    )
+    box = getattr(app_state, "secret_box", None)
+    key = None
+    if profile is not None and version is not None and version.state != "revoked" and box:
+        try:
+            key = box.open(version.ciphertext).get("api_key")
+        except SecretBoxError:
+            key = None
+    if profile is None or not profile.base_url or not key:
+        return None
+    return Model(profile.base_url, str(key), profile.model)
+
+
+async def model(db, app_state) -> Model:
+    """The explorer's model: the admin's "explore" profile, else the data agent's
+    (``LOGOS_AGENT_*``), else the stage profile; 503 FORMULATOR_OFF when none is configured."""
+    explore = await _profile_model(db, app_state, "explore")
+    if explore is not None:
+        return explore
+    try:
+        env = AgentConfig.from_env()
+        return Model(env.base_url, env.api_key, env.model)
+    except ConfigError:
+        pass
+    stage = await _profile_model(db, app_state, "stage")
+    if stage is None:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator has no model on this server.")
+    return stage
+
+
+async def _explore_stream(client, url, request, on_code, model):
+    """/explore as NDJSON: each piece of the model's output goes to ``on_code`` as it arrives;
+    returns the response and the answer (None when the explorer did not stream one)."""
+    async with client.stream("POST", url, json=request) as response:
+        if response.status_code != 200 or "ndjson" not in response.headers.get("content-type", ""):
+            await response.aread()
+            return response, None
+        answer = None
+        async for line in response.aiter_lines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            if event.get("event") == "code":
+                text = event.get("text")
+                on_code(
+                    None if event.get("reset") else str(text or "").replace(model.api_key, "[key]")
+                )
+            elif event.get("event") == "result" and isinstance(event.get("data"), dict):
+                answer = event["data"]
+        if answer is None:
+            answer = {"status": "error", "message": "Data Formulator stopped before it answered."}
+        return response, answer
+
+
+async def explain(
+    app_state,
+    model: Model,
+    question: str,
+    refined_goal: Any,
+    rows: list[dict[str, Any]],
+    on_text: Callable[[str], None],
+) -> str | None:
+    """The explorer's plain-language explanation of ``rows``, each piece handed to ``on_text``
+    as the model writes it; None when it could not be written (the answer stands without it)."""
+    request = {
+        "question": question,
+        "refined_goal": refined_goal if isinstance(refined_goal, dict) else {},
+        "rows": rows,
+        "gateway_base": model.base_url,
+        "lease": model.api_key,
+        "model": model.model,
+    }
+    pieces: list[str] = []
+    try:
+        async with (
+            httpx.AsyncClient(
+                timeout=app_state.settings.explorer_timeout_seconds,
+                transport=getattr(app_state, "explorer_transport", None),
+            ) as client,
+            client.stream(
+                "POST",
+                f"{app_state.settings.explorer_url.rstrip('/')}/explain-result",
+                json=request,
+            ) as response,
+        ):
+            if response.status_code != 200:
+                return None
+            failed = False
+            async for line in response.aiter_lines():
+                if line.startswith("event: error"):
+                    failed = True
+                elif line.startswith("data:") and not failed:
+                    piece = json.loads(line[5:]).get("text")
+                    if isinstance(piece, str) and piece:
+                        piece = piece.replace(model.api_key, "[key]")
+                        pieces.append(piece)
+                        on_text(piece)
+            if failed:
+                return None
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("explanation stream failed: %s", type(exc).__name__)
+        return None
+    return "".join(pieces) or None
+
+
+#: The rows of a parent's answer Data Formulator is shown as a sample in a follow-up.
+SAMPLE_ROWS = 10
+
+
+HIDDEN_MESSAGE = "This answer is the table itself; ask for a summary, a grouping or a chart."
+
+
+def passes_through(read: Table, row_count: Any, columns: list[Any]) -> bool:
+    """Whether an answer is the table read, shown again: as many rows as were read and no column
+    that is not one of the table's (a copy, a reorder, a subset of columns, a sort). A filter, a
+    top N, a grouping or a new column is not. Such an answer's rows are never returned: raw rows
+    do not leave the Workspace."""
+    if not isinstance(row_count, int) or row_count <= 0 or row_count != read.rows:
+        return False
+    return bool(columns) and all(str(c) in read.columns for c in columns)
+
+
+def tidy(text: str, limit: int) -> str:
+    """The text with each line's spaces collapsed and blank lines dropped, cut to ``limit``
+    characters at a line (bullet) boundary; a first line longer than that is cut as it is."""
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    kept: list[str] = []
+    for line in (x for x in lines if x):
+        if len("\n".join([*kept, line])) > limit:
+            break
+        kept.append(line)
+    return "\n".join(kept) if kept else (lines and next((x for x in lines if x), ""))[:limit]
+
+
+async def ask(
+    app_state,
+    model: Model,
+    read: Table,
+    question: str,
+    parent: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
+    *,
+    extra_tables: list[tuple[str, Table]] | None = None,
+    name: str = TABLE_NAME,
+    on_text: Callable[[str], None] | None = None,
+    on_code: Callable[[str | None], None] | None = None,
+) -> dict[str, Any]:
+    """The explorer's answer to ``question`` over ``read``: status, code, rows, chart and the
+    agent's ``dialog`` (to be kept server-side, never returned). A failed or timed-out call is an
+    answer with status "error", not an exception. ``parent`` is a follow-up: the parent answer's
+    dialog and its result rows (the explorer re-runs the parent's script over ``read``).
+    With ``on_text`` the result's explanation is asked for afterwards and handed to it piece by
+    piece as the model writes it (Explore's ask stream); with ``on_code`` the analysis model's
+    output (its plan and code) is too, None marking a new attempt."""
+    settings = app_state.settings
+    request = {
+        "table": base64.b64encode(read.parquet).decode(),
+        "table_name": name,
+        "question": question,
+        "gateway_base": model.base_url,
+        "lease": model.api_key,
+        "model": model.model,
+    }
+    if on_text is not None:
+        request["explain"] = False
+    if on_code is not None:
+        request["stream"] = True
+    reads = [read]
+    if extra_tables:
+        reads.extend(table for _, table in extra_tables)
+        request.pop("table")
+        request.pop("table_name")
+        request["tables"] = [
+            {"name": label, "table": base64.b64encode(item.parquet).decode()}
+            for label, item in [(name, read), *extra_tables]
+        ]
+    if parent is not None:
+        request["dialog"] = parent[0]
+        request["data_sample"] = list(parent[1])[:SAMPLE_ROWS]
+    answer: dict[str, Any] | None = None
+    message = "Data Formulator could not be reached."
+    try:
+        async with httpx.AsyncClient(
+            timeout=settings.explorer_timeout_seconds,
+            transport=getattr(app_state, "explorer_transport", None),
+        ) as client:
+            url = f"{settings.explorer_url.rstrip('/')}/explore"
+            if on_code is None:
+                response = await client.post(url, json=request)
+            else:
+                response, streamed = await _explore_stream(client, url, request, on_code, model)
+                if streamed is not None:
+                    answer = streamed
+        if answer is None:
+            if response.status_code == 409:
+                body = response.json()
+                if body.get("code") == "EXPLORER_BUSY":
+                    raise APIError(
+                        409, "EXPLORER_BUSY", "Data Formulator is busy; try again later."
+                    )
+            body = response.json() if response.is_success else None
+            if isinstance(body, dict):
+                answer = body
+            else:
+                message = f"Data Formulator answered with status {response.status_code}."
+    except httpx.TimeoutException:
+        message = "Data Formulator timed out."
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("explorer call failed: %s", type(exc).__name__)
+    shown = {
+        "part": read.part,
+        "rows_read": read.rows,
+        "with_outcome": read.with_outcome,
+        "label": "khám phá" if read.with_outcome else None,
+    }
+    if answer is None or answer.get("status") != "ok":
+        if (answer or {}).get("code") == "EXPLORER_BUSY":
+            raise APIError(409, "EXPLORER_BUSY", "Data Formulator is busy; try again later.")
+        said = str((answer or {}).get("message") or message)
+        return {"status": "error", "message": said.replace(model.api_key, "[key]")[:300], **shown}
+    rows = list(answer.get("rows") or [])[:ROWS_SHOWN]
+    columns = answer.get("columns") or (list(rows[0]) if rows else [])
+    if not rows and not columns and not answer.get("row_count"):
+        names = ", ".join(read.columns)
+        message = "Data Formulator returned no table for this question. Check the column names: "
+        return {
+            "status": "error",
+            "message": f"{message}{names}."[:300],
+            **shown,
+        }
+    hidden = any(passes_through(item, answer.get("row_count"), columns) for item in reads)
+    explanation = None
+    if hidden:
+        rows = []
+    else:
+        # the explorer reads the result rows aloud: never for rows that are held back
+        text = answer.get("explanation")
+        if on_text is not None and rows:
+            text = await explain(
+                app_state, model, question, answer.get("refined_goal"), rows, on_text
+            )
+        if isinstance(text, str):
+            explanation = tidy(text, EXPLANATION_CHARS) or None
+    return {
+        "status": "ok",
+        "question": question,
+        "code": answer.get("code"),
+        "rows": rows,
+        "row_count": answer.get("row_count"),
+        "columns": columns,
+        "chart": answer.get("chart"),
+        "refined_goal": answer.get("refined_goal"),
+        "explanation": explanation,
+        "df_version": answer.get("df_version"),
+        "dialog": answer.get("dialog") or None,
+        "rows_hidden": hidden,
+        "message": HIDDEN_MESSAGE if hidden else None,
+        **shown,
+    }

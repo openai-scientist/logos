@@ -19,7 +19,12 @@ from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
-from management.datasets.models import Dataset, DatasetColumnClassification, DatasetVersion
+from management.datasets.models import (
+    Dataset,
+    DatasetColumnClassification,
+    DatasetVersion,
+    DatasetVersionResource,
+)
 from management.datasets.preview import guess_personal_column
 from management.datasets.service import _get_dataset, require_dataset_reader
 from management.db.session import get_db
@@ -81,7 +86,18 @@ async def _latest_columns(db: AsyncSession, dataset_id: UUID) -> list[str]:
         .order_by(DatasetVersion.version_number.desc())
         .limit(1)
     )
-    return list(version.column_names) if version else []
+    if version is None:
+        return []
+    if version.layout != "package":
+        return list(version.column_names)
+    resources = await db.scalars(
+        select(DatasetVersionResource)
+        .where(DatasetVersionResource.version_id == version.id)
+        .order_by(DatasetVersionResource.position)
+    )
+    return list(
+        dict.fromkeys(name for resource in resources for name in resource.column_names or [])
+    )
 
 
 async def _view(db: AsyncSession, dataset: Dataset, can_edit: bool) -> PersonalColumns:

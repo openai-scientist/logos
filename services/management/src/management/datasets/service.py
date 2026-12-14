@@ -86,6 +86,10 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         id=str(version.id),
         dataset_id=str(version.dataset_id),
         version_number=version.version_number,
+        layout=version.layout or "file",
+        resource_count=len((version.descriptor or {}).get("resources", []))
+        if version.layout == "package"
+        else 1,
         original_filename=version.original_filename,
         size_bytes=version.size_bytes,
         sha256=version.sha256,
@@ -103,6 +107,7 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         output_sha256=version.output_sha256,
         checks_version=version.checks_version,
         quality_label=version.quality_label,
+        name_suggestion=version.name_suggestion,
     )
 
 
@@ -134,6 +139,18 @@ def _approval(dataset: Dataset, names: dict[UUID, str]) -> DatasetApproval:
     )
 
 
+def dataset_display_name(dataset: Dataset, raw: DatasetVersion | None) -> str:
+    suggestion = raw.name_suggestion if raw else None
+    suggested = (
+        suggestion.get("name")
+        if suggestion
+        and suggestion.get("status") == "suggested"
+        and suggestion.get("sha256") == raw.sha256
+        else None
+    )
+    return dataset.name if dataset.name_edited else (suggested or dataset.name)
+
+
 def _dataset_item(
     dataset: Dataset, latest: DatasetVersion | None, names: dict[UUID, str]
 ) -> DatasetItem:
@@ -141,6 +158,8 @@ def _dataset_item(
         id=str(dataset.id),
         project_id=str(dataset.project_id),
         name=dataset.name,
+        display_name=dataset_display_name(dataset, latest),
+        name_edited=bool(dataset.name_edited),
         description=dataset.description,
         created_by_user_id=str(dataset.created_by_user_id),
         created_at=dataset.created_at,

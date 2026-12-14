@@ -28,7 +28,6 @@ from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
     independent_critic,
     settings_for,
 )
@@ -73,8 +72,7 @@ HELPERS = {
 
 async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str, Any]:
     """Run the review of the work as it is now and record it; returns it."""
-    await check_api(app_state, Role.CRITIC)
-    model, name, why = independent_critic(app_state)
+    model, name, why = await independent_critic(app_state)
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
         state = await service.state_of(db, workspace)

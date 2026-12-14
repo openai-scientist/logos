@@ -79,20 +79,25 @@ def _personal_value(value: str) -> bool:
     return False
 
 
+def is_masked_value(name: str, value: str, decided: dict[str, bool]) -> bool:
+    """Use the same explicit decisions and detectors for previews and aggregates."""
+    personal = decided.get(name, guess_personal_column(name))
+    cleared = name in decided and not decided[name]
+    return bool(value) and (personal or (not cleared and _personal_value(value)))
+
+
 def mask(
     columns: list[str], rows: list[list[str]], decided: dict[str, bool] | None = None
 ) -> Preview:
     """Hide personal data. A column somebody decided on follows that decision for every cell;
     any other column is judged from its header and its cells."""
     decided = decided or {}
-    personal = [decided.get(name, guess_personal_column(name)) for name in columns]
-    cleared = [name in decided and not decided[name] for name in columns]
     masked = 0
     out: list[list[str]] = []
     for row in rows:
         cells = []
         for index, value in enumerate(row):
-            if value and (personal[index] or (not cleared[index] and _personal_value(value))):
+            if is_masked_value(columns[index], value, decided):
                 cells.append(REDACTED)
                 masked += 1
             else:

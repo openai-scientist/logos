@@ -97,12 +97,12 @@ async def check(
         OPEN,
         StudyRecordPort,
         WorkspaceContext,
-        critic_for,
         model_name,
+        resolved_model,
         settings_for,
     )
 
-    model = critic_for(context.app_state)
+    model = await resolved_model(context.app_state, Role.CRITIC, optional=True)
     name = None if model is None else model_name(model)
     if model is None or name == context.model:
         async with study_writes(context.app_state, context.workspace_id) as db:
@@ -206,9 +206,9 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
     (``critic.answer_checked``, ``critic.answer_contradiction``, ``critic.answer_unsettled`` or
     ``critic.answer_check_failed``);
     ``unchecked`` when no independent critic can check it (the record says so at once)."""
-    from management.workspace.turns import critic_for, model_name
+    from management.workspace.turns import model_name, resolved_model
 
-    model = critic_for(context.app_state)
+    model = await resolved_model(context.app_state, Role.CRITIC, optional=True)
     if model is None or model_name(model) == context.model:
         await check(context, checker, question=question, answer=answer, seen=seen)
         return "unchecked"

@@ -187,6 +187,8 @@ class DataJobs:
             state, extra = FINISHED, {"result": result}
         except KNOWN as error:
             state, extra = FAILED, {"error": _message(error)}
+        except APIError as error:
+            state, extra = FAILED, {"error": error.message}
         except Exception as error:  # the message may quote data: only its type is kept
             logger.warning("data job failed: %s", type(error).__name__)
             state, extra = FAILED, {"error": type(error).__name__}
@@ -208,13 +210,80 @@ def _within(run_code, work: Work, record: WorkspaceRecord) -> Any:
 SUMMARIES = {QUEUED: "queued", FINISHED: "finished", FAILED: "failed"}
 
 
+def _job_summary(kind: str, state: str, extra: dict[str, Any]) -> str:
+    """Human-readable summary for Study Record job events (counts and names only, never cell values)."""
+    if state == FAILED:
+        err = extra.get("error")
+        return f"Job {kind} failed: {err}." if err else f"Job {kind}: failed."
+    if state != FINISHED:
+        return f"Job {kind}: {SUMMARIES[state]}."
+    result = extra.get("result")
+    if not isinstance(result, dict):
+        return f"Job {kind}: finished."
+
+    if kind == "checks":
+        name = result.get("dataset_name")
+        findings = result.get("findings")
+        affected = result.get("affected_columns")
+        by_check = result.get("by_check")
+        outcome = result.get("outcome")
+        rerun = bool(result.get("rerun"))
+        verb = "Re-ran checks" if rerun else "Checked"
+        subject = f"{verb} {name}" if name else (f"{verb}" if rerun else "Checks finished")
+        if outcome:
+            subject += f" (outcome: {outcome})"
+        if isinstance(findings, int):
+            if findings == 0:
+                return f"{subject}: all clear."
+            noun = "finding" if findings == 1 else "findings"
+            col_part = (
+                f" across {affected} {'column' if affected == 1 else 'columns'}"
+                if isinstance(affected, int) and affected > 0
+                else ""
+            )
+            top = ""
+            if isinstance(by_check, dict) and by_check:
+                parts = [
+                    f"{str(k).replace('_', ' ')} ({v})"
+                    for k, v in list(by_check.items())[:3]
+                    if isinstance(v, int) and v > 0
+                ]
+                if parts:
+                    top = f" — {', '.join(parts)}"
+            return f"{subject}: {findings} {noun}{col_part}{top}."
+
+    if kind == "seal":
+        seal_obj = result.get("seal")
+        findings = result.get("findings")
+        if isinstance(seal_obj, dict):
+            method = seal_obj.get("method")
+            frac = seal_obj.get("fraction")
+            if method == "none":
+                base = "No holdout sealed (exploratory study)"
+            elif isinstance(frac, (int, float)) and frac > 0:
+                base = f"Sealed {round(frac * 100)}% holdout ({str(method).replace('_', ' ')})"
+            else:
+                base = f"Seal applied ({str(method or 'holdout').replace('_', ' ')})"
+            if isinstance(findings, int):
+                noun = "finding" if findings == 1 else "findings"
+                return f"{base} · {findings} {noun}."
+            return f"{base}."
+
+    if kind == "verify":
+        label = result.get("label")
+        if isinstance(label, str) and label.strip():
+            return f"Verification finished: {label.strip()}."
+
+    return f"Job {kind}: finished."
+
+
 async def _job_record(db, workspace_id, state, job_id, kind, actor: Actor, extra) -> None:
     await append_record(
         db,
         workspace_id,
         kind=state,
         payload={
-            "summary": f"Job {kind}: {SUMMARIES[state]}.",
+            "summary": _job_summary(kind, state, extra),
             "job_id": job_id,
             "job": kind,
             **extra,
@@ -344,7 +413,7 @@ async def at_revision(app_state, db: AsyncSession, record, latest) -> None:
     record.outcome = latest.outcome
     record.purpose = latest.purpose
     source = f"{SOURCE_PREFIX}{record.opened_from}"
-    if not any(v.source == source for v in record.items(CoreVersion)):
+    if not any(v.source.partition("#")[0] == source for v in record.items(CoreVersion)):
         try:
             record.parent_table = await line_table(
                 app_state,
