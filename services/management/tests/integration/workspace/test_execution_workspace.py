@@ -365,10 +365,15 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         s.model.extend([
             [function_call("execution_status", {}, call_id="st")],
             [function_call("execution_reading", {"key": ""}, call_id="rd")],
-            # the assistant carries out a fork code does not run, writing the code itself
+            # a locked analysis that would repeat the main one is left to nobody
+            [function_call("execution_analyse",
+                           {"design": first, "part": "sealed", "purpose": "Robust errors",
+                            "fork": "robust_standard_errors", "code": ANALYSIS},
+                           call_id="same")],
+            # the assistant looks beside the plan, writing the code itself
             [function_call("execution_analyse",
                            {"design": first, "part": "sealed", "purpose": "HC3 errors",
-                            "fork": "robust_standard_errors", "code": ANALYSIS},
+                            "fork": "", "code": ANALYSIS},
                            call_id="an")],
             [function_call("execution_analyse",
                            {"design": first, "part": "development", "purpose": "one row",
@@ -393,12 +398,13 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             for call in s.model.calls for item in call.input
             if isinstance(item, dict) and item.get("type") == "function_call_output"
         }  # fmt: skip
+        assert "already does not rely on equal spread" in raw.pop("same")
         outputs = {k: json.loads(json.loads(v)["execution"]) for k, v in raw.items()}
         assert outputs["st"]["family"]["members"][0]["reads"]["outcome"]
         assert outputs["st"]["next"].startswith("The researcher writes a conclusion")
         assert outputs["st"]["sealed_looks_left"][first] == 5
         forks = {x["id"]: x for x in outputs["st"]["family"]["members"][0]["forks"]}
-        assert forks["robust_standard_errors"]["by"] == "assistant"
+        assert forks["robust_standard_errors"]["by"] != "assistant"
         assert outputs["an"]["failure"] is None and outputs["an"]["reproduced"] is True
         assert outputs["an"]["level"] == "exploration"
         # a failed analysis says what the code could read, so it can be written again
@@ -492,9 +498,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert "(the researcher's own words)" in report
         assert "| H1 on the sealed rows |" in report and "H1: H1:" not in report
         assert "Read the bootstrap seed from the standard" in report
-        # the analyses a comparison of groups plans beside the main one are the assistant's
+        # a locked analysis the main one already is says so, and nobody is asked for it
         assert "### The other analyses locked beside the main one" in report
-        assert "robust standard errors" in report and "Carried out by the assistant" in report
+        assert "already does not rely on equal spread" in report
         assert "### Analyses beside the plan (exploration)" in report
         # what was tried and failed, and a locked fork nobody ran, are said
         assert "Analyses the assistant tried that gave no result:" in report
@@ -542,7 +548,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         by_key = {p["key"]: p for p in phases["phases"]}
         assert by_key["run"]["decision"] == "complete", by_key["run"]
         assert by_key["confirm"]["decision"] == "complete", by_key["confirm"]
-        # nobody carried the locked forks out or took the reviewer's point up: said, not blocking
+        # nobody carried the other fork out or took the reviewer's point up: said, not blocking
         read = {e["key"]: e for e in by_key["read"]["exit"]}
         assert by_key["read"]["ready"] and by_key["read"]["decision"] == "open"
         assert {k for k, e in read.items() if not e["met"]} == {"planned", "answered"}, read

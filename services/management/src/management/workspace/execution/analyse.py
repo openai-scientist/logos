@@ -439,7 +439,10 @@ async def analyse(
     member = f.member(design)
     if fork and fork not in {x.id for x in protocol.forks if x.kept}:
         raise APIError(404, "NOT_FOUND", f"{design} locked no fork {fork}")
-    if fork and next((v.kind for v in variants(protocol) if v.id == fork), "agent") != "agent":
+    variant = next((v for v in variants(protocol) if v.id == fork), None)
+    if variant is not None and variant.kind == "same":
+        raise APIError(409, "FORK_IS_THE_MAIN", f"{fork} is not run: {variant.why}")
+    if variant is not None and variant.kind != "agent":
         raise APIError(
             409, "FORK_IS_CODES", f"the platform carries out {fork} itself: read it in the reading"
         )  # fmt: skip

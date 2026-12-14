@@ -56,3 +56,18 @@ def test_a_table_leaves_only_as_groups_and_a_curve_names_its_columns():
     words = frozenset({"share", "by", "fifth", "n", "who"})
     with pytest.raises(ValueError, match="only words of the code"):
         _checked({"items": [], "tables": [named]}, 5, words=words)
+
+
+def test_an_analysis_stands_under_the_rows_it_read_and_one_never_run_is_said():
+    from types import SimpleNamespace
+
+    from management.workspace.execution.service import _carried_out
+
+    fork = {"design": "d", "member": "H1", "part": "sealed", "name": "x", "kind": "agent"}
+    done = {"design": "d", "fork": "a", "part": "development", "seq": 7, "result": {"items": []}}
+    state = SimpleNamespace(
+        analyses=[done], reading={"forks": [{**fork, "fork": "a"}, {**fork, "fork": "b"}]}
+    )
+    ran, left = _carried_out(state)
+    assert ran.part == "development" and "analysis #7" in ran.why
+    assert left.part == "sealed" and "**Not carried out**" in left.why
