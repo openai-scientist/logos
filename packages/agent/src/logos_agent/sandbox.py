@@ -43,10 +43,15 @@ TIMEOUT = "timeout"
 COMMAND_SECONDS = 180
 TIMEOUT_TEXT = f"the command did not end within {COMMAND_SECONDS} seconds"
 TIMEOUT_ALTERNATIVE = "run a smaller piece of work per call"
+#: The most characters of what a command printed that the model gets, its start and its end: every
+#: later call of the session sends them again.
+PRINTED_START, PRINTED_END = 15_000, 5_000
 EXIT_CODE = "exit_code"
 CHECK_FAILED = "check_failed"
 _EXIT = re.compile(r"^Process exited with code (-?\d+)$", re.M)
 _HEADER = "\nOutput:\n"
+#: One to three lines printed four times or more in a row: a library's warning, once per worker.
+_REPEATED = re.compile(r"((?:[^\n]*\n){1,3}?)(\1{3,})")
 _EXCEPTION = re.compile(r"^([A-Za-z_][\w.]*(?:Error|Exception|Warning|Interrupt|Exit))\b", re.M)
 _QUOTED = (re.compile(r"'([^'\n]{1,200})'"), re.compile(r'"([^"\n]{1,200})"'))
 
@@ -111,6 +116,24 @@ def _last_json(text: str) -> Any:
     return None
 
 
+def _readable(printed: str) -> str:
+    """What a command printed, the lines it repeats given once with their count, and of a text
+    still too long its start and its end, saying how much is left out."""
+
+    def once(found: re.Match[str]) -> str:
+        lines, again = found.group(1), len(found.group(2)) // len(found.group(1))
+        return f"{lines}[the same again, {again} times]\n"
+
+    text = _REPEATED.sub(once, printed)
+    left_out = len(text) - PRINTED_START - PRINTED_END
+    if left_out <= 0:
+        return text
+    return (
+        f"{text[:PRINTED_START]}\n[{left_out} characters left out: print a summary instead]\n"
+        f"{text[-PRINTED_END:]}"
+    )
+
+
 def judge(text: Any, command: str, disclosure: ExecDisclosure, words: frozenset[str]) -> ShellRun:
     """How a command ended and what of its output may be shown, from ``exec_command``'s text."""
     text = text if isinstance(text, str) else str(text)
@@ -125,12 +148,12 @@ def judge(text: Any, command: str, disclosure: ExecDisclosure, words: frozenset[
         name = errors[-1].rsplit(".", 1)[-1] if errors else None
         reason = f"exit code {exit_code}" + (f", {name}" if name else "")
         if disclosure.open:  # the model may see the data: it reads its own traceback
-            return ShellRun(command, "failed", "shown", exit_code, {"text": printed}, EXIT_CODE,
-                            reason)  # fmt: skip
+            return ShellRun(command, "failed", "shown", exit_code, {"text": _readable(printed)},
+                            EXIT_CODE, reason)  # fmt: skip
         return ShellRun(command, "failed", WITHHELD, exit_code, None, EXIT_CODE, reason)
     payload = _last_json(printed)
     if disclosure.open and payload is None:
-        return ShellRun(command, SUCCEEDED, "shown", 0, {"text": printed})
+        return ShellRun(command, SUCCEEDED, "shown", 0, {"text": _readable(printed)})
     codes: list[str]
     if payload is None:
         shown, codes = None, [NO_JSON]

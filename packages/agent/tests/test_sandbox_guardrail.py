@@ -185,3 +185,23 @@ async def test_every_command_gets_the_platforms_time_and_the_model_cannot_shorte
     finally:
         ExecCommandTool._invoke = original
     assert asked == [{"cmd": "python3 fit.py", "yield_time_ms": COMMAND_SECONDS * 1000}]
+
+
+def test_a_repeated_warning_is_told_once_and_a_long_print_keeps_its_start_and_end():
+    from logos_agent.sandbox import PRINTED_END, PRINTED_START
+
+    seen = ExecDisclosure(min_cell=MIN_CELL, open=True)
+
+    def shown(printed: str) -> str:
+        return judge(_text(printed), "c", seen, frozenset()).output["text"]
+
+    warned = "a.py:1: UserWarning: use Parallel\n  warnings.warn(\n"
+    assert shown(f"auc 0.9\n{warned * 5000}done\n") == (
+        f"auc 0.9\n{warned}[the same again, 4999 times]\ndone\n"
+    )
+    table = "a 1\nb 2\na 1\nb 2\na 1\n"
+    assert shown(table) == table
+    rows = "".join(f"row {i}\n" for i in range(50_000))
+    cut = shown(rows)
+    assert cut.startswith("row 0\n") and cut.endswith("row 49999\n")
+    assert "characters left out" in cut and len(cut) < PRINTED_START + PRINTED_END + 200
