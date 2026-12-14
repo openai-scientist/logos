@@ -209,14 +209,20 @@ def _json(text: str, what: str) -> Any:
 
 
 def _strings(value: Any) -> list[str]:
-    """Every text a stored object holds, its keys aside."""
+    """Every text a stored object holds, as a reader sees it: each value, and each field with its
+    name (``timing_answered: false``)."""
     if isinstance(value, str):
         return [value]
     if isinstance(value, dict):
-        return [s for v in value.values() for s in _strings(v)]
+        out = []
+        for key, item in value.items():
+            if not isinstance(item, dict | list | tuple):
+                out += [f"{key}: {json.dumps(item, ensure_ascii=False)}", f"{key}: {item}"]
+            out += _strings(item)
+        return out
     if isinstance(value, list | tuple):
         return [s for v in value for s in _strings(v)]
-    return []
+    return [] if value is None else [str(value)]
 
 
 async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
@@ -233,14 +239,25 @@ async def _answer_holds(context, actor: Actor, items: list[Any]) -> None:
         if ref.startswith(context_engine.DOC):
             text = await context_engine.document_text(context.app_state, context.workspace_id, ref)
         elif ref.startswith(context_engine.RECORD):
-            raise Refused("cite a project document or the pinned data publication")
+            raise Refused(
+                f"{ref} is what was said in this study, not a source about it: cite a project "
+                "document (doc:...) or the pinned data publication (input:...)"
+            )
         else:
             result = await read(
                 ref, topic=item.get("topic"), query=item.get("query"), cursor=item.get("cursor", 0)
             )
             if not result.refs or result.refs[0].get("kind") != "data.handoff":
                 raise Refused("cite a project document or the pinned data publication")
-            text = "\n".join(_strings(result.data))
+            pages = [result.data]
+            # a quote with no topic is looked for in the whole publication, page after page
+            for topic in [] if item.get("topic") else list(result.data.get("topics") or {}):
+                cursor: int | None = 0
+                while cursor is not None:
+                    page = (await read(ref, topic=topic, query=None, cursor=cursor)).data
+                    pages.append(page)
+                    cursor = page.get("next_cursor")
+            text = "\n".join(s for page in pages for s in _strings(page))
         if quote not in answer_check.plain(text):
             raise Refused(f"the quote is not in {ref} word for word")
 
@@ -298,7 +315,7 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
         checks = await answer_check.open_text(app_state, workspace.id)
         return "\n\n".join(p for p in (held, checks) if p) or None
 
-    return PhaseAccess(run, note=note, forward=True)
+    return PhaseAccess(run, note=note)
 
 
 class ColumnTiming(BaseModel):
@@ -681,7 +698,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         transformations fit inside the training fold. Leave out a column known only after the
         outcome. Print one JSON object on the last line, every number under its name.
 
-        ``comparisons``: how many contrasts this step computes, for the look ledger. ``purpose``:
+        ``comparisons``: how many contrasts this step computes, for the look ledger (1 when it
+        only reads). ``purpose``:
         which question, candidate or challenge point it informs. Each run is a look: a hypothesis
         on these columns is stated after looking, stays exploratory and is confirmed only on the
         rows held out, which no code here reads. The run's id grounds a candidate or hypothesis."""
@@ -694,8 +712,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         from management.workspace.exposure import OPEN, scope_of
         from management.workspace.record import parse
 
-        if not code.strip() or not (columns or continues) or comparisons < 1:
-            raise Refused("give the code, the columns it reads and how many contrasts it computes")
+        if not code.strip() or not (columns or continues):
+            raise Refused("give the code and the columns it reads")
+        comparisons = max(1, comparisons)  # reading the columns is one look, whatever it computes
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             held = await store.load(db, workspace)
@@ -939,7 +958,21 @@ def question_toolkit(context) -> list[ToolSpec]:
         decision=False,
         title="Record information needed from Data Workspace",
     )
-    async def question_record_data_need(topic: str, query: str, reason: str) -> Result:
+    async def question_record_data_need(
+        topic: Literal[
+            "dictionary",
+            "profile",
+            "findings",
+            "transformations",
+            "candidates",
+            "patterns",
+            "analyses",
+            "constraints",
+            "exposure",
+        ],
+        query: str,
+        reason: str,
+    ) -> Result:
         """Record what the pinned Data publication could not answer and why it matters.
 
         The need goes into requests_back in the HWS package. DSW can later run the work under
@@ -1429,7 +1462,13 @@ def question_toolkit(context) -> list[ToolSpec]:
                             "status": "unavailable",
                             "paper_id": paper_id,
                             "reason": reason,
-                            "next_action": "Record full_text as unavailable with the same reason.",
+                            "next_action": (
+                                "Record full_text as unavailable with the same reason. In a rapid "
+                                "review its abstract can still be used with its limitation: note "
+                                "the result it reports (question_note_paper, read abstract)."
+                                if paper.abstract and protocol.review != "systematic"
+                                else "Record full_text as unavailable with the same reason."
+                            ),
                         },
                         refs=[objects.ref("literature.full_text_unavailable", paper_id, None)],
                     )
@@ -1743,10 +1782,12 @@ def question_toolkit(context) -> list[ToolSpec]:
         shape) or equivalence (two things differ by less than what matters).
         ``theory`` with ``theory_grounds`` (ids of kept cards with a
         checked quote), the ``mechanism`` here, and ``secondary`` predictions nobody looked at.
-        ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the
-        question's family: code then writes what would refute it, so leave ``refuted_if`` out;
-        without a pair, state ``refuted_if`` in words. ``sesoi_json``: {"value", "metric",
-        "source"} only when the researcher gave the smallest effect that matters to the decision;
+        ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the question's
+        family (effect, associate, compare; a predict, describe or structure question has no pair:
+        leave it out and give "direction" in ``test_json``): code then writes what would refute it,
+        so leave ``refuted_if`` out; without a pair, state ``refuted_if`` in words. ``sesoi_json``:
+        {"value", "metric", "source"} only when the researcher gave the smallest effect that matters
+        to the decision;
         never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
         its prediction differs. ``grounds``: kept cards with a checked quote, or the ids of the
         data handoff's analyses, findings and patterns it rests on. Code computes whether it is

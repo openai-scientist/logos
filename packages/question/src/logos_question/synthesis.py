@@ -132,6 +132,9 @@ def _checked_bearings(
         if b.candidate not in current:
             raise ValueError(
                 f"{b.candidate} is not a current candidate answer: name one of {sorted(current)}"
+                if current
+                else "no candidate answer is drafted yet: leave bears_on empty; the paper's "
+                "findings and stance carry what it shows"
             )
         if b.direction != "not_tested" and not (b.quote.strip() and quoted(b.quote, text)):
             raise ValueError(

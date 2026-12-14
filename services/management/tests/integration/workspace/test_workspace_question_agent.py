@@ -977,17 +977,15 @@ async def test_a_package_frozen_at_facts_version_1_reads_through_the_pin(harness
     }
 
 
-async def test_code_moves_the_phase_on_once_its_minimum_holds_and_not_after_a_move_back(
+async def test_a_phase_whose_minimum_holds_waits_for_the_agent_to_end_it(
     harness: Harness,
 ):
     """In the first phase the agent still searches the literature: reading is open in every
-    phase. Once the phase's minimum holds, code moves the study on before the agent's next model
-    call and tells it so; the agent spends no call proposing it. A study moved back for work stays
-    there until the agent proposes the move itself."""
+    phase. Once the phase's minimum holds, the study stays there until the agent proposes the
+    move: code never cuts a phase short of the work the agent is doing in it."""
     from uuid import UUID
 
     from management.workspace.models import AgentSession, Workspace
-    from management.workspace.phases import FORWARD_BY
     from management.workspace.record import study_reads
     from management.workspace.turns import make_runtime
 
@@ -1016,17 +1014,14 @@ async def test_code_moves_the_phase_on_once_its_minimum_holds_and_not_after_a_mo
             )  # fmt: skip
             assert said.status_code == 201, said.text
         now = await runtime.phase()
-        assert now.key == "question"
-        assert now.text.startswith("Code moved the study from context to question")
-        flow = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]
-        assert flow["current"] == "question" and flow["summaries"][-1]["by"] == FORWARD_BY
-        back = await client.post(
+        assert now.key == "context" and "propose the next phase" in now.text
+        moved = await client.post(
             f"{s.base}/{ws['id']}/phases",
             headers=s.headers,
-            json={"to": "context", "summary": "back", "reason": "the goal needs another look"},
+            json={"to": "question", "summary": "the purpose is set"},
         )
-        assert back.status_code == 201, back.text
-        assert (await runtime.phase()).key == "context"  # no move forward out of it by itself
+        assert moved.status_code == 201, moved.text
+        assert (await runtime.phase()).key == "question"
 
 
 async def test_the_agent_searches_as_wide_as_it_judges_follows_citations_and_reads_text_framed(
@@ -1130,7 +1125,7 @@ async def test_fact_checker_cannot_cite_the_same_recorded_answer(monkeypatch):
     monkeypatch.setattr(
         "management.workspace.turns.read_input_tool", lambda _: SimpleNamespace(fn=read)
     )
-    with pytest.raises(Refused, match="project document or the pinned data publication"):
+    with pytest.raises(Refused, match="cite a project document"):
         await _answer_holds(
             None, Actor("agent", None, None), [{"ref": "record:17", "quote": quote}]
         )
