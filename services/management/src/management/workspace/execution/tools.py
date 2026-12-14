@@ -330,14 +330,14 @@ def execution_toolkit(context) -> list[ToolSpec]:
         them: on the development rows each row's out-of-fold prediction, with ``repeat``,
         ``fold``, ``y`` and ``p``, indexed as ``table``; every configuration has the same
         rows in the same order, so compare two by position, never by a merge),
-        ``predictions(config_id)`` (on the
-        sealed part: the locked model fitted on the development rows, a frame with ``y`` and
-        ``p`` for each sealed row; ``without=[...]`` refits it without some columns),
+        ``predictions(config_id)`` (on the sealed part: the locked model fitted on the
+        development rows, a frame with ``y`` and ``p`` for each sealed row, indexed as
+        ``table``; ``without=[...]`` refits it without some columns),
         ``units`` (the unit each row belongs to: split and resample by it) and
         ``interval(statistic, rows)`` (low, high: a bootstrap of whole units). End with
         ``save(items, notes, tables)``: each item is {"label", "estimate", "low", "high", "n"},
-        n the rows behind it, low and high only when you computed an
-        interval; each table is {"title", "rows", "x", "y"}, its rows a DataFrame or dicts
+        n the rows behind it, low and high only when you computed an interval;
+        each table is {"title", "rows", "x", "y"}, its rows a DataFrame or dicts
         with a column ``n``, and with ``x`` and ``y`` (two of its columns) it is a curve the
         researcher sees drawn. For example, where the errors are:
 

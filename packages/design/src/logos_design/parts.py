@@ -169,7 +169,21 @@ def estimand(
 
 
 def _folds_summary(metric: str | None, v: Validation) -> str:
+    """What one number answers, as its test reads it: a design that confirms on the sealed rows
+    answers with the one difference there, and its folds only lead to it."""
     planned = (v.folds or v.origins or 1) * (v.repeats or 1)
+    if v.sealed:
+        return (
+            f"The difference in {metric or 'the metric'} on the sealed rows, scored once by the "
+            "models fitted on every development row, with a paired bootstrap interval. The "
+            f"differences over the {planned} development folds are a lead read before it; the "
+            "two are never combined"
+        )
+    if v.scheme.startswith("rolling"):
+        return (
+            f"The difference in {metric or 'the metric'} at each of {planned} origins, its mean "
+            "and its spread over them, which is no test"
+        )
     return (
         f"The mean over {planned} test folds of the difference in {metric or 'the metric'}, with "
         "an interval corrected for overlapping training sets"

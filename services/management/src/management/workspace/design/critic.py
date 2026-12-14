@@ -47,7 +47,8 @@ LEVEL_ONE = {
     "baseline": "A comparison or a prediction has a baseline.",
     "rule_before_results": "The decision rule is fixed before any result.",
     "no_leaking_columns": "No forbidden column or column measured after the outcome is used.",
-}  #: What code checks of each level 1 rule: the dry run's leakage items that read it.
+}
+#: What code checks of each level 1 rule: the dry run's leakage items that read it.
 CHECKED_BY = {
     "time_order": ("L3.1",),
     "units_whole": ("L3.2",),

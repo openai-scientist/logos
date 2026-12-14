@@ -113,6 +113,7 @@ label = "No handling"
 factor = "imbalance"
 label = "Class weight"
 needs = "binary"
+learns = true
 [arms."imbalance:smote"]
 factor = "imbalance"
 label = "SMOTE (inside folds)"
@@ -619,6 +620,22 @@ interval = "95% interval from the corrected resampled t-test, which allows for o
 source = "Nadeau & Bengio 2003"
 executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
 
+[estimators.paired_bootstrap_on_sealed]
+name = "One comparison on the sealed rows"
+model = "Each configuration fitted once on every development row, every step that learns fitted there"
+contrast = "The primary metric of each configuration on the sealed rows, and its difference to the one it is compared with: one number, not a mean over folds"
+interval = "95% percentile interval of the paired difference over bootstrap draws of the sealed rows (whole units when rows repeat them); it does not cover the variation of fitting again on other rows"
+source = "Efron & Tibshirani 1993"
+executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
+
+[estimators.spread_over_origins]
+name = "Comparison of configurations over a few origins"
+model = "Each configuration fitted on the rows before each origin only, every step that learns fitted there"
+contrast = "The primary metric on the rows after each origin; the difference to the one it is compared with at each origin, and their mean"
+interval = "The lowest and highest difference over the origins: a spread, not an interval of confidence and no test"
+source = "Hyndman & Athanasopoulos 2021"
+executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
+
 # --- the tables of the report (STROBE; Gamble et al. 2017) ------------------------------------------
 
 [tables.characteristics_groups]
@@ -656,6 +673,7 @@ holm = "Read with the other {others}: the family shares {base:g} by Holm's metho
 holm_exploration = "Read with the other {others}: at exploration no level is shared out, each test behind this rule is judged at {base:g}, and any result is a lead only."
 all = "Read with the other {others}: the study's claim needs every one to hold (intersection-union), so each test behind this rule is judged at the full {base:g}, with no adjustment."
 separate = "Read beside the other {others} as its own question, for the reason given in the family part: each test behind this rule is judged at the full {base:g}, with no adjustment."
+comparisons = "The {n} comparisons of this design share {base:g} by {method}: Execution compares each test behind this rule (beyond zero, beyond the margin, within it) by its adjusted p-value with {base:g}, and each comparison gets its own conclusion; no average of them is tested. The 95% interval is shown before the adjustment, so a conclusion can be weaker than the interval alone suggests, never stronger."
 
 [family.combine]
 holm = "The primary hypotheses are read as one family and each one that holds is named: Holm across them keeps the chance of any false claim in the family at the level asked (a disjunction claim: Rubin 2021; EMA 2017 on multiplicity)."

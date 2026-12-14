@@ -269,7 +269,8 @@ def render(
             "significant estimate would have the wrong sign, and how much it would overstate the "
             "difference. A low power and a large exaggeration say a significant estimate of this "
             "design overstates the effect. It is read after the run; the diagnosis before it, on "
-            "folds with the outcome shuffled, is in the protocol.",
+            "folds with the outcome shuffled, is in the protocol. Where a margin says 'a loss "
+            "only', no gain of that size could exist, so its power says nothing of a gain.",
             "",
             _table(
                 ["Hypothesis", "Result", "Rows", "Margin", "Power", "Wrong sign", "Exaggeration"],
@@ -278,7 +279,8 @@ def render(
                         r.member,
                         r.item,
                         r.part,
-                        _number(r.sensitivity.true_difference),
+                        _number(r.sensitivity.true_difference)
+                        + (" (a loss only)" if r.loss_only else ""),
                         f"{r.sensitivity.power:.0%}",
                         f"{r.sensitivity.type_s:.1%}",
                         "—"

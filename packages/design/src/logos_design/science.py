@@ -408,11 +408,17 @@ def tables(
 
 
 def estimator(
-    question: QuestionFacts, data: DataFacts, d: Decisions, adjust_for: list[str], s: Standard
+    question: QuestionFacts,
+    data: DataFacts,
+    d: Decisions,
+    adjust_for: list[str],
+    test: str,
+    s: Standard,
 ) -> Estimator | None:
     """The estimator of the plan's estimand, from the standard's table: a comparison adjusted for
     confounders is standardized (g-computation for a binary outcome, ANCOVA for a continuous one);
-    a crude one compares proportions or means; a comparison of models is cross-validated."""
+    a crude one compares proportions or means; a comparison of models is computed as the plan's
+    ``test`` reads it, over the folds, over time origins or once on the sealed rows."""
     table: dict[str, dict[str, str]] = _table(s, "estimators")
     qtype = question.question_type
     outcome = d.outcome or data.outcome or "the outcome"
@@ -432,7 +438,7 @@ def estimator(
         else:
             key = "two_proportions" if binary else "two_means"
     elif qtype in PREDICTIVE:
-        key = "cross_validated"
+        key = test if test in table else "cross_validated"
     else:
         return None
     t = table.get(key)

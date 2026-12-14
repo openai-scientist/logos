@@ -698,13 +698,8 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
     ]
     decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decisions == [
-        {
-            **decisions[0],
-            "stop": "domain",
-            "subject": "data",
-            "choice": "a bank's phone campaign",
-            "known": True,
-        }
+        {**decisions[0], "stop": "domain", "subject": "data", "choice": "a bank's phone campaign",
+         "known": True}
     ]
 
 

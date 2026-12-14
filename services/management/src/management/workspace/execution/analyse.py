@@ -9,9 +9,8 @@ rows after them. The code starts as in a notebook (``PRELUDE``): ``table``, ``pl
 ``runfn`` (the locked run function), ``folds(config)`` (the run's own predictions of the part:
 the platform's harness, sent beside the code, run again on the same splits and seeds),
 ``predictions(config)`` (the locked model fitted on the development rows, scoring the sealed
-ones), ``interval(statistic, rows)`` (a bootstrap that
-draws whole units, as the plan splits them) and ``save(items, notes, tables)``, which writes
-``result.json``:
+ones), ``interval(statistic, rows)`` (a bootstrap that draws whole units, as the plan splits
+them) and ``save(items, notes, tables)``, which writes ``result.json``:
 
     {"items": [{"label": str, "estimate": float, "low": float?, "high": float?, "n": int}],
      "tables": [{"title": str, "rows": [{column: number or text, "n": int}], "x": str?, "y": str?}],
@@ -101,7 +100,7 @@ _folds = {}
 
 
 def folds(config):
-    known = [c["id"] for c in plan["configs"]]
+    known = [c["id"] for c in plan.get("configs") or []]
     if config not in known:
         raise ValueError(f"no configuration {config}: one of {known}")
     if config not in _folds:

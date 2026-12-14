@@ -53,6 +53,9 @@ class Reading(_M):
     why_no_conclusion: str | None = None
     #: what the design could have seen if the true difference were the margin (type S and M)
     sensitivity: Sensitivity | None = None
+    #: whether only a loss of the margin could exist here (``no_room``): what the design could
+    #: have seen then says nothing of a gain
+    loss_only: bool = False
     #: how many independent units (or rows, when each row is one) the sealed rows were scored on
     units: int | None = None
     #: the locked analyses beside the main one that reach another conclusion: the plan's rule
@@ -243,7 +246,7 @@ def read_family(members: list[Member]) -> list[Reading]:
                     design=m.design, member=m.result.member, part=m.result.part,
                     key=decision.key, item=item.label, level=level, reasons=why[decision.key],
                     decision=decision, notes=notes[decision.key],
-                    units=_units(item),
+                    units=_units(item), loss_only=item.key in room,
                     sensitivity=_sensitivity(m.protocol, item, alpha) if decision.p else None,
                 )
             )  # fmt: skip
