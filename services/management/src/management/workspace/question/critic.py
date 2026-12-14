@@ -30,6 +30,7 @@ from agents.exceptions import AgentsException
 from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec, tool
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
+from logos_data.objects import Run
 from logos_question import (
     cards,
     data_view,
@@ -48,6 +49,8 @@ from logos_question.objects import (
     CriticCheck,
     Critique,
     Decision,
+    EvidenceComparison,
+    EvidenceFinding,
     ExpectedStudy,
     FoundPaper,
     Gap,
@@ -233,7 +236,8 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
 
 def _findings_on(record, on: list[str]) -> list[str]:
     """What a finding may be about: the questions and hypotheses reviewed, their exploratory
-    candidates, the cards, the gaps and the protocol."""
+    candidates, the cards with their findings and comparisons, the gaps, the protocol and the
+    study's own runs (the analyses a candidate or hypothesis rests on)."""
     protocol = review.protocol(record)
     return sorted(
         {
@@ -241,6 +245,9 @@ def _findings_on(record, on: list[str]) -> list[str]:
             *(c["id"] for c in hypothesis_candidates.view(record)),
             *(c.id for c in cards.current(record)),
             *(g.id for g in record.items(Gap)),
+            *(f.id for f in record.items(EvidenceFinding)),
+            *(c.id for c in record.items(EvidenceComparison)),
+            *(r.id for r in record.items(Run)),
             *([protocol.id] if protocol else []),
         }
     )
@@ -251,13 +258,15 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
     from management.workspace import final_review
 
     async with study_reads(app_state, workspace.id) as db:
-        new = phases.beyond_review(await store.load(db, workspace))
+        record = await store.load(db, workspace)
+    last = phases.critique_of(record)
+    changed = last is None or bool(phases.beyond_review(record) or phases.made_since(record, last))
     return await final_review.review(
         app_state,
         workspace.id,
         user_id,
         lambda: _critique(app_state, workspace, user_id),
-        again=bool(new),
+        changed=changed,
     )
 
 
@@ -504,13 +513,13 @@ class _BlindNotes:
             ):
                 raise Refused("Review the sources admitted to this Run's corpus.")
             chase = getattr(literature_of(app_state), "chase", None)
-            seeds = [
-                (i, notes.papers[i].doi)
-                for i in paper_ids
-                if i in notes.papers and notes.papers[i].doi
-            ]
+            known = {**review.found(notes.record), **notes.papers}
+            seeds = [(i, known[i].doi) for i in paper_ids if i in known and known[i].doi]
             if chase is None or not seeds or set(directions) - {"references", "cited_by"}:
-                raise Refused("follow references or cited_by of your own papers with a DOI")
+                raise Refused(
+                    "follow references or cited_by of papers with a DOI, from your searches or the "
+                    "review's"
+                )
             report = await chase(seeds, list(directions), limit=20)
             notes.searches += [f"{d}:{i}" for i, _ in seeds for d in directions]
             found = notes._kept(report)
@@ -542,9 +551,15 @@ class _BlindNotes:
                     "screen only the papers of critic_screening_sample: "
                     f"{sorted(p.id for p in notes.sample)}"
                 )
-            criterion = notes.criterion_ids.get(criterion, criterion)
+            # an id, an id followed by its text ("include_2: ..."), or the line itself
+            named = criterion.split(":", 1)[0].strip()
+            criterion = notes.criterion_ids.get(
+                criterion, notes.criterion_ids.get(named, criterion)
+            )
             if notes.criteria and criterion not in notes.criteria:
-                raise Refused(f"name the line that applies, one of {notes.criteria}")
+                raise Refused(
+                    f"name the criterion id that applies, one of {sorted(notes.criterion_ids)}"
+                )
             if not reason.strip():
                 raise Refused("say why")
             notes.screened[paper_id] = BlindScreen(
@@ -554,15 +569,15 @@ class _BlindNotes:
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Expect a study")
         async def critic_expect(paper_id: str, reason: str) -> Result:
-            """A study your searches returned that any review of this question should hold, and
-            why it matters (``reason``; ``why`` is the runtime's own word for a call)."""
-            if paper_id not in notes.papers:
-                raise Refused("expect only a paper your own searches returned")
+            """A study, from your searches or the review's, that any review of this question
+            should hold, and why it matters (``reason``; ``why`` is the runtime's own word for a
+            call)."""
+            known = {**review.found(notes.record), **notes.papers}
+            if paper_id not in known:
+                raise Refused("expect a paper your searches or the review's returned, by its id")
             if not reason.strip():
                 raise Refused("say why the review should hold it")
-            notes.expected[paper_id] = ExpectedStudy(
-                paper=notes.papers[paper_id], why=reason.strip()
-            )
+            notes.expected[paper_id] = ExpectedStudy(paper=known[paper_id], why=reason.strip())
             return Result({"expected": len(notes.expected)})
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Note a point")
@@ -638,6 +653,7 @@ def _compare_tools(
         handoff's items and leads, column:<name>).
         Rate impact high, medium or low. ``blocking`` only when the study cannot serve its
         purpose until it is fixed, saying in ``clear_when`` how a recheck shows it cleared."""
+        subject = subject.rsplit("/", 1)[-1].strip()  # an id, with or without a section before it
         if subject not in allowed:
             raise Refused(f"no item {subject} to review; one of {allowed}")
         if not text.strip():

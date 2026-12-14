@@ -18,7 +18,7 @@ from logos_data.record import StudyRecord
 from logos_question import cards, review, synthesis
 from logos_question.literature import screening
 from logos_question.literature import work as review_work
-from logos_question.objects import Bearing
+from logos_question.objects import Applies, Bearing, RiskOfBias
 
 Read = Literal["title", "abstract", "full_text"]
 
@@ -46,8 +46,8 @@ class PaperAppraisal(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     design: str = Field(min_length=1)
-    risk_of_bias: str = Field(min_length=1)
-    applies: str = Field(min_length=1)
+    risk_of_bias: RiskOfBias
+    applies: Applies
     reason: str = Field(min_length=1)
 
 

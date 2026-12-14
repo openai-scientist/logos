@@ -151,7 +151,7 @@ def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
     assert "search and screen studies" not in text  # the work of later phases is not shown
     assert "Read, look and compute freely in any phase" in text
     assert "your reason for it (open_reasons)" in text
-    assert "Code moves the study on to the next phase" in text
+    assert "You end each phase (propose_phase_change)" in text
 
 
 def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gated():

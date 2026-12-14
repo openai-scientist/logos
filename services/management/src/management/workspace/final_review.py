@@ -1,8 +1,10 @@
 """The independent review every Run of a kind whose review gates its completion ends with
 (``WorkspaceKind.review_gates_completion``), before it hands on: code starts it in the background
 when the Workspace enters the phase it reviews (each kind's ``entered``), so it is ready, or
-nearly, when the agent reaches the end. One round per Run (``workspace_final_review_max_rounds``);
-a repair after it is recorded with its evidence instead of a new round. Only the open blockers of
+nearly, when the agent reaches the end. A Run has a budget of rounds
+(``workspace_final_review_max_rounds``); a round after the first reads work that changed since the
+last one, so a review never runs twice on the same state, and a repair the budget no longer covers
+is recorded with its evidence instead. Only the open blockers of
 the purpose stop the completion; every other finding stays on the record as a limitation. Outside
 a Run (a researcher's own action) it runs once, without the round policy."""
 
@@ -32,7 +34,7 @@ REVIEW_TIMEOUT_SECONDS = 900
 #: assistant's own) is carried to the handoff as a limitation
 REVIEWED = ("done", "not_independent")
 #: what an automatic start meets without fault: a review already running, or the Run's round spent
-_SKIPPED = frozenset({"REVIEW_RUNNING", "REVIEW_LIMIT"})
+_SKIPPED = frozenset({"REVIEW_RUNNING", "REVIEW_LIMIT", "REVIEW_UNCHANGED"})
 
 logger = logging.getLogger("management.workspace.final_review")
 
@@ -138,9 +140,9 @@ async def rounds_available(app_state, db, workspace_id):
     )
 
 
-async def review(app_state, workspace_id, user_id, perform, *, again: bool = False):
-    """Run ``perform`` as a review round of the open Run. ``again``: the work handed on holds
-    something new that no review read, so the Run's round limit does not hold it back."""
+async def review(app_state, workspace_id, user_id, perform, *, changed: bool = True):
+    """Run ``perform`` as a review round of the open Run, within its budget of rounds.
+    ``changed``: the work changed since the last review; a round after the first needs it."""
     async with study_writes(app_state, workspace_id) as db:
         await db.get(Workspace, workspace_id, with_for_update=True)
         run = await _governed(db, workspace_id)
@@ -148,12 +150,22 @@ async def review(app_state, workspace_id, user_id, perform, *, again: bool = Fal
             events = await _events(db, workspace_id, run)
             if _active_attempt(events):
                 raise APIError(409, "REVIEW_RUNNING", "The final review is already running")
-            spent = _rounds_used(events) >= app_state.settings.workspace_final_review_max_rounds
-            if spent and not again:
+            used, budget = (
+                _rounds_used(events),
+                app_state.settings.workspace_final_review_max_rounds,
+            )
+            if used >= budget:
                 raise APIError(
                     409,
                     "REVIEW_LIMIT",
-                    f"No review round is left for this Run. {STALE_NEXT}",
+                    f"The {budget} review rounds of this Run are spent. {STALE_NEXT}",
+                )
+            if used and not changed:
+                raise APIError(
+                    409,
+                    "REVIEW_UNCHANGED",
+                    "Nothing changed since the last review: repair what it found first, then "
+                    f"ask for another round. {STALE_NEXT}",
                 )
             attempt = await append_record(
                 db,
@@ -330,9 +342,11 @@ def toolkit(context) -> list[ToolSpec]:
         title="Run the independent final review",
     )
     async def run_final_review() -> Result:
-        """At Verify or Critique, retry an independent review that did not start, or have a
-        question or hypothesis stated after the last review read. The Run starts review when it
-        reaches the review phase. If a review is running, wait for it."""
+        """At Verify or Critique, retry an independent review that did not start, or, once you
+        repaired what the last review found or stated something it did not read, have the work
+        reviewed again: each round reads the current versions, within the Run's budget of rounds.
+        The Run starts review when it reaches the review phase. If a review is running, wait for
+        it."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
         if await _running_review(workspace):

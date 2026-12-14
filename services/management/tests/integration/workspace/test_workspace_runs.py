@@ -704,13 +704,15 @@ def _objection(subject: str, text: str, clear_when: str) -> dict:
             "blocking": True, "clear_when": clear_when}  # fmt: skip
 
 
-@pytest.mark.parametrize("review_limit", [1, 2])
+@pytest.mark.parametrize(
+    ("review_limit", "held_by"), [(1, "REVIEW_LIMIT"), (2, "REVIEW_UNCHANGED")]
+)
 async def test_complete_question_run_hands_on_once_the_review_is_answered(
-    harness: Harness, review_limit
+    harness: Harness, review_limit, held_by
 ):
     async with harness.client() as client:
         s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
-        assert harness.settings.workspace_final_review_max_rounds == 1
+        assert harness.settings.workspace_final_review_max_rounds == 3
         harness.settings.workspace_final_review_max_rounds = review_limit
         finish = f"{_runs_base(s, ws)}/{run_id}/finish"
         refused = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
@@ -719,20 +721,20 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         subject = chosen["id"]
         objection = _objection(subject, "The question does not say which cities are compared.",
                                "Check whether the question names the cities compared.")  # fmt: skip
-        model = _critic(objection=objection, reviews=review_limit)
+        model = _critic(objection=objection)
         harness.app.state.workspace_models = lambda role: model if role == Role.CRITIC else s.model
         critique_url = f"{s.base}/{ws['id']}/question/critique"
-        for _ in range(review_limit):
-            reviewed = await _post(client, critique_url, {}, s.headers)
-            assert reviewed.status_code == 201 and reviewed.json()["data"]["state"] == "done"
+        reviewed = await _post(client, critique_url, {}, s.headers)
+        assert reviewed.status_code == 201 and reviewed.json()["data"]["state"] == "done"
         reviews = [
             row
             for row in await records(harness, ws["id"])
             if row.object_kind == "question.critique"
         ]
         assert reviews and reviews[-1].payload["data"]["state"] == "done"
+        # the budget spent, or nothing changed since the review: no round runs on the same state
         repeated = await _post(client, critique_url, {}, s.headers)
-        assert repeated.status_code == 409 and repeated.json()["error"]["code"] == "REVIEW_LIMIT"
+        assert repeated.status_code == 409 and repeated.json()["error"]["code"] == held_by
         assert "record_finding_recheck" in repeated.json()["message"]  # the way on, not a dead end
         draft = await client.get(f"{s.base}/{ws['id']}/question/handoff")
         assert draft.is_success, draft.text
@@ -816,8 +818,8 @@ async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitati
 
 
 async def test_a_hypothesis_new_since_the_review_is_read_by_another_round(harness: Harness):
-    """The study goes back after its review and states a hypothesis no review read: the Run's
-    round limit does not leave it unread, and holds again once everything handed is read."""
+    """The study goes back after its review and states a hypothesis no review read: another round
+    reads it, and no round runs again on work that did not change since."""
     async with harness.client() as client:
         s, _, ws, _, _, chosen = await _ready_question(harness, client)
         critic = _critic(reviews=2)
@@ -828,7 +830,7 @@ async def test_a_hypothesis_new_since_the_review_is_read_by_another_round(harnes
             return await _post(client, f"{question_url}/critique", {}, s.headers)
 
         assert (await review()).status_code == 201
-        assert (await review()).json()["error"]["code"] == "REVIEW_LIMIT"
+        assert (await review()).json()["error"]["code"] == "REVIEW_UNCHANGED"
         held = (await client.get(f"{question_url}/handoff")).json()["data"]["hypotheses"]
         grounds = held[0]["chain"]["theory_grounds"]
         added = await _post(
@@ -851,7 +853,7 @@ async def test_a_hypothesis_new_since_the_review_is_read_by_another_round(harnes
         again = await review()
         assert again.status_code == 201, again.text
         assert added.json()["data"]["id"] in again.json()["data"]["on"]
-        assert (await review()).json()["error"]["code"] == "REVIEW_LIMIT"
+        assert (await review()).json()["error"]["code"] == "REVIEW_UNCHANGED"
 
 
 @pytest.mark.parametrize("repaired", [False, True])

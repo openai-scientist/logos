@@ -942,7 +942,7 @@ class Runtime:
         # whether the turn's budget is spent (a bool, or awaitable of one): read before each
         # call of a tool, by the assistant, the critic and any agent under it alike
         self.budget = budget
-        self._ran: dict[str, str] = {}  # a read-only call already made: its hash -> its result
+        self._ran: dict[str, str] = {}  # the last read-only call made: its hash -> its result
         # the SDK's Session of this conversation: the next turn gets what the model saw before
         # (every tool result in it passed ``Disclosure``)
         self.session = session
@@ -1179,6 +1179,7 @@ class Runtime:
         if self._turn is not None:
             raise RuntimeError("a turn is already running on this runtime")
         self.outcome = None
+        self._ran.clear()  # the researcher may have changed the study between two turns
         turn = _Turn(id=turn_id, channel=None)  # type: ignore[arg-type]
         turn.channel = _Channel(self.record, self.delta_window, lambda t: self._base(turn, t))
         self._turn = turn
@@ -1982,8 +1983,9 @@ class Runtime:
                 refs=refs,
                 extra={"result_sha256": result_sha256},
             )
-        if again is not None and not labels.reads_outcome:
-            self._ran[again] = text
+        # only the call just made answers its twin: any other call in between (a write of the
+        # record, a decision, a review) may have changed what it read
+        self._ran = {again: text} if again is not None and not labels.reads_outcome else {}
         turn.titles.append(title)
         await self._progress(turn, spec.name)
         return await finish(
