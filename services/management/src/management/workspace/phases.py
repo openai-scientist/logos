@@ -6,7 +6,9 @@ condition, and the way to write what a move appends). The platform does the rest
 for every kind: the progress, the preview of a move, the move itself (written on the kind's
 record, refused when the record moved on since it was read, or forward before the phase's
 minimum holds), the text the agent reads before each model call with the tools of other phases
-it refuses, and the agent's ``propose_phase_change``. No phase moves by itself.
+it refuses, and the agent's ``propose_phase_change``. No phase moves by itself: the agent moves
+forward at once when every exit condition holds (the researcher is told and may move back); a move
+back, or one that leaves a condition open, waits for the researcher.
 """
 
 from __future__ import annotations
@@ -209,6 +211,19 @@ def toolkit(context) -> list[ToolSpec]:
              "carried": plan["carried"]}
         )  # fmt: skip
 
+    async def approved_by_researcher(arguments) -> bool:
+        """Whether the move needs the researcher: back, or forward with a condition left open.
+        A move forward that leaves nothing open is the agent's, done at once and told."""
+        given = arguments.get("open_reasons") or []
+        try:
+            plan = await preview(
+                context.app_state, await workspace(), actor, str(arguments.get("to")),
+                _reasons([OpenReason.model_validate(r) for r in given]),
+            )  # fmt: skip
+        except ValueError:
+            return True
+        return bool(plan["back"] or plan["open"] or plan["carried"])
+
     async def refused_move(arguments) -> str | None:
         """Why moving to ``to`` would be refused (a minimum open with no reason, a phase
         skipped): the call then runs at once and is refused, with no approval asked for a move
@@ -230,6 +245,7 @@ def toolkit(context) -> list[ToolSpec]:
         title="Move to phase {to}",
         preview=phase_preview,
         refuses=refused_move,
+        waits=approved_by_researcher,
     )
     async def propose_phase_change(
         to: str, summary: str, reason: str = "", open_reasons: list[OpenReason] | None = None
@@ -241,8 +257,14 @@ def toolkit(context) -> list[ToolSpec]:
         minimum condition open, unless your phase text says a condition you cannot meet may be
         left open: then give ``open_reasons``, one per such condition: its ``key`` and ``why``
         (what was tried and what is missing). The researcher approves every change; each
-        condition not met is carried to the handoff as a limitation."""
-        who = f"{context.user_id} (proposed by agent:{context.role})"
+        condition not met is carried to the handoff as a limitation. A move forward with every
+        exit condition met is made at once, and the researcher is told; a move back or one that
+        leaves a condition open waits for their approval."""
+        arguments = {"to": to, "open_reasons": [r.model_dump() for r in open_reasons or []]}
+        if await approved_by_researcher(arguments):
+            who = f"{context.user_id} (proposed by agent:{context.role})"
+        else:
+            who = f"agent:{context.role}"
         try:
             moved = await move(
                 context.app_state, await workspace(), actor, to, by=who, summary=summary,

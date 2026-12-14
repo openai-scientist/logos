@@ -758,8 +758,13 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
     ]
     decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decisions == [
-        {**decisions[0], "stop": "domain", "subject": "data", "choice": "a bank's phone campaign",
-         "known": True}
+        {
+            **decisions[0],
+            "stop": "domain",
+            "subject": "data",
+            "choice": "a bank's phone campaign",
+            "known": True,
+        }
     ]
 
 
@@ -1064,12 +1069,12 @@ async def test_a_package_frozen_at_facts_version_1_reads_through_the_pin(harness
     }
 
 
-async def test_the_request_comes_first_and_the_phase_moves_once_the_researcher_approves(
+async def test_the_request_comes_first_and_the_phase_moves_at_once_with_nothing_open(
     harness: Harness,
 ):
     """In the first phase the agent still searches the literature when asked: reading is open in
-    every phase. It reads its phase before each model call, a move goes to the next phase once
-    the minimum holds, and it waits for a person."""
+    every phase. It reads its phase before each model call, and a move to the next phase with
+    every exit condition met is made at once: the researcher is told, not asked."""
     from uuid import UUID
 
     from management.workspace.models import AgentSession, Workspace
@@ -1105,15 +1110,8 @@ async def test_the_request_comes_first_and_the_phase_moves_once_the_researcher_a
         await turn(harness, client, s, ws["id"], sess["id"])
         assert literature.asked == [["student work grades"]]  # ran in the context phase
         flow = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]
-        assert flow["current"] == "context"  # the move waits for the researcher
-        decided = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "p1", "approve": True}]},
-            headers=s.headers,
-        )
-        assert decided.status_code == 202, decided.text
-        await settle(harness)
-        flow = (await client.get(f"{s.base}/{ws['id']}/phases")).json()["data"]
+        asked = [r for r in await records(harness, ws["id"]) if r.kind == "approval.requested"]
+    assert not asked
     assert flow["current"] == "question"
     assert flow["summaries"][-1]["text"] == "the goal is set"
 

@@ -209,9 +209,11 @@ class ToolSpec:
     preview: Callable[..., Any] | None = None
     # a question to the researcher: checks the call's arguments (a reason when the question is
     # not fit to ask, so the call runs at once and the tool refuses it); a fit one waits for an
-    # answer, unless ``waits`` says this one does not (it runs at once and informs)
+    # answer, unless ``waits`` says this one does not (it runs at once and informs). On a
+    # decision, ``waits`` says whether this call needs the researcher's approval: one that does not
+    # runs at once, and the record says the agent made it
     asks: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
-    waits: Callable[[Mapping[str, Any]], bool] | None = None
+    waits: Callable[[Mapping[str, Any]], Any] | None = None  # bool, or awaitable of one
     # a reason the call would be refused (None when it would not): such a call changes nothing,
     # so it runs at once and the tool refuses it, with no approval asked of the researcher
     refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
@@ -260,7 +262,7 @@ def tool(
     target: str | None = None,
     preview: Callable[..., Any] | None = None,
     asks: Callable[[Mapping[str, Any]], Any] | None = None,
-    waits: Callable[[Mapping[str, Any]], bool] | None = None,
+    waits: Callable[[Mapping[str, Any]], Any] | None = None,
     refuses: Callable[[Mapping[str, Any]], Any] | None = None,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
@@ -1772,7 +1774,11 @@ class Runtime:
                 return False  # it would be refused: it runs at once and changes nothing
             if spec.asks is not None:  # a question fit to ask waits; one that is not runs, refused
                 fit = await _settled(spec.asks(params or {})) is None
-                return fit and (spec.waits is None or spec.waits(params or {}))
+                return fit and (
+                    spec.waits is None or bool(await _settled(spec.waits(params or {})))
+                )
+            if spec.waits is not None and not await _settled(spec.waits(params or {})):
+                return False  # a decision this call does not need approved: made, and told
             if await self._spent(call_id):
                 return True
             evidence = None

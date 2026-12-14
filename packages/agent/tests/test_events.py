@@ -469,3 +469,26 @@ async def test_a_card_whose_preview_refuses_is_never_asked_and_says_why(subject)
         (asked,) = record.of_type("approval.requested")
         assert asked["preview"] == {"proposed": "q2"}
         assert events[-1]["status"] == "waiting_approval"
+
+
+async def test_a_decision_that_waits_for_nobody_is_made_at_once():
+    made = []
+
+    @tool(reads_outcome=False, changes_data=False, decision=True,
+          waits=lambda arguments: arguments.get("to") == "back")  # fmt: skip
+    def move(to: str) -> Result:
+        """Move."""
+        made.append(to)
+        return Result({"moved": to})
+
+    record = MemoryRecord()
+    model = ScriptedModel(
+        [[function_call("move", {"to": "next", "why": "w"}, call_id="c1")],
+         [function_call("move", {"to": "back", "why": "w"}, call_id="c2")],
+         [assistant_message("ok")]]
+    )  # fmt: skip
+    events = await collect(make(model, [move], record=record).stream("go"))
+    assert made == ["next"]
+    (asked,) = record.of_type("approval.requested")
+    assert asked["arguments"]["to"] == "back"
+    assert events[-1]["status"] == "waiting_approval"

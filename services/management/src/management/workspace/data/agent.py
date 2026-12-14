@@ -136,6 +136,9 @@ assume, what would change if it is otherwise. Not knowing is no "no": never forb
 out a thing only because it is not known. Write a limitation only where the assumption changes
 the result.
 
+Ask only what changes the result and that neither the documents nor the data can settle: each
+question costs the researcher time that research should have. When you can decide from the goal
+and the evidence, decide, say it as a ``method`` (it does not wait) and go on.
 Ask for context, not technical classification: ask what the researcher knows in plain words and
 settle the technical class (the domain, a column's role, why values are missing, whether a value
 leaks the outcome) yourself, with evidence.
@@ -715,8 +718,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         handed on as a forbidden predictor. Each item is checked on its own. Ask the researcher
         about the context in plain words ("when is this value written down: before or after the
         moment you want to predict?"), never "is this column leakage"; they may correct it.
-        When neither they nor the documents say the moment of prediction, decide the one the
-        question and the columns best fit and say it in ``reason`` with what would change
+        Settle only the columns whose time something gives (a document, what the column means, a
+        leakage signal); say the moment of prediction you assume once, not again for every
+        column. When neither they nor the documents say the moment of prediction, decide the one
+        the question and the columns best fit and say it in ``reason`` with what would change
         otherwise; ``known_before`` false needs a sign that the value is written after that moment
         (what the column means, a document), never only that its time is not known."""
         if not items:

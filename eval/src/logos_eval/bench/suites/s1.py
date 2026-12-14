@@ -293,6 +293,13 @@ def software(raw: Json, package: Json) -> Json:
         "phase_transitions": len(entered),
         "backtracking": back,
         "user_interventions": sum(project._kind(b) == "approval.decided" for b in records),
+        # what the researcher was asked to read and decide, and the analyses the agent wrote
+        "cards": sum(project._kind(b) == "approval.requested" for b in records),
+        "own_code_runs": sum(
+            project._kind(b) == "tool.started"
+            and (b.get("payload") or {}).get("tool") == "exec_command"
+            for b in records
+        ),
         "recoveries": max(0, len(turns) - 1),
         "evidence_coverage": len(claims & proved) / len(claims) if claims else None,
         "parts_s": {"DSW": made["system_s"]},
