@@ -7,8 +7,8 @@ Code carries out the forks the standard makes part of the contract, the same way
   defaults the platform generates (``no_tuning``);
 - ``computed``: read from the frozen evidence of the main run, with no run
   (``bayesian_correlated_t``: Benavoli et al. 2017, on the same folds);
-- ``none``: the plan's test gives it nothing to read (the Bayesian correlated t beside a test
-  that is no corrected t);
+- ``none``: the plan's test gives it nothing to read (the Bayesian correlated t where the
+  development rows are read over origins in time);
 - ``same``: the main analysis already is this one (``no_tuning`` when nothing is tuned,
   ``robust_standard_errors``, ``missing_handling_alternatives`` when nothing is missing).
 
@@ -63,10 +63,12 @@ def variants(protocol: Protocol) -> list[Variant]:
         base = {"id": f.id, "name": f.name, "change": f.change}
         if f.id in ("unseen_seeds_recheck", "other_seeds"):
             out.append(Variant(**base, kind="run"))
-        elif f.id == "bayesian_correlated_t" and protocol.analysis.test != "corrected_resampled_t":
+        elif f.id == "bayesian_correlated_t" and protocol.validation.scheme.startswith(
+            "rolling_origin"
+        ):
             why = (
-                f"The main test is {protocol.analysis.test.replace('_', ' ')}, not a corrected t "
-                "over folds: there is no such t to read in its Bayesian form."
+                "The development rows are read over a few origins in time, by their spread: "
+                "there is no corrected t over folds to read in its Bayesian form."
             )
             out.append(Variant(**base, kind="none", why=why))
         elif f.id == "bayesian_correlated_t":
