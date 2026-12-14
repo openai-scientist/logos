@@ -23,6 +23,7 @@ from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
 from logos_dataset.decisions import class_profile, decisions, drifting, same_code, waiting
 from logos_dataset.dictionary import meanings, roles_of
+from logos_dataset.explore import LIBRARY_IMAGES
 from logos_dataset.findings import CODE_KINDS, READINGS
 
 #: the most items of one kind written into the instructions; the rest are counted
@@ -297,7 +298,9 @@ def _explore(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, 
                 columns=(levels + numeric)[:SHOWN],
             )  # fmt: skip
         )
-        if len([p for p in recorded if p.reads_outcome]) < 2:
+        # what carries the outcome together is seen once a pattern rests on the agent's own code
+        images = {r.id: r.image for r in cleaning.record.items(_run_type())}
+        if not any(p.reads_outcome and images.get(p.run) not in LIBRARY_IMAGES for p in recorded):
             items.append(
                 _item(
                     "See what carries the outcome together, with your own code on the cleaned "
@@ -384,6 +387,12 @@ def _pattern_type():
     from logos_data.objects import Pattern
 
     return Pattern
+
+
+def _run_type():
+    from logos_data.objects import Run
+
+    return Run
 
 
 def _handoff(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
