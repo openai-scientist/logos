@@ -117,23 +117,60 @@ def seal_of(record: StudyRecord, version: DatasetVersion, frame: pd.DataFrame) -
     return None
 
 
+#: The roles of the column dictionary that never name the unit a row belongs to
+#: (``dictionary.ROLES``): a unit candidate settled as one of them is no unit.
+NOT_A_UNIT = ("outcome", "measure", "time", "weight", "stratum")
+
+
+def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
+    """The columns that may still name a unit: a unit candidate (in the latest version of its
+    finding) not rejected, whose role, as the column dictionary holds it now, may name one."""
+    return sorted(
+        {
+            f.columns[0]
+            for f in findings
+            if f.kind == "unit_candidate" and f.columns and f.status != "rejected"
+            and roles.get(f.columns[0]) not in NOT_A_UNIT
+        }
+    )  # fmt: skip
+
+
+def _units_text(units: list[str]) -> str:
+    return (
+        f"a random seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are "
+        "on both sides; seal by_group on the unit to confirm"
+    )
+
+
 def unit_limitation(
-    seal: Seal, findings: list[Finding], version: DatasetVersion
+    seal: Seal, findings: list[Finding], version: DatasetVersion, roles: dict[str, str]
 ) -> Limitation | None:
     """The limitation of a random seal over rows that repeat a unit: rows of one unit end on both
     sides, so the confirmation part is not independent of the exploration part."""
-    units = sorted({f.columns[0] for f in findings if f.kind == "unit_candidate" and f.columns})
+    units = unit_columns(findings, roles)
     if seal.method != "random" or not units:
         return None
     return Limitation(
-        kind=UNITS_SPLIT,
-        text=(
-            f"a random seal over rows that repeat a unit ({', '.join(units)}): rows of one unit "
-            "are on both sides; seal by_group on the unit to confirm"
-        ),
-        columns=units,
-        based_on=[version.id, seal.id],
+        kind=UNITS_SPLIT, text=_units_text(units), columns=units, based_on=[version.id, seal.id]
     )
+
+
+def units_now(
+    limitations: list[Limitation], findings: list[Finding], roles: dict[str, str]
+) -> list[Limitation]:
+    """``limitations`` as they hold now: a seal that splits units names only the columns that may
+    still name one (``unit_columns``), and is no limitation once none may: a finding rejected or
+    a role settled after the seal was decided changes what it limits."""
+    units = set(unit_columns(findings, roles))
+    out = []
+    for x in limitations:
+        left = [c for c in x.columns if c in units] if x.kind == UNITS_SPLIT else x.columns
+        if not left and x.kind == UNITS_SPLIT:
+            continue
+        if left != x.columns:
+            x = x.model_copy(update={"columns": left, "text": _units_text(left)})
+        out.append(x)
+    return out
 
 
 def same_decision(a: Seal, b: Seal) -> bool:

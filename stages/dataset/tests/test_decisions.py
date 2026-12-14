@@ -175,3 +175,16 @@ def test_the_platform_refuses_a_step_that_changes_nothing_and_names_what_did(tmp
     with pytest.raises(StepRefused, match="mapped twice"):
         cleaning.propose("map_values", ["job"], {"mapping": {job: "x", f" {job}": "y"}},
                          reason="r", by="agent:a")  # fmt: skip
+
+
+def test_the_positive_class_is_declared_without_a_look_and_reaches_the_handoff(tmp_path):
+    cleaning = _study(tmp_path, bank_like(n=400))
+    with pytest.raises(CleaningError, match="declare the outcome first"):
+        cleaning.declare_positive("yes")
+    cleaning.declare_outcome("y")
+    from logos_data.objects import Look
+
+    looks = len(list(cleaning.record.items(Look)))
+    cleaning.declare_positive("yes")
+    assert len(list(cleaning.record.items(Look))) == looks  # their word, no read of cells
+    assert handoff(cleaning)["positive_class"] == "yes"

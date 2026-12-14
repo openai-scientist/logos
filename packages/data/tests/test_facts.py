@@ -13,7 +13,7 @@ def _version() -> DatasetVersion:
     )  # fmt: skip
 
 
-def test_the_handoff_carries_analyses_statistics_and_current_patterns_only():
+def test_the_handoff_carries_analyses_statistics_and_current_patterns_and_findings_only():
     record = MemoryRecord()
     old = DatasetVersion(
         raw_sha256="o", source="s", reader="csv", tier1_sha256="o", environment={}, rows=9,
@@ -55,11 +55,25 @@ def test_the_handoff_carries_analyses_statistics_and_current_patterns_only():
         columns=["seg", "y"], statistics={"p_value": 0.0003}, part="exploration",
         reads_outcome=True, based_on=[version.id],
     ))  # fmt: skip
+    record.append(Finding(  # a finding of the table before it was read again: not handed on
+        check="missing_values", check_version="1", kind="missing_values", columns=["Seg"],
+        part="all", based_on=[old.id],
+    ))  # fmt: skip
+    record.append(Finding(  # skipped before the outcome was named, run after: the run stands
+        check="outcome_relation", check_version="1", kind="skipped", columns=[],
+        statistics={"reason": "no_outcome"}, part="all", based_on=[version.id],
+    ))  # fmt: skip
+    record.append(Finding(
+        check="outcome_relation", check_version="1", kind="outcome_association",
+        columns=["seg", "y"], statistics={"p_value": 0.0003}, part="exploration",
+        reads_outcome=True, based_on=[version.id],
+    ))  # fmt: skip
     handed = facts(record)
     assert [a["command"] for a in handed["analyses"]] == ["mining.subgroups(...)"]
     assert handed["analyses"][0]["output"] == mined
     assert [p["description"] for p in handed["patterns"]] == ["spend high", "seg C"]
     assert handed["patterns"][0]["claim"] == "corrected"
     assert [c["text"] for c in handed["candidates"]] == ["Why?"]
-    (finding,) = handed["findings"]
+    finding, again = handed["findings"]
+    assert again["kind"] == "outcome_association"  # no skip left beside the run
     assert finding["statistics"] == {"p_value": 0.0003} and finding["part"] == "exploration"

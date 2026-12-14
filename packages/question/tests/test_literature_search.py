@@ -127,15 +127,13 @@ async def test_lookup_uses_batch_provider_then_falls_back_to_a_single_doi_provid
 
 
 @pytest.mark.asyncio
-async def test_skipped_provider_and_source_selection_are_reported_without_requests():
-    skipped = _Provider([_paper("Never asked")])
-    active = _Provider([_paper("Asked")])
-    active.name = "active"
-    search = MultiSourceSearch([skipped, active], inter_query_delay=0, skipped=["demo"])
-    report = await search.search(["q1", "q2"], limit=1, sources={"q1": ["demo"], "q2": ["demo"]})
-    assert report.papers == []
-    assert report.per_source["demo"].errors == ["skipped, no key"]
-    assert skipped.calls == [] and active.calls == []
+async def test_source_selection_asks_only_the_sources_a_query_names():
+    named = _Provider([_paper("Asked")])
+    other = _Provider([_paper("Never asked")])
+    other.name = "other"
+    search = MultiSourceSearch([named, other], inter_query_delay=0)
+    report = await search.search(["q1"], limit=1, sources={"q1": ["demo"]})
+    assert [p.title for p in report.papers] == ["Asked"] and other.calls == []
 
 
 @pytest.mark.asyncio

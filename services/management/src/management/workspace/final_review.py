@@ -138,7 +138,9 @@ async def rounds_available(app_state, db, workspace_id):
     )
 
 
-async def review(app_state, workspace_id, user_id, perform):
+async def review(app_state, workspace_id, user_id, perform, *, again: bool = False):
+    """Run ``perform`` as a review round of the open Run. ``again``: the work handed on holds
+    something new that no review read, so the Run's round limit does not hold it back."""
     async with study_writes(app_state, workspace_id) as db:
         await db.get(Workspace, workspace_id, with_for_update=True)
         run = await _governed(db, workspace_id)
@@ -146,7 +148,8 @@ async def review(app_state, workspace_id, user_id, perform):
             events = await _events(db, workspace_id, run)
             if _active_attempt(events):
                 raise APIError(409, "REVIEW_RUNNING", "The final review is already running")
-            if _rounds_used(events) >= app_state.settings.workspace_final_review_max_rounds:
+            spent = _rounds_used(events) >= app_state.settings.workspace_final_review_max_rounds
+            if spent and not again:
                 raise APIError(
                     409,
                     "REVIEW_LIMIT",
@@ -221,6 +224,11 @@ def require_repairs(stale: bool, restatement: str | None, verified: bool) -> Non
         )
 
 
+#: what follows a finding of a study confirmed with nothing missing to repair it
+TO_REPAIR = (
+    "Confirmed and still to repair: repair it here and record it as fixed, or record it again "
+    "with ``needs`` if the repair takes new rows or something only a person holds."
+)
 #: the way on from a confirmed blocker, and whose part each step is
 BLOCKED_NEXT = (
     "Repair each one, then record it as fixed with record_finding_recheck, citing the evidence "
@@ -322,8 +330,9 @@ def toolkit(context) -> list[ToolSpec]:
         title="Run the independent final review",
     )
     async def run_final_review() -> Result:
-        """At Verify or Critique, retry an independent review that did not start. The Run
-        starts review when it reaches the review phase. If a review is running, wait for it."""
+        """At Verify or Critique, retry an independent review that did not start, or have a
+        question or hypothesis stated after the last review read. The Run starts review when it
+        reaches the review phase. If a review is running, wait for it."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
         if await _running_review(workspace):
@@ -375,11 +384,16 @@ def toolkit(context) -> list[ToolSpec]:
         verdict: Literal["confirmed", "dismissed", "fixed"],
         evidence: list[str],
         reason: str,
+        needs: str = "",
     ) -> Result:
         """Record an independent recheck, citing source, check or analysis IDs actually inspected.
 
         After a repair, cite the checked result and record the finding as fixed. Dismiss incorrect
-        feedback with contrary evidence.
+        feedback with contrary evidence. A finding that is right and that this work can repair (a
+        wrong name, a scope too wide, a missing threshold or comparison, a hypothesis no row can
+        test) is repaired first and recorded once, as fixed. Record it confirmed only when the
+        repair takes what this work does not have, and say what in ``needs`` (which new rows,
+        which fact or choice, and who holds it).
         This tool records evidence and does not apply changes to data or to a research question.
         """
         if not evidence or not reason.strip():
@@ -432,8 +446,25 @@ def toolkit(context) -> list[ToolSpec]:
                             "record, a paper of the searches, or a source of context_index "
                             f"(doc:..., record:..., a pinned input); not found: {unknown}"
                         )
+                    subject = (
+                        found.objections[index] if 0 <= index < len(found.objections) else None
+                    )
+                    if (
+                        verdict == "fixed"
+                        and subject is not None
+                        and subject.subject in found.on
+                        and subject.by == "critic"
+                        and not set(evidence) & phases.made_since(record, found)
+                    ):
+                        raise Refused(
+                            "Nothing cited was made after the review, so nothing shows the "
+                            "repair: make it (question_request_correct, "
+                            "question_propose_hypothesis with replaces, question_run_code) and "
+                            "cite what you made"
+                        )
                     phases.resolve(
                         record,
+                        needs=needs,
                         objection=index,
                         outcome="disagree" if verdict == "dismissed" else verdict,
                         why=reason,
@@ -443,6 +474,9 @@ def toolkit(context) -> list[ToolSpec]:
                     await store.flush(db, workspace, record, actor)
         except (APIError, ValueError) as error:
             raise Refused(str(error)) from error
+        if workspace.kind == "question" and verdict == "confirmed" and not needs.strip():
+            return Result({"index": index, "verdict": verdict, "next": TO_REPAIR},
+                          words=[verdict, TO_REPAIR])  # fmt: skip
         return Result({"index": index, "verdict": verdict}, words=[verdict])
 
     return [run_final_review, read_review_feedback, record_finding_recheck]

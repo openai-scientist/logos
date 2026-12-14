@@ -532,6 +532,11 @@ async def _verified(
     integrity error of the publication; a critique not done is a limitation its label carries,
     as is what the verification found unclean (the quality card holds it)."""
     read = await phase_service.progress(app_state, workspace, Actor("user", principal.user.id))
+    # the claim the label states is the level the handoff reaches, which the next stages read
+    readiness = await jobs_of(app_state).run(
+        app_state, workspace.id, service.readiness_of, _user(principal)
+    )
+    assessment.claim_level = lifecycle.claim_of(assessment.claim_level, readiness)
     owed = [
         c for p in read["phases"] for c in p["exit"] if c["key"] in DECISION_EXITS and not c["met"]
     ]

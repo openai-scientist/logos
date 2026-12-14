@@ -6,7 +6,9 @@ from logos_question.handoff import handoff
 from logos_question.objects import (
     Chain,
     Challenge,
+    ChallengeCheck,
     ChallengePoint,
+    CheckVerdict,
     Hypothesis,
     Question,
     Score,
@@ -103,9 +105,46 @@ def test_the_challenge_is_open_until_asked_and_then_until_every_point_is_answere
     assert _state(record, "challenged") == "fail"
     with pytest.raises(ValueError, match="cite the ids"):
         challenge.answer(record, 0, "rejected", "it holds", [], "agent:q")
-    challenge.answer(record, 0, "accepted", "added a selection rival", [hypothesis.id], "agent:q")
+    # an answer is on its point: it cites what the point rests on
+    with pytest.raises(ValueError, match="so the answer is on this point"):
+        challenge.answer(record, 0, "rejected", "it holds", ["sourcecard-1"], "agent:q")
+    # and an acceptance cites the work changed for it since the challenge
+    with pytest.raises(ValueError, match="none of .* is newer"):
+        challenge.answer(record, 0, "accepted", "added a rival", [hypothesis.id], "agent:q")
+    added = record.append(
+        Hypothesis(question=main.id, form="effect", statement="Selection into work.",
+                   refuted_if="Inside the SESOI.", rival=True, rival_prediction="No gap once "
+                   "prior GPA is held", look="before", proposed_by="agent:q",
+                   chain=Chain(theory="Selection", theory_grounds=["sourcecard-1"],
+                               mechanism="Weaker students choose work"))
+    )  # fmt: skip
+    first = challenge.answer(record, 0, "accepted", "added a selection rival",
+                             [hypothesis.id, added.id], "agent:q")  # fmt: skip
     assert challenge.unanswered(record, made) == []
-    assert _state(record, "challenged") == "pass"
+    # answered is not resolved: the reviewer rereads the answers
+    assert _state(record, "challenged") == "fail"
+    assert challenge.left_open(record)[0].startswith("The challenge's 1 answered points were not")
+    record.append(
+        ChallengeCheck(challenge=made.id, state="done", model="critic",
+                       answers=challenge.answered_now(record, made),
+                       verdicts=[CheckVerdict(index=0, resolved=False, reason="the rival has "
+                                              "no test plan", evidence=[added.id])])
+    )  # fmt: skip
+    # a point the reviewer does not find resolved holds the phase, and is a limit if left open
+    assert _state(record, "challenged") == "fail"
+    (left,) = challenge.left_open(record)
+    assert "not resolved: No rival for selection." in left and "no test plan" in left
+    # a new answer waits for its own recheck
+    again = challenge.answer(record, 0, "accepted", "gave the rival its plan",
+                             [hypothesis.id, added.id], "agent:q")  # fmt: skip
+    assert again.id != first.id and _state(record, "challenged") == "fail"
+    record.append(
+        ChallengeCheck(challenge=made.id, state="done", model="critic",
+                       answers=challenge.answered_now(record, made),
+                       verdicts=[CheckVerdict(index=0, resolved=True, reason="the rival has its "
+                                              "own test now", evidence=[added.id])])
+    )  # fmt: skip
+    assert _state(record, "challenged") == "pass" and challenge.left_open(record) == []
 
 
 def test_no_independent_reviewer_is_not_applicable_and_no_main_question_is_unknown():

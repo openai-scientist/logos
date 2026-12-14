@@ -832,7 +832,10 @@ def build_runtime(
             "check that shows it; confirmed; or dismissed, with the contrary evidence. The "
             "reviewer may be wrong, and so may you. "
             + (
-                "For a research brief, carry findings you could not resolve as limitations. "
+                "The review is there to make the study better, not longer: repair in the study "
+                "what a finding shows wrong and the study can repair, the chosen question's own "
+                "words included (question_request_correct), and carry as a limitation only what "
+                "takes new rows or a decision of a person. "
                 "A handoff ready for design still requires current evidence and review."
                 if workspace.kind == "question"
                 else "Open blockers stop the handoff. Other findings travel as limitations."

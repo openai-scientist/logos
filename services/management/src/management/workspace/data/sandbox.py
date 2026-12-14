@@ -1,9 +1,12 @@
 """The data agent's sandbox: the SDK's ``SandboxAgent`` on Docker with the network off.
 
 The sandbox starts with ``features.parquet``: the latest data version's readable table without the
-outcome column, so code there cannot read the outcome. ``data_load_outcome`` (``reads_outcome``:
-the runtime refuses it before the seal) adds ``exploration.csv``, the exploration rows with the
-outcome, read through the core's ``SealGate``, which records one ``Look``.
+outcome column, so code there cannot read the outcome; and, once the recipe has approved steps,
+``clean.parquet``: the same table after them (layer 2), so a check of the treatment reads what
+it made. The critic's blind analysis gets no ``clean.parquet``: it is the assistant's work.
+``data_load_outcome`` (``reads_outcome``: the runtime refuses it before the seal) adds
+``exploration.csv``, the exploration rows with the outcome, read through the core's ``SealGate``,
+which records one ``Look``.
 
 Every shell call is a ``Run`` of the Study Record (``on_run``): its command, the tables the sandbox
 held, the image, how it ended and its output after ``CellDisclosure`` (a cell of fewer than
@@ -32,6 +35,7 @@ import os
 import tempfile
 import threading
 import uuid
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +43,7 @@ from typing import Any
 import pandas as pd
 from agents.sandbox import Manifest, SandboxRunConfig
 from agents.sandbox.entries import File
+from agents.sandbox.errors import ExecTimeoutError
 from logos_agent import (
     ExecDisclosure,
     Refused,
@@ -55,9 +60,10 @@ from logos_data.objects import DatasetVersion, Run
 from logos_data.params import Params
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.facts import FACTS
-from logos_dataset.rebuild import table_bytes
+from logos_dataset.rebuild import recipe_sha256, table_bytes
 from logos_dataset.runs import add_run
 from logos_dataset.seal import SealGate
+from logos_dataset.steps import apply_recipe
 
 from management.workspace import objects
 from management.workspace.data import service
@@ -71,6 +77,7 @@ IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"
 CRITIC = "critic"  # the role of the independent review (``logos_agent.Role.CRITIC``)
 DEFAULT_IMAGE = "logos-data-sandbox:latest"
 FEATURES = "features.parquet"
+CLEAN = "clean.parquet"
 EXPLORATION = "exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
@@ -82,25 +89,28 @@ UNDECLARED = (
 #: The check of the look a run that read the outcome is.
 RUN_LOOK = "agent_run"
 INSTRUCTIONS = (
-    "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, statsmodels, "
-    "ruptures or cleanlab through exec_command, in /workspace. features.parquet holds the table "
-    "without the outcome; after the seal, data_load_outcome adds exploration.csv (the "
-    "exploration rows with the outcome). The sandbox has no network. Your code must print one "
-    "JSON object on its last line: cells ({'n': rows, 'mean': ...}) and summary statistics "
-    "under their names, never rows or raw values; a field that breaks the disclosure policy "
-    "(see exec_command) comes back as a placeholder with a reason_code and safe_alternative. "
-    "Each call gives a run_id: cite it as evidence when you add or reject a finding."
+    "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, "
+    "statsmodels, ruptures or cleanlab through exec_command, in /workspace. features.parquet "
+    "holds the table without the outcome; clean.parquet, when present, the same table after the "
+    "approved steps of the recipe (the flags they add included); after the seal, "
+    "data_load_outcome adds exploration.csv (the exploration rows with the outcome). The "
+    "sandbox has no network. Your code must print one JSON object on its last line: cells "
+    "({'n': rows, 'mean': ...}) and summary statistics under their names, never rows or raw "
+    "values; a field that breaks the disclosure policy (see exec_command) comes back as a "
+    "placeholder with a reason_code and safe_alternative. Each call gives a run_id: cite it as "
+    "evidence when you add or reject a finding."
 )
 #: The same, in a Workspace whose data the model may see (``exposure.OPEN``).
 OPEN_INSTRUCTIONS = (
-    "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, statsmodels, "
-    "ruptures or cleanlab through exec_command, in /workspace. features.parquet holds the table "
-    "without the outcome; data_load_outcome adds exploration.csv with the outcome: after the "
-    "seal the exploration rows, before it every row (a look before the seal makes a later seal "
-    "late, so what rests on it stays exploratory). The sandbox has no network. You may see this "
-    "Workspace's data: print what you need (rows, values, distinct levels, errors) and read it; "
-    "every run is recorded with what it showed. Each call gives a run_id: cite it as evidence "
-    "when you add or reject a finding."
+    "Your evidence is code you write. Run python3 with pandas, scikit-learn, scipy, "
+    "statsmodels, ruptures or cleanlab through exec_command, in /workspace. features.parquet "
+    "holds the table without the outcome; clean.parquet, when present, the same table after the "
+    "approved steps of the recipe (the flags they add included); data_load_outcome adds "
+    "exploration.csv with the outcome: after the seal the exploration rows, before it every row "
+    "(a look before the seal makes a later seal late, so what rests on it stays exploratory). "
+    "The sandbox has no network. You may see this Workspace's data: print what you need (rows, "
+    "values, distinct levels, errors) and read it; every run is recorded with what it showed. "
+    "Each call gives a run_id: cite it as evidence when you add or reject a finding."
 )
 
 
@@ -215,6 +225,46 @@ def reap_orphans(engine: Any = None, held: SandboxRegistry | None = None) -> int
     return reaped
 
 
+@asynccontextmanager
+async def opened(found: tuple[Any, Any], files: dict[str, bytes]):
+    """One session of the sandbox ``found`` (``client_and_options``) with ``files``, its container
+    on the registry's list while it lives, deleted after."""
+    client, options = found
+    session = await client.create(
+        manifest=Manifest(entries={n: File(content=d) for n, d in files.items()}), options=options
+    )
+    container = getattr(getattr(session, "state", None), "container_id", None)
+    if container:
+        registry().opened(str(container))
+    try:
+        async with session:
+            yield session
+    finally:
+        try:
+            await client.delete(session)
+            if container:
+                registry().closed(str(container))
+        except Exception:  # noqa: BLE001 - left behind, the next start reaps it from the list
+            pass
+
+
+async def run_code(
+    found: tuple[Any, Any], files: dict[str, bytes], script: str, timeout: int
+) -> str:
+    """What running ``script`` (one of ``files``) printed, in the words of the shell tool
+    (``logos_agent.sandbox.judge`` reads them); with no exit code when it did not end in time."""
+    async with opened(found, files) as session:
+        try:
+            done = await session.exec(f"python3 {script}", timeout=timeout)
+        except ExecTimeoutError:
+            return ""
+    printed = "\n".join(
+        part.decode("utf-8", "replace") if isinstance(part, bytes) else str(part or "")
+        for part in (done.stderr, done.stdout)
+    )
+    return f"Process exited with code {done.exit_code}\nOutput:\n{printed}"
+
+
 def _csv(frame) -> bytes:
     buffer = io.BytesIO()
     frame.to_csv(buffer, index=False)
@@ -246,9 +296,35 @@ def _features(frame: pd.DataFrame, protected: list[str]) -> tuple[bytes, list[st
     return table_bytes(frame), levels(frame, Params().min_cell)
 
 
-def features(record: WorkspaceRecord) -> dict[str, Any]:
-    """The table the sandbox starts with, without any column declared an outcome; empty with no
-    data version. The words a result may hold: the column names and the levels at least
+def _clean(cleaning) -> tuple[bytes, list[str]] | None:
+    """The table after the approved steps of the recipe, without any column declared an outcome,
+    and its columns and levels a result may name; None with no step, or when the recipe cannot be
+    applied here (a step written as code runs only in its own sandbox)."""
+    recipe = cleaning.recipe()
+    if not recipe:
+        return None
+    protected = list(cleaning.protected)
+
+    def made() -> tuple[bytes, list[str]] | None:
+        try:
+            frame = apply_recipe(cleaning.frame, recipe, protected)
+        except Exception as exc:  # noqa: BLE001 - no clean table, the sandbox still starts
+            logger.info("no clean table for the sandbox: %s", type(exc).__name__)
+            return None
+        frame = frame.drop(columns=[c for c in protected if c in frame.columns])
+        return table_bytes(frame), [
+            *(str(c) for c in frame.columns),
+            *levels(frame, Params().min_cell),
+        ]
+
+    key = (cleaning.version.tier1_sha256, recipe_sha256(recipe), tuple(sorted(protected)))
+    return FACTS.of("sandbox_clean", (*key, Params().min_cell), made)
+
+
+def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
+    """The tables the sandbox starts with, without any column declared an outcome; empty with no
+    data version. ``clean``: with the table after the recipe's approved steps too, when it has
+    any. The words a result may hold: the column names and the levels at least
     ``Params.min_cell`` rows hold."""
     if not list(record.items(DatasetVersion)):
         return {"version": None, "files": {}, "columns": [], "declared": True}
@@ -259,6 +335,10 @@ def features(record: WorkspaceRecord) -> dict[str, Any]:
         lambda: _features(cleaning.frame, list(cleaning.protected)),
     )
     files = {FEATURES: table}
+    after = _clean(cleaning) if clean else None
+    if after is not None:
+        files[CLEAN], more = after
+        words = sorted({*words, *more})
     tables = {name: _sha(data) for name, data in files.items()}
     made = [
         run
@@ -457,12 +537,13 @@ class DataSandbox:
         return exec_command
 
 
-async def data_sandbox(context) -> DataSandbox:
-    """The sandbox of a data Workspace's turn, from its latest data version."""
+async def data_sandbox(context, clean: bool = True) -> DataSandbox:
+    """The sandbox of a data Workspace's turn, from its latest data version; ``clean``: with the
+    table after the recipe (``features``)."""
     loaded = await jobs_of(context.app_state).run(
         context.app_state,
         context.workspace_id,
-        features,
+        lambda record: features(record, clean),
         Actor("agent", context.user_id, f"{context.role}:{context.model}"),
     )
     declared = loaded.get("declared", True)

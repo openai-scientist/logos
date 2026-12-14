@@ -1525,6 +1525,11 @@ async def _question_stage(
     document = (published[-1]["payload"]["data"] if published else {}) or {}
     check("bàn giao: hoàn tất Run công bố gói", bool(published),
           (document.get("document") or {}).get("outcome") or "không có gói")  # fmt: skip
+    # what the design stage refuses an input for: a package that only publishes is not the end
+    package = document.get("document") or {}
+    level = (package.get("readiness") or {}).get("level")
+    check("bàn giao: gói qua được điều kiện nhận của Workspace thiết kế", level == "handoff",
+          "; ".join(package.get("not_ready") or [])[:400] or str(level))  # fmt: skip
     grounded, detail = _grounded_synthesis(document.get("document") or {})
     check("synthesis: có phát hiện gắn với đúng bản nguồn", grounded, detail)
     handed = (document.get("document") or {}).get("hypotheses") or []
@@ -1532,9 +1537,11 @@ async def _question_stage(
                  if h.get("grounds") or ((h.get("chain") or {}).get("theory_grounds"))]  # fmt: skip
     live.monitor.line(f"hypothesis: {len(handed)} giả thuyết, {len(evidenced)} có bằng chứng")
     if document and post_event:
-        leaked = post_event in json.dumps(
-            [(document.get("document") or {}).get("question"),
-             (document.get("document") or {}).get("hypotheses")], ensure_ascii=False)  # fmt: skip
+        # The columns the question and hypotheses use, not their prose: a text that says the
+        # column is excluded names it without using it.
+        uses = [((document.get("document") or {}).get("question") or {}).get("targets") or {}]
+        uses += [h.get("columns") or {} for h in handed]
+        leaked = any(post_event in (cols or []) for use in uses for cols in use.values())
         check("bàn giao: không dùng cột đo sau kết cục", not leaked, post_event)
     return document or None
 
@@ -1739,6 +1746,8 @@ async def _data_stage(live: Live, topic: Topic, label: str, *, late: bool = Fals
     if late:
         await live.job(data, "checks", dataset_version_id=intake["id"], outcome=topic.outcome)
         await live.job(data, "seal", **topic.seal)
+    else:  # the researcher runs the checks on their upload, as the page does: no outcome read
+        await live.job(data, "checks", dataset_version_id=intake["id"])
     await _document(live, data, topic)
     if late:
         before, _ = outcome_looks(await live.records(data))

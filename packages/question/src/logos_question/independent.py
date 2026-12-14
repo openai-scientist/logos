@@ -121,10 +121,14 @@ def counted(record: StudyRecord, blind: BlindReview, on: list[str]) -> list[Obje
         held = found.get(paper.id) or next(
             (p for p in found.values() if review._same_study(p, paper)), None
         )
+        rounds = [] if held is None else review.rounds_of(record, held.id)
         where = (
-            "a search of the review found it but it was never screened"
-            if held is not None and status.get(held.id) == review.NOT_SCREENED
-            else "no search of the review found it"
+            "no search of the review found it"
+            if held is None or status.get(held.id) != review.NOT_SCREENED
+            else f"the review found it and passed it at {', '.join(rounds)}, but took no evidence "
+            "from it"
+            if rounds
+            else "a search of the review found it but it was never screened"
         )
         cited = f"{paper.title}" + (f" (doi {paper.doi})" if paper.doi else "")
         out.append(Objection(

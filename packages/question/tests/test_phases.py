@@ -2,7 +2,7 @@ import pytest
 
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
-from logos_question import data_view, ethics, phases, proposals, review
+from logos_question import data_view, ethics, handoff, phases, proposals, review
 from logos_question.literature import screening
 from logos_question.objects import (
     Chain,
@@ -12,6 +12,7 @@ from logos_question.objects import (
     Gap,
     Handed,
     Hypothesis,
+    Purpose,
     Question,
     SourceCard,
 )
@@ -149,7 +150,8 @@ def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
     assert "- Problem Statement (open)" in text
     assert "search and screen studies" not in text  # the work of later phases is not shown
     assert "Read, look and compute freely in any phase" in text
-    assert "with your reason for it (open_reasons)" in text
+    assert "your reason for it (open_reasons)" in text
+    assert "Code moves the study on to the next phase" in text
 
 
 def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gated():
@@ -188,6 +190,12 @@ def test_context_waits_for_the_goal_and_for_ethics_when_sensitive():
     assert _states(record, context=MAPPED)["context"] == "done"
     shown = phases.progress(record, None)[0]["ethics"]["items"]
     assert [i["answered"] for i in shown] == [True] * 5
+    # a researcher who does not know: answered, not known, and a warning the package carries
+    record.append(Decision(stop="ethics", subject=keys[0], choice="check the licence first",
+                           known=False, by="agent:assistant"))  # fmt: skip
+    listed = ethics.checklist(record, [], None)
+    assert [i["known"] for i in listed["items"]] == [False, True, True, True, True]
+    assert [w for w in listed["warnings"] if w.startswith(f"{keys[0]}: the researcher does not")]
 
 
 def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
@@ -528,6 +536,34 @@ def test_every_objection_of_the_critique_needs_the_researchers_answer():
     assert _exit(record, "critique")["resolved"] is True
     shown = _critique(record)["objections"]
     assert [o["answer"]["outcome"] for o in shown] == ["fixed", "limitation"]
+
+
+def test_a_confirmed_objection_is_repaired_or_says_what_it_waits_for():
+    from logos_question.objects import Objection
+
+    record = MemoryRecord()
+    asked = record.append(_question("describe", {}, "describe"))
+    found = record.append(Critique(state="done", model="other", on=phases.subjects(record),
+                          basis_sha256=phases.review_basis(record, include_stop=True), objections=[
+        Objection(subject=asked.id, check="measure", text="wrong name"),
+        Objection(subject=asked.id, check="feasible", text="one period", blocking=False),
+        Objection(subject="protocol", check="missed_study", text="a study", blocking=False),
+    ]))  # fmt: skip
+    assert phases.review_left(record) == ([0, 1], [])  # the missed study is only noted
+    phases.resolve(record, objection=0, outcome="confirmed", why="yes", by="agent:q")
+    phases.resolve(record, objection=1, outcome="confirmed", why="yes", by="agent:q",
+                   needs="a second later period")  # fmt: skip
+    assert phases.review_left(record) == ([], [0])
+    assert _exit(record, "critique")["resolved"] is False
+    assert phases.made_since(record, found) == set()  # an answer repairs nothing
+    run = record.append(Purpose(use="x", if_a="a", if_b="b", by="p"))
+    assert phases.made_since(record, found) == {run.id}
+    assert _exit(record, "critique")["critique"] is False  # changed, and nothing says why
+    phases.resolve(record, objection=0, outcome="fixed", why="renamed", by="agent:q",
+                   evidence=[run.id])  # fmt: skip
+    exits = _exit(record, "critique")
+    assert exits["resolved"] is True and exits["critique"] is True
+    assert any("a second later period" in line for line in handoff._left_open(record))
 
 
 def test_final_review_is_available_when_the_run_reaches_review():

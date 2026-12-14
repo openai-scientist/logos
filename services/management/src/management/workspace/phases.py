@@ -6,7 +6,9 @@ condition, and the way to write what a move appends). The platform does the rest
 for every kind: the progress, the preview of a move, the move itself (written on the kind's
 record, refused when the record moved on since it was read, or forward before the phase's
 minimum holds), the text the agent reads before each model call with the tools of other phases
-it refuses, and the agent's ``propose_phase_change``. No phase moves by itself.
+it refuses, and the agent's ``propose_phase_change``. A kind may let code move it forward
+(``PhaseAccess.forward``): as soon as the current phase's minimum holds, before the agent's next
+model call, unless the study was moved back into that phase.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent import PhaseNow, Refused, Result, ToolSpec, tool
+from logos_data.objects import PhaseEntered
 from logos_data.phase_plan import PhasePlan, Row
 from pydantic import BaseModel
 
@@ -32,11 +35,13 @@ class PhaseAccess:
     each exit condition and the work left) and, with ``write``, persists what ``work`` appended.
     ``moved(record, summary, entered)``: what the kind adds to its record on a move (the data
     Workspace: a limitation for each condition carried). ``note()``: what follows the phase text
-    for the agent."""
+    for the agent. ``forward``: code moves to the next phase once the current one's minimum
+    holds, so the agent spends no call proposing it."""
 
     run: Callable[..., Awaitable[Any]]
     moved: Callable[[Any, Any, Any], None] | None = None
     note: Callable[[], Awaitable[str]] | None = None
+    forward: bool = False
 
 
 def _result(data: dict[str, Any], refs: Any = ()) -> Result:
@@ -138,6 +143,7 @@ def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitabl
             workspace = await db.get(Workspace, workspace_id)
         plan, access = _declared(workspace)
         reached = access(app_state, workspace, actor)
+        moved = await _forward(app_state, workspace, actor, plan, reached)
 
         def work(record, rows):
             left = plan.summaries(record)
@@ -146,9 +152,50 @@ def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitabl
 
         key, text = await reached.run(work, write=False)
         note = await reached.note() if reached.note is not None else ""
+        if moved is not None:
+            text = FORWARDED.format(**{**moved, "carried": len(moved["carried"])}) + "\n\n" + text
         return PhaseNow(key, text + (f"\n\n{note}" if note else ""), plan.tools_refused(key))
 
     return now
+
+
+#: Who moves a phase forward when code does it, and what the agent is told after.
+FORWARD_BY = "code: the phase's minimum holds"
+FORWARDED = (
+    "Code moved the study from {from} to {phase}: the minimum of {from} holds, and the "
+    "{carried} conditions still open there are carried to the handoff as limitations. Go on "
+    "here; go back (propose_phase_change with a reason) only for work there that would change "
+    "the result."
+)
+
+
+async def _forward(
+    app_state, workspace: Workspace, actor: Actor, plan: PhasePlan, reached: PhaseAccess
+) -> dict[str, Any] | None:
+    """Move to the next phase that applies when the kind lets code do it and the current phase's
+    minimum holds, unless the study was moved back into it (the agent went back for work there,
+    and moves on itself); the move, or None."""
+    if not reached.forward:
+        return None
+
+    def next_phase(record, rows) -> str | None:
+        progress = _progress(plan, record, rows)
+        now = next(p for p in progress if p["current"])
+        entered = [e for e in record.items(PhaseEntered) if e.plan == plan.name]
+        came = entered[-1].from_phase if entered else None
+        if not now["ready"] or (came in plan.keys and plan.keys.index(came) > now["phase"]):
+            return None
+        return next((p["key"] for p in progress[now["phase"] + 1 :]
+                     if p["state"] != "not_applicable"), None)  # fmt: skip
+
+    to = await reached.run(next_phase, write=False)
+    if to is None:
+        return None
+    try:
+        return await move(app_state, workspace, actor, to, by=FORWARD_BY,
+                          summary="Code moved on: the minimum of the phase holds.")  # fmt: skip
+    except (ValueError, RecordMoved):
+        return None
 
 
 #: What the model is told in auto mode when it ends a turn before the plan's last phase.

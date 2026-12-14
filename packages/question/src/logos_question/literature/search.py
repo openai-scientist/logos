@@ -17,7 +17,6 @@ import httpx
 
 from logos_question.literature.dedup import deduplicate, identify
 from logos_question.literature.models import (
-    SKIPPED_NO_KEY,
     Paper,
     SearchReport,
     SourceStats,
@@ -105,15 +104,11 @@ class MultiSourceSearch:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         published_before: date | None = None,
         close: Callable[[], Awaitable[None]] | None = None,
-        skipped: Collection[str] = (),
         source_wait: float = 0.0,
     ) -> None:
-        """``skipped`` names the providers that are not asked (they need a key and have none); a
-        query that names one gets an error that says so."""
         if not providers:
             raise ValueError("at least one literature provider is required")
         self._providers = list(providers)
-        self._skipped = frozenset(skipped)
         self._delay = inter_query_delay
         self._cache = cache
         self._sleep = sleep
@@ -153,10 +148,6 @@ class MultiSourceSearch:
         async def ask(provider: Provider) -> None:
             named = [q for q in queries if sources is None or provider.name in sources.get(q, ())]
             if not named:
-                return
-            if provider.name in self._skipped:
-                # a source that is not asked is stated once, not once for each string
-                report.per_source[provider.name].errors.append(SKIPPED_NO_KEY)
                 return
             started = time.monotonic()
             # Requests of one source go out together up to the number its documentation allows
@@ -273,9 +264,7 @@ class MultiSourceSearch:
         string, so the log and the screening treat the papers as any found by a search."""
         before = self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        finders = [
-            p for p in self._providers if hasattr(p, "related") and p.name not in self._skipped
-        ]
+        finders = [p for p in self._providers if hasattr(p, "related")]
         if not finders:
             report.per_source[self._providers[0].name].errors.append(
                 "no source of this review can follow citations"
@@ -321,9 +310,7 @@ class MultiSourceSearch:
         screening round asks for up to a few hundred DOIs, and one request each cost minutes."""
         before = self._published_before
         report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        finders = [
-            p for p in self._providers if hasattr(p, "lookup") and p.name not in self._skipped
-        ]
+        finders = [p for p in self._providers if hasattr(p, "lookup")]
         found: dict[str, Paper] = {}
         calls = 0
 
@@ -426,10 +413,6 @@ class LiteratureSettings(Protocol):
     literature_published_before: Any
 
 
-#: The sources that are asked only with a key from the run's integrations.
-KEYED = ("semantic_scholar",)
-
-
 def build_literature(
     settings: LiteratureSettings,
     *,
@@ -441,8 +424,9 @@ def build_literature(
     """Create the configured providers.
 
     ``api_keys`` maps a provider name to its key (the keys come with the run); no environment
-    variable is read. A source that needs a key (``KEYED``) and has none is built but not asked: a
-    search that names it records "skipped, no key" for the query.
+    variable is read. A source with a key of its own asks with it; without one it asks at the
+    public rate its documentation allows (Semantic Scholar), and a rate limit is asked again in a
+    later round.
     """
     http = client or httpx.AsyncClient(
         timeout=settings.literature_timeout_sec, follow_redirects=True
@@ -485,6 +469,5 @@ def build_literature(
         sleep=sleep,
         published_before=settings.literature_published_before,
         close=None if client is not None else http.aclose,
-        skipped=[name for name in KEYED if not (api_keys or {}).get(name)],
         source_wait=settings.literature_source_wait_sec,
     )

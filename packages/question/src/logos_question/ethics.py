@@ -92,8 +92,21 @@ def warnings(record: StudyRecord, questions: list[Question], data: DataView | No
 def checklist(
     record: StudyRecord, questions: list[Question], data: DataView | None
 ) -> dict[str, Any]:
-    """The checklist as the researcher sees it: each item with its answer, and the warnings."""
+    """The checklist as the researcher sees it: each item with its answer and whether they knew
+    it (``known``: false when they did not, and the recommended option applied as the assistant's
+    decision), their look at the whole list, and the warnings, an item nobody knew among them."""
     given = answers(record)
+    unknown = [
+        f"{key}: the researcher does not know ({text}); {given[key].choice!r} applies as the "
+        "assistant's decision until they do"
+        for key, text, _ in ITEMS
+        if key in given and not given[key].known  # type: ignore[attr-defined]
+    ]
+    reviews = [
+        {"decision": d.id, "answer": d.choice, "known": d.known}  # type: ignore[attr-defined]
+        for d in record.items(Decision)
+        if d.stop == ETHICS_REVIEW  # type: ignore[attr-defined]
+    ]
     return {
         "items": [
             {
@@ -101,11 +114,15 @@ def checklist(
                 "question": text,
                 "system": does,
                 "answered": key in given,
+                "known": given[key].known if key in given else None,  # type: ignore[attr-defined]
                 "answer": given[key].choice if key in given else None,
             }
             for key, text, does in ITEMS
         ],
-        "warnings": warnings(record, questions, data),
+        # the researcher's look at the whole list before the handoff: it stands for a study that
+        # touches no sensitive data, whose items are not asked one by one
+        "review": reviews[-1] if reviews else None,
+        "warnings": [*warnings(record, questions, data), *unknown],
     }
 
 

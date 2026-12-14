@@ -338,8 +338,8 @@ def full_texts(record: StudyRecord) -> dict[str, FullText]:
 
 
 def source_text(record: StudyRecord, paper: FoundPaper) -> str:
-    """What a quote of ``paper`` is checked against: its abstract, and the methods and results of
-    its full text when one was read."""
+    """What a quote of ``paper`` is checked against: its abstract, and its full text when one was
+    read."""
     read = full_texts(record).get(paper.id)
     return paper.abstract if read is None else f"{paper.abstract}\n\n{read.text}"
 
@@ -365,6 +365,20 @@ def statuses(record: StudyRecord) -> dict[str, str]:
             else EXCLUDED
         )
     return out
+
+
+def rounds_of(record: StudyRecord, paper_id: str) -> list[str]:
+    """The screening rounds of the current protocol a paper passed."""
+    rules = protocol(record)
+    if rules is None or not rules.staged:
+        return []
+    from logos_question.literature import screening
+
+    return [
+        round_name
+        for (paper, round_name), d in screening.decisions(record, rules.id).items()
+        if paper == paper_id and d.outcome == "pass"
+    ]
 
 
 def screening_exclusions(record: StudyRecord) -> dict[str, ScreeningDecision]:

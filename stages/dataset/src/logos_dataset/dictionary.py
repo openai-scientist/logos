@@ -26,6 +26,7 @@ import io
 import re
 import unicodedata
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from html.parser import HTMLParser
 from typing import Any, get_args
 
@@ -308,16 +309,22 @@ def unit_unknown(cleaning: Cleaning) -> bool:
     return any(x.kind == UNIT_UNKNOWN for x in cleaning.limitations())
 
 
-def declare_time_order(cleaning: Cleaning, reason: str, by: str) -> Constraint:
+def declare_time_order(
+    cleaning: Cleaning, reason: str, by: str, evidence: Sequence[Mapping[str, Any]] = ()
+) -> Constraint:
     """Someone settled, from the data's sources, that the rows are in time order: the stages
-    after keep it (validate on later rows only). A random seal made before it now mixes
-    periods: that limitation is written too."""
+    after keep it (validate on later rows only) and read why (``evidence``: refs with the passages
+    quoted from them). A seal by order keeps the order without saying where it comes from, so its
+    constraint does not stand for this one. A random seal made before it now mixes periods: that
+    limitation is written too."""
     if not reason.strip():
         raise CleaningError("say where the time order comes from")
-    made = Constraint(kind="keep_row_order", columns=[], value={"reason": reason.strip(),
-                      "by": by}, based_on=[cleaning.version.id])  # fmt: skip
-    if not any(c.kind == "keep_row_order" and cleaning.version.id in c.based_on
-               for c in cleaning.record.items(Constraint)):  # fmt: skip
+    value: dict[str, Any] = {"reason": reason.strip(), "by": by}
+    if evidence:
+        value["evidence"] = [dict(e) for e in evidence]
+    made = Constraint(kind="keep_row_order", columns=[], value=value,
+                      based_on=[cleaning.version.id])  # fmt: skip
+    if made.id not in {c.id for c in cleaning.record.items(Constraint)}:
         cleaning.record.append(made)
     seal = cleaning.seal
     if (seal is not None and seal.method == "random"

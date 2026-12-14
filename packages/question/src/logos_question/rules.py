@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from logos_question.data_view import DataView
+from logos_question.falsification import PAIRS
 from logos_question.families import (
     CEILING,
     FORMS,
@@ -29,6 +30,8 @@ from logos_question.objects import Decision, Hypothesis, Question
 
 #: The stop at which a person approves a change of meaning of a chosen question.
 MEANING_CHANGE = "meaning_change"
+#: The role the data stage gives a column that says which rows belong to one unit.
+UNIT_ROLE = "unit"
 #: The fields whose change changes what a question asks.
 MEANING = ("text", "family", "targets", "population", "unit")
 
@@ -77,7 +80,7 @@ def question_problems(question: Question, data: DataView | None) -> list[str]:
 def type_problems(question: Question, data: DataView | None) -> list[str]:
     """What the question's type asks of the data and the data does not give: the columns of the
     roles its family needs, columns the data version has, a domain known for any family that
-    reads meaning into columns."""
+    reads meaning into columns, and no column the data stage found to be the unit in a role."""
     problems = []
     if data is not None and data.version is not None:
         for role in REQUIRED_ROLES[question.family]:
@@ -86,6 +89,13 @@ def type_problems(question: Question, data: DataView | None) -> list[str]:
         named = {c for cols in question.targets.values() for c in cols}
         if unknown := sorted(named - data.columns):
             problems.append(f"these columns are not in the data version: {unknown}")
+        units = {c for c, role in data.roles.items() if role == UNIT_ROLE}
+        for role, cols in question.targets.items():
+            if wrong := sorted(units & set(cols)):
+                problems.append(
+                    f"{wrong} is the unit the data stage found (rows of one unit belong "
+                    f"together), not a {role}: say it in the question's unit and split by it"
+                )
         if not data.domain_known and question.family not in WITHOUT_DOMAIN:
             problems.append(
                 "the domain is not known: only describe, explore or structure questions until "
@@ -120,6 +130,64 @@ def look_of(columns: dict[str, list[str]], data: DataView | None) -> tuple[str, 
     return ("after" if looked else "before"), looked
 
 
+def labelled(hypothesis: Hypothesis, data: DataView | None) -> bool:
+    """Whether the look the hypothesis was stated with agrees with the ledger. The label says what
+    was looked at before the statement: a later look at its columns does not change it."""
+    _, known = look_of(hypothesis.columns, data)
+    return set(hypothesis.looked) <= set(known) and hypothesis.look == (
+        "after" if hypothesis.looked else "before"
+    )
+
+
+def direction_of(hypothesis: Hypothesis) -> str | None:
+    """Which way the hypothesis predicts: its ``prediction`` on a pair of columns, else the
+    ``direction`` of its test plan's quantity."""
+    test = hypothesis.test
+    return hypothesis.prediction or (test.direction if test is not None else None)
+
+
+def against_pilot(hypothesis: Hypothesis) -> list[str]:
+    """What the hypothesis's own numbers say of it, computed from the interval its analysis gave
+    and the size that matters to the researcher: facts for who states it and who reads it."""
+    test, said = hypothesis.test, []
+    if test is None:
+        return said
+    if test.needs_new_data:
+        said.append(
+            "no row of this study can test it: it is a request for data, and tells nothing apart "
+            "here"
+        )
+    found = test.expected
+    if found is None:
+        return said
+    span = f"{found.run} puts the quantity at {found.estimate:g} ({found.low:g} to {found.high:g})"
+    direction = direction_of(hypothesis)
+    if (direction == "> 0" and found.high < 0) or (direction == "< 0" and found.low > 0):
+        said.append(f"{span}: the other direction than it predicts")
+    if hypothesis.sesoi is None:
+        return said
+    size = hypothesis.sesoi.value
+    if -size < found.low and found.high < size:
+        if hypothesis.form != "equivalence":
+            said.append(
+                f"{span}, all of it smaller than the {size:g} that matters: the answer these rows "
+                "support is that the difference is too small to matter (form equivalence)"
+            )
+    elif found.low < size and found.high > -size:
+        said.append(
+            f"{span}: that interval holds both differences that matter ({size:g}) and ones that "
+            "do not, so the rows so far settle neither"
+        )
+    elif hypothesis.form == "equivalence":
+        said.append(f"{span}: a difference as large as the {size:g} that matters")
+    if hypothesis.form == "equivalence" and found.high - found.low >= 2 * size:
+        said.append(
+            f"an interval {found.high - found.low:g} wide cannot lie inside ±{size:g}: at this "
+            "precision no result confirms the equivalence"
+        )
+    return said
+
+
 def chain_problems(hypothesis: Hypothesis) -> list[str]:
     """What the hypothesis's chain of reasoning lacks; empty when every link is there."""
     chain, problems = hypothesis.chain, []
@@ -136,13 +204,14 @@ def chain_problems(hypothesis: Hypothesis) -> list[str]:
 
 
 def hypothesis_problems(hypothesis: Hypothesis, data: DataView | None) -> list[str]:
-    """What keeps ``hypothesis`` from standing: its chain, and its look must be the computed one."""
+    """What keeps ``hypothesis`` from standing: its chain, and its label must be its looks'."""
     problems = chain_problems(hypothesis)
     if hypothesis.form not in FORMS:
         problems.append(f"the form is one of {list(FORMS)}, not {hypothesis.form!r}")
-    look, looked = look_of(hypothesis.columns, data)
-    if (hypothesis.look, sorted(hypothesis.looked)) != (look, sorted(looked)):
-        problems.append(f"the look is {look} (looks {looked}), as the ledger records it")
+    if not labelled(hypothesis, data):
+        problems.append(
+            f"the look is {hypothesis.look} (looks {hypothesis.looked}), not as the ledger has it"
+        )
     return problems
 
 
@@ -157,6 +226,12 @@ def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
             f"a {question.family} question holds {least} to {most} hypotheses, not {len(mine)}"
             + where
         )
+    if question.family in PAIRS and (scored := [h.id for h in mine if h.form == "performance"]):
+        problems.append(
+            f"{scored} predict how well a model does: that answers a predict question (target, "
+            f"predictors), not a {question.family} question of its columns; propose the "
+            "question as predict and choose it"
+        )
     if mine and sum(not h.rival for h in mine) != 1:
         problems.append(
             "one hypothesis is the main one; the others are rivals: "
@@ -164,6 +239,11 @@ def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
             "(rival true or false), or withdraw a duplicate with question_withdraw_hypothesis"
         )
     return problems
+
+
+def corrected(decisions: list[Decision]) -> set[str]:
+    """The question versions a person let correct: what was built on one goes on with the next."""
+    return {d.subject for d in decisions if d.stop == MEANING_CHANGE and d.known}
 
 
 def change_problems(old: Question, new: Question, decisions: list[Decision]) -> list[str]:

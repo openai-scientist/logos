@@ -154,10 +154,45 @@ def revise_question(
     old = find(record, question_id)
     fields = old.model_dump(exclude={"id", "version", "based_on", "ceiling", "ceiling_reasons"})
     fields.update(changes)
-    if set(changes) & {"text", "family", "targets", "population", "unit"}:
+    if "chosen_by" not in changes and set(changes) & set(rules.MEANING):
         fields["chosen_by"], fields["main"] = None, False
     fields.update(version=old.version + 1, based_on=[old.id])
     return record.append(_framed(fields, data))  # type: ignore[return-value]
+
+
+def correct(
+    record: StudyRecord,
+    data: DataView | None,
+    question_id: str,
+    *,
+    by: str,
+    reason: str,
+    approval_key: str = "",
+    **changes: Any,
+) -> Question:
+    """The chosen question with its words or scope corrected, as a person approved: it stays the
+    one chosen, and the hypotheses and candidates built on it go on with it."""
+    old = find(record, question_id)
+    if not (old.main and old.chosen_by):
+        raise ValueError("Correct the chosen main question; propose another one otherwise.")
+    changed = {k: v for k, v in changes.items() if v and v != getattr(old, k)}
+    if not changed:
+        raise ValueError("Change at least one field of the question.")
+    made = revise_question(
+        record, data, old.id, **changed, main=True, chosen_by=old.chosen_by, source=old.source
+    )
+    record.append(
+        Decision(
+            stop=rules.MEANING_CHANGE,
+            subject=old.id,
+            choice="corrected",
+            by=by,
+            reason=reason,
+            approval_key=approval_key,
+            based_on=[made.id],
+        )
+    )
+    return made
 
 
 def name_threats(

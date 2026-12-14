@@ -163,6 +163,21 @@ def suite_checks() -> set[str]:
     return {c for c in CHECKS if c not in ON_REQUEST}
 
 
+#: The ``params`` key of an agent's finding that names the kind of error of the catalogue its own
+#: check looked for (``Cleaning.add_finding``): the card counts that kind checked by it.
+COVERS = "covers"
+
+
+def _covered_by_agent(findings: list[Finding]) -> dict[str, list[str]]:
+    """The agent's own checks of each kind of error, by the findings that name it (not rejected)."""
+    out: dict[str, list[str]] = {}
+    for f in findings:
+        kind = f.params.get(COVERS) if f.source == "agent" else None
+        if kind in CATALOGUE and f.check not in out.get(kind, []):
+            out.setdefault(kind, []).append(f.check)
+    return out
+
+
 def coverage(
     findings: Iterable[Finding],
     *,
@@ -174,12 +189,18 @@ def coverage(
     see_also: list[dict[str, Any]] | None = None,
 ) -> Coverage:
     """The card for the findings of one table. ``ran``: the checks run over it (the suite's
-    when it ran). Without an outcome, the kinds that need one do not apply."""
+    when it ran). Without an outcome, the kinds that need one do not apply. A kind the agent's
+    own check looked for (``COVERS``) is checked by it, whatever the library ran."""
     findings = list(findings)
     ran_set = set(ran)
+    own = _covered_by_agent(findings)
     entries: list[dict[str, Any]] = []
     for kind, (name, checks) in CATALOGUE.items():
         entry: dict[str, Any] = {"kind": kind, "name": name, "checks": []}
+        if kind in own:
+            entry.update(state="checked", checks=own[kind], reasons=[])
+            entries.append(entry)
+            continue
         if not checks:
             entry.update(state="unchecked", reasons=["no_check_in_suite"])
             entries.append(entry)

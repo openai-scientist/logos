@@ -580,9 +580,7 @@ async def test_complete_data_run_publishes_and_accepts_the_handoff(harness: Harn
         )
         assert pinned.status_code == 201, pinned.text
         async with harness.factory() as db:
-            loaded = await question_store.load(
-                db, await db.get(Workspace, UUID(question["id"])), capture_data_handoff=True
-            )
+            loaded = await question_store.load(db, await db.get(Workspace, UUID(question["id"])))
             assert loaded.data_handoff.object_id == publication.object_id
             assert loaded.facts["data_constraints"] == manifest["constraints"]
 
@@ -707,8 +705,10 @@ async def test_a_step_learning_from_the_sealed_held_out_part_refuses_the_publica
             harness, client, s, ws, "checks", {"dataset_version_id": intake["id"], "outcome": "y"}
         )
         state = await _preview(harness, client, s, ws, 1)
-        assert state["claim_level"] == "confirmatory" and state["looks_before_seal"] == 0
-        assert state["seal"]["late"] is False
+        assert state["looks_before_seal"] == 0 and state["seal"]["late"] is False
+        # a seal on time is not enough: the claim is the level the handoff reaches, and an
+        # unverified recipe with its timing questions open reaches no confirmation
+        assert state["claim_level"] == "exploratory"
         revision = await _step(client, s, ws, 1, kind="fill_mean", columns=["income"])
         # a step that learns is handed on to the fold: it never enters the table
         (fill,) = revision["steps"]

@@ -187,7 +187,7 @@ def _checked(
             if limited is not None:
                 _append_new(record, [limited])
     if seal is not None:
-        limited = unit_limitation(seal, prof.findings, version)
+        limited = unit_limitation(seal, prof.findings, version, roles)
         if limited is not None:
             _append_new(record, [limited])
     looks_before = record.count(Look)
@@ -220,7 +220,9 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     findings = suite.run(prof, version, gate, positive=positive, p=cleaning.p)
     _append_new(record, findings)
     if cleaning.seal is not None:
-        limited = unit_limitation(cleaning.seal, prof.findings, version)
+        limited = unit_limitation(
+            cleaning.seal, prof.findings, version, roles_of(record, version.id)
+        )
         if limited is not None:
             _append_new(record, [limited])
     made = {f.id for f in findings}

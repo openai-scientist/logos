@@ -215,6 +215,8 @@ class ToolSpec:
     # a reason the call would be refused (None when it would not): such a call changes nothing,
     # so it runs at once and the tool refuses it, with no approval asked of the researcher
     refuses: Callable[[Mapping[str, Any]], Any] | None = None  # str | None, or awaitable of one
+    # it shows the study as it stands at the call: the same call again runs again
+    current: bool = False
 
 
 @dataclass(frozen=True)
@@ -262,6 +264,7 @@ def tool(
     asks: Callable[[Mapping[str, Any]], Any] | None = None,
     waits: Callable[[Mapping[str, Any]], bool] | None = None,
     refuses: Callable[[Mapping[str, Any]], Any] | None = None,
+    current: bool = False,
 ) -> Callable[[Callable[..., Any]], ToolSpec]:
     """Declare a function as an agent tool with its labels; every label must be stated.
 
@@ -273,7 +276,8 @@ def tool(
     takes the call's arguments and returns the expected impact, shown with the approval.
     ``asks`` makes it a question to the researcher (see ``ToolSpec.asks``); the tool reads the
     answer with ``answer_of``. ``refuses`` gives the reason a call would be refused: it then runs
-    at once, refused, without asking for approval (see ``ToolSpec.refuses``)."""
+    at once, refused, without asking for approval (see ``ToolSpec.refuses``). ``current``: the
+    result follows the study, so the same call again runs again (see ``ToolSpec.current``)."""
 
     def wrap(fn: Callable[..., Any]) -> ToolSpec:
         labels = Labels(reads_outcome, _tier(changes_data), decision)
@@ -288,6 +292,7 @@ def tool(
             asks=asks,
             waits=waits,
             refuses=refuses,
+            current=current,
         )
 
     return wrap
@@ -436,6 +441,19 @@ def assistant_work(node: Any) -> bool:
     if isinstance(node, list | tuple):
         return any(assistant_work(v) for v in node if not isinstance(v, str))
     return False
+
+
+def _invalid(error: Exception) -> str:
+    """What was wrong with the arguments, so the model can correct its call: each field and why,
+    never the value it sent."""
+    errors = getattr(error, "errors", None)
+    if not callable(errors):
+        return f"invalid arguments ({type(error).__name__})"
+    fields = [
+        f"{'.'.join(str(p) for p in e.get('loc', ())) or 'arguments'}: {e.get('msg')}"
+        for e in errors(include_input=False, include_url=False)
+    ]
+    return "invalid arguments: " + "; ".join(fields)
 
 
 def _refs(refs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1747,6 +1765,10 @@ class Runtime:
 
     def _guarded(self, spec: ToolSpec, who: tuple[str, str] | None = None) -> FunctionTool:
         schema = function_schema(spec.fn, name_override=spec.name)
+        if ev.WHY in (schema.params_json_schema.get("properties") or {}):
+            # the runtime adds ``why`` to every call and takes it out before the tool runs: a
+            # parameter of that name would never reach the tool
+            raise ValueError(f"tool {spec.name}: {ev.WHY!r} is the runtime's, name it otherwise")
         labels = spec.labels
 
         async def ask_researcher(
@@ -1866,13 +1888,10 @@ class Runtime:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
             args, kwargs = schema.to_call_args(parsed)
         except Exception as exc:
-            return await finish(
-                "failed",
-                f"invalid arguments ({type(exc).__name__})",
-                extra={"reason": "invalid_arguments"},
-            )
+            return await finish("failed", _invalid(exc), extra={"reason": "invalid_arguments"})
         again = None
-        if labels.changes_data is None and not labels.decision and spec.asks is None:
+        repeatable = labels.changes_data is None and not labels.decision and spec.asks is None
+        if repeatable and not spec.current:
             again = digest([spec.name, given])
             if again in self._ran:  # the same call twice: the first answer, not a second run
                 note = {

@@ -221,6 +221,23 @@ def test_a_random_seal_over_repeated_units_is_a_limitation_and_never_confirmatio
     assert not [x for x in grouped.limitations() if x.kind == UNITS_SPLIT]
 
 
+def test_a_unit_split_follows_the_roles_settled_after_the_seal(tmp_path):
+    from logos_dataset.dictionary import propose_meaning
+
+    record, cleaning = _checked(tmp_path, _visits(), seal="random:0.2")
+    (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    first, *rest = limited.columns
+    for column in rest:  # settled as measured on the unit, never naming it
+        propose_meaning(cleaning, column=column, meaning="measured", role="measure", by="ana")
+    (narrowed,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    assert narrowed.columns == [first] and narrowed.id == limited.id
+    assert all(c not in narrowed.text for c in rest)
+    propose_meaning(cleaning, column=first, meaning="measured", role="measure", by="ana")
+    assert not [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    state = handoff.readiness(cleaning, _clean_verdict(cleaning))
+    assert _condition(state, "confirmation", "units_kept_together")["holds"] is True
+
+
 # ---- blind cleaning -----------------------------------------------------------------------------
 
 

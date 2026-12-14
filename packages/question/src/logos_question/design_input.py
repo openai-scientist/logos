@@ -23,45 +23,12 @@ class InputRefused(ValueError):
         self.code = code
 
 
-def _question_target(question: dict[str, Any], specs: Any) -> dict[str, Any]:
-    """The one design target of a handoff with no hypothesis: the question itself, in its own
-    words and with when it counts as answered. It predicts nothing, so it names no prediction
-    and no refuting result (a describe or measure question has none to name)."""
-    if not isinstance(specs, list) or len(specs) != 1 or not isinstance(specs[0], dict):
-        raise InputRefused(
-            "This handoff has no hypothesis: supply the design fields for its question, once",
-            code="INPUT_INCOMPLETE",
-        )
-    spec = specs[0]
-    named = spec.get("id") not in (None, question.get("id"))
-    if named or spec.get("kind") not in (None, "question"):
-        raise InputRefused(f"The design target must be the question {question.get('id')}")
-    if "prediction" in spec or "falsification" in spec:
-        raise InputRefused("A question makes no prediction: hand on a hypothesis to test one")
-    # the question stage's words when it gave them; else the researcher's, given here
-    answered_when = (question.get("done_when") or "").strip() or spec.get("answered_when")
-    if not answered_when:
-        raise InputRefused(
-            "The question does not say when it is answered: give answered_when",
-            code="INPUT_INCOMPLETE",
-        )
-    return {
-        **spec,
-        "kind": "question",
-        "id": question["id"],
-        "statement": question["text"],
-        "answered_when": answered_when,
-    }
-
-
 def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str, Any]:
     document = read_snapshot(snapshot)
     approved = {h["id"]: h for h in document["hypotheses"]}
     specs = fields.get("hypotheses")
     if not approved:
-        return _validated(
-            fields, snapshot, at, [_question_target(document.get("question") or {}, specs)]
-        )
+        raise InputRefused("The handoff holds no hypothesis: design tests a hypothesis")
     if not isinstance(specs, list) or not specs:
         raise InputRefused(
             "Supply the design fields for at least one approved hypothesis", code="INPUT_INCOMPLETE"
@@ -104,8 +71,10 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
             "statement": original["statement"],
             "falsification": original["refuted_if"],
         }
-        if original["prediction"] is not None:
-            model["prediction"] = original["prediction"]
+        test = original.get("test") or {}
+        given = original["prediction"] or test.get("supports") or test.get("direction")
+        if given and "prediction" not in spec:
+            model["prediction"] = given
         hypotheses.append(model)
     return _validated(fields, snapshot, at, hypotheses)
 

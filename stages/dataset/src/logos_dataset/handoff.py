@@ -31,6 +31,7 @@ Publishing a version (frozen) comes with the version lifecycle, not here."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Any, Literal, get_args
 
 import pandas as pd
@@ -1019,6 +1020,9 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
                 **_settled(answered.by if answered is not None else None),
             }
         )
+    # an order settled from the sources says why: the seal's own, with no word on it, adds nothing
+    if any(_order_settled(c) for c in out):
+        out = [c for c in out if c["kind"] != "keep_row_order" or c["columns"] or c["value"]]
     given_kinds = {(c["kind"], tuple(c["columns"])) for c in out}
     meant = role_meanings(cleaning.record, cleaning.version.id)
     for kind, columns, value, based_on in _from_roles(cleaning):
@@ -1041,6 +1045,10 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
             }
         )
     return out
+
+
+def _order_settled(constraint: Mapping[str, Any]) -> bool:
+    return constraint["kind"] == "keep_row_order" and bool(constraint["value"])
 
 
 def _settled(by: str | None) -> dict[str, Any]:

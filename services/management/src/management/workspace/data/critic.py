@@ -433,7 +433,8 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
 
     # 1. the blind analysis: its own run, its own sandbox, only what the library and the
     #    researcher made, and the blind guardrail on every result
-    blind_box = await data_sandbox_module.data_sandbox(context)
+    # no table after the recipe: it is the assistant's work
+    blind_box = await data_sandbox_module.data_sandbox(context, clean=False)
     reading = _reading_tools(context, actor)
     runtime = _runtime(
         critic,

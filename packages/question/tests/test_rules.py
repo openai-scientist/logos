@@ -186,6 +186,26 @@ def test_an_unknown_column_is_refused():
     assert "not in the data version" in rules.question_problems(question, data)[0]
 
 
+def test_the_unit_the_data_stage_found_fills_no_role_of_a_question():
+    from dataclasses import replace
+
+    data = replace(data_view.read(_record()), roles={"year": "unit"})
+    question = _question("compare", {"group": ["year"], "measure": ["gpa"]}, "association")
+    (problem,) = rules.question_problems(question, data)
+    assert "['year'] is the unit the data stage found" in problem and "not a group" in problem
+    assert rules.question_problems(_question(), data) == []
+
+
+def test_a_performance_hypothesis_answers_a_predict_question_only():
+    compare = _question("compare", {"group": ["year"], "measure": ["gpa"]}, "association")
+    scored = _hypothesis(compare).model_copy(update={"form": "performance"})
+    assert any("propose the question as predict" in p
+               for p in rules.set_problems(compare, [scored]))  # fmt: skip
+    predict = _question("predict", {"target": ["gpa"], "predictors": ["year"]}, "association")
+    on_predict = scored.model_copy(update={"question": predict.id})
+    assert not any("as predict" in p for p in rules.set_problems(predict, [on_predict]))
+
+
 def test_an_uncertain_domain_only_the_agent_read_allows_structure_questions_only():
     data = data_view.read(_record(certainty="uncertain"))
     assert not data.domain_known
@@ -233,9 +253,21 @@ def test_the_look_is_computed_from_the_ledger():
     question = _question()
     look, looked = rules.look_of({"outcome": ["gpa"]}, data)
     assert look == "after" and len(looked) == 1
-    declared_before = _hypothesis(question)
-    assert "the look is after" in rules.hypothesis_problems(declared_before, data)[0]
-    assert rules.hypothesis_problems(_hypothesis(question, look="after", looked=looked), data) == []
+    after = _hypothesis(question, look="after", looked=looked)
+    assert rules.hypothesis_problems(after, data) == []
+    wrong = after.model_copy(update={"look": "before"})
+    assert "the look is before" in rules.hypothesis_problems(wrong, data)[0]
+
+
+def test_a_look_after_the_statement_leaves_its_label_standing():
+    first = data_view.read(_record(looked=[("gpa", "year")]))
+    look, looked = rules.look_of({"outcome": ["gpa"]}, first)
+    stated = _hypothesis(_question(), look=look, looked=looked)
+    later = data_view.read(_record(looked=[("gpa", "year"), ("gpa",)]))
+    assert len(later.looks_of({"gpa"})) == 2
+    assert rules.labelled(stated, later)
+    assert rules.labelled(_hypothesis(_question()), later)  # stated before any look
+    assert not rules.labelled(stated.model_copy(update={"looked": ["look-unknown"]}), later)
 
 
 def test_hypotheses_are_counted_by_family_with_one_main():
@@ -279,3 +311,27 @@ def test_a_hypothesis_takes_one_of_the_four_forms():
     assert not [p for p in rules.hypothesis_problems(_hypothesis(q), None) if "form" in p]
     odd = _hypothesis(q).model_copy(update={"form": "direction"})
     assert any("form" in p for p in rules.hypothesis_problems(odd, None))
+
+
+def test_code_says_when_a_hypothesis_departs_from_its_own_analysis():
+    plan = dict(quantity="AP a minus b", unit="row", rows="set aside", supports="s", refutes="r",
+                undecided="u", direction="> 0")  # fmt: skip
+    size = {"value": 0.01, "metric": "AP", "source": "the researcher"}
+
+    def said(low, high, form="performance", **test):
+        expected = {"estimate": (low + high) / 2, "low": low, "high": high, "run": "run-1"}
+        base = _hypothesis(_question()).model_dump()
+        base |= {"form": form, "sesoi": size, "test": {**plan, "expected": expected, **test}}
+        h = Hypothesis(**base)
+        return " ".join(rules.against_pilot(h))
+
+    assert "too small to matter" in said(-0.008, 0.002)
+    assert said(-0.008, 0.002, form="equivalence") == ""
+    assert "settle neither" in said(-0.002, 0.02)
+    assert said(0.012, 0.02) == ""
+    assert "the other direction" in said(-0.03, -0.02)
+    assert "as large as" in said(0.012, 0.02, form="equivalence")
+    assert "no result confirms" in said(-0.0065, 0.0184, form="equivalence")
+    assert "no result confirms" not in said(-0.0065, 0.0184)
+    assert "no result confirms" not in said(-0.002, 0.012, form="equivalence")
+    assert "no row of this study" in said(0.012, 0.02, needs_new_data=True)

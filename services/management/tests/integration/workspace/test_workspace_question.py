@@ -5,7 +5,6 @@ and nothing is written to the data Workspace."""
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
-    hand_on,
     intake_of,
     open_data,
     records,
@@ -56,9 +55,8 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         assert chosen.status_code == 201, chosen.text
         assert chosen.json()["data"]["main"] is True
 
-        handed = await client.get(f"{base}/handoff")
-        assert handed.status_code == 200, handed.text
-        assert handed.json()["data"]["question"]["text"] == "What share of clients subscribe?"
+        owed = await client.get(f"{base}/handoff")
+        assert owed.status_code == 422 and "2 to 4 hypotheses" in owed.text, owed.text
 
         # the phases go in order, each once its minimum holds
         skip = await client.post(
@@ -87,8 +85,6 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         assert progress["current"] == "question"
         assert progress["summaries"][-1]["text"] == "framed"
         assert progress["limitations"] == carried
-        handed = await client.get(f"{base}/handoff")
-        assert handed.json()["data"]["limitations"] == carried
         back = await client.post(
             phases_url, json={"to": "context", "summary": "back"}, headers=s.headers
         )
@@ -290,11 +286,17 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert by_id[read["id"]]["verification"] == "verified"
         assert by_id[hypothesis["id"]]["type"] == "inference"
         assert registry["counts"]["by_type"]["literature"] == 1
-        done = await phase("hypothesis")
-        # a phase after the current one shows not_started: whether it is done is its decision
-        assert done["decision"] == "complete", [
-            (e["key"], e["why"]) for e in done["exit"] if not e["met"]
-        ]
+        # a question holds 2 to 4 hypotheses: one alone does not stand
+        assert {e["key"]: e["met"] for e in (await phase("hypothesis"))["exit"]}[
+            "standing"
+        ] is False
+        await post("/hypotheses", {**body, "statement": "Recency only marks clients who were "
+                                   "already keen: it adds nothing once past campaigns are held",
+                                   "rival": True, "chain": chain,
+                                   "rival_prediction": "no rise past campaigns"})  # fmt: skip
+        done = {e["key"]: e for e in (await phase("hypothesis"))["exit"]}
+        assert done["standing"]["met"] is True, done["standing"]["why"]
+        assert "no main question" in done["challenged"]["why"]  # it waits for the choice
 
         critique = await post("/critique")
         assert critique["state"] == "not_independent"  # the critic is the assistant's model
@@ -312,18 +314,30 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         # choosing is not what the reviewer read: the review stays current
         assert (await phase("critique"))["critique"] == "not_independent"
         await decide("ethics_review", "answers still hold")  # the study may be sensitive
-        handed = await hand_on(harness, client, s, ws["id"])
-        assert handed["document"]["question"]["id"] == chosen["id"]
-        assert len(handed["document"]["hypotheses"]) == 1
-        assert handed["document"]["question"]["feasibility"]
-        assert len(handed["document"]["question"]["dag"]) == 3
-        assert handed["document"]["purpose"]["if_b"] == "call all"
-        assert handed["document"]["hypotheses"][0]["confirm_on"] in (
+        draft = await client.get(f"{base}/handoff")
+        assert draft.status_code == 200, draft.text
+        handed = draft.json()["data"]
+        assert handed["question"]["id"] == chosen["id"]
+        assert len(handed["hypotheses"]) == 2
+        assert handed["question"]["feasibility"]
+        assert len(handed["question"]["dag"]) == 3
+        assert handed["purpose"]["if_b"] == "call all"
+        assert handed["hypotheses"][0]["confirm_on"] in (
             "the same rows",
             "unseen rows",
             "new data or a replication",
         )
-        assert (await phase("critique"))["handed"] is True  # handing on is its own action
+        # design takes it only after a review by another model, with the data's handoff pinned
+        missing = {c["name"] for level in handed["readiness"]["levels"]
+                   for c in level["conditions"] if not c["holds"]}  # fmt: skip
+        assert handed["readiness"]["level"] is None and missing == {"critique", "data"}
+        runs_url = f"{s.base}/{ws['id']}/runs"
+        run = await client.post(runs_url, json={"title": "Hand on"}, headers=s.headers)
+        finish = f"{runs_url}/{run.json()['data']['id']}/finish"
+        refused = await client.post(finish, json={"status": "completed"}, headers=s.headers)
+        assert refused.status_code != 200, refused.text
+        assert not [r for r in await records(harness, ws["id"])
+                    if r.object_kind == "question.handed"]  # fmt: skip
 
         edited = await client.patch(
             f"{base}/questions/{chosen['id']}",
@@ -332,26 +346,3 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         )
         assert edited.status_code == 201, edited.text
         assert edited.json()["data"]["chosen_by"] is None  # a change of meaning loses the choice
-        assert (await phase("critique"))["handed"] is False
-
-
-async def test_a_stop_is_handed_on_as_a_valid_result(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        await _checked_data(harness, client, s)
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
-        base = f"{s.base}/{ws['id']}/question"
-        phases_url = f"{s.base}/{ws['id']}/phases"
-        assert (await client.get(f"{base}/handoff")).status_code == 422
-        stop = await client.post(
-            f"{base}/stop",
-            json={"why": "no column says whether a client was called", "needs": ["call log"]},
-            headers=s.headers,
-        )
-        assert stop.status_code == 201, stop.text
-        document = (await hand_on(harness, client, s, ws["id"]))["document"]
-        assert document["outcome"] == "stopped" and document["stopped"]["needs"] == ["call log"]
-        phases = (await client.get(phases_url)).json()["data"]["phases"]
-        critique = next(p for p in phases if p["key"] == "critique")
-        assert critique["handed"] is True
-        assert {e["key"]: e["met"] for e in critique["exit"]}["chosen"] is True

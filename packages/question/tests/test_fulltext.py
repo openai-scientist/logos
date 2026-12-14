@@ -1,5 +1,5 @@
 """The full-text fetch, ported from the old stage with its tests: no request reaches a host the
-guards refuse (redirect hops included), and an allowed host gives the methods and results."""
+guards refuse (redirect hops included), and an allowed host gives the paper's text."""
 
 import httpx
 import pytest
@@ -29,7 +29,6 @@ async def fetch(handler, url="https://europepmc.org/article/1", **kw):
         resolve=kw.pop("resolve", _no_dns),
         max_bytes=kw.pop("max_bytes", 1_000_000),
         timeout_sec=5,
-        max_chars=kw.pop("max_chars", 30_000),
         transport=httpx.MockTransport(spy),
         pdf_text=kw.pop("pdf_text", None),
     )
@@ -44,12 +43,12 @@ def page(request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, text=PAGE, headers=HTML)
 
 
-async def test_an_allowed_host_gives_the_methods_and_results_only():
+async def test_an_allowed_host_gives_the_whole_paper_without_the_page_around_it():
     text, seen = await fetch(page)
     assert seen == ["europepmc.org"]
     assert text is not None
     assert "412 students" in text and "r = 0.31" in text
-    assert "Remote work is common" not in text and "Limits are many" not in text
+    assert "Remote work is common" in text and "Limits are many" in text
     assert "secret" not in text and "Login" not in text
 
 
@@ -125,7 +124,7 @@ References
 Smith 2020."""
 
 
-async def test_a_pdf_is_read_by_the_platform_reader_from_methods_to_the_references():
+async def test_a_pdf_is_read_by_the_platform_reader_whole():
     read: list[bytes] = []
 
     async def reader(data: bytes) -> str:
@@ -138,8 +137,7 @@ async def test_a_pdf_is_read_by_the_platform_reader_from_methods_to_the_referenc
 
     text, _ = await fetch(pdf, url="https://arxiv.org/pdf/2401.00001", pdf_text=reader)
     assert read == [b"%PDF-1.7"]
-    assert text.startswith("2. Methods") and "0.3 points lower" in text
-    assert "Smith 2020" not in text and "Introduction" not in text
+    assert text == PDF_TEXT
 
 
 async def test_an_http_address_a_source_gave_is_asked_over_https():
@@ -178,3 +176,21 @@ async def test_without_an_allowlist_a_name_resolving_inside_is_never_requested()
     assert text is None and seen == ["repository.example.edu"]
     assert (await fetch(page, url="https://inside.example.com/a", allowed=None,
                         resolve=resolve)) == (None, [])  # fmt: skip
+
+
+async def test_a_long_paper_is_kept_whole_and_read_where_it_speaks_of_a_word():
+    from logos_question.literature.fulltext import places
+
+    late = "One-hot\nencoder lagged by 1.59% in logistic regression."
+
+    async def reader(data: bytes) -> str:
+        return "Methods\n" + "word " * 20_000 + "\nReferences\nSmith.\nAppendix\n" + late
+
+    def pdf(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"%PDF-1.7", headers={"content-type": "application/pdf"})
+
+    text, _ = await fetch(pdf, url="https://arxiv.org/pdf/2401.00001", pdf_text=reader)
+    assert text.endswith(late)
+    (spot,) = places(text, "one-hot encoder")
+    assert "1.59%" in spot["text"] and late in text[spot["start"] :]
+    assert places(text, "absent") == places(text, " ") == []

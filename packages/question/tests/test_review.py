@@ -340,7 +340,10 @@ def test_matrix_counts_linked_reports_once_and_gap_names_its_corpus():
     )
     assert synthesis.gap_issues(record, gap) == []
     review.log_search(record, queries=["new scope"], found=0, records=[], errors=[], by=AGENT)
-    assert any("corp" in issue.lower() for issue in synthesis.gap_issues(record, gap))
+    assert synthesis.gap_issues(record, gap) == []  # a search that kept nothing changes nothing
+    unseen = record.append(SourceCard(title="Third cohort", included=True, reason="on topic",
+                                      proposed_by=AGENT))  # fmt: skip
+    assert any(unseen.id in issue for issue in synthesis.gap_issues(record, gap))
 
 
 def test_literature_progress_survives_a_partial_batch_and_a_missing_full_text():
@@ -570,3 +573,44 @@ def test_findings_added_to_a_checked_card_retain_the_exact_source_version():
     )
     assert made.source_version == source.id and made.passage == "Working students"
     assert made.based_on == [card.id, source.id]
+
+
+def test_a_paper_read_in_full_says_what_it_shows_for_each_candidate_answer():
+    from logos_question import hypothesis_candidates
+    from logos_question.objects import Bearing, FullText
+
+    record = MemoryRecord()
+    review.write_protocol(record, include=["students"], by=PERSON, staged=True, kind="scoping")
+    asked = record.append(Question(text="Does one code beat the other?", source="researcher",
+                                   kind="describe", family="describe", ceiling="describe",
+                                   proposed_by=AGENT))  # fmt: skip
+    first, second = hypothesis_candidates.propose(record, None, asked.id, [
+        hypothesis_candidates.CandidateInput(
+            statement=statement, mechanism="m", expected_observation="o", distinguishes="d",
+            check="c")
+        for statement in ("Code A wins.", "Code B wins.")
+    ], by=AGENT)  # fmt: skip
+    review.log_search(record, queries=["codes"], found=1, records=_found("p1"), errors=[], by=AGENT)
+    _eligible(record)
+    text = "We define code A. Code A ranked first; code B ranked last."
+    record.append(FullText(paper="p1", url="u", by=AGENT, text=text))
+    screening.batch(record, round_name="full_text", by=AGENT, items=[
+        {"paper_id": "p1", "outcome": "pass", "criterion": "include_1", "reason": "Compares",
+         "locator": "Results"}])  # fmt: skip
+    fields = dict(paper_id="p1", depth="full_text", population="p", study_design="benchmark",
+                  measure="rank", locator="Results", by=AGENT, claim="A beats B")  # fmt: skip
+    # an answer the paper tested is not passed over by quoting only its definitions
+    with pytest.raises(ValueError, match="Missing: .*Code A wins.*Code B wins"):
+        synthesis.extract(record, quote="We define code A.", direction="not_tested", **fields)
+    said = [Bearing(candidate=first.id, direction="supports", quote="Code A ranked first"),
+            Bearing(candidate=second.id, direction="against", quote="code B fell")]  # fmt: skip
+    with pytest.raises(ValueError, match="word for word"):
+        synthesis.extract(record, quote="Code A ranked first", direction="supports",
+                          bears_on=said, **fields)  # fmt: skip
+    said[1] = said[1].model_copy(update={"quote": "code B ranked last"})
+    synthesis.extract(record, quote="Code A ranked first", direction="supports", bears_on=said,
+                      **fields)  # fmt: skip
+    shown = {c["id"]: c["literature"][0]["direction"] for c in hypothesis_candidates.view(record)}
+    assert shown == {first.id: "supports", second.id: "against"}
+    # said once, a second passage of the same paper needs no second round
+    synthesis.extract(record, quote="code B ranked last", direction="supports", **fields)

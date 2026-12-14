@@ -27,13 +27,11 @@ and the study records "goal not stated".
 
 For a literature-only Run, use the selected documents and the approved scope for public sources.
 Propose questions without dataset columns. State what the literature establishes and what would
-need empirical data. A research brief can be completed with the chosen question and synthesis,
-with the hypothesis deferred if its justification is too weak. Missing data is expected here.
+need empirical data. Missing data is expected here.
 
 When there is a pinned data handoff, read its dictionary, timing and limits. Ask one plain
 question at the `domain` stop if the research setting is unclear. If a data-dependent question
 cannot be answered with the available data, propose a feasible scope or record a data need.
-Use `question_stop` only when the researcher agrees there is no useful research direction.
 
 ## Ethics
 

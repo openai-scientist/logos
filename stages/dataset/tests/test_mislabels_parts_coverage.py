@@ -98,6 +98,34 @@ def test_the_coverage_card_gives_every_kind_of_error_one_of_three_states(tmp_pat
     assert reasons == ["no_item_block"]
 
 
+def test_a_kind_the_library_leaves_unchecked_is_checked_by_the_agents_own_run(tmp_path):
+    from logos_dataset.cleaning import CleaningError
+    from logos_dataset.runs import add_run
+
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    run = add_run(
+        record, command="python3 units.py", image="img", status="ok", version_id=version.id,
+        output={"columns_on_two_scales": 0},
+    )  # fmt: skip
+    with pytest.raises(CleaningError, match="no kind of error"):
+        cleaning.add_finding(
+            name="units", kind="unit_scale_screen", columns=[], evidence_id=run.id,
+            reason="no column holds two scales", covers="units",
+        )  # fmt: skip
+    cleaning.add_finding(
+        name="units", kind="unit_scale_screen", columns=[], evidence_id=run.id,
+        reason="no column holds two scales", covers="unit_errors",
+    )  # fmt: skip
+    entry = next(e for e in cleaning.coverage().entries if e["kind"] == "unit_errors")
+    assert entry["state"] == "checked" and entry["checks"] == ["agent:units"]
+    # a finding of the agent that names no kind changes no state of the card
+    others = {
+        e["kind"]: e["state"] for e in cleaning.coverage().entries if e["kind"] != "unit_errors"
+    }
+    assert others["label_errors"] == "unchecked"
+
+
 def test_opening_one_split_spends_the_rows_it_shares_with_another_split_of_the_file(tmp_path):
     ledger = MemoryPartLedger()
     frame = bank_like()  # a stratified seal is rebuilt from the table it sealed
