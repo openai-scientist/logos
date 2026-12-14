@@ -149,8 +149,11 @@ def screen(record: StudyRecord, card: SourceCard) -> SourceCard:
         passed = screening.decisions(record, rules.id)
         full = passed.get((card.paper, "full_text"))
         abstract = passed.get((card.paper, "abstract"))
-        if rules.review == "systematic" and (full is None or full.outcome != "pass"):
-            raise ValueError("A systematic review includes a report after it passes full text.")
+        if rules.review == "systematic" and (full is None or full.outcome == "pending"):
+            raise ValueError(
+                "A systematic review includes a report after its full text: pass it, or record "
+                "the full text unavailable to keep it on its abstract."
+            )
         if not (full and full.outcome == "pass") and not (abstract and abstract.outcome == "pass"):
             raise ValueError("Record an eligible abstract or full text before making a kept card.")
         if full is not None and full.outcome == "exclude":

@@ -247,3 +247,32 @@ def test_pending_title_allows_abstract_review_to_proceed():
     record = _record("paper")
     _screen(record, "paper", "title", "pending")
     assert work.progress(record)["items"][0]["next_action"] == "screen_abstract"
+
+
+def test_a_systematic_review_keeps_a_paper_on_its_abstract_once_its_full_text_is_unavailable():
+    record = _record("paper", kind="systematic")
+    _screen(record, "paper", "title")
+    _screen(record, "paper", "abstract")
+    protocol = review.protocol(record)
+    assert (
+        screening.eligible_depth(protocol, screening.decisions(record, protocol.id), "paper")
+        is None
+    )
+    _screen(record, "paper", "full_text", outcome="unavailable")
+    current = screening.decisions(record, protocol.id)
+    assert screening.eligible_depth(protocol, current, "paper") == "abstract"
+
+
+def test_the_handoff_says_which_kept_papers_rest_on_their_abstract():
+    from logos_question.handoff import _unscreened
+
+    record = _record("paper", staged=False)
+    record.append(
+        SourceCard(
+            paper="paper", title="paper", included=True, quote="Working students",
+            quote_checked=True, criterion="students", reason="Relevant",
+            proposed_by="person:test", evidence_depth="abstract",
+        )
+    )  # fmt: skip
+    (said,) = [line for line in _unscreened(record) if "abstract only" in line]
+    assert "paper" in said

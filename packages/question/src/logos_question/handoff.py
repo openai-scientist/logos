@@ -414,8 +414,23 @@ def _unscreened(record: StudyRecord) -> list[str]:
     judgement, what it left is shown."""
     left = review.prisma(record)["not_screened"]
     scoped = review.scoped(record)
-    return ([f"literature: {left} papers the searches found were not screened"] if left else []) + (
-        [scoped.reason] if scoped else []
+    on_abstract = sorted(
+        c.paper or c.id
+        for c in current_cards(record)
+        if c.included and c.evidence_depth == "abstract"
+    )
+    return (
+        ([f"literature: {left} papers the searches found were not screened"] if left else [])
+        + ([scoped.reason] if scoped else [])
+        + (
+            [
+                f"literature: {len(on_abstract)} kept papers rest on their abstract only, their "
+                f"full text not read ({', '.join(on_abstract)}): their findings are as reported "
+                "there, without the methods and results a full text gives"
+            ]
+            if on_abstract
+            else []
+        )
     )
 
 

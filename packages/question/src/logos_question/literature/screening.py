@@ -76,14 +76,18 @@ def earlier_rounds_allow(
 def eligible_depth(
     protocol: Protocol, current: dict[tuple[str, str], ScreeningDecision], paper: str
 ) -> str | None:
-    """The highest depth this report may support under the current decisions."""
+    """The highest depth this report may support under the current decisions: the full text it
+    passed, else its abstract, which a systematic review takes only once the full text proved
+    unavailable (carried to the handoff as a limitation)."""
     full = current.get((paper, "full_text"))
     if full is not None and full.outcome == "exclude":
         return None
     if full is not None and full.outcome == "pass":
         return "full_text"
     abstract = current.get((paper, "abstract"))
-    if protocol.review != "systematic" and abstract is not None and abstract.outcome == "pass":
+    unread = full is not None and full.outcome == "unavailable"
+    passed = abstract is not None and abstract.outcome == "pass"
+    if passed and (protocol.review != "systematic" or unread):
         return "abstract"
     return None
 

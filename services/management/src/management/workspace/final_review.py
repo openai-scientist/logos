@@ -104,7 +104,9 @@ async def _events(db, workspace_id, run):
 
 
 def _rounds_used(events):
-    return sum(row.kind == ENDED and row.payload.get("state") == "done" for row in events)
+    """Every round that ended counts against the budget, one that failed too: a critic failing
+    again and again is not run without end."""
+    return sum(row.kind == ENDED for row in events)
 
 
 def _active_attempt(events):

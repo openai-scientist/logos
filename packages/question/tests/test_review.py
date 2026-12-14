@@ -407,8 +407,8 @@ def test_literature_progress_survives_a_partial_batch_and_a_missing_full_text():
     assert progress["stages"]["title"]["pending"] == 1
     assert progress["stages"]["full_text"]["unavailable"] == 1
     assert progress["stages"]["title"]["not_started"] == 1
-    with pytest.raises(ValueError, match="full text"):
-        review.screen(record, _card(criterion="working students", paper="p1"))
+    # its full text unavailable, a systematic review keeps it on its abstract, as a limitation
+    review.screen(record, _card(criterion="working students", paper="p1"))
     changed = review.write_protocol(
         record,
         include=["working students in year one"],

@@ -1435,8 +1435,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         in its results, discussion and appendices: read those before you say it does not report
         something. Record the resulting full-text
         screening with question_screen_round. An unavailable copy gives a reason to record in
-        that round. Unless the review is systematic, an abstract can still be used with its
-        limitation."""
+        that round. Its abstract can still be used, with its limitation (a systematic review
+        once the full text is recorded unavailable)."""
         found, read, protocol, scoped_run = await look(
             lambda r: (review.found(r), review.full_texts(r), review.protocol(r), r.run_id)
         )
@@ -1469,11 +1469,10 @@ def question_toolkit(context) -> list[ToolSpec]:
                             "paper_id": paper_id,
                             "reason": reason,
                             "next_action": (
-                                "Record full_text as unavailable with the same reason. Unless the "
-                                "review is systematic, its abstract can still be used with its "
-                                "limitation: note "
+                                "Record full_text as unavailable with the same reason. Its "
+                                "abstract can still be used with its limitation: note "
                                 "the result it reports (question_note_paper, read abstract)."
-                                if paper.abstract and protocol.review != "systematic"
+                                if paper.abstract
                                 else "Record full_text as unavailable with the same reason."
                             ),
                         },
