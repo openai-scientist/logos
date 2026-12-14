@@ -160,8 +160,11 @@ The Evidence Registry (`GET /workspaces/{w}/data/evidence?type=&verification=&st
 
 **HWS.** Every HWS Run ends with the independent review; there is no flag. The review starts by
 itself in the background when the Workspace enters its last phase (Critique), and the assistant
-waits for it before the handoff. `POST /question/critique` runs it on demand (one round per Run,
-`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `1`; outside a Run it has no round limit). The handoff
+waits for it before the handoff. `POST /question/critique` runs it on demand, within a budget of
+rounds per Run (`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `3`; outside a Run it has no round
+limit). A round after the first runs only on work that changed since the last review (a question
+or hypothesis revised or added, or a last round that did not end): otherwise `409
+REVIEW_UNCHANGED`; a spent budget answers `409 REVIEW_LIMIT`. Both say what to do instead. The handoff
 is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
 `status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
 document. A review that is `not_independent` (no critic model, or the assistant's own) lets the

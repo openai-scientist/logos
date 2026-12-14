@@ -38,6 +38,7 @@ from logos_question import (
     synthesis,
 )
 from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING
+from logos_question.families import Family
 from logos_question.handoff import REQUEST_BACK
 from logos_question.literature import fulltext, screening, trace
 from logos_question.literature import note as paper_note
@@ -52,6 +53,8 @@ from logos_question.objects import (
     FullText,
     Gap,
     GapJustification,
+    GapKind,
+    Prediction,
     ProposedSources,
     ScreeningRound,
     SearchRun,
@@ -1201,7 +1204,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Follow the citations of studies",
     )
     async def question_follow_citations(
-        paper_ids: list[str], directions: list[str], limit: int = 20
+        paper_ids: list[str],
+        directions: list[Literal["references", "cited_by"]],
+        limit: int = 20,
     ) -> Result:
         """Follow citations from studies the review found (snowballing): ``references`` gives the
         papers they cite, ``cited_by`` the later papers that cite them. ``paper_ids``: found
@@ -1433,7 +1438,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         in its results, discussion and appendices: read those before you say it does not report
         something. Record the resulting full-text
         screening with question_screen_round. An unavailable copy gives a reason to record in
-        that round. In a rapid review, an abstract can still be used with its limitation."""
+        that round. Unless the review is systematic, an abstract can still be used with its
+        limitation."""
         found, read, protocol, scoped_run = await look(
             lambda r: (review.found(r), review.full_texts(r), review.protocol(r), r.run_id)
         )
@@ -1466,8 +1472,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                             "paper_id": paper_id,
                             "reason": reason,
                             "next_action": (
-                                "Record full_text as unavailable with the same reason. In a rapid "
-                                "review its abstract can still be used with its limitation: note "
+                                "Record full_text as unavailable with the same reason. Unless the "
+                                "review is systematic, its abstract can still be used with its "
+                                "limitation: note "
                                 "the result it reports (question_note_paper, read abstract)."
                                 if paper.abstract and protocol.review != "systematic"
                                 else "Record full_text as unavailable with the same reason."
@@ -1535,7 +1542,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         reason: str,
         findings: list[PaperFinding] | None = None,
         bears_on: list[Bearing] | None = None,
-        stance: str = "",
+        stance: Stance = "",
         appraisal: PaperAppraisal | None = None,
         no_finding: str = "",
     ) -> Result:
@@ -1640,7 +1647,7 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a gap")
     async def question_add_gap(
-        kind: str,
+        kind: GapKind,
         text: str,
         sources: list[str],
         scope: str = "",
@@ -1680,7 +1687,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def question_propose(
         text: str,
         kind: str,
-        family: str,
+        family: Family,
         why_it_matters: str = "",
         targets_json: str = "{}",
         unit: str = "",
@@ -1767,7 +1774,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         theory_grounds: list[str] | None = None,
         mechanism: str = "",
         candidate_id: str = "",
-        prediction: str = "",
+        prediction: Prediction | Literal[""] = "",
         refuted_if: str = "",
         secondary: list[str] | None = None,
         columns_json: str = "{}",

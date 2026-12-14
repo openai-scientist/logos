@@ -68,7 +68,8 @@ INSTRUCTIONS = (
 
 
 async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
-    """Run the challenge of ``workspace`` now and record it; returns it."""
+    """Run the challenge of ``workspace`` now and record it; returns it. The work it read, not
+    changed since (the ids are of each version), is answered by that challenge, not a new one."""
     await check_api(app_state, Role.CRITIC)
     critic, name, why = independent_critic(app_state)
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
@@ -80,6 +81,9 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         raise APIError(
             409, "NOTHING_TO_CHALLENGE", "Choose the main question and draft its hypotheses first"
         )
+    made = list(record.items(Challenge))
+    if made and made[-1].state == "done" and sorted(made[-1].on) == sorted(on):  # type: ignore[attr-defined]
+        return made[-1].model_dump(mode="json")
     if why:
         return await _save(
             app_state,
