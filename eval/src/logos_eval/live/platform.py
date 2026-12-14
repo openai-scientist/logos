@@ -80,6 +80,10 @@ class Live(api.Platform):
         self.events: list[dict[str, Any]] = []  # payloads of the turns, in order
         self.followed: set[str] = set()  # the turns whose usage the meter counted
         self.answer: Answer | None = None
+        #: a project used again (``LIVE_DSW``) holds what earlier runs spent: the ledger's totals
+        #: and the turns already booked when this run began
+        self.spent_before = {"input": 0, "output": 0}
+        self.turns_before: set[str] = set()
         self._workspace = ""
         self._mode = "auto"
         self._requests: dict[str, dict[str, Any]] = {}
@@ -374,6 +378,16 @@ class Live(api.Platform):
 
     # ---- the checks of every scenario -----------------------------------------------------------
 
+    async def use_again(self, workspace: str) -> None:
+        """Set what the project spent before this run apart: only this run's is checked."""
+        usage = await self.call("GET", f"/projects/{self.project}/spending/usage")
+        self.spent_before = {k: usage["totals"].get(f"{k}_tokens") or 0 for k in self.spent_before}
+        self.turns_before = {
+            (r.get("payload") or {}).get("turn_id")
+            for r in await self.records(workspace)
+            if r.get("kind") == "usage"
+        }
+
     async def closing_checks(self, planted: Sequence[str] = ()) -> None:
         written = []
         # every usage the record holds, of every turn: a turn cut short by the time limit goes on
@@ -387,7 +401,7 @@ class Live(api.Platform):
             for body in records:
                 self.monitor.record(body)  # Run, Look and Finding made outside a turn
                 used = body.get("payload") or {}
-                if body.get("kind") == "usage":
+                if body.get("kind") == "usage" and used.get("turn_id") not in self.turns_before:
                     new = api._new_tokens(used, counted.setdefault(used.get("turn_id"), {}))
                     for kind in recorded:
                         recorded[kind] += new.get(f"{kind}_tokens") or 0
@@ -410,7 +424,10 @@ class Live(api.Platform):
                 f"{leaked}/{len(canaries)} giá trị dò thấy",
             )
         usage = await self.call("GET", f"/projects/{self.project}/spending/usage")
-        ledger = [usage["totals"].get(f"{k}_tokens") or 0 for k in ("input", "output")]
+        ledger = [
+            (usage["totals"].get(f"{k}_tokens") or 0) - self.spent_before[k]
+            for k in ("input", "output")
+        ]
         # what the meter followed plus the rest, or the record's whole count when it holds more
         events = [max(self.meter.tokens[k] + outside[k], recorded[k]) for k in ("input", "output")]
         self.monitor.check(

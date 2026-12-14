@@ -1828,6 +1828,7 @@ async def _question_value(live: Live, topic: Topic) -> list[str]:
         data = f"/projects/{live.project}/workspaces/{data_id}"
         live.workspaces[data] = data_id
         live.guard_rows(topic.table)
+        await live.use_again(data)
         live.monitor.line(f"dùng lại DSW {reuse}")
     else:
         data = await _data_stage(live, topic, f"dữ liệu {topic.label}")

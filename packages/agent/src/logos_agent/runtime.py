@@ -1938,7 +1938,7 @@ class Runtime:
             await turn.channel.emit({**base(ev.LOOK_RECORDED), **call, "summary": ev.LOOK_TEXT})
         # any call that runs may change what an earlier read showed, even one run beside it
         self._ran, self._calls = {}, self._calls + 1
-        started = self._calls
+        this_call = self._calls
         token = _ANSWER.set(turn.answers.get(call_id))
         caller = _CALLER.set((who or (str(self.role), ""))[0])
         try:
@@ -1988,7 +1988,7 @@ class Runtime:
                 extra={"result_sha256": result_sha256},
             )
         # only the call just made answers its twin, and only if no other call started since
-        if again is not None and not labels.reads_outcome and self._calls == started:
+        if again is not None and not labels.reads_outcome and self._calls == this_call:
             self._ran = {again: text}
         turn.titles.append(title)
         await self._progress(turn, spec.name)
