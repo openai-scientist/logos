@@ -158,7 +158,7 @@ def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gat
     research = {
         "question_screen",
         "question_search_literature",
-        "question_extract_finding",
+        "question_note_paper",
         "question_add_gap",
         "question_propose",
         "question_propose_hypothesis_candidates",

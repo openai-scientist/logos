@@ -76,6 +76,7 @@ from sqlalchemy import func, select
 
 from management.core.errors import APIError
 from management.workspace import answer_check, objects
+from management.workspace.configuration import critic_of
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
 from management.workspace.data.brief import brief, brief_text
@@ -95,9 +96,7 @@ from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
-    independent_critic,
-    settings_for,
+    budget_of,
 )
 
 logger = logging.getLogger("management.workspace.data")
@@ -402,8 +401,8 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
-    await check_api(app_state, Role.CRITIC)
-    critic, name, reason = independent_critic(app_state)
+    reviewer = await critic_of(app_state, workspace_id)
+    critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     context = WorkspaceContext(
         app_state=app_state,
         workspace_id=workspace_id,
@@ -444,6 +443,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         BLIND_INSTRUCTIONS,
         blind_box,
         blind=True,
+        settings=reviewer.settings,
         skills=skills,
     )
     blind_out = await runtime.run(brief_text(given))
@@ -472,6 +472,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         COMPARE_INSTRUCTIONS,
         box,
         blind=False,
+        settings=reviewer.settings,
         skills=skills,
     )
     locked = json.dumps(
@@ -496,7 +497,9 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     return data
 
 
-def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=None) -> Runtime:
+def _runtime(
+    model, context, tools, instructions, box, *, blind: bool, settings, skills=None
+) -> Runtime:
     """The critic's run. ``skills``: the platform's Skills only (``_platform_skills``)."""
     if box.available:
         instructions = f"{instructions}\n\n{data_sandbox_module.INSTRUCTIONS}"
@@ -512,7 +515,8 @@ def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=No
         blind=blind,
         skills=skills,
         name="critic",
-        model_settings=settings_for(context.app_state, Role.CRITIC),
+        model_settings=settings,
+        budget=budget_of(context),
     )
 
 
@@ -1032,8 +1036,9 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
     text = f"Process exited with code {done.exit_code}\nOutput:\n" + done.stdout.decode(
         "utf-8", "replace"
     )
-    columns = await _work_on(context, actor, lambda r: data_sandbox_module.features(r)["columns"])
-    shown = judge(text, run["command"], data_sandbox_module.disclosure(), frozenset(columns))
+    now = await _work_on(context, actor, data_sandbox_module.features)
+    policy = data_sandbox_module.disclosure(now["min_cell"])
+    shown = judge(text, run["command"], policy, frozenset(now["columns"]))
     usable = shown.execution_status == "succeeded" and shown.output_status != "withheld"
     return shown.output if usable else None
 

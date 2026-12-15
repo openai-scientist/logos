@@ -1143,6 +1143,33 @@
         "title": "ApiResponse[ConfigSnapshotItem]",
         "type": "object"
       },
+      "ApiResponse_ConfigurationView_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ConfigurationView"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[ConfigurationView]",
+        "type": "object"
+      },
       "ApiResponse_ConnectionItem_": {
         "properties": {
           "data": {
@@ -3570,6 +3597,37 @@
           "meta"
         ],
         "title": "ApiResponse[list[CommentItem]]",
+        "type": "object"
+      },
+      "ApiResponse_list_ConfigurationVersion__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigurationVersion"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[ConfigurationVersion]]",
         "type": "object"
       },
       "ApiResponse_list_ConnectionItem__": {
@@ -7869,6 +7927,28 @@
         "title": "Conclusion",
         "type": "object"
       },
+      "ConclusionIn": {
+        "properties": {
+          "member": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Member",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 8000,
+            "minLength": 10,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member",
+          "text"
+        ],
+        "title": "ConclusionIn",
+        "type": "object"
+      },
       "ConfigSnapshotItem": {
         "description": "The effective configuration a run was admitted with; it never changes afterwards.",
         "properties": {
@@ -7921,6 +8001,120 @@
           "created_at"
         ],
         "title": "ConfigSnapshotItem",
+        "type": "object"
+      },
+      "ConfigurationPatch": {
+        "additionalProperties": false,
+        "properties": {
+          "set": {
+            "additionalProperties": true,
+            "description": "Settings to choose here.",
+            "title": "Set",
+            "type": "object"
+          },
+          "unset": {
+            "description": "Settings to give back to the wider scope.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Unset",
+            "type": "array"
+          },
+          "version": {
+            "description": "The version the client read.",
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "ConfigurationPatch",
+        "type": "object"
+      },
+      "ConfigurationVersion": {
+        "properties": {
+          "changes": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Changes",
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "published_by_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null when the Platform moved earlier settings here itself.",
+            "title": "Published By User Id"
+          },
+          "settings": {
+            "additionalProperties": true,
+            "title": "Settings",
+            "type": "object"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "published_by_user_id",
+          "created_at",
+          "settings",
+          "changes"
+        ],
+        "title": "ConfigurationVersion",
+        "type": "object"
+      },
+      "ConfigurationView": {
+        "properties": {
+          "open_runs": {
+            "description": "Runs open now under this scope: they keep the `run` values they opened with.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Open Runs",
+            "type": "array"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "settings": {
+            "items": {
+              "$ref": "#/components/schemas/SettingView"
+            },
+            "title": "Settings",
+            "type": "array"
+          },
+          "version": {
+            "description": "Send it back on PATCH; 0 until the first save.",
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "scope",
+          "version",
+          "settings",
+          "open_runs"
+        ],
+        "title": "ConfigurationView",
         "type": "object"
       },
       "ConnectionItem": {
@@ -10212,6 +10406,40 @@
           "fields"
         ],
         "title": "DesignInputExport",
+        "type": "object"
+      },
+      "DeviationIn": {
+        "properties": {
+          "changes_test": {
+            "title": "Changes Test",
+            "type": "boolean"
+          },
+          "design": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Design",
+            "type": "string"
+          },
+          "what": {
+            "maxLength": 2000,
+            "minLength": 5,
+            "title": "What",
+            "type": "string"
+          },
+          "why": {
+            "maxLength": 4000,
+            "minLength": 20,
+            "title": "Why",
+            "type": "string"
+          }
+        },
+        "required": [
+          "design",
+          "what",
+          "why",
+          "changes_test"
+        ],
+        "title": "DeviationIn",
         "type": "object"
       },
       "DeviationsPut": {
@@ -18028,6 +18256,21 @@
         "title": "PIReport",
         "type": "object"
       },
+      "PackageIn": {
+        "properties": {
+          "title": {
+            "maxLength": 300,
+            "minLength": 3,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "PackageIn",
+        "type": "object"
+      },
       "Pagination": {
         "properties": {
           "limit": {
@@ -20094,8 +20337,6 @@
                 "general",
                 "access",
                 "runs",
-                "models",
-                "literature",
                 "review",
                 "data",
                 "spending",
@@ -23348,6 +23589,29 @@
         "title": "RoleReading",
         "type": "object"
       },
+      "Rollback": {
+        "additionalProperties": false,
+        "properties": {
+          "to_version": {
+            "description": "The version whose choices to publish again.",
+            "minimum": 0.0,
+            "title": "To Version",
+            "type": "integer"
+          },
+          "version": {
+            "description": "The version the client read.",
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "to_version"
+        ],
+        "title": "Rollback",
+        "type": "object"
+      },
       "RollbackIn": {
         "additionalProperties": false,
         "properties": {
@@ -24418,6 +24682,29 @@
         "title": "RunStories",
         "type": "object"
       },
+      "RunsStart": {
+        "properties": {
+          "designs": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Designs",
+            "type": "array"
+          },
+          "part": {
+            "default": "development",
+            "enum": [
+              "development",
+              "sealed"
+            ],
+            "title": "Part",
+            "type": "string"
+          }
+        },
+        "title": "RunsStart",
+        "type": "object"
+      },
       "SaveIn": {
         "additionalProperties": false,
         "properties": {
@@ -24645,6 +24932,21 @@
           "method"
         ],
         "title": "SealDecision",
+        "type": "object"
+      },
+      "SealOpening": {
+        "properties": {
+          "reason": {
+            "maxLength": 4000,
+            "minLength": 10,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "SealOpening",
         "type": "object"
       },
       "SearchHit": {
@@ -25135,8 +25437,15 @@
       "SessionCreate": {
         "properties": {
           "mode": {
-            "$ref": "#/components/schemas/Mode",
-            "default": "together"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Workspace's own setting (`agent.mode`) when left out."
           },
           "role": {
             "$ref": "#/components/schemas/Role",
@@ -25244,6 +25553,92 @@
           "csrf_token"
         ],
         "title": "SessionResult",
+        "type": "object"
+      },
+      "SettingView": {
+        "properties": {
+          "applies": {
+            "description": "`run`: frozen when a Run opens. `now`: from the next turn.",
+            "title": "Applies",
+            "type": "string"
+          },
+          "choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For a model: the ones offered.",
+            "title": "Choices"
+          },
+          "help": {
+            "title": "Help",
+            "type": "string"
+          },
+          "inherited": {
+            "description": "What would be in force if it was not set here.",
+            "title": "Inherited"
+          },
+          "intent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the researcher means by it; null: advanced.",
+            "title": "Intent"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "origin": {
+            "description": "The scope the value comes from, or `default`.",
+            "title": "Origin",
+            "type": "string"
+          },
+          "set_here": {
+            "title": "Set Here",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "value": {
+            "description": "In force here now.",
+            "title": "Value"
+          },
+          "value_schema": {
+            "additionalProperties": true,
+            "description": "The JSON Schema a value is checked by.",
+            "title": "Value Schema",
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "help",
+          "intent",
+          "applies",
+          "value_schema",
+          "choices",
+          "value",
+          "origin",
+          "set_here",
+          "inherited"
+        ],
+        "title": "SettingView",
         "type": "object"
       },
       "SettingsChange": {
@@ -26190,29 +26585,6 @@
           "reason"
         ],
         "title": "StepUndo",
-        "type": "object"
-      },
-      "Stop": {
-        "properties": {
-          "needs": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 20,
-            "title": "Needs",
-            "type": "array"
-          },
-          "why": {
-            "maxLength": 4000,
-            "minLength": 1,
-            "title": "Why",
-            "type": "string"
-          }
-        },
-        "required": [
-          "why"
-        ],
-        "title": "Stop",
         "type": "object"
       },
       "StopIn": {
@@ -29607,11 +29979,10 @@
                 "type": "null"
               }
             ],
-            "description": "Why the setting is stored but not applied yet.",
             "title": "Reason Code"
           },
           "supported": {
-            "description": "True when the Platform applies this setting today.",
+            "description": "The Platform applies this setting.",
             "title": "Supported",
             "type": "boolean"
           }
@@ -29781,6 +30152,148 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/admin/configuration": {
+      "get": {
+        "operationId": "read_platform_api_v1_admin_configuration_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Platform",
+        "tags": [
+          "configuration"
+        ]
+      },
+      "patch": {
+        "operationId": "update_platform_api_v1_admin_configuration_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigurationPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Update Platform",
+        "tags": [
+          "configuration"
+        ]
+      }
+    },
+    "/api/v1/admin/configuration/rollback": {
+      "post": {
+        "operationId": "rollback_platform_api_v1_admin_configuration_rollback_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rollback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Rollback Platform",
+        "tags": [
+          "configuration"
+        ]
+      }
+    },
+    "/api/v1/admin/configuration/versions": {
+      "get": {
+        "operationId": "platform_versions_api_v1_admin_configuration_versions_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ConfigurationVersion__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Platform Versions",
+        "tags": [
+          "configuration"
+        ]
+      }
+    },
     "/api/v1/admin/engine-commands": {
       "get": {
         "description": "Commands not settled yet (sent, or outcome unknown), oldest first.",
@@ -37047,6 +37560,202 @@
         "summary": "Mark the project's research as completed",
         "tags": [
           "projects"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/configuration": {
+      "get": {
+        "description": "Any member reads it: it says how the agents of the project work.",
+        "operationId": "read_project_api_v1_projects__project_id__configuration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Project",
+        "tags": [
+          "workspaces",
+          "configuration"
+        ]
+      },
+      "patch": {
+        "description": "Send the ``version`` you read; a stale one answers 409 CONFLICT. A Workspace that set a\nvalue of its own keeps it, and an open Run keeps what it opened with.",
+        "operationId": "update_project_api_v1_projects__project_id__configuration_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigurationPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Update Project",
+        "tags": [
+          "workspaces",
+          "configuration"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/configuration/rollback": {
+      "post": {
+        "operationId": "rollback_project_api_v1_projects__project_id__configuration_rollback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rollback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Rollback Project",
+        "tags": [
+          "workspaces",
+          "configuration"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/configuration/versions": {
+      "get": {
+        "operationId": "project_versions_api_v1_projects__project_id__configuration_versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ConfigurationVersion__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Project Versions",
+        "tags": [
+          "workspaces",
+          "configuration"
         ]
       }
     },
@@ -48786,7 +49495,7 @@
     },
     "/api/v1/projects/{project_id}/settings": {
       "get": {
-        "description": "Every section with defaults filled in. `capabilities` says which fields the Platform applies today; the rest are stored for the web app only.",
+        "description": "Every section with defaults filled in; the Platform applies every field. How an agent works (model, literature, mode) is in the project's configuration.",
         "operationId": "read_project_settings_api_v1_projects__project_id__settings_get",
         "parameters": [
           {
@@ -49599,6 +50308,241 @@
         "summary": "Ask Tutor",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/configuration": {
+      "get": {
+        "operationId": "read_workspace_api_v1_projects__project_id__workspaces__workspace_id__configuration_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Workspace",
+        "tags": [
+          "workspaces",
+          "configuration"
+        ]
+      },
+      "patch": {
+        "description": "Send the ``version`` you read; a stale one answers 409 CONFLICT. An open Run keeps the\n``run`` values it opened with: they are the next Run's.",
+        "operationId": "update_workspace_api_v1_projects__project_id__workspaces__workspace_id__configuration_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigurationPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Update Workspace",
+        "tags": [
+          "workspaces",
+          "configuration"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/configuration/rollback": {
+      "post": {
+        "operationId": "rollback_workspace_api_v1_projects__project_id__workspaces__workspace_id__configuration_rollback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Rollback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_ConfigurationView_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Rollback Workspace",
+        "tags": [
+          "workspaces",
+          "configuration"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/configuration/versions": {
+      "get": {
+        "operationId": "workspace_versions_api_v1_projects__project_id__workspaces__workspace_id__configuration_versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_ConfigurationVersion__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Workspace Versions",
+        "tags": [
+          "workspaces",
+          "configuration"
         ]
       }
     },
@@ -55017,6 +55961,70 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/families/{family_key}/hand-on": {
+      "post": {
+        "description": "Hand a family of locked designs on to Execution (``hand_on``): one object, every member's\nlocked Protocol and run function, the one data version they read. ``family_key``: the\nfamily's key, or the id of a design made alone. The link to Execution then goes through the\nProject Manager like every link, from the Run that made it.",
+        "operationId": "hand_on_family_api_v1_projects__project_id__workspaces__workspace_id__design_families__family_key__hand_on_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "family_key",
+            "required": true,
+            "schema": {
+              "title": "Family Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Hand On Family",
+        "tags": [
+          "workspaces",
+          "workspace design"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/families/{key}": {
       "get": {
         "description": "The hypotheses one input document handed on, each with its design as it stands, and how\nthey are read together: the table of the study's conclusions, fixed before any result.",
@@ -55673,6 +56681,548 @@
         "summary": "SSE stream of a Workspace",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution": {
+      "get": {
+        "description": "The family handed on, each run with its frozen result, the seal, the deviations, the\nreading, the conclusions and the package.",
+        "operationId": "execution_state_api_v1_projects__project_id__workspaces__workspace_id__execution_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Execution State",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/conclusions": {
+      "post": {
+        "description": "The researcher's own conclusion for one hypothesis, after the reading.",
+        "operationId": "conclude_api_v1_projects__project_id__workspaces__workspace_id__execution_conclusions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConclusionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Conclude",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/deviations": {
+      "post": {
+        "description": "Record a change from a locked Protocol: what, why, and whether it changes a test. Whether\na result had been seen is read from the record, not asked.",
+        "operationId": "add_deviation_api_v1_projects__project_id__workspaces__workspace_id__execution_deviations_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviationIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Add Deviation",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package": {
+      "post": {
+        "description": "Assemble the research package: the four Workspaces' products by hash, the report, the\nresults, the Protocols, the run functions and the RO-Crate of the runs.",
+        "operationId": "assemble_api_v1_projects__project_id__workspaces__workspace_id__execution_package_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PackageIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Assemble",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package.zip": {
+      "get": {
+        "operationId": "download_package_api_v1_projects__project_id__workspaces__workspace_id__execution_package_zip_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Download Package",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/package/contents": {
+      "get": {
+        "description": "The contents of the research package, as data: the assembled package's when there is one\n(``assembled: true``), otherwise what the Workspaces hold so far.",
+        "operationId": "package_contents_api_v1_projects__project_id__workspaces__workspace_id__execution_package_contents_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Package Contents",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/read": {
+      "post": {
+        "description": "Read the family together once every result is in: frozen.",
+        "operationId": "read_results_api_v1_projects__project_id__workspaces__workspace_id__execution_read_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Results",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/runs": {
+      "post": {
+        "description": "Start the runs of a part of the rows, in parallel; a frozen result is never run again.",
+        "operationId": "start_runs_api_v1_projects__project_id__workspaces__workspace_id__execution_runs_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunsStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Start Runs",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/seal": {
+      "post": {
+        "description": "Open the sealed rows once for the family, with the reason, and run its confirmations.",
+        "operationId": "open_seal_api_v1_projects__project_id__workspaces__workspace_id__execution_seal_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SealOpening"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Open Seal",
+        "tags": [
+          "workspaces",
+          "workspace execution"
         ]
       }
     },
@@ -58109,71 +59659,6 @@
           }
         },
         "summary": "Check Full Text",
-        "tags": [
-          "workspaces",
-          "workspace question"
-        ]
-      }
-    },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/question/stop": {
-      "post": {
-        "description": "End the stage without a question: the data cannot answer what the researcher cares about\n(``why``) and what would let it (``needs``). A valid result, handed on as such; choosing a main\nquestion later replaces it.",
-        "operationId": "stop_here_api_v1_projects__project_id__workspaces__workspace_id__question_stop_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Stop"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Stop Here",
         "tags": [
           "workspaces",
           "workspace question"

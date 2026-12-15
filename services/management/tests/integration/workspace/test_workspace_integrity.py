@@ -9,7 +9,9 @@ import pytest
 from agents.testing import function_call
 from logos_agent import ShellRun
 
+from management.workspace.data import service, store
 from management.workspace.data.agent import CLAIM_LOWERED
+from management.workspace.data.jobs import min_cell_of
 from management.workspace.data.sandbox import (
     CLEAN,
     EXPLORATION,
@@ -17,6 +19,7 @@ from management.workspace.data.sandbox import (
     RUN_LOOK,
     data_sandbox,
 )
+from management.workspace.models import Workspace
 from management.workspace.record import core_id
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import agent_session, at_phase, records
@@ -56,6 +59,34 @@ async def test_two_runs_on_one_load_of_the_outcome_are_two_looks(harness: Harnes
         True,
         True,
     ]
+
+
+async def test_the_thresholds_of_the_record_reach_the_sandbox_the_seal_and_the_overview(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client, sealed=False)
+        for field, value in (("min_cell", 10), ("seal_fraction", 0.3), ("min_column_charts", 4)):
+            changed = await client.post(
+                f"{base}/params", headers=s.headers,
+                json={"field": field, "value": value, "reason": "the ethics board asks for it"},
+            )  # fmt: skip
+            assert changed.status_code in (200, 201), changed.text
+        context = SimpleNamespace(
+            app_state=harness.app.state,
+            workspace_id=UUID(ws["id"]),
+            user_id=UUID(s.session["user"]["id"]),
+            role="assistant",
+            model="scripted",
+        )
+        assert (await data_sandbox(context)).min_cell == 10
+        async with harness.factory() as db:
+            assert await min_cell_of(harness.app.state, db, UUID(ws["id"])) == 10
+            held = await db.get(Workspace, UUID(ws["id"]))
+            record = await store.load(db, harness.app.state, held)
+        items = service.eda(record)["items"]
+        assert len([i for i in items if i["layer"] == "columns"]) == 4
+        assert service.seal(record, "random", None, [])["seal"]["fraction"] == 0.3
 
 
 async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harness: Harness):

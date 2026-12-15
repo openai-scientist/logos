@@ -64,6 +64,6 @@ async def test_continue_gets_a_summary_after_an_incomplete_or_interrupted_turn(h
 
 
 def test_what_code_may_print_is_the_guardrail_with_the_data_cores_min_cell():
-    policy = disclosure()
+    policy = disclosure(5)
     assert policy.min_cell == Params().min_cell
     assert f"min_cell = {Params().min_cell}" in policy.policy()

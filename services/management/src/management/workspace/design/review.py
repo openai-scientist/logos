@@ -30,17 +30,13 @@ from logos_design.standard import load
 from pydantic import ValidationError
 
 from management.core.errors import APIError
+from management.workspace.configuration import model_of
 from management.workspace.design import guidance, service
-from management.workspace.design.models import env_configured, platform_model
 from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
     budget_of,
-    check_api,
-    critic_for,
-    model_for,
-    settings_for,
 )
 
 KIND = "design.step_review"
@@ -143,34 +139,13 @@ def _name(model: Any) -> str:
     return name if isinstance(name, str) else type(model).__name__
 
 
-async def _models(app_state):
-    """(methodologist, its settings, skeptic, its settings): the Platform's stage and review
-    profiles, or the server's LOGOS_AGENT_* models."""
-    if getattr(app_state, "workspace_models", None) is None and not env_configured():
-        stage = await platform_model(app_state, Role.ASSISTANT)
-        review = await platform_model(app_state, Role.CRITIC)
-        return (
-            None if stage is None else stage.model(),
-            None if stage is None else stage.settings(),
-            None if review is None else review.model(),
-            None if review is None else review.settings(),
-        )
+async def _model(app_state, workspace_id: UUID, role: Role) -> tuple[Any, Any]:
+    """The model of ``role`` and its settings, or none when it cannot be used."""
     try:
-        await check_api(app_state, Role.ASSISTANT)
-        stage = model_for(app_state, Role.ASSISTANT)
+        found = await model_of(app_state, workspace_id, role)
     except APIError:
-        stage = None
-    try:
-        await check_api(app_state, Role.CRITIC)
-        review = critic_for(app_state)
-    except APIError:
-        review = None
-    return (
-        stage,
-        settings_for(app_state, Role.ASSISTANT),
-        review,
-        settings_for(app_state, Role.CRITIC),
-    )
+        found = None
+    return (None, None) if found is None else (found.model, found.settings)
 
 
 def _checked(design, field: str, value: Any) -> dict[str, Any]:
@@ -235,7 +210,8 @@ async def review_step(
         }
     )
     fields = STEP_FIELDS[step]
-    stage, stage_settings, review, review_settings = await _models(app_state)
+    stage, stage_settings = await _model(app_state, workspace.id, Role.ASSISTANT)
+    review, review_settings = await _model(app_state, workspace.id, Role.CRITIC)
     if stage is None:
         raise APIError(
             409,

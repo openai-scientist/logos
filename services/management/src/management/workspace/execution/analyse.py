@@ -41,12 +41,12 @@ from typing import Any
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
-from logos_data.params import Params
 from logos_design import check
 from logos_execution.forks import variants
 from logos_execution.plan import run_plan
 
 from management.core.errors import APIError
+from management.workspace.data.jobs import min_cell_of
 from management.workspace.data.sandbox import disclosure
 from management.workspace.execution import service
 from management.workspace.exposure import OPEN, STRICT, scope_of
@@ -205,7 +205,7 @@ TIMEOUT_SECONDS = 600
 KILLED = 137
 
 
-def _printed(stdout: str, stderr: str, scope: str, columns: list[str]) -> Any:
+def _printed(stdout: str, stderr: str, scope: str, columns: list[str], min_cell: int) -> Any:
     """What the code printed, as far as the model may see it."""
     if scope == OPEN:
         return (stdout + stderr)[-OUTPUT_CHARS:]
@@ -216,7 +216,7 @@ def _printed(stdout: str, stderr: str, scope: str, columns: list[str]) -> Any:
         payload = None
     if payload is None:
         return "withheld: print one JSON object of counts and summary statistics on the last line"
-    shown, codes = disclosure().sift(payload, allowed=frozenset(columns))
+    shown, codes = disclosure(min_cell).sift(payload, allowed=frozenset(columns))
     return shown if shown is not None else f"withheld: {', '.join(dict.fromkeys(codes))}"
 
 
@@ -327,7 +327,11 @@ def _drawn(raw: Any) -> list[str]:
 
 
 async def _run_once(
-    app_state, files: dict[str, bytes], scope: str = STRICT, columns: list[str] | None = None
+    app_state,
+    files: dict[str, bytes],
+    min_cell: int,
+    scope: str = STRICT,
+    columns: list[str] | None = None,
 ) -> tuple[Any, Any]:
     """What the code wrote to result.json, or in words why there is none; and what it printed."""
     from agents.sandbox import Manifest
@@ -347,7 +351,7 @@ async def _run_once(
             done = await session.exec("python3 prelude.py", timeout=TIMEOUT_SECONDS)
             printed = _printed(
                 done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"),
-                scope, columns or [],
+                scope, columns or [], min_cell,
             )  # fmt: skip
             if done.exit_code == KILLED:
                 return "the code was killed: it ran out of the sandbox's memory", printed
@@ -467,14 +471,14 @@ async def analyse(
     async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
         source = await db.get(Workspace, UUID(member["data_workspace_id"]))
         scope = STRICT if source is None else await scope_of(db, source)
+        min_cell = await min_cell_of(app_state, db, UUID(member["data_workspace_id"]))
     columns = [str(c) for c in read.get("columns") or []]
-    first, printed = await _run_once(app_state, files, scope, columns)
-    second = (await _run_once(app_state, files))[0] if isinstance(first, dict) else None
+    first, printed = await _run_once(app_state, files, min_cell, scope, columns)
+    second = (await _run_once(app_state, files, min_cell))[0] if isinstance(first, dict) else None
     words = None
     if scope != OPEN:
         # a single digit numbers a group; a longer number could be a value
         words = frozenset(re.findall(r"\w+", " ".join([code, *columns, *"0123456789"])))
-    min_cell = Params().min_cell
     failure = None
     result = None
     if isinstance(first, str):

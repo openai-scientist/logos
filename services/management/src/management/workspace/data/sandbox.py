@@ -58,7 +58,7 @@ from logos_agent import (
 )
 from logos_agent import shell as shell_capability
 from logos_data.objects import DatasetVersion, Run
-from logos_data.params import Params
+from logos_data.params import params_of
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.facts import FACTS
 from logos_dataset.rebuild import recipe_sha256, table_bytes
@@ -119,10 +119,10 @@ OPEN_INSTRUCTIONS = (
 )
 
 
-def disclosure(open_: bool = False) -> ExecDisclosure:
-    """What code may print: the rules of the guardrail, with the data core's ``min_cell``;
+def disclosure(min_cell: int, *, open_: bool = False) -> ExecDisclosure:
+    """What code may print: the rules of the guardrail, with the record's ``min_cell``;
     ``open_``: the Workspace's data may reach the model, so its output comes back as printed."""
-    return ExecDisclosure(min_cell=Params().min_cell, open=open_)
+    return ExecDisclosure(min_cell=min_cell, open=open_)
 
 
 def image() -> str:
@@ -301,11 +301,11 @@ def levels(frame, min_cell: int) -> list[str]:
     return sorted(out)
 
 
-def _features(frame: pd.DataFrame, protected: list[str]) -> tuple[bytes, list[str]]:
+def _features(frame: pd.DataFrame, protected: list[str], min_cell: int) -> tuple[bytes, list[str]]:
     """The table without any column declared an outcome as parquet, and its levels a result may
     name: written once per layer 1 and set of outcomes (``FACTS``)."""
     frame = frame.drop(columns=protected)
-    return table_bytes(frame), levels(frame, Params().min_cell)
+    return table_bytes(frame), levels(frame, min_cell)
 
 
 def _clean(cleaning) -> tuple[bytes, list[str]] | None:
@@ -326,11 +326,11 @@ def _clean(cleaning) -> tuple[bytes, list[str]] | None:
         frame = frame.drop(columns=[c for c in protected if c in frame.columns])
         return table_bytes(frame), [
             *(str(c) for c in frame.columns),
-            *levels(frame, Params().min_cell),
+            *levels(frame, cleaning.p.min_cell),
         ]
 
     key = (cleaning.version.tier1_sha256, recipe_sha256(recipe), tuple(sorted(protected)))
-    return FACTS.of("sandbox_clean", (*key, Params().min_cell), made)
+    return FACTS.of("sandbox_clean", (*key, cleaning.p.min_cell), made)
 
 
 def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
@@ -339,12 +339,18 @@ def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
     any. The words a result may hold: the column names and the levels at least
     ``Params.min_cell`` rows hold."""
     if not list(record.items(DatasetVersion)):
-        return {"version": None, "files": {}, "columns": [], "declared": True}
+        return {
+            "version": None,
+            "files": {},
+            "columns": [],
+            "declared": True,
+            "min_cell": params_of(record).min_cell,
+        }
     cleaning = service.cleaning(record)
     table, words = FACTS.of(
         "sandbox_features",
-        (cleaning.version.tier1_sha256, tuple(sorted(cleaning.protected)), Params().min_cell),
-        lambda: _features(cleaning.frame, list(cleaning.protected)),
+        (cleaning.version.tier1_sha256, tuple(sorted(cleaning.protected)), cleaning.p.min_cell),
+        lambda: _features(cleaning.frame, list(cleaning.protected), cleaning.p.min_cell),
     )
     files = {FEATURES: table}
     after = _clean(cleaning) if clean else None
@@ -366,6 +372,7 @@ def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
         "columns": [*(str(c) for c in cleaning.frame.columns), *words],
         "outcome": cleaning.outcome,
         "declared": cleaning.declared(),
+        "min_cell": cleaning.p.min_cell,
     }
 
 
@@ -376,6 +383,7 @@ class DataSandbox:
     version: str | None
     files: dict[str, bytes]
     columns: list[str]
+    min_cell: int
     outcome: str | None = None
     declared: bool = True
     session: Any = field(default=None, repr=False)
@@ -448,7 +456,7 @@ class DataSandbox:
     def sandbox(self) -> Sandbox:
         assert self.found is not None
         client, options = self.found
-        policy = disclosure(getattr(self.context, "scope", None) == OPEN)
+        policy = disclosure(self.min_cell, open_=getattr(self.context, "scope", None) == OPEN)
         guard = shell_guardrail(
             policy,
             self.on_run,
@@ -575,6 +583,7 @@ async def data_sandbox(context, clean: bool = True) -> DataSandbox:
         version=loaded["version"],
         files=loaded["files"],
         columns=loaded["columns"],
+        min_cell=loaded["min_cell"],
         outcome=loaded.get("outcome"),
     )
     # a run of this call on these tables is not made twice, in this turn or after an interrupted

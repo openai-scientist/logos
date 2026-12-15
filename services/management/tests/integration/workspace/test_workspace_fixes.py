@@ -110,7 +110,7 @@ async def test_two_turns_at_once_start_one_and_a_busy_session_starts_no_other(ha
         row = await session_row(harness, sess["id"])
         async with study_reads(harness.app.state) as db:
             ws_row = await db.get(Workspace, UUID(ws["id"]))
-        runtime = build_runtime(harness.app.state, ws_row, row, row.created_by)
+        runtime = build_runtime(harness.app.state, ws_row, row, row.created_by, model=s.model)
         with pytest.raises(APIError) as busy:
             turns.start(harness.app.state, row.id, runtime, ws_row.id, text="three")
         assert (busy.value.status_code, busy.value.code) == (409, "SESSION_BUSY")

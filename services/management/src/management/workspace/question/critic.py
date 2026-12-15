@@ -60,17 +60,17 @@ from logos_question.objects import (
 )
 
 from management.core.errors import APIError
+from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.question.agent import READ_CHARS, literature_of
+from management.workspace.question.agent import READ_CHARS
+from management.workspace.question.literature import literature_of
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
-    independent_critic,
-    settings_for,
+    budget_of,
 )
 
 #: How many papers a search of the reviewer shows with their abstracts.
@@ -273,8 +273,8 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
 
 async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """Run the review of ``workspace`` now and record it; returns the critique."""
-    await check_api(app_state, Role.CRITIC)
-    critic, name, why = independent_critic(app_state)
+    reviewer = await critic_of(app_state, workspace.id)
+    critic, name, why = reviewer.model, reviewer.name, reviewer.why
     reason = why or ""
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
@@ -316,7 +316,8 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             mode=Mode.TOGETHER,
             role=Role.CRITIC,
             name="critic",
-            model_settings=settings_for(app_state, Role.CRITIC),
+            model_settings=reviewer.settings,
+            budget=budget_of(context),
         )
 
     def failed(text: str, why: str, blind: str | None = None) -> Critique:
@@ -334,7 +335,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"))
     trace = _ReviewRecord(context)
     status, output = await _ran(
-        runtime(notes.tools(app_state), BLIND_INSTRUCTIONS, trace, blind=True),
+        runtime(notes.tools(app_state, workspace.id), BLIND_INSTRUCTIONS, trace, blind=True),
         "Analyse this study blind, then lock your analysis by ending your turn.",
     )
     if status != "done" or "critic_read_brief" not in trace.seen:
@@ -471,7 +472,7 @@ class _BlindNotes:
             self.papers[paper.id] = paper
         return found
 
-    def tools(self, app_state) -> list[ToolSpec]:
+    def tools(self, app_state, workspace_id: UUID) -> list[ToolSpec]:
         notes = self
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the brief")
@@ -492,12 +493,10 @@ class _BlindNotes:
             with their abstracts, framed as text from outside."""
             if not queries:
                 raise Refused("name at least one query")
-            if (notes.record.question_intake or {}).get("public_sources") in (
-                "selected_only",
-                "propose_first",
-            ):
+            if (notes.record.question_intake or {}).get("public_sources") == "selected_only":
                 raise Refused("Review the sources admitted to this Run's corpus.")
-            report = await literature_of(app_state).search(list(queries), limit=max(1, limit))
+            literature = await literature_of(app_state, workspace_id)
+            report, _ = await literature.search(queries, limit=max(1, limit))
             notes.searches += list(queries)
             found = notes._kept(report)
             papers = notes._shown(found[:SHOWN])
@@ -514,20 +513,21 @@ class _BlindNotes:
         ) -> Result:
             """The papers that papers of your searches cite (``references``) or that cite them
             (``cited_by``), framed."""
-            if (notes.record.question_intake or {}).get("public_sources") in (
-                "selected_only",
-                "propose_first",
-            ):
+            if (notes.record.question_intake or {}).get("public_sources") == "selected_only":
                 raise Refused("Review the sources admitted to this Run's corpus.")
-            chase = getattr(literature_of(app_state), "chase", None)
+            literature = await literature_of(app_state, workspace_id)
             known = {**review.found(notes.record), **notes.papers}
             seeds = [(i, known[i].doi) for i in paper_ids if i in known and known[i].doi]
-            if chase is None or not seeds or set(directions) - {"references", "cited_by"}:
+            if (
+                not literature.follows_citations
+                or not seeds
+                or set(directions) - {"references", "cited_by"}
+            ):
                 raise Refused(
                     "follow references or cited_by of papers with a DOI, from your searches or the "
                     "review's"
                 )
-            report = await chase(seeds, list(directions), limit=20)
+            report = await literature.chase(seeds, directions, limit=20)
             notes.searches += [f"{d}:{i}" for i, _ in seeds for d in directions]
             found = notes._kept(report)
             papers = notes._shown(found[:SHOWN])

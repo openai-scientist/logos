@@ -37,7 +37,6 @@ from uuid import UUID, uuid4
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.params import Params
 from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
@@ -585,12 +584,16 @@ async def _execute(
         base["fork"] = fork
         run_source = source_of(protocol, variant) or run_source
     started = datetime.now(UTC)
+    from management.workspace.data.jobs import min_cell_of
+
     try:
         async with _semaphore(app_state):
             actor = Actor("user", user_id, "execution")
             whole, development = await _rows(
                 app_state, protocol, UUID(member["data_workspace_id"]), actor
             )
+            async with study_reads(app_state, UUID(member["data_workspace_id"])) as db:
+                min_cell = await min_cell_of(app_state, db, UUID(member["data_workspace_id"]))
             table, train_rows, read_facts = await run_in_threadpool(
                 _table, protocol, part, whole, development
             )
@@ -610,7 +613,7 @@ async def _execute(
             if plan["returns"] != "platform_method":
                 files |= {
                     "curves.py": CURVES.read_bytes(),
-                    "curves_plan.json": json.dumps({"min_rows": Params().min_cell}).encode(),
+                    "curves_plan.json": json.dumps({"min_rows": min_cell}).encode(),
                 }
                 more = {"curves.py": "curves.json"}
             timeout = int(float(s.execution["budget_minutes"]) * 60)
@@ -627,7 +630,7 @@ async def _execute(
             scored = whole.drop(index=development.index) if part == "sealed" else development
             rows = await run_in_threadpool(
                 describe_rows, protocol, scored, rows_total=len(whole),
-                rows_sealed=len(whole) - len(development), min_rows=Params().min_cell, part=part,
+                rows_sealed=len(whole) - len(development), min_rows=min_cell, part=part,
             )  # fmt: skip
     except Exception as error:  # noqa: BLE001 - a run that cannot start is recorded, not raised
         logger.warning(

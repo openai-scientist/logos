@@ -11,13 +11,16 @@ ITEM = {"label": "share yes", "estimate": 0.5, "n": 40}
 
 
 def test_what_the_code_prints_comes_back_only_where_the_data_may_reach_the_model():
-    assert "Nguyen" in _printed("name\nNguyen\n", "", OPEN, [])
-    assert "KeyError: 'Nguyen'" in _printed("", "KeyError: 'Nguyen'", OPEN, [])
+    assert "Nguyen" in _printed("name\nNguyen\n", "", OPEN, [], 5)
+    assert "KeyError: 'Nguyen'" in _printed("", "KeyError: 'Nguyen'", OPEN, [], 5)
 
-    assert "Nguyen" not in str(_printed("name\nNguyen\n", "KeyError: 'Nguyen'", STRICT, []))
-    shown = _printed('{"age": {"n": 40, "mean": 3.5}, "who": "Nguyen"}', "", STRICT, ["age", "who"])
+    assert "Nguyen" not in str(_printed("name\nNguyen\n", "KeyError: 'Nguyen'", STRICT, [], 5))
+    line = '{"age": {"n": 40, "mean": 3.5}, "who": "Nguyen"}'
+    shown = _printed(line, "", STRICT, ["age", "who"], 5)
     assert shown["age"] == {"n": 40, "mean": 3.5}
     assert "Nguyen" not in str(shown)
+    # the data Workspace raised its smallest group: the same figure is withheld
+    assert "3.5" not in str(_printed(line, "", STRICT, ["age", "who"], 50))
 
 
 def test_a_label_or_a_note_cannot_carry_a_value_out():

@@ -249,6 +249,8 @@ def seal(
         if version.id in c.based_on and c.kind == "positive_class":  # type: ignore[attr-defined]
             positive = c.value  # type: ignore[attr-defined]
     text = method
+    if fraction is None and method != "none":
+        fraction = params_of(record).seal_fraction
     if fraction is not None or columns:
         text += f":{'' if fraction is None else fraction}"
     if columns:
@@ -841,7 +843,7 @@ def _profiled(record: WorkspaceRecord) -> tuple[Cleaning, Profile]:
 def eda(record: WorkspaceRecord) -> dict[str, Any]:
     """The charts in layer order, each a Vega-Lite spec of summaries with its explanation."""
     work, prof = _profiled(record)
-    return eda_core.story(prof, work.findings()).as_dict()
+    return eda_core.story(prof, work.findings(), p=work.p).as_dict()
 
 
 def outcome(

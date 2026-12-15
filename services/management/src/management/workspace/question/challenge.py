@@ -18,6 +18,7 @@ from logos_question import data_view
 from logos_question.objects import Challenge, ChallengeCheck, ChallengePoint, CheckVerdict, Score
 
 from management.core.errors import APIError
+from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
 from management.workspace.question import store
@@ -27,9 +28,7 @@ from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
-    independent_critic,
-    settings_for,
+    budget_of,
 )
 
 INSTRUCTIONS = (
@@ -70,8 +69,8 @@ INSTRUCTIONS = (
 async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """Run the challenge of ``workspace`` now and record it; returns it. The work it read, not
     changed since (the ids are of each version), is answered by that challenge, not a new one."""
-    await check_api(app_state, Role.CRITIC)
-    critic, name, why = independent_critic(app_state)
+    reviewer = await critic_of(app_state, workspace.id)
+    critic, name, why = reviewer.model, reviewer.name, reviewer.why
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
@@ -179,7 +178,8 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="challenger",
-        model_settings=settings_for(app_state, Role.CRITIC),
+        model_settings=reviewer.settings,
+        budget=budget_of(context),
         # the reviewer reads only the platform's Skills, as the data stage's critic does
         skills=await skill_source(app_state, workspace, actor, platform_only=True),
     )
@@ -232,8 +232,8 @@ RECHECK_INSTRUCTIONS = (
 async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """The reviewer of the latest challenge rereads each answer against the work as it now stands
     and records whether each point is resolved; returns the recheck."""
-    await check_api(app_state, Role.CRITIC)
-    critic, name, why = independent_critic(app_state)
+    reviewer = await critic_of(app_state, workspace.id)
+    critic, name, why = reviewer.model, reviewer.name, reviewer.why
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
@@ -294,7 +294,8 @@ async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, A
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="rechecker",
-        model_settings=settings_for(app_state, Role.CRITIC),
+        model_settings=reviewer.settings,
+        budget=budget_of(context),
     )
     status, output = await _ran(runtime, "Recheck each answer to your challenge.")
     if status != "done":

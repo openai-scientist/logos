@@ -30,6 +30,7 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.workspace import phases
+from management.workspace.configuration import in_use
 from management.workspace.execution import service
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
@@ -167,8 +168,8 @@ async def _session(app_state, workspace_id: UUID, user_id: UUID) -> AgentSession
         )
         if row is None:
             row = AgentSession(
-                workspace_id=workspace_id, mode="together", role="assistant", status="idle",
-                created_by=user_id,
+                workspace_id=workspace_id, role="assistant", status="idle", created_by=user_id,
+                mode=(await in_use(db, await db.get(Workspace, workspace_id)))["agent.mode"],
             )  # fmt: skip
             db.add(row)
             await db.flush()

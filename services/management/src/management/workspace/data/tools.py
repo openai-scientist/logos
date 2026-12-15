@@ -408,10 +408,14 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Seal by {method}",
     )
     async def data_seal(
-        method: str, fraction: float = 0.2, columns: list[str] | None = None, reason: str = ""
+        method: str,
+        fraction: float | None = None,
+        columns: list[str] | None = None,
+        reason: str = "",
     ) -> Result:
         """Decide which rows stay aside for confirmation, before any look at the outcome.
-        ``columns``: the group column(s) for by_group (rows of one unit stay together), the time
+        ``fraction``: the share kept aside; left out, the Workspace's own share. ``columns``: the
+        group column(s) for by_group (rows of one unit stay together), the time
         column for by_time, the order column for tail_by_order. Read the sources first: rows in
         time order (a time column, or a document that says the rows are ordered by date) take
         tail_by_order or by_time, since a random seal mixes the periods; rows that repeat a unit

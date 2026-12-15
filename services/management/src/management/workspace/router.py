@@ -27,6 +27,8 @@ from management.core.sessions import (
 )
 from management.db.session import get_db
 from management.workspace import exposure, objects, runs, skill_context, tutor
+from management.workspace.configuration import agent_model, in_use
+from management.workspace.configuration_routes import router as configuration_router
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
 from management.workspace.design.routes import router as design_router
@@ -52,7 +54,12 @@ from management.workspace.record import (
 )
 from management.workspace.runs_routes import router as runs_router
 from management.workspace.screen import Ask
-from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
+from management.workspace.turns import (
+    ensure_turn_allowed,
+    make_runtime,
+    set_running,
+    turns_of,
+)
 
 logger = logging.getLogger("management.workspace")
 
@@ -66,6 +73,7 @@ router.include_router(execution_router)
 router.include_router(explore_router)
 router.include_router(question_router)
 router.include_router(design_router)
+router.include_router(configuration_router)
 
 KEEP_ALIVE_SECONDS = 15
 STREAM_PAGE = 500
@@ -106,7 +114,9 @@ class InputItem(BaseModel):
 
 
 class SessionCreate(BaseModel):
-    mode: Mode = Mode.TOGETHER
+    mode: Mode | None = Field(
+        default=None, description="The Workspace's own setting (`agent.mode`) when left out."
+    )
     role: Role = Role.ASSISTANT
 
 
@@ -484,7 +494,7 @@ async def open_session(
     workspace = await _workspace(db, project_id, workspace_id)
     row = AgentSession(
         workspace_id=workspace.id,
-        mode=str(body.mode),
+        mode=str(body.mode or (await in_use(db, workspace))["agent.mode"]),
         role=str(body.role),
         status="idle",
         created_by=principal.user.id,
@@ -534,16 +544,18 @@ async def send_turn(
     if session.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor from the Workspace's ask.")
     await ensure_turn_allowed(request.app.state, db, project_id)
-    runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
+    await agent_model(request.app.state, workspace.id, Role(session.role))
     session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
-    # no work goes outside a Run: the first turn with none open opens one; a Run that cannot
-    # open gives the session back, so it is never left running with no turn
+    # no work goes outside a Run: the first turn with none open opens one, before the agent is
+    # built, so the agent reads the Run it works in; a turn that cannot start gives the session
+    # back, so it is never left running with no turn
     try:
         async with study_writes(request.app.state, workspace_id) as writes:
             await runs.ensure_open(
                 writes, request.app.state, await writes.get(Workspace, workspace_id),
                 actor_user_id=principal.user.id, title=body.text,
             )  # fmt: skip
+        runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     except BaseException:
         async with study_writes(request.app.state, workspace_id) as writes:
             row = await writes.get(AgentSession, session.id)

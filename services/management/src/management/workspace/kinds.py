@@ -70,7 +70,9 @@ class WorkspaceKind:
     #: what goes on once a turn of its agent ends: the same call as ``received``
     turn_ended: Callable[..., Any] | None = None
     instructions: str = ""
-    runtime_model: Callable[..., Any] | None = None
+    #: what code counted in the open Run of the work a researcher may say they expect:
+    #: ``counted(db, workspace)``, by setting of the catalogue
+    counted: Callable[..., Any] | None = None
     #: the tools the researcher's tutor may use (``tutor``): only tools that write nothing; any
     #: other tool of the kind is withheld from it. Empty: the kind offers no tutor
     tutor_tools: frozenset[str] = frozenset()
@@ -103,7 +105,6 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
     from management.workspace.design.assistant import phase_reader as design_phase
-    from management.workspace.design.models import runtime_model as design_model
     from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
     from management.workspace.execution.agent import EXECUTION_INSTRUCTIONS
     from management.workspace.execution.agent import phase_access as execution_phases
@@ -111,6 +112,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.execution.tools import execution_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
+    from management.workspace.question.expectations import counted as question_counted
     from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.store import handoff_current as question_handoff_current
     from management.workspace.question.store import read_pinned as question_read_pinned
@@ -153,6 +155,7 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=question_phases,
             plan=QUESTION_PLAN,
             handoff_current=question_handoff_current,
+            counted=question_counted,
             read_pinned=question_read_pinned,
             entered=question_entered,
             prepare_completion=_question_completion,
@@ -175,7 +178,6 @@ def registry() -> dict[str, WorkspaceKind]:
             {"execution": "design.handed"},
             session_phase=design_phase,
             instructions=DESIGN_INSTRUCTIONS,
-            runtime_model=design_model,
         ),
         WorkspaceKind(
             "execution",

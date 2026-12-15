@@ -18,7 +18,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import Finding
-from logos_data.params import Params
 from logos_dataset import compare as compare_core
 from logos_dataset import notebook, review_pack
 from logos_dataset.handoff import BROKEN, DECISION_EXITS, NOT_VERIFIED
@@ -37,7 +36,7 @@ from management.db.session import get_db
 from management.workspace import final_review, objects, runs
 from management.workspace import phases as phase_service
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
-from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, refusal
+from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
@@ -730,7 +729,7 @@ async def prepare_completion(
         record = await store.load(writes, app_state, held)
         await at_revision(app_state, writes, record, latest)
         review = await critic.latest(writes, held)
-        if review is None or review["critique"]["state"] != "done":
+        if review is None or review["critique"]["state"] not in final_review.REVIEWED:
             raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
         changed = review["state"] == "stale"
         findings = review["critique"].get("disagreements", [])
@@ -772,7 +771,7 @@ async def prepare_completion(
         contract["critic_review"] = {
             "object_id": review["object_id"],
             "version": review["version"],
-            "state": "repaired" if changed else "done",
+            "state": "repaired" if changed else review["critique"]["state"],
             "repair_note": restatement if changed else None,
         }
         contract["limitations"].extend(
@@ -845,6 +844,14 @@ async def publish_revision_as(
                 raise APIError(409, "ALREADY_PUBLISHED", f"Revision {number} is already published")
             record = await store.load(writes, app_state, held)
             await at_revision(app_state, writes, record, latest)
+            # the same rule as the completion of a Run: an open blocker is never published over
+            final_review.require_clear(
+                critic.open_blockers(
+                    await critic.latest(writes, held),
+                    service.purpose_of(record),
+                    include_stale=True,
+                )
+            )
             contract = service.research_contract(record)
             own_run = None
             if await runs.open_run(writes, workspace.id) is None:
@@ -1101,7 +1108,7 @@ async def compare_revisions(
         await _outcomes(db, second),
         steps_a,
         steps_b,
-        min_cell=Params().min_cell,
+        min_cell=await min_cell_of(request.app.state, db, workspace.id),
     )
     return ok(RevisionComparison(a=a, b=b, **made))
 

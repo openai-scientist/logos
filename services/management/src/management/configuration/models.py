@@ -16,8 +16,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
 
-SCOPES = ("platform", "project", "engine")
-
 
 def _now() -> datetime:
     return datetime.now(UTC)
@@ -27,14 +25,15 @@ class ConfigVersion(Base):
     __tablename__ = "config_versions"
     __table_args__ = (
         CheckConstraint(
-            "scope_type IN ('platform', 'project', 'engine')", name="ck_config_versions_scope"
+            "scope_type IN ('platform', 'project', 'workspace', 'engine')",
+            name="ck_config_versions_scope",
         ),
         UniqueConstraint("scope_type", "scope_id", "version", name="uq_config_versions_version"),
     )
 
     id: Mapped[UUID] = mapped_column(SAUuid(as_uuid=True), primary_key=True, default=uuid4)
     scope_type: Mapped[str] = mapped_column(String(20), nullable=False)
-    #: "platform", a project id or an engine key.
+    #: "platform", a project id, a Workspace id or an engine key.
     scope_id: Mapped[str] = mapped_column(String(100), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     values: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)

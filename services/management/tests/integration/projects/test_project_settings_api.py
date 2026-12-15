@@ -43,18 +43,14 @@ async def test_settings_reject_stale_versions_and_values_the_web_app_cannot_send
             ("access", {"expiry_days": "5"}),
             ("access", {"domains": ["@example.com"]}),
             ("general", {"timezone": "Mars/Base"}),
-            ("models", {"fallback": "default"}),
-            ("literature", {"arxiv": False, "semantic": False, "openalex": False}),
-            ("literature", {"per_round": "500"}),
             ("data", {"types": []}),
-            ("spending", {"billing_email": "not-an-email"}),
             ("review", {"unknown": True}),
         ):
             assert code(await patch(section, values, version=1)) == (422, "VALIDATION_ERROR"), (
                 section,
                 values,
             )
-        assert code(await patch("general", {"visibility": "organization"}, version=1)) == (
+        assert code(await patch("spending", {"at_limit": "pause"}, version=1)) == (
             422,
             "SETTING_UNSUPPORTED",
         )
@@ -65,15 +61,18 @@ async def test_settings_reject_stale_versions_and_values_the_web_app_cannot_send
         )
         # Every value the web app offers is accepted.
         accepted = await patch(
-            "models",
-            {"stage": "gemini-2-5-pro", "fallback": "claude-haiku-5-5", "style": "exploratory"},
+            "review",
+            {"before_lock": True},
             version=1,
         )
         assert accepted.status_code == 200, accepted.text
 
         archived = await client.post(f"{PROJECTS}/{project['id']}/archive", headers=headers)
         assert archived.status_code == 200
-        assert code(await patch("runs", {"retry": False}, version=2)) == (409, "PROJECT_ARCHIVED")
+        assert code(await patch("runs", {"stage_limit": "60"}, version=2)) == (
+            409,
+            "PROJECT_ARCHIVED",
+        )
         assert (await client.get(url)).status_code == 200
 
 
@@ -106,7 +105,7 @@ async def test_settings_follow_the_project_manager_permissions(harness: Harness)
         )
         await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
         url = f"{PROJECTS}/{project['id']}/settings"
-        body = {"version": 0, "values": {"retry": False}}
+        body = {"version": 0, "values": {"stage_limit": "60"}}
 
         for client, session in ((researcher_client, researcher), (reviewer_client, reviewer)):
             assert code(await client.get(url)) == (403, "ROLE_REQUIRED")

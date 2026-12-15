@@ -75,9 +75,17 @@ def test_the_flags_are_read_beside_the_scenarios():
 
 
 def test_a_stack_on_another_model_is_refused(monkeypatch):
-    monkeypatch.setattr(cli, "compose", lambda *words: "http://a-paid-router/v1\n")
-    with pytest.raises(BenchError):
-        cli.require_fake_stack()
+    """What counts is the model the Platform saved, whatever its environment says."""
+    fake = (
+        f"stage|{fake_model.BASE_URL}|{fake_model.MODEL}\n"
+        f"review|{fake_model.BASE_URL}|{fake_model.CRITIC_MODEL}\n"
+    )
+    monkeypatch.setattr(cli, "compose", lambda *words: fake)
+    cli.require_fake_stack()
+    for saved in ("", fake.replace(fake_model.CRITIC_MODEL, "a-paid-model")):
+        monkeypatch.setattr(cli, "compose", lambda *words, saved=saved: saved)
+        with pytest.raises(BenchError):
+            cli.require_fake_stack()
 
 
 def test_deadlocks_and_500s_of_the_logs_are_counted(monkeypatch):

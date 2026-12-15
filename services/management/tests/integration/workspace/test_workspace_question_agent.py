@@ -63,18 +63,25 @@ class Literature:
     def __init__(self) -> None:
         self.asked: list[list[str]] = []
         self.limits: list[int] = []
+        self.years: list[int] = []
+        self.sources: list[dict] = []
+        self.only: list = []
         self.chased: list[tuple] = []
 
     async def search(self, queries, *, limit, year_min=0, sources=None):
         self.asked.append(list(queries))
         self.limits.append(limit)
+        self.years.append(year_min)
+        self.sources.append({q: set(named) for q, named in (sources or {}).items()})
         return SearchReport(papers=[PAPER])
 
-    async def chase(self, seeds, directions, *, limit):
+    async def chase(self, seeds, directions, *, limit, only=None):
+        self.only.append(set(only))
         self.chased.append((list(seeds), list(directions), limit))
         return SearchReport(papers=[CITED])
 
-    async def lookup(self, dois):
+    async def lookup(self, dois, *, only=None):
+        self.only.append(set(only))
         self.looked = list(dois)
         return SearchReport(papers=[OPEN] if "10.1/open" in dois else [])
 
@@ -93,7 +100,7 @@ async def test_the_independent_screener_accepts_the_same_criterion_ids_as_the_le
         criterion="Studies of work and grades",
     ))  # fmt: skip
     notes = _BlindNotes(record, "test")
-    tools = {item.name: item.fn for item in notes.tools(None)}
+    tools = {item.name: item.fn for item in notes.tools(None, UUID(int=0))}
     sample = await tools["critic_screening_sample"]()
     assert sample.data["criterion_ids"] == {"include_1": "Studies of work and grades"}
     await tools["critic_screen"](paper.id, True, "include_1", "Matches")
@@ -698,8 +705,13 @@ async def test_the_agent_asks_the_domain_and_the_answer_is_a_decision(harness: H
     ]
     decisions = [r.payload["data"] for r in rows if r.object_kind == "question.decision"]
     assert decisions == [
-        {**decisions[0], "stop": "domain", "subject": "data", "choice": "a bank's phone campaign",
-         "known": True}
+        {
+            **decisions[0],
+            "stop": "domain",
+            "subject": "data",
+            "choice": "a bank's phone campaign",
+            "known": True,
+        }
     ]
 
 

@@ -24,6 +24,7 @@ from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
 from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
+from management.configuration.agent_models import seed_profiles
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
@@ -126,6 +127,9 @@ from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
 from management.skills.router import router as skills_router
 from management.skills.service import seed_on_start
+from management.workspace.configuration_routes import (
+    admin_router as admin_configuration_router,
+)
 from management.workspace.data.sandbox import reap_orphans
 from management.workspace.data.sandbox import registry as sandbox_registry
 from management.workspace.router import router as workspaces_router
@@ -201,6 +205,7 @@ v1_router.include_router(run_ledger_router)
 v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
+v1_router.include_router(admin_configuration_router)
 v1_router.include_router(skills_router)
 
 
@@ -288,6 +293,7 @@ def create_app(
                 )
         await ensure_default_admin(app_session_factory, settings)
         await seed_on_start(app_session_factory, app.state)
+        await seed_profiles(app_session_factory, app.state.secret_box)
         # the sandboxes an earlier start left are held by no turn of this one
         held = sandbox_registry()
         LIVE_SANDBOXES.on_open, LIVE_SANDBOXES.on_close = held.opened, held.closed

@@ -25,6 +25,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.workspace import final_review, kinds, runs
 from management.workspace import intake as question_intake
+from management.workspace.configuration import in_use
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
@@ -356,7 +357,7 @@ async def _session_for(
     db: AsyncSession, workspace: Workspace, principal: Principal, mode: str | None
 ) -> AgentSession:
     """The Workspace's latest assistant session, when it is idle and of ``mode``; else a new
-    one (of ``mode``, or the latest session's, or `together`)."""
+    one (of ``mode``, or the latest session's, or the Workspace's setting)."""
     latest = await db.scalar(
         select(AgentSession)
         .where(AgentSession.workspace_id == workspace.id, AgentSession.role == "assistant")
@@ -367,7 +368,8 @@ async def _session_for(
         return latest
     row = AgentSession(
         workspace_id=workspace.id,
-        mode=mode or (latest.mode if latest is not None else "together"),
+        mode=mode
+        or (latest.mode if latest is not None else (await in_use(db, workspace))["agent.mode"]),
         role="assistant",
         status="idle",
         created_by=principal.user.id,

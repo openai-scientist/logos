@@ -13,6 +13,7 @@ from management.audit.service import record_audit
 from management.authority.service import apply_policy
 from management.configuration import store
 from management.configuration.models import ConfigVersion
+from management.configuration.resolve import CHOSEN
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.projects.schemas.settings import (
@@ -21,42 +22,11 @@ from management.projects.schemas.settings import (
     ProjectSettingsData,
 )
 
-# Settings the Platform applies today. Every other stored field is kept for the web app
-# but changes nothing yet, and says so in `capabilities`.
-SUPPORTED_FIELDS = frozenset(
-    {
-        "general.language",
-        "general.timezone",  # the month of the spending report
-        "runs.token_budget",  # a new run's budget when it names none
-        "runs.stage_limit",  # a stage that works longer is asked to finish
-        "access.inviters",
-        "access.default_role",
-        "access.expiry_days",
-        "access.domains",
-        "access.reviewers_see_data",
-        "data.types",
-        "data.same_name",
-        "data.approval",
-        "data.pii",
-        "data.mask",
-        "spending.capped",
-        "spending.token_limit",
-        "spending.warn_at",
-        "spending.at_limit",
-        "notifications.review",
-        "notifications.finished",
-        "notifications.comments",
-        "notifications.members",
-        "notifications.budget",
-        "notifications.integrations",
-        "review.before_lock",
-    }
-)
-
 # File types the Platform can read. The form offers more; those cannot be saved yet.
 READABLE_FILE_TYPES = frozenset({"CSV", "Excel", "SPSS", "Stata"})
 
-# Free-text fields: the audit log records that they changed, never their values.
+# Free-text fields, those of past entries included: the audit log records that they changed,
+# never their values.
 PRIVATE_FIELDS = frozenset({"domains", "billing_email", "languages", "exclude", "fields"})
 
 
@@ -73,11 +43,7 @@ def _section_values(stored: dict[str, Any], section: str) -> dict[str, Any]:
 
 def capabilities() -> dict[str, Capability]:
     return {
-        f"{section}.{field}": (
-            Capability(supported=True)
-            if f"{section}.{field}" in SUPPORTED_FIELDS
-            else Capability(supported=False, reason_code="NOT_ENFORCED_YET")
-        )
+        f"{section}.{field}": Capability(supported=True)
         for section, model in SECTIONS.items()
         for field in model.model_fields
     }
@@ -120,12 +86,6 @@ async def patch_section(
         raise APIError(404, "SETTINGS_SECTION_NOT_FOUND", "This settings section does not exist")
     if not values:
         raise APIError(422, "EMPTY_UPDATE", "Provide at least one setting to change")
-    if section == "general" and values.get("visibility") == "organization":
-        raise APIError(
-            422,
-            "SETTING_UNSUPPORTED",
-            "Organization-wide visibility is not available yet. Keep the project to members.",
-        )
     if section == "spending" and values.get("at_limit") == "pause":
         raise APIError(
             422,
@@ -288,6 +248,10 @@ async def rollback(
         )
     stored = row.values if row else {}
     target = await _version_values(db, project_id, to_version)
+    # the catalogue's settings have their own rollback: this one is of the sections
+    target = {k: v for k, v in target.items() if k != CHOSEN}
+    if CHOSEN in stored:
+        target[CHOSEN] = stored[CHOSEN]
     changes = _differences(stored, target)
     if not changes:
         return _snapshot(row)

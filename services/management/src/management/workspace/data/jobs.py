@@ -20,6 +20,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from logos_data.objects import DatasetVersion as CoreVersion
+from logos_data.params import params_of
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.eda import PredictionRequired
 from logos_dataset.layers import ReadError
@@ -314,6 +315,15 @@ async def rows_at(
         return await jobs_of(app_state).run(app_state, workspace_id, compute, actor)
     except KNOWN as error:
         raise Refused(str(error)) from error
+
+
+async def min_cell_of(app_state, db: AsyncSession, workspace_id: UUID) -> int:
+    """The fewest rows a figure of this data Workspace may rest on: its record's own rule, which
+    binds every table, chart and run made from its rows, in this Workspace and downstream."""
+    workspace = await db.get(Workspace, workspace_id)
+    if workspace is None:
+        raise APIError(404, "NOT_FOUND", "The data Workspace was not found")
+    return params_of(await load(db, app_state, workspace)).min_cell
 
 
 async def readiness_level(app_state, workspace, actor: Actor) -> str | None:

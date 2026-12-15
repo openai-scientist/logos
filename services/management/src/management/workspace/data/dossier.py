@@ -32,6 +32,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
 from management.workspace.data import lifecycle, service
+from management.workspace.data.jobs import min_cell_of
 from management.workspace.data.store import object_kind
 from management.workspace.data.tables import (
     ParentUnreadable,
@@ -408,9 +409,8 @@ async def study(
             tables = [p.frame for p in await line_parts(app_state, db, revision.inputs)]
         except ParentUnreadable as error:
             raise _unreadable(error) from error
-    await run_in_threadpool(
-        lambda: notebook.replay(data, made, min_cell=Params().min_cell, parts=tables)
-    )
+    min_cell = await min_cell_of(app_state, db, workspace.id)
+    await run_in_threadpool(lambda: notebook.replay(data, made, min_cell=min_cell, parts=tables))
 
     assessment = await lifecycle.assess(db, app_state, workspace, revision, rebuild=False)
     limits = [
