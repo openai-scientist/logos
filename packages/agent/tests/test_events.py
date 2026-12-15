@@ -95,6 +95,8 @@ async def test_a_turn_with_a_tool_streams_its_events_in_order_and_the_record_reb
     assert started["summary"] == "Started: Đếm số dòng của a."
     assert (started["arguments"], finished["status"]) == ({"group": "a"}, "ran")
     assert finished["refs"] == [{"kind": "dataset", "id": "d1", "version": 2}]
+    # the call's own time, not the time since the clock began
+    assert 0 <= finished["duration_ms"] < 60_000
     (used,) = [e for e in events if e["type"] == "usage"]
     assert (used["calls_started"], used["input_tokens"], used["output_tokens"]) == (2, 80, 14)
     # the record holds every event but the deltas, in the order they were sent
