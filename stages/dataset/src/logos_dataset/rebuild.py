@@ -50,15 +50,18 @@ def recipe_sha256(recipe: list[dict[str, Any]]) -> str:
     return digest(recipe)
 
 
-def readable_from_bytes(data: bytes, file_name: str, header: bool | None = None) -> Readable:
-    """``header``: whether a text file's first row names its columns (None guesses)."""
+def readable_from_bytes(
+    data: bytes, file_name: str, header: bool | None = None, sheet: str | None = None
+) -> Readable:
+    """``header``: whether a text file's first row names its columns (None guesses); ``sheet``:
+    the sheet of a workbook read as the table (None: the first)."""
     suffix = Path(file_name).suffix.lower()
     if suffix in TEXT_SUFFIXES or suffix == "":
         return read_text(data, suffix, header)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / file_name
         path.write_bytes(data)
-        return read_file(path)
+        return read_file(path, sheet=sheet)
 
 
 def tier1(record: StudyRecord, version: DatasetVersion) -> Ingested:

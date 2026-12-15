@@ -66,17 +66,19 @@ class Dataset(Base):
 Index("uq_datasets_project_name", Dataset.project_id, func.lower(Dataset.name), unique=True)
 
 
-VERSION_KINDS = ("raw", "intake", "published")
+VERSION_KINDS = ("original", "intake", "published")
 VERSION_STATUSES = ("active", "superseded", "withdrawn")
 
 
 class DatasetVersion(Base):
     """One version of a dataset's data, of one ``kind``:
 
-    - ``raw``: one file, uploaded or read from a data connection, as received;
-    - ``intake``: the raw file as a typed table with the ledger of the cells kept as text; its
-      parent is the raw version, and it exists only when it gives back every cell of the raw file.
-      Its table is not stored: it is built again from the raw file and checked against
+    - ``original``: one file, uploaded or read from a data connection, as received. It says the
+      bytes are the ones taken in, nothing about the data's history: whether it was processed
+      before it came (raw or cleaned) is the data Workspace's conclusion, with its evidence;
+    - ``intake``: the original file as a typed table with the ledger of the cells kept as text;
+      its parent is the original version, and it exists only when it gives back every cell of the
+      file. Its table is not stored: it is built again from the original file and checked against
       ``output_sha256``;
     - ``published``: a table the Platform built from its parent (an intake or a published version)
       and a recipe, after its integrity checks; frozen, with its quality label.
@@ -90,14 +92,20 @@ class DatasetVersion(Base):
     __tablename__ = "dataset_versions"
     __table_args__ = (
         UniqueConstraint(
-            "dataset_id", "kind", "version_number", name="uq_dataset_versions_kind_number"
+            "dataset_id",
+            "kind",
+            "version_number",
+            "sheet",
+            name="uq_dataset_versions_kind_number",
         ),
-        CheckConstraint("kind IN ('raw', 'intake', 'published')", name="ck_dataset_versions_kind"),
+        CheckConstraint(
+            "kind IN ('original', 'intake', 'published')", name="ck_dataset_versions_kind"
+        ),
         CheckConstraint(
             "status IN ('active', 'superseded', 'withdrawn')", name="ck_dataset_versions_status"
         ),
         CheckConstraint(
-            "(kind = 'raw') = (parent_version_id IS NULL)", name="ck_dataset_versions_parent"
+            "(kind = 'original') = (parent_version_id IS NULL)", name="ck_dataset_versions_parent"
         ),
         CheckConstraint(
             "source_type IN ('upload', 'connection', 'public')",
@@ -143,10 +151,18 @@ class DatasetVersion(Base):
     # than a foreign key, so deleting the connection leaves the version as it was. For a public
     # dataset: the host, the record, the licence, the citation and the file it came from.
     source_details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    #: what the original holds that a plain UTF-8 table would not, kept as found at upload
+    #: (``CsvSummary.exceptions``): it is taken, never refused for it
+    exceptions: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    #: the sheet of the original workbook an Intake is the table of; "" for any other version
+    sheet: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    #: the columns whose first rows hold a value that reads as personal (an email, a phone
+    #: number), found at upload before any agent reads the data
+    personal_values: Mapped[list[str] | None] = mapped_column(JSON)
     kind: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="raw", server_default="raw"
+        String(16), nullable=False, default="original", server_default="original"
     )
-    # The direct parent: the raw file of an intake, the version a published one was built on.
+    # The direct parent: the original file of an intake, the version a published one was built on.
     parent_version_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="CASCADE"), index=True
     )

@@ -9981,14 +9981,20 @@
             "title": "Dataset Id",
             "type": "string"
           },
+          "exceptions": {
+            "additionalProperties": true,
+            "description": "What the original holds that a plain UTF-8 table would not, kept as found and never a reason to refuse it: `encoding` when the file is not UTF-8, `renamed_columns` (each positional name given to a missing or repeated header name, with the name the header gave), `short_rows` (how many rows hold fewer cells than the widest, read with the missing ones empty, and the first of them by 0-based position).",
+            "title": "Exceptions",
+            "type": "object"
+          },
           "id": {
             "title": "Id",
             "type": "string"
           },
           "kind": {
-            "description": "`raw`: a file as received. `intake`: the raw file as a typed table with nothing lost (its parent is the raw file). `published`: a table the Platform built from its parent and a recipe and froze.",
+            "description": "`original`: a file as received, byte for byte; it says nothing about whether the data was processed before it came. `intake`: the original file as a typed table with nothing lost (its parent is the original file). `published`: a table the Platform built from its parent and a recipe and froze.",
             "enum": [
-              "raw",
+              "original",
               "intake",
               "published"
             ],
@@ -10080,6 +10086,12 @@
           "sha256": {
             "description": "SHA-256 of the stored file, as lowercase hex.",
             "title": "Sha256",
+            "type": "string"
+          },
+          "sheet": {
+            "default": "",
+            "description": "For an intake of a workbook, the sheet it is the table of: a workbook has one intake per sheet that reads as a table, none joined to another. Empty otherwise.",
+            "title": "Sheet",
             "type": "string"
           },
           "size_bytes": {
@@ -27635,6 +27647,14 @@
             "title": "Derived From",
             "type": "array"
           },
+          "evidence": {
+            "description": "The record's objects that say the treatment is right; none: an assumption.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
           "findings": {
             "items": {
               "type": "string"
@@ -27687,6 +27707,32 @@
       },
       "StepItem": {
         "properties": {
+          "approved_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "researcher",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who approved it: the agent decides a change of format or values where the Workspace's mode lets it; the researcher decides the rest.",
+            "title": "Approved By"
+          },
+          "basis": {
+            "default": "assumption",
+            "description": "`assumption` when it cites no evidence: applied, it carries the assumption to the handoff as a limitation. An approval never changes it.",
+            "enum": [
+              "evidence",
+              "assumption"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
           "columns": {
             "items": {
               "type": "string"
@@ -27699,6 +27745,14 @@
               "type": "string"
             },
             "title": "Derived From",
+            "type": "array"
+          },
+          "evidence": {
+            "description": "The record's objects that say the treatment is right (a column meaning, a document or its extract, a run, a finding): never one that read the outcome.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence",
             "type": "array"
           },
           "findings": {
@@ -42578,18 +42632,19 @@
             }
           },
           {
-            "description": "Which kind of version to list: raw files (the default), their intakes, published versions, or all of them. Each kind is numbered on its own.",
+            "description": "Which kind of version to list: original files (the default), their intakes, published versions, or all of them. Each kind is numbered on its own. `raw` is the former name of `original`, still read for clients written before the rename.",
             "in": "query",
             "name": "kind",
             "required": false,
             "schema": {
-              "default": "raw",
-              "description": "Which kind of version to list: raw files (the default), their intakes, published versions, or all of them. Each kind is numbered on its own.",
+              "default": "original",
+              "description": "Which kind of version to list: original files (the default), their intakes, published versions, or all of them. Each kind is numbered on its own. `raw` is the former name of `original`, still read for clients written before the rename.",
               "enum": [
-                "raw",
+                "original",
                 "intake",
                 "published",
-                "all"
+                "all",
+                "raw"
               ],
               "title": "Kind",
               "type": "string"
@@ -55931,7 +55986,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/eda/outcome": {
       "post": {
-        "description": "Each column's relation with the outcome against the noise bar of shuffles, labelled\nexploratory. Refused before the seal (409 NOT_SEALED), unless the Workspace was opened with a\npurpose (``data/open``) and may go without one, and without a prediction (422\nPREDICTION_REQUIRED); otherwise the prediction and the look based on it are recorded\nfirst.",
+        "description": "Each column's relation with the outcome against the noise bar of shuffles, labelled\nexploratory. Refused before the seal (409 NOT_SEALED), unless the Workspace was opened with a\npurpose (``data/open``) and may go without one. The prediction (empty when none was stated:\nthe chart then says so) and the look based on it are recorded first.",
         "operationId": "show_outcome_api_v1_projects__project_id__workspaces__workspace_id__data_eda_outcome_post",
         "parameters": [
           {

@@ -8,6 +8,8 @@ it again from the raw file and checks the result against the recorded ``output_s
 is an integrity error). A raw file of the same bytes as one the project already took reuses that
 file's Intake instead of typing it again.
 
+A workbook gets one Intake per sheet the core reads as a table, each naming its sheet; none is
+joined to another, and which one is the study's table is the researcher's and the agent's call.
 A zip file gets no Intake: the Platform does not read its data.
 """
 
@@ -21,7 +23,7 @@ from uuid import UUID, uuid4
 from fastapi.concurrency import run_in_threadpool
 from logos_data.params import SUITE_VERSION
 from logos_dataset.intake import Intake, build_intake
-from logos_dataset.layers import environment
+from logos_dataset.layers import environment, sheet_names
 from logos_dataset.rebuild import identity_sha256, recipe_sha256
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,8 +37,9 @@ logger = logging.getLogger("management.datasets")
 
 #: The recipe of every Intake: the data core's typing of the raw file.
 INTAKE_RECIPE = [{"kind": "intake", "by": "logos_dataset.intake.build_intake"}]
-#: File types whose data the Platform reads into an Intake.
-INTAKE_EXTENSIONS = ZIP_DATA_EXTENSIONS
+#: File types whose data the Platform reads into an Intake: a workbook, kept whole as uploaded,
+#: is read sheet by sheet.
+INTAKE_EXTENSIONS = (*ZIP_DATA_EXTENSIONS, ".xlsx")
 
 
 class IntakeBroken(RuntimeError):
@@ -51,6 +54,8 @@ class IntakeResult:
     row_count: int
     column_names: list[str]
     details: dict[str, Any]
+    #: the sheet of the workbook it is the table of; "" for any other file
+    sheet: str = ""
 
 
 def _file_name(storage_key: str) -> str:
@@ -83,23 +88,42 @@ def _details(intake: Intake, raw_sha256: str) -> dict[str, Any]:
 HEADER = True
 
 
-def _build(data: bytes, file_name: str, raw_sha256: str) -> IntakeResult:
-    intake = build_intake(data, file_name, header=HEADER)
+def _build(data: bytes, file_name: str, raw_sha256: str, sheet: str = "") -> IntakeResult:
+    intake = build_intake(data, file_name, header=HEADER, sheet=sheet or None)
     columns = [str(c) for c in intake.frame.columns]
     return IntakeResult(
-        intake.output_sha256, len(intake.frame), columns, _details(intake, raw_sha256)
+        intake.output_sha256, len(intake.frame), columns, _details(intake, raw_sha256), sheet
     )
+
+
+def _build_all(data: bytes, file_name: str, raw_sha256: str) -> list[IntakeResult]:
+    """An Intake of the file, or of each sheet of a workbook that reads as a table with rows; a
+    sheet that does not (empty, or text the core cannot give back) stays a document of the
+    original only."""
+    sheets = sheet_names(data, file_name)
+    if not sheets:
+        return [_build(data, file_name, raw_sha256)]
+    built = []
+    for sheet in sheets:
+        try:
+            result = _build(data, file_name, raw_sha256, sheet)
+        except Exception as error:  # the message may quote a cell: only its kind is logged
+            logger.info("a sheet with no intake: %s", type(error).__name__)
+            continue
+        if result.row_count:
+            built.append(result)
+    return built
 
 
 async def raw_bytes(store: FileStore, key: str) -> bytes:
     return b"".join([chunk async for chunk in store.open(key)])
 
 
-async def _reusable(db: AsyncSession, project_id: UUID, sha256: str) -> DatasetVersion | None:
-    """An Intake the project already holds for a raw file of these bytes."""
+async def _reusable(db: AsyncSession, project_id: UUID, sha256: str) -> list[DatasetVersion]:
+    """The Intakes the project already holds for the first raw file of these bytes."""
     raw = aliased(DatasetVersion)
-    return await db.scalar(
-        select(DatasetVersion)
+    first = await db.scalar(
+        select(DatasetVersion.parent_version_id)
         .join(raw, raw.id == DatasetVersion.parent_version_id)
         .join(Dataset, Dataset.id == raw.dataset_id)
         .where(
@@ -110,6 +134,14 @@ async def _reusable(db: AsyncSession, project_id: UUID, sha256: str) -> DatasetV
         .order_by(DatasetVersion.created_at)
         .limit(1)
     )
+    if first is None:
+        return []
+    found = await db.scalars(
+        select(DatasetVersion)
+        .where(DatasetVersion.kind == "intake", DatasetVersion.parent_version_id == first)
+        .order_by(DatasetVersion.created_at)
+    )
+    return list(found)
 
 
 async def prepare_intake(
@@ -118,21 +150,30 @@ async def prepare_intake(
     project_id: UUID,
     storage_key: str | None,
     sha256: str,
-) -> IntakeResult | None:
-    """The Intake of a stored raw file, or None when there is none: the file is a zip,
-    or the core cannot give back every cell of it (logged by kind, never by content)."""
+) -> list[IntakeResult]:
+    """The Intakes of a stored raw file (one, or one per sheet of a workbook), or none: the file
+    is a zip, or the core cannot give back every cell of it (logged by kind, never by
+    content)."""
     if storage_key is None or PurePosixPath(storage_key).suffix.lower() not in INTAKE_EXTENSIONS:
-        return None
-    earlier = await _reusable(db, project_id, sha256)
-    if earlier is not None and earlier.output_sha256:
-        details = {**(earlier.source_details or {}), "reused_from": str(earlier.id)}
-        return IntakeResult(earlier.output_sha256, earlier.row_count, earlier.column_names, details)
+        return []
+    earlier = [e for e in await _reusable(db, project_id, sha256) if e.output_sha256]
+    if earlier:
+        return [
+            IntakeResult(
+                e.output_sha256,  # type: ignore[arg-type]
+                e.row_count,
+                e.column_names,
+                {**(e.source_details or {}), "reused_from": str(e.id)},
+                e.sheet,
+            )
+            for e in earlier
+        ]
     data = await raw_bytes(store, storage_key)
     try:
-        return await run_in_threadpool(_build, data, _file_name(storage_key), sha256)
+        return await run_in_threadpool(_build_all, data, _file_name(storage_key), sha256)
     except Exception as error:  # the message may quote a cell: only its kind is logged
         logger.warning("no intake for a received file: %s", type(error).__name__)
-        return None
+        return []
 
 
 def intake_version(raw: DatasetVersion, result: IntakeResult, user_id: UUID) -> DatasetVersion:
@@ -155,6 +196,7 @@ def intake_version(raw: DatasetVersion, result: IntakeResult, user_id: UUID) -> 
         source_details=result.details,
         recipe_sha256=recipe_sha256(INTAKE_RECIPE),
         output_sha256=result.output_sha256,
+        sheet=result.sheet,
         checks_version=SUITE_VERSION,
         status="active",
         created_by_user_id=user_id,
@@ -169,7 +211,9 @@ async def load_intake(store: FileStore, raw: DatasetVersion, intake: DatasetVers
     data = await raw_bytes(store, raw.storage_key)
     try:
         built = await run_in_threadpool(
-            partial(build_intake, header=HEADER), data, _file_name(raw.storage_key)
+            partial(build_intake, header=HEADER, sheet=intake.sheet or None),
+            data,
+            _file_name(raw.storage_key),
         )
     except Exception as error:
         raise IntakeBroken("the Intake no longer gives back its raw file") from error

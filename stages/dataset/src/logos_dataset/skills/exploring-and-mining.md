@@ -25,6 +25,20 @@ never results: each pattern is labelled exploratory with the runs and looks it t
 - Anything else (a change over time, an interaction, a ranking of what predicts): write it and
   check it with `data_check_pattern`.
 
+## What the sandbox holds for the methods you write
+
+- Groups of any shape, with rows that belong to none: `sklearn.cluster.HDBSCAN`; its noise
+  label is a result, not a failure.
+- Groups on numeric and categorical columns together: `kmodes.kprototypes.KPrototypes`, or a
+  distance that takes both (`gower.gower_matrix`) passed to a clustering that reads a distance.
+  Scaling a code as a number is no answer.
+- Levels that go together on many columns: `mlxtend.frequent_patterns.fpgrowth` then
+  `association_rules`; report support, confidence and lift, and how many rules were mined.
+- What a column adds given the others: `sklearn.inspection.permutation_importance` on held-out
+  rows.
+
+The sandbox has a memory and CPU budget: on a large table, run on a sample first and say so.
+
 Do not run every method on every table. Choose from the question and the columns; one method
 that answers the question beats four that might.
 
@@ -90,7 +104,10 @@ no test.
 ## Recording
 
 `data_add_pattern` with the run, the columns, the rows and the question it raises (ending with
-'?'). It goes to the next stage as a candidate question, never as a finding of fact.
+'?'). It goes to the next stage as a candidate question, never as a finding of fact. Then judge
+each pattern with `data_assess_pattern`: `relevant`, `not_relevant`, `unstable`, `duplicate` (of
+which), `rejected` or `opportunity` (a direction the data opens for research), each with its
+reason and evidence. A pattern left `pending` goes on as one no one judged.
 
 Sources: Hennig 2007, Computational Statistics and Data Analysis 52(1); Liu et al. 2008,
 "Statistical significance of clustering for high-dimension, low-sample size data", JASA

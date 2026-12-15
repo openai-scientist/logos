@@ -296,13 +296,19 @@ def mismatches(intake: Intake, readable: Readable) -> int:
 
 
 def build_intake(
-    data: bytes, file_name: str, *, p: Params | None = None, header: bool | None = None
+    data: bytes,
+    file_name: str,
+    *,
+    p: Params | None = None,
+    header: bool | None = None,
+    sheet: str | None = None,
 ) -> Intake:
     """The Intake of a raw file; ``IntakeError`` when it does not give back every cell. A text
     column is categorical within the limits of ``p``. ``header``: whether a text file's first row
-    names its columns (None guesses); the same value must be given to build it again."""
+    names its columns (None guesses); ``sheet``: the sheet of a workbook (None: the first). The
+    same values must be given to build it again."""
     p = p or Params()
-    readable = readable_from_bytes(data, file_name, header)
+    readable = readable_from_bytes(data, file_name, header, sheet)
     typed = _typed_text(readable, p) if readable.texts is not None else _typed_other(readable, p)
     intake = _normalised(typed)
     bad = mismatches(intake, readable)

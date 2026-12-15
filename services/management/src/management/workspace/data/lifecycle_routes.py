@@ -89,6 +89,21 @@ class StepItem(BaseModel):
     label: str | None = Field(
         default=None, description="Set when it was proposed after seeing the outcome."
     )
+    evidence: list[str] = Field(
+        default_factory=list,
+        description="The record's objects that say the treatment is right (a column meaning, a "
+        "document or its extract, a run, a finding): never one that read the outcome.",
+    )
+    basis: Literal["evidence", "assumption"] = Field(
+        default="assumption",
+        description="`assumption` when it cites no evidence: applied, it carries the assumption "
+        "to the handoff as a limitation. An approval never changes it.",
+    )
+    approved_by: Literal["researcher", "agent"] | None = Field(
+        default=None,
+        description="Who approved it: the agent decides a change of format or values where the "
+        "Workspace's mode lets it; the researcher decides the rest.",
+    )
 
 
 class RevisionItem(BaseModel):
@@ -134,6 +149,10 @@ class StepAdd(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     findings: list[str] = Field(default_factory=list)
     derived_from: list[str] = Field(default_factory=list)
+    evidence: list[str] = Field(
+        default_factory=list,
+        description="The record's objects that say the treatment is right; none: an assumption.",
+    )
     reason: str = Field(min_length=1, max_length=4000)
 
 

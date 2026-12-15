@@ -793,7 +793,7 @@ async def _datasets(harness, project_id: str) -> list[PlatformVersion]:
 async def _raw_with_intake(harness, project_id: str) -> PlatformVersion:
     """The one raw file taken in, and its Intake made by the Platform after it."""
     found = await _datasets(harness, project_id)
-    (raw,) = [v for v in found if v.kind == "raw"]
+    (raw,) = [v for v in found if v.kind == "original"]
     (intake,) = [v for v in found if v.kind == "intake"]
     assert intake.parent_version_id == raw.id
     return raw

@@ -12,7 +12,14 @@ from logos_agent import ShellRun
 from management.workspace.data import service, store
 from management.workspace.data.agent import CLAIM_LOWERED
 from management.workspace.data.jobs import min_cell_of
-from management.workspace.data.sandbox import CLEAN, EXPLORATION, FEATURES, RUN_LOOK, data_sandbox
+from management.workspace.data.sandbox import (
+    CLEAN,
+    EXPLORATION,
+    FEATURES,
+    INSTRUCTIONS,
+    RUN_LOOK,
+    data_sandbox,
+)
 from management.workspace.models import Workspace
 from management.workspace.record import core_id
 from tests.helpers.harness import Harness
@@ -268,6 +275,8 @@ async def test_the_sandbox_holds_the_table_after_the_recipe_but_not_for_the_blin
         box = await data_sandbox(context)
         blind = await data_sandbox(context, clean=False)
 
+    # the agent is told the cleaned table is clean.parquet: the sandbox holds it under that name
+    assert CLEAN == "clean.parquet" and "clean.parquet" in INSTRUCTIONS
     raw, clean = table_from_bytes(box.files[FEATURES]), table_from_bytes(box.files[CLEAN])
     assert (raw["pdays"] == 999).any() and not (clean["pdays"] == 999).any()
     assert clean["pdays"].isna().sum() == (raw["pdays"] == 999).sum()

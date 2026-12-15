@@ -61,7 +61,7 @@ async def unreadable(db: AsyncSession, store: FileStore, version: DatasetVersion
             if resource.row_count is not None and not await store.exists(resource.storage_key):
                 return "DATASET_FILE_MISSING"
         return None
-    if version.kind == "raw":
+    if version.kind == "original":
         found = bool(version.storage_key) and await store.exists(version.storage_key)
         return None if found else "DATASET_FILE_MISSING"
     key = version.storage_key
@@ -459,7 +459,7 @@ async def _plain(
     db: AsyncSession, store: FileStore, version: DatasetVersion, hidden: set[str]
 ) -> formulator.Table:
     """Every row of a version no Workspace sealed, as the checks read it."""
-    if version.kind != "raw":
+    if version.kind != "original":
         try:
             data = await parent_table(db, store, version)
         except ParentUnreadable as error:

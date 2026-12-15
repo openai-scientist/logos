@@ -22,7 +22,6 @@ from uuid import UUID, uuid4
 from logos_data.objects import DatasetVersion as CoreVersion
 from logos_data.params import params_of
 from logos_dataset.cleaning import CleaningError
-from logos_dataset.eda import PredictionRequired
 from logos_dataset.layers import ReadError
 from logos_dataset.rebuild import RebuildError
 from logos_dataset.seal import NotSealed, SealBroken, SealError
@@ -57,7 +56,6 @@ KNOWN = (
     SealBroken,
     ReadError,
     RebuildError,
-    PredictionRequired,
     KeyError,
 )
 
@@ -74,8 +72,6 @@ def refusal(error: BaseException) -> APIError:
     """The API's answer to a refusal of the core."""
     if isinstance(error, NotSealed):
         return APIError(409, "NOT_SEALED", _message(error))
-    if isinstance(error, PredictionRequired):
-        return APIError(422, "PREDICTION_REQUIRED", _message(error))
     if isinstance(error, StepRefused):
         return APIError(422, "STEP_REFUSED", _message(error), reason=error.reason)
     return APIError(409, "DATA_REFUSED", _message(error))
@@ -159,7 +155,10 @@ class DataJobs:
                 made = lifecycle.Revision(
                     **{**vars(latest), "steps": record.steps, "output_sha256": output}
                 )
-                await lifecycle.commit_revision(db, workspace, latest, made, actor, record.change)
+                committed = await lifecycle.commit_revision(
+                    db, workspace, latest, made, actor, record.change
+                )
+                await _stale_on_columns(db, workspace, latest, committed, record)
             await written(db, app_state, workspace_id, record)
         return result
 
@@ -434,3 +433,24 @@ async def at_revision(app_state, db: AsyncSession, record, latest) -> None:
             )
         except ParentUnreadable:
             record.parent_table = None
+
+
+async def _stale_on_columns(db, workspace, latest, committed, record: WorkspaceRecord) -> None:
+    """A change of the steps makes stale only the patterns and features on the columns those
+    steps touch; what rests on other columns stands."""
+    from logos_dataset.explore import changed_columns, resting_on
+
+    from management.workspace import objects
+    from management.workspace.data import service
+
+    touched = changed_columns(latest.steps, record.steps or [])
+    if not touched:
+        return
+    try:
+        ids = resting_on(service.exploration(record), touched)
+    except CleaningError:
+        return  # no table loaded: nothing explored on it
+    if ids:
+        cause = objects.ref(lifecycle.RECIPE, committed.object_id, committed.number)
+        why = f"a cleaning step on {', '.join(sorted(touched))} changed"
+        await service._stale_in(db, workspace, cause, ids, why)

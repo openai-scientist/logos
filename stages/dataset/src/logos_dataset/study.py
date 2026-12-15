@@ -179,7 +179,16 @@ def _checked(
             seal = asked
             _append_new(record, [seal])
         elif not same_decision(seal, asked):
-            raise SealError(f"this content is already sealed ({seal.method}, {seal.id})")
+            # the strategy changes only while nothing has read the outcome on its rows
+            if any(k.seal == seal.id for k in record.items(Look)):  # type: ignore[attr-defined]
+                raise SealError(
+                    f"this content is already sealed ({seal.method}, {seal.id}) and the outcome "
+                    "was read on its rows: the seal is kept"
+                )
+            seal = Seal(
+                **{**asked.model_dump(exclude={"id"}), "based_on": [*asked.based_on, seal.id]}
+            )
+            _append_new(record, [seal])
         if strata is not None and seal.strata is None and seal.method != "none":
             _append_new(record, [strata_limitation(ingested.frame, seal, strata, version)])
         # another outcome of classes: the seal keeps its class shares only by chance

@@ -577,6 +577,7 @@ def steps(record: WorkspaceRecord) -> list[dict[str, Any]]:
 
 def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
+    asked["evidence"] = [core_id(e) for e in asked.get("evidence") or []]
     work = _revising(record)
     made = work.propose(by=by, changes_something=True, **asked)
     _revised(record, work, f"added step {made.kind}")
@@ -607,12 +608,36 @@ def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     return cleaning(record).preview(step_id)
 
 
+#: The tiers of change the agent approves by itself where the mode lets it decide (``together``
+#: and ``auto``): a change of format, and a change of values, on evidence or on an assumption
+#: that the step then carries as a limitation. Dropping or merging rows and touching the outcome
+#: are the researcher's, in every mode.
+AGENT_DECIDES = ("format", "value")
+
+
+def researcher_approves(record: WorkspaceRecord, step_id: str, mode: str) -> bool:
+    """Whether the step waits for the researcher: always in guided mode; otherwise only a step
+    that drops or merges rows, touches the outcome or is written as code."""
+    if mode == "guided":
+        return True
+    step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
+    if step is None:
+        return True  # refused when it runs: nothing to decide
+    return step.kind == "code" or step.step_class not in AGENT_DECIDES
+
+
 def approve(
-    record: WorkspaceRecord, step_id: str, reviewer: str, reason: str | None
+    record: WorkspaceRecord,
+    step_id: str,
+    reviewer: str,
+    reason: str | None,
+    *,
+    by_agent: bool = False,
 ) -> dict[str, Any]:
-    """Approve a step; the next revision's table is its parent's plus the approved steps."""
+    """Approve a step; the next revision's table is its parent's plus the approved steps.
+    ``by_agent``: the agent decided it, where the mode lets it (``researcher_approves``)."""
     work = _revising(record)
-    review = work.approve(step_id, reviewer, reason)
+    review = work.approve(step_id, reviewer, reason, by_agent=by_agent)
     _revised(record, work, f"approved step {review.step.kind}")
     version = work.head() if review.step.state == "approved" else None
     return {
@@ -880,6 +905,17 @@ def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[
         {**e, "ref": core_id(str(e.get("ref") or ""))} for e in asked.pop("evidence", []) or []
     ]
     sheet = asked.pop("datasheet", None) or {}
+
+    def ids(items):
+        return [{**e, "ref": core_id(str(e.get("ref") or ""))} for e in items or []]
+
+    asked["history_evidence"] = ids(asked.get("history_evidence"))
+    asked["prior_processing"] = [
+        {**p, "evidence": ids(p.get("evidence"))} for p in asked.get("prior_processing") or []
+    ]
+    asked["understanding"] = [
+        {**t, "evidence": ids(t.get("evidence"))} for t in asked.get("understanding") or []
+    ]
     if evidence:  # a context without evidence of its own is still refused
         sheet, evidence = _from_documents(record, sheet, evidence)
     made = settle_context(record, evidence=evidence, datasheet=sheet, by=by, **asked)
@@ -1198,6 +1234,21 @@ def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any
     return shown(exploration(record).add_pattern(by=by, **asked))
 
 
+def assess_pattern(
+    record: WorkspaceRecord,
+    pattern_id: str,
+    status: str,
+    reason: str,
+    evidence: list[str],
+    duplicate_of: str | None = None,
+) -> dict[str, Any]:
+    made = exploration(record).assess_pattern(
+        core_id(pattern_id), status, reason, [core_id(e) for e in evidence],
+        core_id(duplicate_of) if duplicate_of else None,
+    )  # fmt: skip
+    return shown(made)
+
+
 def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]:
     return shown(exploration(record).correct(core_id(object_id), core_id(run)))
 
@@ -1283,7 +1334,7 @@ def mine(
                 table.loc[table.index.isin(rows.index), columns], columns,
                 target.loc[target.index.isin(table.index)],
                 positive=_positive(record, work.version.id), min_cell=p.min_cell,
-                q=p.leakage_q, p=settings,
+                q=p.leakage_q, p=settings, seed=seed,
             )  # fmt: skip
         elif method == "rules":
             found = mining.rules(
@@ -1338,9 +1389,11 @@ def check_pattern(
     table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
     settings = mining.MiningParams()
     seed = work.seal.seed if work.seal is not None else seed_of(work.version.raw_sha256)
-    wrapped = mining.harness_code(code, seed=seed, null=null, rows=settings.sample, p=settings)
+    wrapped = mining.harness_code(
+        code, seed=seed, null=null, rows=settings.sample, p=settings, larger=larger
+    )
     (numbers,) = run_code(table, wrapped)
-    judged = mining.judged(numbers.reset_index(drop=True), larger)
+    judged = mining.judged(numbers.reset_index(drop=True), larger, settings.exceed)
     if not judged:
         raise CleaningError("mine(df) gave no finite number")
     run = add_run(
@@ -1373,7 +1426,7 @@ def seal_knowing(
             f"{len(drift)} columns change along the file ({', '.join(drift[:6])}): its rows may "
             "follow time. Read the documents for the order of the rows; then seal by "
             "tail_by_order (no column: the file's order) or by_time, or give why this seal is "
-            "right. A seal is decided once"
+            "right. A seal is kept once the outcome was read on its rows"
         )
     done = seal(record, method, fraction, columns)
     if out_of_order:

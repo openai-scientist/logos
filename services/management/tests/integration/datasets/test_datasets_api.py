@@ -78,7 +78,7 @@ async def test_rejected_uploads_leave_nothing_behind(harness: Harness, tmp_path)
         session = await login(harness, client, uid="owner", email="owner@example.com")
         project = await create_project(client, session)
 
-        bad = await upload_dataset(client, session, project["id"], content=b"a,a\n1,2\n")
+        bad = await upload_dataset(client, session, project["id"], content=b"a,b\n")
         assert bad.status_code == 422
         assert bad.json()["error"]["code"] == "INVALID_DATASET"
 
@@ -181,6 +181,114 @@ def xlsx(*sheets: list[list]) -> bytes:
     saved = io.BytesIO()
     book.save(saved)
     return saved.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_an_excel_workbook_is_kept_whole_as_the_original(harness: Harness) -> None:
+    """The original is the workbook as uploaded, every sheet in it: never a copy of one sheet.
+    Its first sheet is the table it is read as; the notes sheet stays in the file."""
+    book = xlsx(
+        [["id", "score"], [1, 90], [2, 75]],
+        [["note"], ["score is out of 100"]],
+    )
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        uploaded = await upload_dataset(
+            client, session, project["id"], content=book, filename="scores.xlsx"
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        version = uploaded.json()["data"]["latest_version"]
+        assert version["kind"] == "original"
+        assert version["sha256"] == hashlib.sha256(book).hexdigest()
+        assert (version["row_count"], version["column_names"]) == (2, ["id", "score"])
+        url = f"{base}/{uploaded.json()['data']['id']}/versions/{version['id']}"
+        downloaded = await client.get(f"{url}/download")
+        assert downloaded.status_code == 200
+        assert downloaded.content == book
+        kept = openpyxl.load_workbook(io.BytesIO(downloaded.content)).sheetnames
+        assert kept == ["Sheet0", "Sheet1"]
+        preview = (await client.get(f"{url}/preview")).json()["data"]
+        assert preview["columns"] == ["id", "score"] and len(preview["rows"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_each_table_sheet_of_a_workbook_is_an_intake_of_its_own_and_none_is_joined(
+    harness: Harness,
+) -> None:
+    """One original, one Intake per sheet that reads as a table, each naming its sheet and built
+    again from the workbook on that sheet."""
+    from management.datasets.intake import load_intake
+    from management.datasets.models import DatasetVersion
+
+    book = xlsx(
+        [["id", "score"], [1, 90], [2, 75]],
+        [["id", "branch"], [1, "north"], [2, "south"], [3, "east"]],
+    )
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        uploaded = await upload_dataset(
+            client, session, project["id"], content=book, filename="scores.xlsx"
+        )
+        assert uploaded.status_code == 201, uploaded.text
+        original = uploaded.json()["data"]["latest_version"]
+    async with harness.factory() as db:
+        intakes = list(
+            await db.scalars(
+                select(DatasetVersion)
+                .where(DatasetVersion.parent_version_id == UUID(original["id"]))
+                .order_by(DatasetVersion.sheet)
+            )
+        )
+        assert [(v.sheet, v.row_count) for v in intakes] == [("Sheet0", 2), ("Sheet1", 3)]
+        assert intakes[1].column_names == ["id", "branch"]
+        raw = await db.get(DatasetVersion, intakes[1].parent_version_id)
+        built = await load_intake(harness.app.state.file_store, raw, intakes[1])
+        assert len(built.frame) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_file_with_short_rows_is_taken_and_says_which(harness: Harness) -> None:
+    """A row short of cells is something a cleaning answers: the original is kept, read to the
+    widest row as the engine reads it, and the version names the short rows."""
+    content = b"id,score\n1,90\n2\n3,70,extra\n"
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        uploaded = await upload_dataset(client, session, project["id"], content=content)
+        assert uploaded.status_code == 201, uploaded.text
+        version = uploaded.json()["data"]["latest_version"]
+        assert version["column_names"] == ["id", "score", "c2"] and version["row_count"] == 3
+        assert version["exceptions"]["short_rows"] == {"rows": 2, "first": [0, 1]}
+        assert version["exceptions"]["renamed_columns"] == {"c2": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_file_in_another_encoding_with_a_repeated_name_is_taken_and_its_exceptions_kept(
+    harness: Harness,
+) -> None:
+    """Nothing a cleaning can answer refuses the original: a Latin-1 file whose header repeats a
+    name and leaves one out is kept byte for byte, read as the engine reads it, and the version
+    says what it held."""
+    content = "id,ville,ville,\n1,Café,Noël,x\n2,Crème,Brûlée,y\n".encode("latin-1")
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, session)
+        base = f"{PROJECTS}/{project['id']}/datasets"
+        uploaded = await upload_dataset(client, session, project["id"], content=content)
+        assert uploaded.status_code == 201, uploaded.text
+        version = uploaded.json()["data"]["latest_version"]
+        assert version["sha256"] == hashlib.sha256(content).hexdigest()
+        assert version["column_names"] == ["id", "ville", "c2", "c3"]
+        assert version["exceptions"]["renamed_columns"] == {"c2": "ville", "c3": ""}
+        assert version["exceptions"]["encoding"] not in ("utf-8", "utf-8-sig")
+        assert version["row_count"] == 2
+        url = f"{base}/{uploaded.json()['data']['id']}/versions/{version['id']}/preview"
+        preview = (await client.get(url)).json()["data"]
+        assert preview["columns"] == version["column_names"]
+        assert preview["rows"][0] == ["1", "Café", "Noël", "x"]
 
 
 @pytest.mark.asyncio

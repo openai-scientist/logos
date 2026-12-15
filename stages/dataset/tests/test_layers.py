@@ -9,6 +9,7 @@ import pandas as pd
 import pyreadstat
 import pytest
 
+from logos_data.objects import Document
 from logos_data.record import JsonlRecord
 from logos_dataset.layers import ReadError, ingest
 
@@ -50,11 +51,12 @@ def test_a_text_file_is_kept_cell_for_cell(tmp_path):
     assert stored["code"].tolist()[0] == "007"
 
 
-def test_a_ragged_text_file_is_refused(tmp_path):
-    path = tmp_path / "bad.csv"
-    path.write_text("a,b\n1,2\n3\n", encoding="utf-8")
-    with pytest.raises(ReadError):
-        ingest(path, JsonlRecord(tmp_path / "record"))
+def test_a_row_short_of_cells_is_read_with_them_empty_and_kept_as_short(tmp_path):
+    path = tmp_path / "short.csv"
+    path.write_text("a,b\n1,2\n3\n4,5,6\n", encoding="utf-8")
+    version = ingest(path, JsonlRecord(tmp_path / "record")).version
+    assert (version.rows, version.columns) == (3, 3)
+    assert version.reader_options["short_rows"] == {"rows": 2, "first": [0, 1]}
 
 
 def test_an_excel_file_is_kept_cell_for_cell(tmp_path):
@@ -72,6 +74,56 @@ def test_an_excel_file_is_kept_cell_for_cell(tmp_path):
     for i, row in enumerate(cells[1:]):
         for j, cell in enumerate(row):
             assert _same(stored.iat[i, j], cell), (i, j, cell, stored.iat[i, j])
+
+
+def test_every_sheet_of_a_workbook_is_listed_and_none_is_joined(tmp_path):
+    """The first sheet is the table; every sheet is listed with its shape, and the text of the
+    others (a codebook, a second table) is kept as a document of the workbook, never joined."""
+    path = tmp_path / "bank.xlsx"
+    with pd.ExcelWriter(path) as book:
+        pd.DataFrame({"id": [1, 2, 3], "y": ["yes", "no", "no"]}).to_excel(
+            book, sheet_name="data", index=False
+        )
+        pd.DataFrame({"variable": ["y"], "meaning": ["subscribed a deposit"]}).to_excel(
+            book, sheet_name="codebook", index=False
+        )
+        pd.DataFrame({"id": [1, 2], "branch": ["north", "south"]}).to_excel(
+            book, sheet_name="branches", index=False
+        )
+    record = JsonlRecord(tmp_path / "record")
+    version = ingest(path, record).version
+    assert (version.rows, version.columns) == (3, 2)
+    listed = version.reader_options["sheets"]
+    assert [(x["name"], x["rows"], x["columns"]) for x in listed] == [
+        ("data", 3, 2), ("codebook", 1, 2), ("branches", 2, 2),
+    ]  # fmt: skip
+    assert listed[2]["header"] == ["id", "branch"]
+    kept = {d.name: d.text for d in record.items(Document)}
+    assert "subscribed a deposit" in kept["bank.xlsx: codebook"]
+    assert "south" in kept["bank.xlsx: branches"]
+    assert all(d.file_sha256 == version.raw_sha256 for d in record.items(Document))
+
+
+def test_a_named_sheet_is_read_as_the_table_and_the_others_stay_documents(tmp_path):
+    from logos_dataset.intake import build_intake
+    from logos_dataset.layers import read_excel, sheet_names
+
+    path = tmp_path / "bank.xlsx"
+    with pd.ExcelWriter(path) as book:
+        pd.DataFrame({"id": [1, 2, 3]}).to_excel(book, sheet_name="data", index=False)
+        pd.DataFrame({"id": [1, 2], "branch": ["north", "south"]}).to_excel(
+            book, sheet_name="branches", index=False
+        )
+    read = read_excel(path, "branches")
+    assert list(read.frame.columns) == ["id", "branch"] and read.options["sheet"] == "branches"
+    assert [name for name, _ in read.documents] == ["data"]
+    with pytest.raises(ReadError, match="no sheet"):
+        read_excel(path, "nowhere")
+    data = path.read_bytes()
+    assert sheet_names(data, "bank.xlsx") == ["data", "branches"]
+    first, second = (build_intake(data, "bank.xlsx", sheet=s) for s in ("data", "branches"))
+    assert len(first.frame) == 3 and len(second.frame) == 2
+    assert first.output_sha256 != second.output_sha256
 
 
 def test_spss_user_missing_codes_stay_values_and_are_declared(tmp_path):

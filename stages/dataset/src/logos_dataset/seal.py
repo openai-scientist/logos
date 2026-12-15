@@ -111,10 +111,18 @@ def seal_of(record: StudyRecord, version: DatasetVersion, frame: pd.DataFrame) -
     """The seal first decided for this content: the same raw file, readable table or rows;
     ``frame`` is the layer 1 of ``version``."""
     rows = version_rows_sha256(version, frame)
-    for s in record.items(Seal):
-        if _seals_content(s, version.raw_sha256, version.tier1_sha256, rows):  # type: ignore[arg-type]
-            return s  # type: ignore[return-value]
+    for s in current_seals(record):
+        if _seals_content(s, version.raw_sha256, version.tier1_sha256, rows):
+            return s
     return None
+
+
+def current_seals(record: StudyRecord) -> list[Seal]:
+    """The seals of the record in order, but those a later seal replaced (changed before any
+    look at the outcome)."""
+    seals: list[Seal] = list(record.items(Seal))  # type: ignore[arg-type]
+    replaced = {b for s in seals for b in s.based_on}
+    return [s for s in seals if s.id not in replaced]
 
 
 #: The roles of the column dictionary that never name the unit a row belongs to
@@ -428,8 +436,8 @@ class SealGate:
         # elsewhere, or decided again after it, is refused
         recorded = [
             r
-            for r in self.record.items(Seal)
-            if _seals_content(r, s.raw_sha256, s.tier1_sha256, s.rows_sha256)  # type: ignore[arg-type]
+            for r in current_seals(self.record)
+            if _seals_content(r, s.raw_sha256, s.tier1_sha256, s.rows_sha256)
         ]
         if not recorded or recorded[0].id != s.id:
             raise SealError("this seal is not the one the study record holds for this content")

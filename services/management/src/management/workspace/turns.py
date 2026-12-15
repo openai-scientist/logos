@@ -273,6 +273,8 @@ class WorkspaceContext:
     model: str
     #: what the model may see (``exposure.scope_of``): ``open`` or ``strict``
     scope: str = STRICT
+    #: how far the agent goes by itself, the Workspace's ``agent.mode``
+    mode: str = "together"
     design_id: str | None = None
     design_base_seq: int | None = None
     session_id: UUID | None = None
@@ -632,7 +634,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
     kind = kinds.kind_of(workspace.kind)
     chosen = await agent_model(app_state, workspace.id, role)
     model, settings = chosen.model, chosen.settings
-    context = _context(app_state, workspace, session, user_id, model, scope)
+    context = _context(app_state, workspace, session, user_id, model, scope, mode)
     # every kind's agent reads the Skills of its stage, the platform's shared ones among them
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     skills = await skill_source(app_state, workspace, actor)
@@ -669,7 +671,13 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
 
 
 def _context(
-    app_state, workspace: Workspace, session: AgentSession, user_id: UUID, model, scope=STRICT
+    app_state,
+    workspace: Workspace,
+    session: AgentSession,
+    user_id: UUID,
+    model,
+    scope=STRICT,
+    mode: str = "together",
 ):
     return WorkspaceContext(
         app_state=app_state,
@@ -680,6 +688,7 @@ def _context(
         role=str(Role(session.role)),
         model=getattr(model, "model", None) or type(model).__name__,
         scope=scope,
+        mode=mode,
         design_id=getattr(session, "design_id", None),
         design_base_seq=getattr(session, "design_base_seq", None),
         session_id=session.id,
@@ -717,7 +726,7 @@ def build_runtime(
     ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``);
     ``mode``: how far it goes by itself, the Workspace's ``agent.mode``."""
     role = Role(session.role)
-    context = _context(app_state, workspace, session, user_id, model, scope)
+    context = _context(app_state, workspace, session, user_id, model, scope, mode)
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     if role == Role.TUTOR:

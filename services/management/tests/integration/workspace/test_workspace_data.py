@@ -339,11 +339,11 @@ async def test_a_step_the_agent_approves_names_the_person_who_said_yes(harness: 
                 [assistant_message("đã duyệt")],
             ]
         )
-        sess = await agent_session(client, s, ws["id"])
+        sess = await agent_session(client, s, ws["id"], mode="guided")
         await turn(harness, client, s, ws["id"], sess["id"])
         decided = await client.post(
             f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "a1", "approve": True}]},
+            json={"decisions": [{"call_id": "a1", "approve": True, "prediction": "pdays trống"}]},
             headers=s.headers,
         )
         assert decided.status_code == 202, decided.text
@@ -387,13 +387,8 @@ async def test_a_step_the_agent_approves_is_in_the_published_version(harness: Ha
             [function_call("data_approve_step", {"step_id": step["id"]}, call_id="a1")],
             [assistant_message("đã duyệt")],
         ])  # fmt: skip
+        # together mode: the agent approves a change of values itself
         await turn(harness, client, s, ws["id"], sess["id"])
-        decided = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "a1", "approve": True}]},
-            headers=s.headers,
-        )
-        assert decided.status_code == 202, decided.text
         await settle(harness)
         number = await latest_revision(harness, ws)
         await verify(harness, client, s, base)
@@ -441,7 +436,7 @@ async def test_a_turn_never_ends_with_a_step_proposed_and_not_asked(harness: Har
         harness.app.state.workspace_models = lambda role: model
         ws, base = await _checked(harness, client, s)
         await at_phase(harness, ws["id"], "treat")
-        sess = await agent_session(client, s, ws["id"])
+        sess = await agent_session(client, s, ws["id"], mode="guided")
         await turn(harness, client, s, ws["id"], sess["id"])
         (step,) = (await client.get(f"{base}/steps")).json()["data"]
         rows = await records(harness, ws["id"])

@@ -911,6 +911,27 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "confirmed": data.confirmed,
                 "domain": data.domain,
                 "domain_known": data.domain_known,
+                # the data stage's understanding: where the domain came from, what stays
+                # unknown and what was done to the data before it came
+                "understanding": (record.facts or {}).get("context"),
+                # the patterns its registry marked worth a research question: leads, not
+                # questions; each traced to the run that found it
+                "opportunities": [
+                    {
+                        k: p.get(k)
+                        for k in (
+                            "id",
+                            "description",
+                            "columns",
+                            "run",
+                            "claim",
+                            "status_reason",
+                            "question",
+                        )
+                    }
+                    for p in (record.facts or {}).get("patterns") or []
+                    if p.get("status") == "opportunity"
+                ],  # fmt: skip
                 "looks": len(data.looks),
                 "candidates": [
                     {"text": c.text, "source": c.source, "columns": list(c.columns)}

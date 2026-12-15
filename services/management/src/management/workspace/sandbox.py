@@ -56,9 +56,43 @@ def client_and_options(app_state) -> tuple[Any, Any] | None:
         engine.images.get(image())
     except Exception:  # no docker package, no daemon or no image: no sandbox
         return None
-    return DockerSandboxClient(engine), DockerSandboxClientOptions(
+    return DockerSandboxClient(Limited(engine)), DockerSandboxClientOptions(
         image=image(), network_mode="none", labels={KIND_LABEL: "data", BOOT_LABEL: BOOT}
     )
+
+
+#: What one sandbox container may take of the host: memory (swap included, so none beyond it),
+#: CPUs and processes. The agent's own code (a clustering, a mining of rules) ends with an error
+#: it can read instead of taking the service down with it.
+LIMITS: dict[str, Any] = {
+    "mem_limit": "4g",
+    "memswap_limit": "4g",
+    "nano_cpus": 2_000_000_000,
+    "pids_limit": 256,
+}
+
+
+class Limited:
+    """A Docker client whose containers are created with ``LIMITS``: the SDK's Docker client
+    has no option for them, so they are added where it creates the container."""
+
+    def __init__(self, engine: Any) -> None:
+        self._engine = engine
+        self.containers = _LimitedContainers(engine.containers)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._engine, name)
+
+
+class _LimitedContainers:
+    def __init__(self, containers: Any) -> None:
+        self._containers = containers
+
+    def create(self, **kwargs: Any) -> Any:
+        return self._containers.create(**{**kwargs, **LIMITS})
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._containers, name)
 
 
 #: Every data sandbox carries these labels: what it is, and the start of the process that made

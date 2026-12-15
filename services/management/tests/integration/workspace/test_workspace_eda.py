@@ -137,12 +137,12 @@ async def test_the_story_the_gate_of_the_outcome_and_the_handoff_through_the_api
                 f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
             ),
         )
-        # sealed, but no prediction: refused, and still nothing recorded
+        # sealed, but no prediction: the chart is made and says so
         bare = keep(await client.post(f"{base}/eda/outcome", json={}, headers=s.headers))
-        assert bare.status_code == 422, bare.text
-        assert bare.json()["error"]["code"] == "PREDICTION_REQUIRED"
+        assert bare.status_code == 200, bare.text
+        assert "no prediction stated before looking" in json.dumps(bare.json()["data"])
         rows = await records(harness, ws["id"])
-        assert not [r for r in rows if r.object_kind == "data.prediction"]
+        predictions_before = [r for r in rows if r.object_kind == "data.prediction"]
         looks_before = [r for r in rows if r.object_kind == "data.look"]
 
         opened = keep(
@@ -161,7 +161,9 @@ async def test_the_story_the_gate_of_the_outcome_and_the_handoff_through_the_api
         assert view["prediction"]["expected"] == ["duration"]
 
         rows = await records(harness, ws["id"])
-        predictions = [r for r in rows if r.object_kind == "data.prediction"]
+        predictions = [r for r in rows if r.object_kind == "data.prediction"][
+            len(predictions_before) :
+        ]
         looks = [r for r in rows if r.object_kind == "data.look"][len(looks_before) :]
         assert len(predictions) == 1 and len(looks) == 1
         assert predictions[0].object_id in {ref["id"] for ref in looks[0].based_on}

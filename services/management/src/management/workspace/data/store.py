@@ -256,7 +256,7 @@ async def _raws(
                 from management.datasets.package import resource_bytes
 
                 raws[item["raw_sha256"]] = await resource_bytes(app_state.file_store, resource)
-        elif platform is not None and platform.kind != "raw":
+        elif platform is not None and platform.kind != "original":
             # an intake or a published version: its table, read as the checks read it
             try:
                 raws[item["raw_sha256"]] = await workspace_table(

@@ -622,8 +622,8 @@ async def _remove_dataset(
             )
         )
     )
-    # Children before their parents: published, then intake, then raw files.
-    for kind in ("published", "intake", "raw"):
+    # Children before their parents: published, then intake, then original files.
+    for kind in ("published", "intake", "original"):
         for version in sorted(
             (v for v in versions if v.kind == kind), key=lambda v: v.created_at, reverse=True
         ):
@@ -891,11 +891,12 @@ async def bulk_download_datasets(
 async def list_dataset_versions(
     project_id: UUID,
     dataset_id: UUID,
-    kind: Literal["raw", "intake", "published", "all"] = Query(
-        default="raw",
+    kind: Literal["original", "intake", "published", "all", "raw"] = Query(
+        default="original",
         description=(
-            "Which kind of version to list: raw files (the default), their intakes, "
-            "published versions, or all of them. Each kind is numbered on its own."
+            "Which kind of version to list: original files (the default), their intakes, "
+            "published versions, or all of them. Each kind is numbered on its own. `raw` is the "
+            "former name of `original`, still read for clients written before the rename."
         ),
     ),
     limit: int = Query(default=50, ge=1, le=100),
@@ -906,6 +907,8 @@ async def list_dataset_versions(
     await require_dataset_reader(db, principal, project_id)
     dataset = await _get_dataset(db, project_id, dataset_id)
     filters = [DatasetVersion.dataset_id == dataset.id]
+    if kind == "raw":  # the former name, read at the boundary only
+        kind = "original"
     if kind != "all":
         filters.append(DatasetVersion.kind == kind)
     total = int(
@@ -1162,7 +1165,7 @@ async def download_dataset_version(
 ) -> StreamingResponse:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
-    _require_raw(version)
+    _require_original(version)
     if version.layout == "package":
         raise APIError(
             409, "USE_PACKAGE_EXPORT", "Export the package instead of downloading a single file."
@@ -1192,14 +1195,14 @@ async def download_dataset_version(
     )
 
 
-def _require_raw(version: DatasetVersion) -> None:
-    """Only a raw file is a file to download or preview: an intake or a published version is a
-    table the Platform builds, and its rows never leave through these routes."""
-    if version.kind != "raw":
+def _require_original(version: DatasetVersion) -> None:
+    """Only an original file is a file to download or preview: an intake or a published version
+    is a table the Platform builds, and its rows never leave through these routes."""
+    if version.kind != "original":
         raise APIError(
             409,
-            "DATASET_VERSION_NOT_RAW",
-            "Only a raw file can be downloaded or previewed. Open this version in a data "
+            "DATASET_VERSION_NOT_ORIGINAL",
+            "Only an original file can be downloaded or previewed. Open this version in a data "
             "Workspace instead.",
         )
 
@@ -1530,7 +1533,7 @@ async def preview_dataset_version(
 ) -> ApiResponse[DatasetPreview]:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
-    _require_raw(version)
+    _require_original(version)
     if version.layout == "package":
         resources = await package_resources(db, version.id)
         primary = next((item for item in resources if item.role == "primary"), None)

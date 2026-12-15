@@ -240,7 +240,7 @@ async def submit_checks(
         name = resource.path.rsplit("/", 1)[-1]
     elif resource_name:
         raise APIError(422, "INVALID_DATASET", "A resource can only be selected from a package.")
-    elif version.kind != "raw":
+    elif version.kind != "original":
         try:
             data = await workspace_table(app_state, db, workspace.id, version)
         except ParentUnreadable as error:
@@ -360,7 +360,7 @@ async def read_version_schema(
     if resource_name:
         raise APIError(422, "INVALID_DATASET", "A resource can only be selected from a package.")
     store = request.app.state.file_store
-    if version.kind != "raw":
+    if version.kind != "original":
         try:
             data = await cached_parent(request.app.state, db, version)
         except ParentUnreadable as error:
@@ -925,9 +925,8 @@ async def show_outcome(
 ) -> ApiResponse[dict[str, Any]]:
     """Each column's relation with the outcome against the noise bar of shuffles, labelled
     exploratory. Refused before the seal (409 NOT_SEALED), unless the Workspace was opened with a
-    purpose (``data/open``) and may go without one, and without a prediction (422
-    PREDICTION_REQUIRED); otherwise the prediction and the look based on it are recorded
-    first."""
+    purpose (``data/open``) and may go without one. The prediction (empty when none was stated:
+    the chart then says so) and the look based on it are recorded first."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     unsealed = await opening(db, workspace) is not None
     await db.commit()

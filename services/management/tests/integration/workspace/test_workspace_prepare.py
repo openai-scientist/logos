@@ -370,3 +370,96 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
     assert done["o1"]["status"] == "refused" and done["r1"]["status"] == "ran"
     assert any(r.kind == "approval.requested" and r.payload["call_id"] == "a1" for r in rows)
     assert "a1" not in done  # waits for the researcher even in auto mode
+
+
+@pytest.mark.parametrize("mode", ["together", "auto"])
+async def test_outside_guided_mode_the_agent_approves_a_change_of_values_and_keeps_its_basis(
+    harness: Harness, mode
+):
+    """The agent approves a change of values itself and the step says so; a step that cites a
+    run rests on evidence, one that cites nothing on an assumption that the handoff carries."""
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
+
+        def add(r):
+            return r.append(
+                Run(command="python3 -c 'codes'", image="logos-sandbox:test", status="ok",
+                    output={"pdays_999": {"n": 340}}, reads_outcome=False,
+                    sequence=r.count(Run), based_on=[service.latest(r).id])
+            )  # fmt: skip
+
+        run = await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(ws["id"]), add, Actor("agent", None, "assistant:test")
+        )
+        sess = await agent_session(client, s, ws["id"], mode=mode)
+        await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
+            "kind": "to_missing", "columns": ["pdays"],
+            "params_json": '{"values": [999], "reason": "not_applicable"}', "evidence": [run.id],
+            "reason": "999 là mã chưa liên lạc", "alternative": "flag_value",
+            "why_not": "không cần cờ"}, call_id="p1"))  # fmt: skip
+        await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
+            "kind": "to_missing", "columns": ["city"],
+            "params_json": '{"values": ["unknown"], "reason": "unknown"}',
+            "reason": "unknown có lẽ là thiếu", "alternative": "giữ như một nhóm",
+            "why_not": "không phải thành phố"}, call_id="p2"))  # fmt: skip
+        steps = (await client.get(f"{base}/steps")).json()["data"]
+        nines = next(x for x in steps if x["columns"] == ["pdays"])
+        unknown = next(x for x in steps if x["columns"] == ["city"])
+        assert nines["basis"] == "evidence" and nines["evidence"] == [run.id]
+        assert unknown["basis"] == "assumption" and unknown["evidence"] == []
+        await _say(
+            harness, client, s, ws, sess,
+            function_call("data_approve_step", {"step_id": nines["id"]}, call_id="a1"),
+            function_call("data_approve_step", {"step_id": unknown["id"]}, call_id="a2"),
+        )  # fmt: skip
+        steps = {x["id"]: x for x in (await client.get(f"{base}/steps")).json()["data"]}
+        rows = await records(harness, ws["id"])
+    done = _finished(rows)
+    assert done["a1"]["status"] == "ran" and done["a2"]["status"] == "ran"
+    assert not any(r.kind == "approval.requested" for r in rows)
+    for step_id in (nines["id"], unknown["id"]):
+        assert steps[step_id]["state"] == "approved"
+        assert steps[step_id]["approved_by"] == "agent"
+    # an approval is never evidence: the assumption stays an assumption
+    assert steps[unknown["id"]]["basis"] == "assumption"
+
+
+async def test_a_changed_step_makes_stale_only_what_rests_on_its_columns(harness: Harness):
+    """Approving a step on pdays makes the pattern on pdays stale; the one on city stands."""
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
+        actor = Actor("agent", None, "assistant:test")
+
+        def explore(r):
+            run = r.append(
+                Run(command="python3 -c 'groups'", image="logos-sandbox:test", status="ok",
+                    output={"n": 3}, reads_outcome=False, sequence=r.count(Run),
+                    based_on=[service.latest(r).id])
+            )  # fmt: skip
+            on = {
+                column: service.add_pattern(
+                    r, "agent:assistant", description=f"groups of {column}", run=run.id,
+                    columns=[column], size=3,
+                )["id"]
+                for column in ("pdays", "city")
+            }  # fmt: skip
+            return on
+
+        made = await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(ws["id"]), explore, actor
+        )
+        step = await add_step(
+            harness, client, s, ws, kind="to_missing", columns=["pdays"],
+            params={"values": [999], "reason": "not_applicable"}, reason="999 là mã",
+        )  # fmt: skip
+        assert step.status_code == 201, step.text
+        step_id = step.json()["data"]["steps"][-1]["id"]
+        assert (await approve_step(harness, client, s, ws, step_id)).status_code == 200
+        rows = await records(harness, ws["id"])
+    stale = {r.object_id for r in rows if r.kind == "object.stale"}
+    from management.workspace.record import object_id
+
+    assert object_id(made["pdays"], UUID(ws["id"])) in stale
+    assert object_id(made["city"], UUID(ws["id"])) not in stale

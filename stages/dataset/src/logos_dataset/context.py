@@ -80,6 +80,124 @@ def _datasheet(given: dict[str, Any] | None) -> dict[str, str]:
 
 
 CERTAINTIES = ("settled", "uncertain")
+#: What understanding the data means: the topics the agent concludes on, each with its
+#: evidence, how confident, what stays unknown and what it implies for the analysis.
+UNDERSTANDING = (
+    "domain",
+    "environment",
+    "entity",
+    "observation_unit",
+    "data_generation",
+    "attribute_semantics",
+    "provenance",
+    "potential_problems",
+)
+CONFIDENCES = ("high", "medium", "low")
+
+
+def _understanding(record: StudyRecord, given: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """The items of understanding, each checked: a topic of ``UNDERSTANDING`` once, a
+    conclusion, evidence of the record (a conclusion of "not known" too rests on the search
+    that found nothing), a confidence, what stays unknown and what that implies."""
+    out: list[dict[str, Any]] = []
+    for item in given or []:
+        topic = str(item.get("topic") or "")
+        if topic not in UNDERSTANDING:
+            raise ContextRefused(f"a topic is one of {', '.join(UNDERSTANDING)}")
+        if any(x["topic"] == topic for x in out):
+            raise ContextRefused(f"the topic {topic} is given twice")
+        conclusion = str(item.get("conclusion") or "").strip()
+        implication = str(item.get("implication") or "").strip()
+        confidence = str(item.get("confidence") or "")
+        evidence = [dict(e) for e in item.get("evidence") or []]
+        unknowns = [str(u).strip() for u in item.get("unknowns") or [] if str(u).strip()]
+        if not conclusion or not implication:
+            raise ContextRefused(f"{topic}: a conclusion and what it implies for the analysis")
+        if confidence not in CONFIDENCES:
+            raise ContextRefused(f"{topic}: confidence is one of {', '.join(CONFIDENCES)}")
+        if not evidence:
+            raise ContextRefused(f"{topic}: a conclusion rests on evidence of the record")
+        for e in evidence:
+            _resolve(record, e)
+        if confidence != "high" and not unknowns:
+            raise ContextRefused(
+                f"{topic}: a conclusion short of high confidence names what is unknown"
+            )
+        out.append({"topic": topic, "conclusion": conclusion, "evidence": evidence,
+                    "confidence": confidence, "unknowns": unknowns,
+                    "implication": implication})  # fmt: skip
+    return out
+
+
+def understood(context: DataContext | None) -> list[str]:
+    """The topics of ``UNDERSTANDING`` the context does not conclude on yet."""
+    have = {x["topic"] for x in (context.understanding if context else [])}
+    return [t for t in UNDERSTANDING if t not in have]
+
+
+HISTORIES = ("raw", "cleaned", "unknown")
+#: The evidence a person or a document gives (the researcher's answers and messages are kept as
+#: documents): what makes a domain documented and what alone can say a file is raw.
+SAID = Document
+
+
+def _unknowns(given: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    out = []
+    for item in given or []:
+        what = str(item.get("what") or "").strip()
+        implication = str(item.get("implication") or "").strip()
+        if not what or not implication:
+            raise ContextRefused("an unknown names what is not known and what that implies")
+        out.append({"what": what, "implication": implication})
+    return out
+
+
+def _history(
+    record: StudyRecord,
+    history: str,
+    evidence: list[dict[str, Any]],
+    prior: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The history checked against its evidence: ``raw`` rests on a document or the researcher's
+    words saying the file is the source as collected (the absence of traces is no evidence);
+    ``cleaned`` on at least one prior operation, each with evidence of the record."""
+    if history not in HISTORIES:
+        raise ContextRefused(f"history is one of {', '.join(HISTORIES)}")
+    said = [dict(item) for item in evidence]
+    for item in said:
+        if not isinstance(_said(record, item), SAID):
+            raise ContextRefused(
+                "a history rests on a document or the researcher's words: a column or a finding "
+                "shows what the file holds, not what was done to it before it came"
+            )
+    if history == "raw" and not said:
+        raise ContextRefused(
+            "raw needs evidence that the file is the source as collected; with none it is unknown"
+        )
+    operations = []
+    for item in prior:
+        operation = str(item.get("operation") or "").strip()
+        backing = [dict(e) for e in item.get("evidence") or []]
+        if not operation or not backing:
+            raise ContextRefused("a prior operation names what was done and its evidence")
+        for e in backing:
+            _resolve(record, e)
+        operations.append({"operation": operation, "evidence": backing})
+    if history == "cleaned" and not operations:
+        raise ContextRefused("cleaned names at least one operation done before the data came")
+    if history == "raw" and operations:
+        raise ContextRefused("a file with prior operations is not raw")
+    return said, operations
+
+
+def _said(record: StudyRecord, item: dict[str, Any]) -> Any:
+    """The stored object an item points to, after its quote is checked."""
+    _resolve(record, item)
+    ref = str(item.get("ref") or "").strip()
+    for stored in record.items():
+        if stored.id == ref or (isinstance(stored, Document) and stored.sha256 == ref):
+            return stored
+    return None
 
 
 def _alternatives(given: list[dict[str, Any]] | None) -> list[dict[str, str]]:
@@ -103,11 +221,17 @@ def settle_context(
     alternatives: list[dict[str, Any]] | None = None,
     datasheet: dict[str, Any] | None = None,
     reason: str | None = None,
+    unknowns: list[dict[str, Any]] | None = None,
+    history: str = "unknown",
+    history_evidence: list[dict[str, Any]] | None = None,
+    prior_processing: list[dict[str, Any]] | None = None,
+    understanding: list[dict[str, Any]] | None = None,
 ) -> DataContext:
     """The agent settles the context, as a new version of the one before when there is one.
     Refused without evidence, with an item that points to nothing or a quote not in its document;
     a number no evidence gives is warned about. ``uncertain`` when the evidence leaves it open (the
-    researcher could not say, no document): it is settled all the same."""
+    researcher could not say, no document): it is settled all the same, naming what stays
+    unknown and what that implies. ``history`` (``_history``): ``unknown`` unless evidence says."""
     if not domain.strip():
         raise ContextRefused("a context needs its domain")
     if certainty not in CERTAINTIES:
@@ -115,6 +239,14 @@ def settle_context(
     if not evidence:
         raise ContextRefused("a context needs evidence from the record")
     sources = [_resolve(record, dict(item)) for item in evidence]
+    documented = any(isinstance(_said(record, dict(item)), SAID) for item in evidence)
+    open_ = _unknowns(unknowns)
+    if certainty == "uncertain" and not open_:
+        raise ContextRefused(
+            "an uncertain context names what stays unknown after the search and what it implies"
+        )
+    said, operations = _history(record, history, history_evidence or [], prior_processing or [])
+    items = _understanding(record, understanding)
     weighed = _alternatives(alternatives)
     sheet = _datasheet(datasheet)
     texts = [domain, *(a["reading"] for a in weighed), *(a["why_not"] for a in weighed)]
@@ -128,6 +260,12 @@ def settle_context(
         datasheet=sheet,
         by=by,
         reason=(reason or "").strip() or None,
+        domain_source="documented" if documented else "inferred",
+        unknowns=open_,
+        history=history,  # type: ignore[arg-type]
+        history_evidence=said,
+        prior_processing=operations,
+        understanding=items,
         based_on=[before.id] if before is not None else [],
     )
     stored = record.append(made)
@@ -167,6 +305,12 @@ def correct_context(
         datasheet=sheet,
         by=by,
         reason=reason.strip(),
+        domain_source="documented",  # a person's words
+        unknowns=list(before.unknowns),
+        history=before.history,
+        history_evidence=list(before.history_evidence),
+        prior_processing=list(before.prior_processing),
+        understanding=list(before.understanding),
         based_on=[before.id],
     )
     return record.append(made)  # type: ignore[return-value]

@@ -181,6 +181,7 @@ async def test_the_context_rests_on_evidence_goes_stale_when_corrected_and_is_br
                 r, "agent:assistant", domain="visits of people to a clinic",
                 certainty="uncertain", evidence=[{"ref": "column:person"}, {"ref": "column:age"}],
                 datasheet={"unit_of_observation": "one visit of one person"},
+                unknowns=[{"what": "which clinic", "implication": "no site comparison"}],
             ),
         )  # fmt: skip
         first = settled["context"]

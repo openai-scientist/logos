@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 import numpy as np
 import pandas as pd
@@ -42,6 +42,7 @@ from logos_data.objects import (
     Learning,
     Look,
     Pattern,
+    PatternStatus,
     Run,
     Stored,
 )
@@ -204,9 +205,23 @@ def _reported(run: Run) -> dict[str, Any] | None:
     return {"method": method.strip(), "m": m}
 
 
-def correction(run: Run, counted: int) -> dict[str, Any] | None:
+def structure_tests(record, version_id: str, reads_outcome) -> int:
+    """The tests of structure the record counts on a data version: every p value printed by a run
+    of the version that read no outcome (``reads_outcome(run_id)`` false). Their family is apart
+    from the looks at the outcome: a test of how columns relate among themselves is no comparison
+    about the outcome, and the outcome's looks do not dilute it."""
+    return sum(
+        len(_p_values(r.output or {}))
+        for r in record.items(Run)
+        if version_id in r.based_on and not reads_outcome(r.id)
+    )
+
+
+def correction(run: Run, counted: int, family: str = "outcome") -> dict[str, Any] | None:
     """The Benjamini-Hochberg correction of the run's p values over a family of ``m`` tests, ``m``
-    the larger of its own tests and ``counted``; None when the run gives no p value."""
+    the larger of its own tests and ``counted``; None when the run gives no p value. ``family``:
+    ``outcome`` (``counted`` the comparisons of the looks since the seal) or ``structure``
+    (``counted`` the tests of structure on the version, ``structure_tests``)."""
     p_values = _p_values(run.output or {})
     if not p_values or any(not 0.0 <= p <= 1.0 for p in p_values):
         return None
@@ -215,6 +230,7 @@ def correction(run: Run, counted: int) -> dict[str, Any] | None:
     adjusted = benjamini_hochberg([*p_values, *[1.0] * (m - len(p_values))])[: len(p_values)]
     return {
         "method": "benjamini_hochberg",
+        "family": family,
         "m": m,
         "counted": counted,
         "p_values": p_values,
@@ -507,6 +523,48 @@ class Exploration:
         warn(self.record, made, strange)
         return made
 
+    def assess_pattern(
+        self,
+        pattern_id: str,
+        status: str,
+        reason: str,
+        evidence: list[str],
+        duplicate_of: str | None = None,
+    ) -> Pattern:
+        """The pattern's place in the registry of candidates, as a new version of it. Every
+        status but ``pending`` gives its reason and evidence of the record; ``duplicate`` names
+        the pattern it repeats; ``relevant`` and ``opportunity`` need the pattern checked against
+        chance first (a p value does not make it relevant, nor its absence irrelevant: the
+        reason says what it means in practice)."""
+        pattern = next((p for p in self.patterns() if p.id == pattern_id), None)
+        if pattern is None:
+            raise ExploreRefused("no_pattern", f"no pattern {pattern_id} on this version")
+        if status not in get_args(PatternStatus):
+            raise ExploreRefused(
+                "no_status", f"a status is one of {', '.join(get_args(PatternStatus))}"
+            )
+        if status != "pending" and (not reason.strip() or not evidence):
+            raise ExploreRefused("no_evidence", "a status gives its reason and its evidence")
+        known = {item.id for item in self.record.items()}
+        missing = [e for e in evidence if e not in known]
+        if missing:
+            raise ExploreRefused("no_evidence", f"no object {missing[0]} in the record")
+        if status == "duplicate":
+            if not any(p.id == duplicate_of and p.id != pattern.id for p in self.patterns()):
+                raise ExploreRefused("no_original", "a duplicate names the pattern it repeats")
+        elif duplicate_of is not None:
+            raise ExploreRefused("no_original", "only a duplicate names another pattern")
+        if status in ("relevant", "opportunity") and pattern.claim == "exploratory_uncorrected":
+            raise ExploreRefused(
+                "unchecked",
+                "check the pattern against chance (or correct it for its family) before calling "
+                "it relevant or an opportunity",
+            )
+        return self._append(
+            _next(pattern, status=status, status_reason=reason.strip() or None,
+                  status_evidence=list(evidence), duplicate_of=duplicate_of)
+        )  # fmt: skip
+
     def _challenged(
         self, run: str, challenge: str | None, by_run: str | None, stands: str | None
     ) -> Run | None:
@@ -538,7 +596,9 @@ class Exploration:
 
     def correct(self, object_id: str, run: str) -> Feature | Pattern:
         """The feature or pattern labelled "corrected" by the correction of the p values a run
-        reports, over at least the tests counted since the seal; refused with no p value."""
+        reports, over at least the tests of its family: the looks at the outcome since the seal
+        for a run that read the outcome, the tests of structure on the version for one that did
+        not; refused with no p value."""
         target: Feature | Pattern | None = next(
             (x for x in [*self.features(), *self.patterns()]
              if x.id == object_id or object_id in x.based_on),
@@ -551,8 +611,13 @@ class Exploration:
                 f"this feature is {target.state}: only an approved one is corrected"
             )
         seal = self.cleaning.seal
-        counted = tests_counted(self.record, UNSEALED if seal is None else seal.id)
-        reported = correction(self.run(run), counted)
+        if self.reads_outcome(run):
+            family = "outcome"
+            counted = tests_counted(self.record, UNSEALED if seal is None else seal.id)
+        else:
+            family = "structure"
+            counted = structure_tests(self.record, self.version.id, self.reads_outcome)
+        reported = correction(self.run(run), counted, family)
         if reported is None:
             raise ExploreRefused(
                 "no_correction",
@@ -578,6 +643,31 @@ class Exploration:
             for p in self.patterns()
             if p.question
         ]
+
+
+def changed_columns(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> set[str]:
+    """The columns of every step whose state, kind or parameters differ between two lists of
+    steps of the Working Revision (added, removed, approved, rejected, changed)."""
+
+    def keyed(steps: list[dict[str, Any]]) -> dict[str, tuple]:
+        return {
+            str(s.get("id")): (s.get("state"), s.get("kind"), repr(s.get("params")),
+                               tuple(s.get("columns") or []))
+            for s in steps
+        }  # fmt: skip
+
+    old, new = keyed(before), keyed(after)
+    moved = {i for i in old.keys() | new.keys() if old.get(i) != new.get(i)}
+    return {c for i in moved for c in (*(old.get(i) or (0, 0, 0, ()))[3],
+                                       *(new.get(i) or (0, 0, 0, ()))[3])}  # fmt: skip
+
+
+def resting_on(exploration: Exploration, columns: set[str]) -> list[str]:
+    """The current patterns and features that rest on any of ``columns`` (a feature also on the
+    columns it is made from): what a change of the steps on those columns makes stale. The
+    rest stands."""
+    items: list[Feature | Pattern] = [*exploration.patterns(), *exploration.features()]
+    return [x.id for x in items if set(x.columns) & columns]
 
 
 def challenged(pattern: Pattern) -> str:

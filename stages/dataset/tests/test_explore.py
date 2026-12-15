@@ -42,7 +42,7 @@ def _unsealed(tmp_path):
     return record, next(iter(record.items(DatasetVersion)))
 
 
-def _run(record, version_id, output=None, status="ok", based_on=()):
+def _run(record, version_id, output=None, status="ok", based_on=(), reads_outcome=False):
     """A run of the sandbox as the data Workspace records it."""
     return record.append(
         Run(
@@ -52,6 +52,7 @@ def _run(record, version_id, output=None, status="ok", based_on=()):
             output=output or {"n": 1},
             sequence=record.count(Run),
             based_on=[version_id, *based_on],
+            reads_outcome=reads_outcome,
         )
     )
 
@@ -170,11 +171,14 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
         explore.correct(pattern.id, plain.id)
     assert uncorrected.value.reason == "no_correction"
     reported = _run(
-        record, version.id, {"correction": {"method": "fdr_bh", "m": 12}, "p_value": 0.001}
+        record,
+        version.id,
+        {"correction": {"method": "fdr_bh", "m": 12}, "p_value": 0.001},
+        reads_outcome=True,
     )
     corrected = explore.correct(pattern.id, reported.id)
-    # the correction is computed here over every test counted since the seal; what the run
-    # prints is information only
+    # a run that read the outcome is corrected over every look counted since the seal; what the
+    # run prints is information only
     counted = sum(k.comparisons for k in record.items(Look) if k.seal == cleaning.seal.id)
     assert corrected.claim == "corrected" and corrected.correction["m"] == counted
     assert corrected.correction["reported"] == {"method": "fdr_bh", "m": 12}
@@ -188,6 +192,53 @@ def test_a_pattern_needs_its_run_and_correction_needs_a_run_that_reports_it(tmp_
         explore.add_pattern(
             run=plain.id, by="agent", question="Older clients answer more.", **asked
         )
+
+
+def test_a_pattern_takes_its_place_in_the_registry_with_evidence_and_keeps_its_run(tmp_path):
+    record, version = checked_bank(tmp_path)
+    explore = Exploration(Cleaning(record, version))
+    found = _run(record, version.id, {"n": 80})
+    asked = {"columns": ["age"], "size": 80, "run": found.id, "by": "agent"}
+    first = explore.add_pattern(description="older clients answer more", **asked)
+    second = explore.add_pattern(description="older clients, again", **{**asked, "size": 81})
+    assert first.status == "pending"
+    with pytest.raises(ExploreRefused) as bare:
+        explore.assess_pattern(first.id, "not_relevant", "", [])
+    assert bare.value.reason == "no_evidence"
+    with pytest.raises(ExploreRefused) as unchecked:
+        explore.assess_pattern(first.id, "opportunity", "a lever for the bank", [found.id])
+    assert unchecked.value.reason == "unchecked"  # not yet checked against chance
+    with pytest.raises(ExploreRefused) as alone:
+        explore.assess_pattern(second.id, "duplicate", "the same rows", [found.id])
+    assert alone.value.reason == "no_original"
+    repeated = explore.assess_pattern(
+        second.id, "duplicate", "the same rows", [found.id], duplicate_of=first.id
+    )
+    assert repeated.status == "duplicate" and repeated.duplicate_of == first.id
+    drawn = _run(record, version.id, {"stability": 0.41})
+    unstable = explore.assess_pattern(first.id, "unstable", "it holds in 41% of draws", [drawn.id])
+    assert unstable.status == "unstable" and unstable.status_evidence == [drawn.id]
+    # the run and the first version stay in the record
+    assert first.id in unstable.based_on and unstable.run == found.id
+
+
+def test_a_pattern_the_registry_sets_aside_raises_no_question_downstream(tmp_path):
+    from logos_data.facts import facts
+
+    record, version = checked_bank(tmp_path)
+    explore = Exploration(Cleaning(record, version))
+    found = _run(record, version.id, {"n": 80})
+    pattern = explore.add_pattern(
+        description="older clients answer more", columns=["age"], size=80, run=found.id,
+        by="agent", question="Do older clients answer more?",
+    )  # fmt: skip
+    assert [c["source"] for c in facts(record)["candidates"]] == [pattern.id]
+    rejected = explore.assess_pattern(pattern.id, "rejected", "an artefact of the file order",
+                                      [found.id])  # fmt: skip
+    handed = facts(record)
+    assert handed["candidates"] == []
+    (kept,) = handed["patterns"]  # the pattern and its run stay
+    assert kept["id"] == rejected.id and kept["status"] == "rejected" and kept["run"] == found.id
 
 
 def test_a_pattern_about_the_outcome_is_tested_against_another_explanation(tmp_path):

@@ -23,6 +23,23 @@ class DatasetVersionItem(BaseModel):
     row_count: int = Field(description="Data rows, not counting the header row.")
     column_names: list[str]
     source_type: Literal["upload", "connection", "public"]
+    sheet: str = Field(
+        default="",
+        description=(
+            "For an intake of a workbook, the sheet it is the table of: a workbook has one intake "
+            "per sheet that reads as a table, none joined to another. Empty otherwise."
+        ),
+    )
+    exceptions: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "What the original holds that a plain UTF-8 table would not, kept as found and never "
+            "a reason to refuse it: `encoding` when the file is not UTF-8, `renamed_columns` "
+            "(each positional name given to a missing or repeated header name, with the name "
+            "the header gave), `short_rows` (how many rows hold fewer cells than the widest, read "
+            "with the missing ones empty, and the first of them by 0-based position)."
+        ),
+    )
     source: dict[str, Any] | None = Field(
         description=(
             "For a version read from a data connection: `connection_id`, `connection_name`, "
@@ -40,11 +57,12 @@ class DatasetVersionItem(BaseModel):
             "`workspace_id` and `revision`. Never a cell of data."
         )
     )
-    kind: Literal["raw", "intake", "published"] = Field(
+    kind: Literal["original", "intake", "published"] = Field(
         description=(
-            "`raw`: a file as received. `intake`: the raw file as a typed table with nothing "
-            "lost (its parent is the raw file). `published`: a table the Platform "
-            "built from its parent and a recipe and froze."
+            "`original`: a file as received, byte for byte; it says nothing about whether the "
+            "data was processed before it came. `intake`: the original file as a typed table "
+            "with nothing lost (its parent is the original file). `published`: a table the "
+            "Platform built from its parent and a recipe and froze."
         )
     )
     parent_version_id: str | None = Field(description="The direct parent; null for `raw`.")

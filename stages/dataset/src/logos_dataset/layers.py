@@ -4,9 +4,10 @@ stored as numbers only when every cell, written back the way the column writes i
 the original text again; otherwise it stays text. After writing, layer 1 is read back and compared
 cell by cell with the file as read, and any difference refuses the version.
 
-Readers: CSV and TSV (encoding and delimiter detected, header detected), xlsx and xls (first
-sheet), sav and dta (value labels kept; the file's user-missing codes kept as values and listed as
-declared missing codes), parquet."""
+Readers: CSV and TSV (encoding and delimiter detected, header detected), xlsx and xls (the
+first sheet the table, every sheet listed, the others kept as documents), sav and dta (value
+labels kept; the file's user-missing codes kept as values and listed as declared missing codes),
+parquet."""
 
 from __future__ import annotations
 
@@ -55,6 +56,7 @@ class Readable:
     value_labels: dict[str, dict[str, str]] = field(default_factory=dict)
     declared_missing: dict[str, list[str]] = field(default_factory=dict)
     texts: list[list[str]] | None = None  # the cells of a text file as written, header excluded
+    documents: list[tuple[str, str]] = field(default_factory=list)  # (name, text) read beside it
 
 
 @dataclass
@@ -70,7 +72,9 @@ class Ingested:
 # ---- text files ---------------------------------------------------------------------------------
 
 
-def _encoding(data: bytes) -> str:
+def encoding_of(data: bytes) -> str:
+    """The encoding a text file is read in: a BOM, else UTF-8 when it decodes, else the one
+    detected; latin-1 reads anything."""
     if data.startswith(codecs.BOM_UTF8):
         return "utf-8-sig"
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
@@ -137,7 +141,7 @@ def _has_header(rows: list[list[str]]) -> bool:
     return all(first)
 
 
-def _names(header: list[str] | None, width: int) -> tuple[list[str], dict[str, str]]:
+def column_names(header: list[str] | None, width: int) -> tuple[list[str], dict[str, str]]:
     """Unique column names; a missing or repeated name gets a positional one, listed in the map."""
     names: list[str] = []
     renamed: dict[str, str] = {}
@@ -198,10 +202,14 @@ def _cell_text(value: Any, form: str) -> str:
     return str(value)
 
 
+#: The positions (0-based data rows) of the short rows a reading keeps, beyond their count.
+SHORT_ROWS_KEPT = 50
+
+
 def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
     """A CSV or TSV file. ``header``: whether its first row names the columns; None guesses
     (``_has_header``). The choice is kept in the options, so every reading again makes it."""
-    encoding = _encoding(data)
+    encoding = encoding_of(data)
     text = data.decode(encoding)
     delimiter = _delimiter(text, suffix)
     rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
@@ -218,10 +226,11 @@ def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
     header_row = _has_header(rows) if header is None else bool(header)
     header = rows[0] if header_row else None
     body = rows[1:] if header_row else rows
-    ragged = sum(1 for row in body if len(row) != width)
-    if ragged:
-        raise ReadError(f"{ragged} rows hold a different number of cells than the widest row")
-    names, renamed = _names(header, width)
+    # a row short of cells is read with the missing ones empty, never refused: which rows were
+    # short is kept, since the table alone no longer shows it
+    ragged = [i for i, row in enumerate(body) if len(row) != width]
+    body = [row + [""] * (width - len(row)) for row in body]
+    names, renamed = column_names(header, width)
     columns = list(zip(*body, strict=True)) if body else [() for _ in names]
     formats: dict[str, str] = {}
     data_columns: dict[str, pd.Series] = {}
@@ -237,7 +246,9 @@ def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
         "formats": formats,
         "renamed": renamed,
         "blank_rows": sum(1 for row in body if not any(cell != "" for cell in row)),
-    }
+        **({"short_rows": {"rows": len(ragged), "first": ragged[:SHORT_ROWS_KEPT]}}
+           if ragged else {}),
+    }  # fmt: skip
     return Readable(frame, "text", options, texts=[list(r) for r in body])
 
 
@@ -286,15 +297,46 @@ def _numeric_objects(frame: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def read_excel(path: Path) -> Readable:
+def read_excel(path: Path, sheet: str | None = None) -> Readable:
+    """The sheet ``sheet`` (by default the first) as the table; every sheet listed with its shape
+    and header, and the text of each other sheet kept beside it (``documents``) for whoever reads
+    the data to place: another table, a codebook, notes. No sheet is joined to another."""
     engine = "xlrd" if path.suffix.lower() == ".xls" else "openpyxl"
-    sheets = pd.ExcelFile(path, engine=engine).sheet_names
-    frame = pd.read_excel(path, sheet_name=sheets[0], dtype=object, engine=engine)
+    every = pd.read_excel(path, sheet_name=None, dtype=object, engine=engine, header=None)
+    sheets = [str(s) for s in every]
+    if sheet is not None and sheet not in sheets:
+        raise ReadError(f"the workbook has no sheet {sheet!r}")
+    chosen = sheet if sheet is not None else sheets[0]
+    frame = pd.read_excel(path, sheet_name=chosen, dtype=object, engine=engine)
     given = ["" if str(c).startswith("Unnamed:") else str(c) for c in frame.columns]
-    names, renamed = _names(given, frame.shape[1])
+    names, renamed = column_names(given, frame.shape[1])
     frame.columns = names
-    options = {"sheet": sheets[0], "sheets": len(sheets), "renamed": renamed}
-    return Readable(_numeric_objects(frame), "excel", options)
+    listed = [
+        {
+            "name": str(name),
+            "rows": max(len(cells.dropna(how="all")) - 1, 0),
+            "columns": int(cells.shape[1]),
+            "header": [] if cells.empty else [_sheet_text(v) for v in cells.iloc[0].tolist()],
+        }
+        for name, cells in every.items()
+    ]
+    documents = [
+        (
+            str(name),
+            "\n".join(
+                "\t".join(_sheet_text(v) for v in row)
+                for row in cells.dropna(how="all").itertuples(index=False)
+            ),
+        )
+        for name, cells in every.items()
+        if str(name) != chosen and not cells.dropna(how="all").empty
+    ]
+    options = {"sheet": chosen, "sheets": listed, "renamed": renamed}
+    return Readable(_numeric_objects(frame), "excel", options, documents=documents)
+
+
+def _sheet_text(value: Any) -> str:
+    return "" if value is None or (isinstance(value, float) and np.isnan(value)) else str(value)
 
 
 def _declared(meta: Any) -> dict[str, list[str]]:
@@ -337,13 +379,13 @@ def read_stat(path: Path) -> Readable:
     )
 
 
-def read_file(path: Path, header: bool | None = None) -> Readable:
-    """``header`` is read by a text file only (``read_text``)."""
+def read_file(path: Path, header: bool | None = None, sheet: str | None = None) -> Readable:
+    """``header`` is read by a text file only (``read_text``), ``sheet`` by a workbook only."""
     suffix = path.suffix.lower()
     if suffix in TEXT_SUFFIXES or suffix == "":
         return read_text(path.read_bytes(), suffix, header)
     if suffix in EXCEL_SUFFIXES:
-        return read_excel(path)
+        return read_excel(path, sheet)
     if suffix in STAT_SUFFIXES:
         return read_stat(path)
     if suffix == ".parquet":
@@ -355,11 +397,24 @@ def read_file(path: Path, header: bool | None = None) -> Readable:
 
 
 def readable_of(
-    raw_sha256: str, suffix: str, header: bool | None, read: Callable[[], Readable]
+    raw_sha256: str,
+    suffix: str,
+    header: bool | None,
+    read: Callable[[], Readable],
+    sheet: str | None = None,
 ) -> Readable:
     """The table read from the raw file ``raw_sha256`` by the reader of ``suffix``: once per
     raw file and reader settings (``FACTS``)."""
-    return FACTS.of("readable", (raw_sha256, suffix.lower(), header), read)
+    return FACTS.of("readable", (raw_sha256, suffix.lower(), header, sheet), read)
+
+
+def sheet_names(data: bytes, file_name: str) -> list[str]:
+    """The sheets of a workbook, in order; none for any other file."""
+    if Path(file_name).suffix.lower() not in EXCEL_SUFFIXES:
+        return []
+    engine = "xlrd" if file_name.lower().endswith(".xls") else "openpyxl"
+    with pd.ExcelFile(io.BytesIO(data), engine=engine) as book:
+        return [str(s) for s in book.sheet_names]
 
 
 def frame_sha256(frame: pd.DataFrame) -> str:
@@ -491,4 +546,10 @@ def ingest(
         raise ReadError(f"layer 1 differs from the file in {bad} cells")
     if not known:
         record.append(version)
+    if readable.documents:
+        from logos_dataset.dictionary import MAX_DOCUMENT, add_document
+
+        for name, text in readable.documents:
+            if len(text) <= MAX_DOCUMENT:  # a sheet too long to keep stays listed in the version
+                add_document(record, f"{path.name}: {name}", text, "workbook", raw_sha)
     return Ingested(version, readable)

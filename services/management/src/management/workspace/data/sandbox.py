@@ -73,7 +73,7 @@ FEATURES = "features.parquet"
 CLEAN = "clean.parquet"
 EXPLORATION = "exploration.csv"
 #: The same rows after the approved cleaning steps, loaded with it once there are any.
-CLEAN = "clean_exploration.csv"
+CLEAN_EXPLORATION = "clean_exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
 NO_CODE_TEXT = "cannot be investigated with code"
@@ -365,8 +365,8 @@ class DataSandbox:
             self.tables[EXPLORATION] = _sha(data)
             loaded = {"loaded": {"n": data.count(b"\n") - 1}}
             if clean is not None:
-                await self.session.write(Path(CLEAN), io.BytesIO(clean))
-                self.tables[CLEAN] = _sha(clean)
+                await self.session.write(Path(CLEAN_EXPLORATION), io.BytesIO(clean))
+                self.tables[CLEAN_EXPLORATION] = _sha(clean)
                 loaded["clean"] = {"n": clean.count(b"\n") - 1}
             return Result(loaded)
 
