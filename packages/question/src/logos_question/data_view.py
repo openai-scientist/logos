@@ -185,6 +185,39 @@ def unused_leads(record: StudyRecord) -> list[str]:
     return [k for k in leads(record) if not {k, _reversed(k)} & used]
 
 
+def unused_by_part(record: StudyRecord) -> dict[str, dict[str, Any]]:
+    """``unused_leads`` by the part of the package each is (``parts``), each part with how many
+    and one of them in words: what is left to open, at a glance rather than as a list of ids."""
+    words, held = leads(record), parts(record)
+    out: dict[str, dict[str, Any]] = {}
+    for lead in unused_leads(record):
+        part = out.setdefault(held.get(lead, "pattern"), {"leads": 0, "ids": [], "one": ""})
+        part["leads"] += 1
+        part["ids"].append(lead)
+        part["one"] = part["one"] or f"{lead}: {words.get(lead, '')}"
+    return out
+
+
+def on_columns(record: StudyRecord, columns: Any, cited: Any) -> dict[str, str]:
+    """The leads of the data handoff (findings and patterns its own tests kept) on any column of
+    ``columns`` (the outcome aside, which every finding on it shares) that ``cited`` does not
+    name: what the data stage already found there, to cite or contrast rather than compute
+    again. Said, never owed."""
+    facts = getattr(record, "facts", None) or facts_of(record)
+    outcome = {c for c, role in (facts.get("roles") or {}).items() if role == "outcome"}
+    flat = columns.values() if isinstance(columns, Mapping) else [columns]
+    wanted = {str(c) for group in flat for c in (group or [])} - outcome
+    named = {str(r) for r in cited or []}
+    named |= {_reversed(r) for r in named}
+    words = leads(record)
+    out: dict[str, str] = {}
+    for item in [*(facts.get("findings") or []), *(facts.get("patterns") or [])]:
+        key = str(item.get("id") or "")
+        if key in words and key not in named and wanted & set(item.get("columns") or []):
+            out[key] = words[key]
+    return out
+
+
 def package_ids(record: StudyRecord) -> set[str]:
     """Every item of the data handoff that has an id (a look, a limitation, an answer about
     timing as well as a finding): what a question may say it rests on."""

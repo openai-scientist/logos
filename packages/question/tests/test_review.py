@@ -615,3 +615,17 @@ def test_a_paper_says_what_it_shows_for_the_candidates_it_speaks_to():
     assert shown == {first.id: "supports", second.id: "against"}
     # said once, a second passage of the same paper needs no second round
     synthesis.extract(record, quote="code B ranked last", direction="supports", **fields)
+
+
+def test_each_open_question_shows_its_kept_studies_and_those_none_takes_in():
+    from types import SimpleNamespace
+
+    record = MemoryRecord()
+    taken = record.append(_card(title="Taken"))
+    record.append(_card(title="Dropped", included=False))
+    left = record.append(_card(title="Left"))
+    asked = [SimpleNamespace(id="question-a", refs=[taken.id]),
+             SimpleNamespace(id="question-b", refs=[])]  # fmt: skip
+    by, untaken = synthesis.papers_of_questions(record, asked)
+    assert by == {"question-a": [taken.id], "question-b": []}
+    assert untaken == [left.id]

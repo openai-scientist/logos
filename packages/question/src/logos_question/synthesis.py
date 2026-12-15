@@ -184,6 +184,26 @@ def matrix(record: StudyRecord) -> dict[str, Any]:
     }
 
 
+def papers_of_questions(
+    record: StudyRecord, questions: Sequence[Any]
+) -> tuple[dict[str, list[str]], list[str]]:
+    """The kept studies each open question takes in (its refs, its candidates' refs, a paper's
+    results said of one of its candidates), and the kept studies none of them takes in: where a
+    paper may open or change a direction. Said, never owed."""
+    findings = {f.id: f for f in record.items(EvidenceFinding)}
+    kept = [c.id for c in cards.current(record) if c.included]
+    by: dict[str, list[str]] = {}
+    for q in questions:
+        current = [c for c in hypothesis_candidates.view(record, q.id) if c["current"]]
+        refs = {*q.refs, *(r for c in current for r in c["refs"])}
+        ids = {c["id"] for c in current}
+        refs |= {f.card for f in findings.values() if {b.candidate for b in f.bears_on} & ids}
+        refs |= {findings[r].card for r in refs if r in findings}
+        by[q.id] = [c for c in kept if c in refs]
+    taken = {c for papers in by.values() for c in papers}
+    return by, [c for c in kept if c not in taken]
+
+
 def gap_news(record: StudyRecord, gap: Gap) -> str:
     """What the review gained after the gap was written: whether it changes the gap is a judgement,
     so it is said, never a reason the gap no longer stands."""

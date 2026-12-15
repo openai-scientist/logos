@@ -1389,7 +1389,12 @@ def _context_row(
 
 
 def _question_row(record: StudyRecord, data: DataView | None, questions: list[Question]) -> Row:
-    from logos_question.data_view import unopened_parts, unsearched, unused_leads
+    from logos_question.data_view import (
+        unopened_parts,
+        unsearched,
+        unused_by_part,
+        unused_leads,
+    )
 
     found, unused = leads(record), unused_leads(record)
     # what the package still holds that opens nothing: said for the agent and the reader to see,
@@ -1460,9 +1465,13 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
             work.append(_work("no question rests yet on these parts of the data handoff: "
                               + ", ".join(gaps) + "; read them (question_read_data) and say "
                               "whether one opens a direction", "question_propose"))  # fmt: skip
+        left = unused_by_part(record)
         work.append(_work(f"{len(unused)} of {len(found)} leads of the data handoff open no "
-                          "question yet: look whether one gives a direction of its own or changes "
-                          "the answer of one you hold (nothing is owed for the rest)",
+                          "question yet, by part: "
+                          + "; ".join(f"{k} {v['leads']} (e.g. {v['one']})"
+                                      for k, v in left.items())
+                          + ". Look whether a part gives a direction of its own or changes the "
+                          "answer of one you hold (nothing is owed for the rest)",
                           "question_propose", unused))  # fmt: skip
     open_time = sorted({
         item["key"].removeprefix("time:")
@@ -1717,10 +1726,23 @@ def _synthesis_row(
                           + "; ".join(f"{k} {v}" for k, v in news.items()),
                           "question_add_gap (replaces)", list(news)))  # fmt: skip
     if main is None:
+        by_question, untaken = synthesis.papers_of_questions(record, questions)
+        if untaken:
+            work.append(_work("kept studies no open question takes in: read what each shows "
+                              "beside the data handoff and your analyses, and open or revise a "
+                              "question where one disagrees with the rows or asks what they can "
+                              "answer (nothing is owed for the rest)", "question_propose",
+                              untaken))  # fmt: skip
+        if bare := [k for k, v in by_question.items() if not v]:
+            work.append(_work("open questions no kept study bears on yet: search for them, or "
+                              "say with the choice why none is needed",
+                              "question_search_literature", bare))  # fmt: skip
         work.append(_work("set the data handoff, your analyses and the papers side by side for "
-                          "each open question; add, revise or take back questions with what they "
-                          "teach together; then ask the researcher to choose the main one, naming "
-                          "the gap it fills", "question_request_choose",
+                          "each open question; add, revise (replaces) or take back questions "
+                          "with what they teach together", "question_propose",
+                          [q.id for q in questions]))  # fmt: skip
+        work.append(_work("then ask the researcher to choose the main one, naming the gap it "
+                          "fills", "question_request_choose",
                           [q.id for q in questions]))  # fmt: skip
     elif not main.done_when.strip():
         work.append(_work("say when the main question is answered",

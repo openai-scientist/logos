@@ -527,3 +527,30 @@ def test_a_prediction_reads_the_pair_by_its_roles_and_says_which_when_misnamed()
     # named none: it reads the question's, and code writes what refutes it
     made = proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
     assert made.columns == effect.targets and made.prediction == "< 0" and made.refuted_if
+
+
+def test_what_the_data_stage_computed_on_a_columns_is_named_and_leads_left_come_by_part():
+    from types import SimpleNamespace
+
+    from logos_data.record import MemoryRecord
+
+    facts = {
+        "roles": {"y": "outcome"},
+        "findings": [
+            {"id": "finding-a", "kind": "drift", "columns": ["a"], "status": "signal"},
+            {"id": "finding-b", "kind": "drift", "columns": ["b"], "status": "signal"},
+            {"id": "finding-c", "kind": "drift", "columns": ["a"], "status": "clear"},
+            {"id": "finding-y", "kind": "imbalance", "columns": ["y"]},
+        ],
+        "patterns": [{"id": "pattern-a", "columns": ["a", "y"], "description": "a rises"}],
+    }
+    held = SimpleNamespace(facts=facts)
+    # what the package kept on its columns, the outcome aside, and only what it does not cite
+    near = data_view.on_columns(held, {"feature": ["a"], "target": ["y"]}, ["pattern-a"])
+    assert near == {"finding-a": "drift on a"}
+    assert data_view.on_columns(held, ["y"], []) == {}
+    record = MemoryRecord()
+    record.facts = facts
+    left = data_view.unused_by_part(record)
+    assert {k: v["leads"] for k, v in left.items()} == {"pattern": 1, "drift": 2}
+    assert left["drift"]["one"] == "finding-a: drift on a"

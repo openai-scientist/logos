@@ -135,6 +135,11 @@ def test_the_main_question_is_chosen_once_after_the_synthesis():
     assert set(phases.MINIMUM["question"]) == {"candidates", "typed", "within_ceiling"}
     assert "question_chosen" in phases.MINIMUM["synthesis"]
     assert not _exit(record, "synthesis")["question_chosen"]
+    # before the choice, the synthesis shows the work on the questions, the choice comes after
+    row = next(p for p in phases.progress(record, None) if p["key"] == "synthesis")
+    tools = [w["tool"] for w in row["work"]]
+    assert tools.index("question_propose") < tools.index("question_request_choose")
+    assert "question_search_literature" in tools  # no kept study bears on the question yet
     proposals.choose(record, None, draft.id, by="person:dat", reason="In scope")
     assert _exit(record, "synthesis")["question_chosen"]
 

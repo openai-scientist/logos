@@ -430,14 +430,23 @@ def question_toolkit(context) -> list[ToolSpec]:
             current = next((q for q in options if q.main and q.chosen_by), None)
             why_not = {w.question_id: w.why_not for w in weighed or []}
             purpose = framing.purpose(record)
+            # the kept studies each question takes in, and those none takes in, beside the choice
+            papers, untaken = synthesis.papers_of_questions(record, options)
             return {
                 "current": current.model_dump() if current else None,
-                "proposed": selected.model_dump(),
+                "proposed": {**selected.model_dump(), "papers": papers.get(selected.id, [])},
                 "alternatives": [
-                    {"id": q.id, "text": q.text, "refs": q.refs, "why_not": why_not.get(q.id, "")}
+                    {
+                        "id": q.id,
+                        "text": q.text,
+                        "refs": q.refs,
+                        "papers": papers.get(q.id, []),
+                        "why_not": why_not.get(q.id, ""),
+                    }
                     for q in options
                     if q != selected
                 ],
+                "papers_no_question_takes_in": untaken,
                 "purpose": purpose.model_dump() if purpose else None,
                 "reason": reason,
             }
@@ -492,8 +501,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         question would teach given all three, the gap it fills and what it leaves open; its fit
         to the stated purpose is one reason among others, not the test the others fail.
         ``weighed``: each other open question, with what it would teach and why it is not the
-        main one; they stay directions of the study and go on with the handoff. The researcher
-        can decline and choose a different one."""
+        main one; they stay directions of the study and go on with the handoff. The card shows
+        the kept studies each question takes in and those none takes in. The researcher can
+        decline and choose a different one."""
         weighed = list(weighed or [])
         arguments = {"question_id": question_id, "weighed": [w.model_dump() for w in weighed]}
         if why := await refused_choice(arguments):
@@ -1771,15 +1781,24 @@ def question_toolkit(context) -> list[ToolSpec]:
         ids of its analyses, findings and patterns (read_input topics), and code labels them as
         stated after looking. Otherwise refs are checked source card IDs or evidence finding
         IDs; an empty list while selected documents have only been read for context. Refine
-        candidates when checked evidence arrives.
+        candidates when checked evidence arrives. The result names, for each candidate, the
+        findings and patterns of the data handoff on its columns it does not cite: cite one
+        rather than compute it again, or say how your analysis differs.
         These drafts carry an exploratory assurance level.
         """
-        made, refs = await run(lambda record, data: hypothesis_candidates.propose(
-            record, data, question_id, candidates, by=by,
-        ))  # fmt: skip
+        near: dict[str, dict[str, str]] = {}
+
+        def work(record, data):
+            made = hypothesis_candidates.propose(record, data, question_id, candidates, by=by)
+            for item in made:  # what the data stage computed on its columns, not cited
+                near[item.id] = data_view.on_columns(record, item.columns, item.refs)
+            return made
+
+        made, refs = await run(work)
         return Result({
             "question": question_id, "assurance": "exploratory",
-            "candidates": [{"id": item.id, "statement": item.statement, "look": item.look}
+            "candidates": [{"id": item.id, "statement": item.statement, "look": item.look,
+                            "package_on_its_columns": near.get(item.id, {})}
                            for item in made],
         }, refs=refs)  # fmt: skip
 
@@ -1818,8 +1837,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         to the decision;
         never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
         its prediction differs. ``grounds``: kept cards with a checked quote, or the ids of the
-        data handoff's analyses, findings and patterns it rests on. Code computes whether it is
-        stated before or after its columns were looked at.
+        data handoff's analyses, findings and patterns it rests on; the result names those on
+        its columns it does not rest on. Code computes whether it is stated before or after its
+        columns were looked at.
         ``candidate_id``: grow the hypothesis from one of the question's exploratory candidates.
         What you leave out (statement, mechanism, columns, what would refute it) is taken from
         the candidate, and what it cannot give, a general theory or a predicted direction, is
@@ -1881,8 +1901,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             if v
         }
 
+        near: dict[str, str] = {}
+
         def work(record, data):
-            return proposals.new_hypothesis(
+            made = proposals.new_hypothesis(
                 record,
                 data,
                 question_id=question_id,
@@ -1899,6 +1921,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 replaces=replaces or None,
                 **optional,
             )
+            # what the data stage computed on its columns that it does not rest on
+            near.update(data_view.on_columns(record, made.columns, made.grounds))
+            return made
 
         made, refs = await run(work)
         return Result(
@@ -1908,6 +1933,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "looked": made.looked,
                 "refuted_if": made.refuted_if,
                 "reading": rules.against_pilot(made),
+                "package_on_its_columns": near,
             },
             refs=refs,
         )
