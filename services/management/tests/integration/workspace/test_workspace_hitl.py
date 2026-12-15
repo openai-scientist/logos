@@ -180,6 +180,54 @@ async def test_choose_names_an_option_and_the_answer_reaches_the_tool(harness: H
         assert decided["response"] == "choose" and decided["answer"] == "dong"
 
 
+async def test_a_decision_sent_while_the_ended_turn_saves_waits_for_the_save(
+    harness: Harness, monkeypatch
+):
+    """The stream says the turn waits before the session is saved as waiting: a decision sent
+    in between waits for the save instead of being refused."""
+    from contextlib import asynccontextmanager
+
+    from management.workspace import turns as turns_module
+
+    question = ask("Which unit is income in?", ["dong", "dollar"])
+    real, release = turns_module.study_writes, asyncio.Event()
+
+    @asynccontextmanager
+    async def held(app_state, workspace_id=None):
+        running = turns_module.turns_of(app_state).running
+        if any(r.runtime.outcome is not None for r in running.values()):
+            await release.wait()  # the session's save, held until the decision is sent
+        async with real(app_state, workspace_id) as db:
+            yield db
+
+    async with harness.client() as client:
+        w = await ready(harness, client, [
+            [function_call("ask_researcher", question, call_id="q")],
+            [assistant_message("dong it is")],
+        ])  # fmt: skip
+        monkeypatch.setattr(turns_module, "study_writes", held)
+        running = turns_module.turns_of(harness.app.state).running
+        started = await client.post(
+            f"{w.s.base}/{w.ws['id']}/sessions/{w.session['id']}/turns",
+            json={"text": "go"},
+            headers=w.s.headers,
+        )
+        assert started.status_code == 202, started.text
+        for _ in range(500):
+            if any(r.runtime.outcome is not None for r in running.values()):
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the turn's stream never ended")
+        deciding = asyncio.create_task(_decide(client, w, "q", response="choose", answer="dong"))
+        await asyncio.sleep(0.05)
+        assert not deciding.done()  # it waits for the save, not refused
+        release.set()
+        await deciding
+        await settle(harness)
+        assert json.loads(sent(w.s.model, "q"))["answer"] == "dong"
+
+
 # ---- the critic checks an answer of fact --------------------------------------------------------
 
 

@@ -633,6 +633,8 @@ async def decide_approvals(
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
+    if session.status != "waiting_approval" and await turns_of(request.app.state).saved(session.id):
+        await db.refresh(session)
     if session.status != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     if session.mode == Mode.GUIDED:
