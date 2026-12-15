@@ -241,3 +241,68 @@ def test_the_migration_moves_only_what_a_project_had_changed():
         "literature.recent_years": 5,
         "agent.effort": "high",
     }
+
+
+async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_published(
+    harness: Harness,
+):
+    from agents.testing import ScriptedModel, assistant_message, function_call
+
+    from tests.integration.workspace.helpers import records, settle, turn
+    from tests.integration.workspace.test_workspace_data_agent import sent
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question")
+        await _run(client, s, ws)
+        own = f"{s.base}/{ws['id']}/configuration"
+        options = [
+            {"label": "Keep 2", "value": None, "consequence": "as now", "recommended": False},
+            {"label": "Read 6", "value": 6, "consequence": "more open copies are read",
+             "recommended": True},
+        ]  # fmt: skip
+        proposal = {
+            "setting": DEPTH, "reason": "the kept studies disagree on the effect",
+            "evidence": "2 of 9 kept studies were read in full", "options": options,
+        }  # fmt: skip
+        elsewhere = {**proposal, "setting": "execution.run_minutes_limit"}
+        s.model = ScriptedModel([
+            [function_call("propose_setting", elsewhere, call_id="wrong")],
+            [function_call("propose_setting", proposal, call_id="p")],
+            [assistant_message("Waiting for the researcher.")],
+            [function_call("propose_setting", proposal, call_id="p2")],
+            [assistant_message("Noted.")],
+        ])  # fmt: skip
+        harness.app.state.workspace_models = lambda role: s.model
+        sess = await agent_session(client, s, ws["id"])
+        approvals = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
+        await turn(harness, client, s, ws["id"], sess["id"])
+        await settle(harness)
+        # a setting no Workspace sets is refused at once; the proposal waits on its card
+        assert "not a setting of this Workspace" in sent(s.model, "wrong")
+        assert (await client.get(own)).json()["data"]["version"] == 0
+
+        choose = {"call_id": "p", "approve": True, "response": "choose", "answer": "Read 6"}
+        decided = await client.post(approvals, headers=s.headers, json={"decisions": [choose]})
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        held = (await client.get(own)).json()["data"]
+        assert (held["version"], _setting(held, DEPTH)["value"]) == (1, 6)
+        assert "from the next Run" in sent(s.model, "p")
+
+        # the researcher's own words change nothing
+        await turn(harness, client, s, ws["id"], sess["id"])
+        await settle(harness)
+        decided = await client.post(approvals, headers=s.headers, json={"decisions": [
+            {"call_id": "p2", "approve": True, "response": "answer",
+             "answer": "keep it until the next search"}]})  # fmt: skip
+        assert decided.status_code == 202, decided.text
+        await settle(harness)
+        assert (await client.get(own)).json()["data"]["version"] == 1
+        made = [r.payload for r in await records(harness, ws["id"])
+                if r.kind == "configuration.proposed"]  # fmt: skip
+        assert [(m["response"], m.get("chosen")) for m in made] == [
+            ("choose", "Read 6"),
+            ("answer", None),
+        ]
+        assert made[0]["evidence"] == "2 of 9 kept studies were read in full"

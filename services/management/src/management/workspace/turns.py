@@ -765,6 +765,10 @@ def build_runtime(
                 else "Open blockers stop the handoff. Other findings travel as limitations."
             )
         )
+    if in_run and role != Role.CRITIC and workspace.kind != "explore":
+        from management.workspace import configuration_proposal
+
+        tools += configuration_proposal.toolkit(context)
     if (rule := language_rule(language)) is not None:
         instructions = f"{instructions}\n\n{rule}"
     if role != Role.CRITIC and (depth := EXPLAIN.get(explanation)) is not None:

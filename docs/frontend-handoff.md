@@ -335,6 +335,12 @@ assemble the package. The `runs` and `read` routes stay, for a run that failed. 
 recorded once as `execution.ready` (`key`, `summary`), and `POST /workspaces/{w}/execution/continue`
 takes it. Follow it on the Workspace's event stream.
 
+In every Workspace with an open Run the agent may propose a lasting change of the Workspace's
+configuration with `propose_setting`: a question card (`setting`, `reason`, `evidence`, `options`
+each with `label`, `value`, `consequence`, `recommended`) answered as any question. Only `choose`
+publishes the next version of the Workspace's configuration, under the researcher's name; the
+outcome is recorded as `configuration.proposed`.
+
 | Route | Returns |
 |---|---|
 | `GET /workspaces/{w}/execution` | `{family, data_readable, runs[], seal, seal_warnings[], deviations[], reading, conclusions, drafts, analyses[], requests[], reviews[], asked[], package}`. A run with `fork` is an analysis locked beside the main one. `seal_warnings[]`: `{design, text}`, what the sealed rows cannot show, known once the development runs end: show it beside the button that opens the seal. `drafts`: the assistant's draft per hypothesis, never the researcher's conclusion. `analyses[]`: the assistant's own, always `exploration`, with `result` or `failure` and `reproduced`. `requests[]`: what it asked of the design or data Workspace. `reviews[]`: each independent review `{state, stage, model, points[]}`, `stage` being what it read (`drafts`, `conclusions`); a point is `{id, on, text, evidence, taken_up_by[]}`, open while `taken_up_by` is empty. `asked[]`: the turns the platform asked of the assistant (`moment`: `developed`, `failed`, `read`, `reviewed`; `turn_id`, `session_id`): the text of such a turn starts with `[platform]`, so do not show it as the researcher's words. An analysis may hold `result.tables[]`: `{title, columns, rows[], x?, y?}`, a curve to draw when it names `x` and `y` (each row carries `n`). `family`: `object_id`, `version`, `key`, `combine`, `data`, `members[]`, `confirms[]` (design ids that confirm on the sealed rows), `parts` (per design: `development`, and `sealed` for a confirmation). Before a link: `{family: null, note}`. |
