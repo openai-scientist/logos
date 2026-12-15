@@ -48,6 +48,7 @@ TOPIC_REQUEST = (
 )
 REQUEST_LIMIT = 20000  # the longest turn the platform accepts
 RECONNECTS = 5  # a dropped event stream is opened again this many times in one turn
+SAVED_WAIT = 180.0  # seconds a decision waits for the session to be saved as waiting
 
 
 TOKENS = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
@@ -129,16 +130,23 @@ class Platform:
             raise RuntimeError(f"the checks failed: {job.get('error')}")
 
     async def decide(self, session: str, decisions: list[dict[str, Any]]) -> None:
-        # the session is marked waiting just after the stream says so: ask again a few times
-        for attempt in range(40):
+        # the session is saved as waiting after the stream says so, with its whole state under the
+        # Workspace's lock: ask again until it is, for as long as SAVED_WAIT
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        while True:
             response = await self.client.post(
                 f"{PREFIX}{session}/approvals", json={"decisions": decisions}
             )
-            if response.status_code != 409 or attempt == 39:
+            waited = loop.time() - start
+            if response.status_code != 409 or waited > SAVED_WAIT:
+                self.meter.extra["saved_wait_s"] = max(
+                    self.meter.extra.get("saved_wait_s", 0.0), round(waited, 1)
+                )
                 await _data(response)
                 return
             self.meter.extra["retries"] = self.meter.extra.get("retries", 0) + 1
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.5)
 
     async def turn(
         self,

@@ -874,7 +874,12 @@ def test_the_looks_at_the_outcome_are_told_apart_by_the_seal_they_came_before_or
 
 def test_the_late_seal_case_is_registered_before_the_handed_on_ones():
     names = [s.__name__ for s in scenarios.SCENARIOS.values()]  # by_cause keeps the name
-    assert names[-3:] == ["late_seal_to_question", "question_value_bank", "question_value_bcw"]
+    assert names[-4:] == [
+        "late_seal_to_question",
+        "question_value_bank",
+        "question_value_bcw",
+        "question_open_bank",
+    ]
 
 
 @pytest.mark.parametrize(
