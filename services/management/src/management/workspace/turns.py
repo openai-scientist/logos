@@ -94,7 +94,6 @@ INSTRUCTIONS = (
     + OUTSIDE_TEXT
 )
 SEAL = "seal.decided"
-SAVE_SECONDS = 60.0  # how long a decision waits for an ended turn to save its session
 
 
 #: The tools of each Workspace kind (``kinds``), unless app.state sets its own. With the data
@@ -976,16 +975,6 @@ class Turns:
 
     def busy(self, session_id: UUID) -> bool:
         return session_id in self.running
-
-    async def saved(self, session_id: UUID, seconds: float = SAVE_SECONDS) -> bool:
-        """Wait, at most ``seconds``, for a turn whose stream has ended to save its session: the
-        stream says the turn waits before the session, with its whole state, is saved as waiting.
-        False when no ended turn of the session is saving."""
-        mine = self.running.get(session_id)
-        if mine is None or mine.runtime.outcome is None:
-            return False
-        await asyncio.wait({mine.task}, timeout=seconds)
-        return True
 
     def start(
         self,
