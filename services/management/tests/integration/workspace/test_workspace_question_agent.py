@@ -324,7 +324,15 @@ async def test_a_selected_paper_can_be_screened_and_read_without_public_search(h
         files = []
         for name in ("selected.txt", "other.txt"):
             response = await client.post(
-                project_files, headers=s.headers, files={"file": (name, content, "text/plain")}
+                project_files,
+                headers=s.headers,
+                files={
+                    "file": (
+                        name,
+                        content if name == "selected.txt" else content + "\nOther",
+                        "text/plain",
+                    )
+                },
             )
             assert response.status_code == 201, response.text
             files.append(response.json()["data"]["id"])

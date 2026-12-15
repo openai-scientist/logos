@@ -10,26 +10,36 @@ project gets the same refusal as on the other routes of the project."""
 
 from __future__ import annotations
 
+import io
 from typing import Any, Literal
 from uuid import UUID
 
+import pandas as pd
 from fastapi import APIRouter, Depends, File, Request, UploadFile
+from logos_contract.delimited import delimiter_of
 from logos_data.review import split_review_work
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
-from management.datasets.models import Dataset
+from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.datasets.package import resource_bytes
 from management.db.session import get_db
 from management.workspace import skill_context
-from management.workspace.data import critic, dossier, evidence, service
+from management.workspace.data import critic, dossier, evidence, formulator, service
 from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
-from management.workspace.data.tables import TABLE_NAME, ParentUnreadable, workspace_table
+from management.workspace.data.tables import (
+    TABLE_NAME,
+    ParentUnreadable,
+    cached_parent,
+    workspace_table,
+)
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, study_reads
 
@@ -47,8 +57,25 @@ class JobItem(BaseModel):
 
 class ChecksRun(BaseModel):
     dataset_version_id: UUID
+    resource_name: str | None = Field(default=None, max_length=255)
     outcome: str | None = Field(default=None, max_length=200)
     positive: str | None = Field(default=None, max_length=200)
+
+
+class OutcomeDeclaration(BaseModel):
+    outcome: str = Field(min_length=1, max_length=200)
+
+
+class SchemaColumn(BaseModel):
+    name: str
+    type: Literal["integer", "number", "boolean", "datetime", "text"]
+
+
+class VersionSchema(BaseModel):
+    dataset_version_id: str
+    columns: list[SchemaColumn]
+    rows: int
+    column_count: int
 
 
 class SealDecision(BaseModel):
@@ -173,7 +200,7 @@ async def run_checks(
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     job_id = await submit_checks(
         request.app.state, db, principal, workspace, body.dataset_version_id,
-        outcome=body.outcome, positive=body.positive,
+        outcome=body.outcome, positive=body.positive, resource_name=body.resource_name,
     )  # fmt: skip
     return ok(JobItem(id=job_id, kind="checks", status="queued"))
 
@@ -187,6 +214,7 @@ async def submit_checks(
     *,
     outcome: str | None = None,
     positive: Any = None,
+    resource_name: str | None = None,
 ) -> str:
     """Queue the check suite on a version of ``workspace``'s project; the job's id. Commits
     ``db``'s reads before queueing."""
@@ -195,7 +223,24 @@ async def submit_checks(
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     store = app_state.file_store
-    if version.kind != "raw":
+    if version.layout == "package":
+        if not resource_name:
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
+        resource = await db.scalar(
+            select(DatasetVersionResource).where(
+                DatasetVersionResource.version_id == version.id,
+                DatasetVersionResource.name == resource_name,
+            )
+        )
+        if resource is None or resource.row_count is None:
+            raise APIError(404, "NOT_FOUND", "Table resource was not found")
+        if resource.format not in ("csv", "tsv"):
+            raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
+        data = await resource_bytes(store, resource)
+        name = resource.path.rsplit("/", 1)[-1]
+    elif resource_name:
+        raise APIError(422, "INVALID_DATASET", "A resource can only be selected from a package.")
+    elif version.kind != "raw":
         try:
             data = await workspace_table(app_state, db, workspace.id, version)
         except ParentUnreadable as error:
@@ -206,15 +251,22 @@ async def submit_checks(
             raise APIError(
                 422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform"
             )
+        if not await store.exists(version.storage_key):
+            raise APIError(
+                409,
+                "DATASET_FILE_MISSING",
+                "The file of this dataset version is no longer in storage; upload it again.",
+            )
         data = b"".join([chunk async for chunk in store.open(version.storage_key)])
         name = version.original_filename
-    chosen = str(version.id)
+    chosen = f"{version.id}#{resource_name}" if resource_name else str(version.id)
     # the cells the Intake kept as text are empty in its table: the checks name them
     unreadable = (
         (version.source_details or {}).get("unreadable_by_column") if version.kind == "intake"
         else None
     )  # fmt: skip
     unsealed = await opening(db, workspace) is not None
+    dataset_name = dataset.name
     await db.commit()
     return await jobs_of(app_state).submit(
         app_state,
@@ -228,9 +280,150 @@ async def submit_checks(
             outcome=outcome,
             positive=positive,
             allow_unsealed=unsealed,
+            dataset_name=dataset_name,
             unreadable=unreadable,
-        ),  # fmt: skip
+        ),
         _user(principal),
+    )
+
+
+@router.post("/outcome", response_model=ApiResponse[dict[str, Any]])
+async def declare_outcome(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: OutcomeDeclaration,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Declare the outcome column of the latest data version after the checks ran without one
+    (the same declaration ``checks`` makes), before the seal. Answers
+    ``{dataset_version, outcome}``; 409 DATA_REFUSED when the column is not in the table or
+    another outcome is already declared; 409 when there are no checks yet."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return ok(
+        await _run(
+            request, workspace, principal, lambda r: service.declare_outcome(r, body.outcome)
+        )
+    )
+
+
+@router.get("/schema", response_model=ApiResponse[VersionSchema])
+async def read_version_schema(
+    project_id: UUID,
+    workspace_id: UUID,
+    dataset_version_id: UUID,
+    request: Request,
+    resource_name: str | None = None,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[VersionSchema]:
+    """The schema of a dataset version of the project before it is loaded: column names with a
+    type (integer, number, boolean, datetime, text; inferred from the first rows), the row and
+    column counts. Never a row. 404 NOT_FOUND, 409 DATASET_FILE_MISSING (the file is gone from
+    storage), 422 PLATFORM_STORAGE_REQUIRED, as ``checks``."""
+    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    version = await db.get(PlatformVersion, dataset_version_id)
+    dataset = None if version is None else await db.get(Dataset, version.dataset_id)
+    if version is None or dataset is None or dataset.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    if version.layout == "package":
+        if not resource_name:
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
+        resource = await db.scalar(
+            select(DatasetVersionResource).where(
+                DatasetVersionResource.version_id == version.id,
+                DatasetVersionResource.name == resource_name,
+            )
+        )
+        if resource is None or resource.row_count is None:
+            raise APIError(404, "NOT_FOUND", "Table resource was not found")
+        if resource.format not in ("csv", "tsv"):
+            raise APIError(422, "RESOURCE_FORMAT_UNSUPPORTED", "Checks support CSV and TSV tables.")
+        content = await resource_bytes(request.app.state.file_store, resource)
+        first_line = content.decode("utf-8-sig", errors="replace").partition("\n")[0]
+        sep = (
+            "\t"
+            if resource.format == "tsv"
+            else delimiter_of(first_line, resource.name or "data.csv")
+        )
+        try:
+            frame = pd.read_csv(
+                io.BytesIO(content),
+                nrows=SCHEMA_SAMPLE_ROWS,
+                sep=sep,
+            )
+        except (ValueError, pd.errors.ParserError) as error:
+            raise APIError(409, "DATA_REFUSED", "The table could not be read.") from error
+        return ok(_schema(dataset_version_id, frame, resource.row_count))
+    if resource_name:
+        raise APIError(422, "INVALID_DATASET", "A resource can only be selected from a package.")
+    store = request.app.state.file_store
+    if version.kind != "raw":
+        try:
+            data = await cached_parent(request.app.state, db, version)
+        except ParentUnreadable as error:
+            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        await db.commit()
+        frame = pd.read_parquet(io.BytesIO(data))
+        return ok(_schema(dataset_version_id, frame, len(frame)))
+    if not version.storage_key:
+        raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
+    key, rows = version.storage_key, version.row_count
+    await db.commit()
+    if not await store.exists(key):
+        raise APIError(
+            409,
+            "DATASET_FILE_MISSING",
+            "The file of this dataset version is no longer in storage; upload it again.",
+        )
+    head = b""
+    async for chunk in store.open(key):
+        head += chunk
+        if len(head) >= SCHEMA_SAMPLE_BYTES:
+            break
+    if len(head) >= SCHEMA_SAMPLE_BYTES:
+        head = head[: head.rfind(b"\n") + 1] or head
+    first_line = head.decode("utf-8-sig", errors="replace").partition("\n")[0]
+    sep = delimiter_of(first_line, version.original_filename or "data.csv")
+    try:
+        frame = pd.read_csv(io.BytesIO(head), nrows=SCHEMA_SAMPLE_ROWS, sep=sep)
+    except (ValueError, pd.errors.ParserError) as error:
+        raise APIError(
+            409, "DATA_REFUSED", "The file of this version cannot be read as a table."
+        ) from error
+    return ok(_schema(dataset_version_id, frame, rows))
+
+
+#: What the schema of a version reads of its file: the first rows, never returned.
+SCHEMA_SAMPLE_BYTES = 1 << 20
+SCHEMA_SAMPLE_ROWS = 1000
+
+
+def _kind(series: pd.Series) -> str:
+    dtype = series.dtype
+    if pd.api.types.is_bool_dtype(dtype):
+        return "boolean"
+    if pd.api.types.is_integer_dtype(dtype):
+        return "integer"
+    if pd.api.types.is_numeric_dtype(dtype):
+        return "number"
+    if pd.api.types.is_datetime64_any_dtype(dtype):
+        return "datetime"
+    values = series.dropna().astype(str).head(50)
+    if len(values) and values.str.fullmatch(_DATE).all():
+        return "datetime"
+    return "text"
+
+
+_DATE = r"\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?"
+
+
+def _schema(version_id: UUID, frame: pd.DataFrame, rows: int) -> VersionSchema:
+    columns = [SchemaColumn(name=str(c), type=_kind(frame[c])) for c in frame.columns]  # type: ignore[arg-type]
+    return VersionSchema(
+        dataset_version_id=str(version_id), columns=columns, rows=rows, column_count=len(columns)
     )
 
 
@@ -244,9 +437,16 @@ async def decide_seal(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[JobItem]:
     """Seal the latest data version (once: another decision on the same content is refused) and
-    run the suite again, the outcome read on the exploration rows only."""
+    run the suite again, the outcome read on the exploration rows only. The seal needs a declared
+    outcome (``checks`` with ``outcome``, or ``outcome``): 409 OUTCOME_REQUIRED without one."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
+    if await _run(request, workspace, principal, service.declared_outcome) is None:
+        raise APIError(
+            409,
+            "OUTCOME_REQUIRED",
+            "Choose the outcome column before sealing: the seal keeps part of its rows apart.",
+        )
     return await _job(
         request,
         workspace,
@@ -740,6 +940,41 @@ async def show_outcome(
             lambda r: service.outcome(r, expected, note, allow_unsealed=unsealed),
         )
     )
+
+
+# ---- a side branch: questions in plain words, answered by Data Formulator ---------------------
+
+
+class FormulatorAsk(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/ask", response_model=ApiResponse[dict[str, Any]])
+async def ask_formulator(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: FormulatorAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """A question in plain words about the Workspace's table, answered by Data Formulator with
+    its code, at most 200 result rows and a chart. Outside the phases: the answer is kept nowhere.
+    Before the seal the outcome column is left out; after it, only the exploration rows are read,
+    and the read is a look in the study record (``part``, ``with_outcome`` say which). 503
+    FORMULATOR_OFF when the explorer or the model is not configured."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    unsealed = await opening(db, workspace) is not None
+    await db.commit()
+    if not request.app.state.settings.explorer_url:
+        raise APIError(503, "FORMULATOR_OFF", "Data Formulator is not available on this server.")
+    model = await formulator.model(db, request.app.state)
+    read = await _run(
+        request, workspace, principal, lambda r: formulator.table(r, allow_unsealed=unsealed)
+    )
+    answer = await formulator.ask(request.app.state, model, read, body.question)
+    answer.pop("dialog", None)  # Data Formulator's conversation never leaves the server
+    return ok(answer)
 
 
 # ---- phase 8: the handoff --------------------------------------------------------------------

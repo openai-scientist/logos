@@ -37,6 +37,9 @@ class Dataset(Base):
         Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_edited: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     description: Mapped[str | None] = mapped_column(Text)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
@@ -100,6 +103,7 @@ class DatasetVersion(Base):
             "source_type IN ('upload', 'connection', 'public')",
             name="ck_dataset_versions_source_type",
         ),
+        CheckConstraint("layout IN ('file', 'package')", name="ck_dataset_versions_layout"),
         # An intake keeps no file: its table is built again from its raw file and checked
         # against `output_sha256` whenever it is read.
         CheckConstraint(
@@ -116,8 +120,17 @@ class DatasetVersion(Base):
     # None for an Intake: its table is built again from its raw file.
     storage_key: Mapped[str | None] = mapped_column(String(400), unique=True)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    name_suggestion: Mapped[dict | None] = mapped_column(JSON)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    layout: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="file", server_default="file"
+    )
+    descriptor: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    descriptor_key: Mapped[str | None] = mapped_column(String(400))
+    package_sha256: Mapped[str | None] = mapped_column(String(64))
+    combine_summary: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    relation_suggestions: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # Hash of the data, not of the bytes: a file saved again with its rows in another order, other
     # line ends or another encoding keeps it. None when the format has none.
     content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -153,6 +166,38 @@ class DatasetVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class DatasetVersionResource(Base):
+    """One file retained as part of a dataset package version."""
+
+    __tablename__ = "dataset_version_resources"
+    __table_args__ = (
+        UniqueConstraint("version_id", "name", name="uq_dataset_version_resources_name"),
+        CheckConstraint(
+            "role IN ('primary', 'stack', 'lookup', 'aside')",
+            name="ck_dataset_version_resources_role",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    path: Mapped[str] = mapped_column(String(400), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(400), nullable=False)
+    format: Mapped[str] = mapped_column(String(32), nullable=False)
+    mediatype: Mapped[str | None] = mapped_column(String(255))
+    bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    md5: Mapped[str] = mapped_column(String(32), nullable=False)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    column_names: Mapped[list[str] | None] = mapped_column(JSON)
+    schema_: Mapped[dict[str, Any] | None] = mapped_column("schema", JSON)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    key: Mapped[str | None] = mapped_column(String(255))
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 def same_data_as(sha256: str, content_sha256: str | None):

@@ -1953,6 +1953,33 @@
         "title": "ApiResponse[MonitoringAlertOut]",
         "type": "object"
       },
+      "ApiResponse_NameSuggestion_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/NameSuggestion"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[NameSuggestion]",
+        "type": "object"
+      },
       "ApiResponse_NoneType_": {
         "properties": {
           "data": {
@@ -2089,6 +2116,60 @@
         "title": "ApiResponse[OutboxStatus]",
         "type": "object"
       },
+      "ApiResponse_PaperItem_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PaperItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[PaperItem]",
+        "type": "object"
+      },
+      "ApiResponse_PapersListResponse_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/PapersListResponse"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[PapersListResponse]",
+        "type": "object"
+      },
       "ApiResponse_PersonalColumns_": {
         "properties": {
           "data": {
@@ -2222,33 +2303,6 @@
           "meta"
         ],
         "title": "ApiResponse[PrivacyStatement]",
-        "type": "object"
-      },
-      "ApiResponse_ProjectFileItem_": {
-        "properties": {
-          "data": {
-            "$ref": "#/components/schemas/ProjectFileItem"
-          },
-          "message": {
-            "default": "OK",
-            "title": "Message",
-            "type": "string"
-          },
-          "meta": {
-            "$ref": "#/components/schemas/ResponseMeta"
-          },
-          "success": {
-            "const": true,
-            "default": true,
-            "title": "Success",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "data",
-          "meta"
-        ],
-        "title": "ApiResponse[ProjectFileItem]",
         "type": "object"
       },
       "ApiResponse_ProjectItem_": {
@@ -3264,6 +3318,33 @@
           "meta"
         ],
         "title": "ApiResponse[VersionOut]",
+        "type": "object"
+      },
+      "ApiResponse_VersionSchema_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/VersionSchema"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[VersionSchema]",
         "type": "object"
       },
       "ApiResponse_WorkspaceItem_": {
@@ -4529,6 +4610,37 @@
         "title": "ApiResponse[list[SearchHit]]",
         "type": "object"
       },
+      "ApiResponse_list_SessionItem__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/SessionItem"
+            },
+            "title": "Data",
+            "type": "array"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[list[SessionItem]]",
+        "type": "object"
+      },
       "ApiResponse_list_SettingsChange__": {
         "properties": {
           "data": {
@@ -5503,6 +5615,35 @@
         "title": "Body_add_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions_post",
         "type": "object"
       },
+      "Body_add_package_version_api_v1_projects__project_id__datasets__dataset_id__versions_package_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "progress_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Id"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "Body_add_package_version_api_v1_projects__project_id__datasets__dataset_id__versions_package_post",
+        "type": "object"
+      },
       "Body_artifacts_api_v1_internal_engines__engine_key__runs__stage_run_id__artifacts_post": {
         "properties": {
           "file": {
@@ -5547,6 +5688,11 @@
             "minLength": 2,
             "title": "Name",
             "type": "string"
+          },
+          "name_edited": {
+            "default": false,
+            "title": "Name Edited",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5554,6 +5700,73 @@
           "file"
         ],
         "title": "Body_create_dataset_api_v1_projects__project_id__datasets_post",
+        "type": "object"
+      },
+      "Body_create_dataset_package_api_v1_projects__project_id__datasets_package_post": {
+        "properties": {
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "files": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "name_edited": {
+            "default": false,
+            "title": "Name Edited",
+            "type": "boolean"
+          },
+          "progress_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress Id"
+          }
+        },
+        "required": [
+          "name",
+          "files"
+        ],
+        "title": "Body_create_dataset_package_api_v1_projects__project_id__datasets_package_post",
+        "type": "object"
+      },
+      "Body_inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post": {
+        "properties": {
+          "files": {
+            "items": {
+              "contentMediaType": "application/octet-stream",
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "Body_inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post",
         "type": "object"
       },
       "Body_upload_document_api_v1_projects__project_id__workspaces__workspace_id__data_documents_post": {
@@ -7122,6 +7335,18 @@
               }
             ],
             "title": "Positive"
+          },
+          "resource_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Name"
           }
         },
         "required": [
@@ -7399,6 +7624,30 @@
         "title": "Clarification",
         "type": "object"
       },
+      "ClarificationConfirmation": {
+        "properties": {
+          "confirmed": {
+            "const": true,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "metric_column": {
+            "title": "Metric Column",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "metric_column",
+          "confirmed"
+        ],
+        "title": "ClarificationConfirmation",
+        "type": "object"
+      },
       "Classification": {
         "properties": {
           "reason": {
@@ -7422,6 +7671,23 @@
           "reason"
         ],
         "title": "Classification",
+        "type": "object"
+      },
+      "ClassificationConfirm": {
+        "properties": {
+          "type": {
+            "enum": [
+              "paper",
+              "other"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "title": "ClassificationConfirm",
         "type": "object"
       },
       "ClassificationIn": {
@@ -7493,6 +7759,24 @@
           "pending_approval_request_id"
         ],
         "title": "ClassificationOut",
+        "type": "object"
+      },
+      "CollectionProgressStart": {
+        "properties": {
+          "files": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "CollectionProgressStart",
         "type": "object"
       },
       "ColumnItem": {
@@ -9424,6 +9708,17 @@
             ],
             "title": "Description"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -9441,6 +9736,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "name_edited": {
+            "default": false,
+            "title": "Name Edited",
+            "type": "boolean"
           },
           "project_id": {
             "title": "Project Id",
@@ -9541,6 +9841,18 @@
             "description": "True when `data.pii` and `data.mask` are both on, whether or not this answer applied them: `reveal=true` shows the original values to those who may read raw data.",
             "title": "Masking Available",
             "type": "boolean"
+          },
+          "resource": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Primary resource name for a package preview.",
+            "title": "Resource"
           },
           "rows": {
             "description": "Each row has one string per column; an empty cell is an empty string.",
@@ -9683,6 +9995,26 @@
             "title": "Kind",
             "type": "string"
           },
+          "layout": {
+            "enum": [
+              "file",
+              "package"
+            ],
+            "title": "Layout",
+            "type": "string"
+          },
+          "name_suggestion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Suggestion"
+          },
           "original_filename": {
             "title": "Original Filename",
             "type": "string"
@@ -9734,6 +10066,11 @@
               }
             ],
             "title": "Recipe Sha256"
+          },
+          "resource_count": {
+            "description": "Package resources, or 1 for a file version.",
+            "title": "Resource Count",
+            "type": "integer"
           },
           "row_count": {
             "description": "Data rows, not counting the header row.",
@@ -9801,6 +10138,8 @@
           "id",
           "dataset_id",
           "version_number",
+          "layout",
+          "resource_count",
           "original_filename",
           "size_bytes",
           "sha256",
@@ -11008,6 +11347,126 @@
         "title": "EmailRequest",
         "type": "object"
       },
+      "EmbeddingProbe": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9][\\w.:/-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "enum": [
+                  "huggingface",
+                  "openai",
+                  "gemini",
+                  "jina",
+                  "openai_compatible"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          }
+        },
+        "title": "EmbeddingProbe",
+        "type": "object"
+      },
+      "EmbeddingUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "model": {
+            "pattern": "^[A-Za-z0-9][\\w.:/-]{0,127}$",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "enum": [
+              "huggingface",
+              "openai",
+              "gemini",
+              "jina",
+              "openai_compatible"
+            ],
+            "title": "Provider",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "version"
+        ],
+        "title": "EmbeddingUpdate",
+        "type": "object"
+      },
       "EndorseIn": {
         "additionalProperties": false,
         "properties": {
@@ -11887,6 +12346,29 @@
         "title": "EventPreference",
         "type": "object"
       },
+      "Evidence": {
+        "additionalProperties": false,
+        "properties": {
+          "quote": {
+            "maxLength": 240,
+            "minLength": 1,
+            "title": "Quote",
+            "type": "string"
+          },
+          "source_id": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "quote"
+        ],
+        "title": "Evidence",
+        "type": "object"
+      },
       "EvidencePoint": {
         "properties": {
           "point": {
@@ -12358,74 +12840,6 @@
           "state"
         ],
         "title": "Feature",
-        "type": "object"
-      },
-      "Finding": {
-        "properties": {
-          "anchor": {
-            "$ref": "#/components/schemas/Anchor"
-          },
-          "author": {
-            "enum": [
-              "reviewer",
-              "researcher",
-              "pi"
-            ],
-            "title": "Author",
-            "type": "string"
-          },
-          "category": {
-            "$ref": "#/components/schemas/FindingCategory",
-            "default": "other"
-          },
-          "evidence_refs": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Evidence Refs",
-            "type": "array"
-          },
-          "finding_id": {
-            "title": "Finding Id",
-            "type": "string"
-          },
-          "issue": {
-            "minLength": 1,
-            "title": "Issue",
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/FindingKind",
-            "default": "fix"
-          },
-          "open": {
-            "default": true,
-            "title": "Open",
-            "type": "boolean"
-          },
-          "severity": {
-            "$ref": "#/components/schemas/Severity"
-          },
-          "suggestion": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Suggestion"
-          }
-        },
-        "required": [
-          "finding_id",
-          "anchor",
-          "severity",
-          "issue",
-          "author"
-        ],
-        "title": "Finding",
         "type": "object"
       },
       "FindingAcross": {
@@ -13407,6 +13821,21 @@
         "title": "Focus",
         "type": "object"
       },
+      "FormulatorAsk": {
+        "properties": {
+          "question": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "FormulatorAsk",
+        "type": "object"
+      },
       "FrameIn": {
         "additionalProperties": false,
         "properties": {
@@ -13478,7 +13907,7 @@
           },
           "findings": {
             "items": {
-              "$ref": "#/components/schemas/Finding"
+              "$ref": "#/components/schemas/logos_contract__review__Finding"
             },
             "title": "Findings",
             "type": "array"
@@ -14216,6 +14645,45 @@
         "title": "ImportVersion",
         "type": "object"
       },
+      "IndexPaperIn": {
+        "additionalProperties": false,
+        "properties": {
+          "doi": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "project_file_id": {
+            "format": "uuid",
+            "title": "Project File Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "project_file_id"
+        ],
+        "title": "IndexPaperIn",
+        "type": "object"
+      },
       "InfluxConfig": {
         "additionalProperties": false,
         "properties": {
@@ -14457,6 +14925,23 @@
           }
         },
         "title": "InputPin",
+        "type": "object"
+      },
+      "InsightBody": {
+        "properties": {
+          "chart_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chart Id"
+          }
+        },
+        "title": "InsightBody",
         "type": "object"
       },
       "IntakeGiven": {
@@ -17410,6 +17895,112 @@
         "title": "MysqlConfig",
         "type": "object"
       },
+      "NameSuggestion": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/Evidence"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "generated_at": {
+            "title": "Generated At",
+            "type": "string"
+          },
+          "input_scope": {
+            "enum": [
+              "schema_only_no_rows",
+              "parsed_paper_excerpts"
+            ],
+            "title": "Input Scope",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "name_edited": {
+            "title": "Name Edited",
+            "type": "boolean"
+          },
+          "original_name": {
+            "title": "Original Name",
+            "type": "string"
+          },
+          "prompt_version": {
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "suggested",
+              "uncertain",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "name",
+          "reason",
+          "source_id",
+          "sha256",
+          "input_scope",
+          "evidence",
+          "model",
+          "prompt_version",
+          "generated_at",
+          "original_name",
+          "display_name",
+          "name_edited"
+        ],
+        "title": "NameSuggestion",
+        "type": "object"
+      },
       "NegativeControl": {
         "properties": {
           "k": {
@@ -18099,6 +18690,21 @@
         "title": "OutcomeAsk",
         "type": "object"
       },
+      "OutcomeDeclaration": {
+        "properties": {
+          "outcome": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "title": "OutcomeDeclaration",
+        "type": "object"
+      },
       "PIAction": {
         "enum": [
           "charter",
@@ -18132,7 +18738,7 @@
           },
           "findings": {
             "items": {
-              "$ref": "#/components/schemas/Finding"
+              "$ref": "#/components/schemas/logos_contract__review__Finding"
             },
             "title": "Findings",
             "type": "array"
@@ -18339,6 +18945,209 @@
           "offset"
         ],
         "title": "Pagination",
+        "type": "object"
+      },
+      "PaperItem": {
+        "properties": {
+          "chunk_count": {
+            "title": "Chunk Count",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "document_type": {
+            "default": "document",
+            "enum": [
+              "paper",
+              "document"
+            ],
+            "title": "Document Type",
+            "type": "string"
+          },
+          "doi": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doi"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "indexed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Indexed At"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name_suggestion": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Suggestion"
+          },
+          "pipeline_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline Version"
+          },
+          "profile_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Error"
+          },
+          "profile_preview": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile Preview"
+          },
+          "progress": {
+            "title": "Progress",
+            "type": "number"
+          },
+          "project_file_id": {
+            "title": "Project File Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "project_file_id",
+          "filename",
+          "kind",
+          "sha256",
+          "pipeline_version",
+          "status",
+          "progress",
+          "error",
+          "profile_error",
+          "chunk_count",
+          "title",
+          "doi",
+          "indexed_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "PaperItem",
+        "type": "object"
+      },
+      "PapersListResponse": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PaperItem"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "items"
+        ],
+        "title": "PapersListResponse",
         "type": "object"
       },
       "ParamsChangeAsk": {
@@ -19421,6 +20230,192 @@
         "title": "ProfileOptions",
         "type": "object"
       },
+      "ProfilePatch": {
+        "additionalProperties": false,
+        "properties": {
+          "authors": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Authors"
+          },
+          "datasets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Datasets"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "key_findings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/management__papers__profiles__Finding"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Findings"
+          },
+          "keywords": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keywords"
+          },
+          "limitations": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limitations"
+          },
+          "methods": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Methods"
+          },
+          "paper_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paper Type"
+          },
+          "research_questions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Questions"
+          },
+          "style": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Style"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Summary"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "topics": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Topics"
+          },
+          "year": {
+            "anyOf": [
+              {
+                "maximum": 9999.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Year"
+          }
+        },
+        "title": "ProfilePatch",
+        "type": "object"
+      },
       "ProfileResult": {
         "properties": {
           "n_rows": {
@@ -19528,6 +20523,18 @@
       },
       "ProjectFileItem": {
         "properties": {
+          "classification": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Classification"
+          },
           "content_type": {
             "title": "Content Type",
             "type": "string"
@@ -19541,6 +20548,11 @@
             "title": "Created By User Id",
             "type": "string"
           },
+          "duplicate": {
+            "default": false,
+            "title": "Duplicate",
+            "type": "boolean"
+          },
           "filename": {
             "title": "Filename",
             "type": "string"
@@ -19548,6 +20560,11 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "index_supported": {
+            "default": false,
+            "title": "Index Supported",
+            "type": "boolean"
           },
           "kind": {
             "enum": [
@@ -19572,6 +20589,18 @@
           "size_bytes": {
             "title": "Size Bytes",
             "type": "integer"
+          },
+          "uploaded_filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name it was uploaded under, once a content name renamed it.",
+            "title": "Uploaded Filename"
           }
         },
         "required": [
@@ -24780,6 +25809,31 @@
         "title": "SaveIn",
         "type": "object"
       },
+      "SchemaColumn": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "integer",
+              "number",
+              "boolean",
+              "datetime",
+              "text"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "title": "SchemaColumn",
+        "type": "object"
+      },
       "Screen": {
         "description": "What the researcher has on screen when they ask; every part is short and optional.",
         "properties": {
@@ -25481,25 +26535,137 @@
         "title": "Sesoi",
         "type": "object"
       },
-      "SessionCreate": {
+      "SessionAnalyze": {
         "properties": {
-          "mode": {
+          "clarification_confirmation": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Mode"
+                "$ref": "#/components/schemas/ClarificationConfirmation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_steps": {
+            "default": 6,
+            "maximum": 8.0,
+            "minimum": 1.0,
+            "title": "Max Steps",
+            "type": "integer"
+          },
+          "parent_step_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Given: made the Workspace's mode (`agent.mode`), which every session of it works in. Left out: the mode in force."
+            "title": "Parent Step Id"
           },
-          "role": {
-            "$ref": "#/components/schemas/Role",
-            "default": "assistant"
+          "question": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          },
+          "reference_document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Reference Document Ids",
+            "type": "array"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
           }
         },
-        "title": "SessionCreate",
+        "required": [
+          "question"
+        ],
+        "title": "SessionAnalyze",
+        "type": "object"
+      },
+      "SessionAsk": {
+        "properties": {
+          "clarification_confirmation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClarificationConfirmation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parent_step_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Step Id"
+          },
+          "question": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          },
+          "reference_document_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Reference Document Ids",
+            "type": "array"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "scope": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "data",
+              "papers"
+            ],
+            "title": "Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "SessionAsk",
         "type": "object"
       },
       "SessionDetails": {
@@ -25600,6 +26766,73 @@
           "csrf_token"
         ],
         "title": "SessionResult",
+        "type": "object"
+      },
+      "SessionUpdate": {
+        "properties": {
+          "dataset_resources": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Resources"
+          },
+          "dataset_version_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 5,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Version Ids"
+          },
+          "paper_file_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paper File Ids"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "SessionUpdate",
         "type": "object"
       },
       "SettingView": {
@@ -27204,6 +28437,28 @@
         "title": "StudyRead",
         "type": "object"
       },
+      "Style": {
+        "additionalProperties": false,
+        "properties": {
+          "evidence": {
+            "default": "",
+            "title": "Evidence",
+            "type": "string"
+          },
+          "math_density": {
+            "default": "",
+            "title": "Math Density",
+            "type": "string"
+          },
+          "tone": {
+            "default": "",
+            "title": "Tone",
+            "type": "string"
+          }
+        },
+        "title": "Style",
+        "type": "object"
+      },
       "Summary": {
         "description": "Univariate statistics over all rows. Code computes them; a model never writes a number.",
         "properties": {
@@ -27758,6 +29013,66 @@
           "created_at"
         ],
         "title": "TenantItem",
+        "type": "object"
+      },
+      "ThreadAsk": {
+        "properties": {
+          "parent_step_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Step Id"
+          },
+          "question": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "ThreadAsk",
+        "type": "object"
+      },
+      "ThreadCreate": {
+        "properties": {
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "ThreadCreate",
+        "type": "object"
+      },
+      "ThreadRename": {
+        "properties": {
+          "title": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title"
+        ],
+        "title": "ThreadRename",
         "type": "object"
       },
       "Threats": {
@@ -28419,6 +29734,67 @@
           "entries"
         ],
         "title": "UnsealResult",
+        "type": "object"
+      },
+      "UploadMeta": {
+        "properties": {
+          "duplicate": {
+            "title": "Duplicate",
+            "type": "boolean"
+          },
+          "pagination": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pagination"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          }
+        },
+        "required": [
+          "duplicate"
+        ],
+        "title": "UploadMeta",
+        "type": "object"
+      },
+      "UploadResponse": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ProjectFileItem"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/UploadMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "UploadResponse",
         "type": "object"
       },
       "UploadResult": {
@@ -29492,6 +30868,37 @@
         "title": "VersionOut",
         "type": "object"
       },
+      "VersionSchema": {
+        "properties": {
+          "column_count": {
+            "title": "Column Count",
+            "type": "integer"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/SchemaColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "dataset_version_id": {
+            "title": "Dataset Version Id",
+            "type": "string"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dataset_version_id",
+          "columns",
+          "rows",
+          "column_count"
+        ],
+        "title": "VersionSchema",
+        "type": "object"
+      },
       "VoteIn": {
         "properties": {
           "outcome": {
@@ -29771,6 +31178,74 @@
         "title": "RowFilter",
         "type": "object"
       },
+      "logos_contract__review__Finding": {
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/Anchor"
+          },
+          "author": {
+            "enum": [
+              "reviewer",
+              "researcher",
+              "pi"
+            ],
+            "title": "Author",
+            "type": "string"
+          },
+          "category": {
+            "$ref": "#/components/schemas/FindingCategory",
+            "default": "other"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "finding_id": {
+            "title": "Finding Id",
+            "type": "string"
+          },
+          "issue": {
+            "minLength": 1,
+            "title": "Issue",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FindingKind",
+            "default": "fix"
+          },
+          "open": {
+            "default": true,
+            "title": "Open",
+            "type": "boolean"
+          },
+          "severity": {
+            "$ref": "#/components/schemas/Severity"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          }
+        },
+        "required": [
+          "finding_id",
+          "anchor",
+          "severity",
+          "issue",
+          "author"
+        ],
+        "title": "Finding",
+        "type": "object"
+      },
       "management__authority__router__InboxItem": {
         "properties": {
           "approval": {
@@ -29917,6 +31392,52 @@
         "title": "GrantIn",
         "type": "object"
       },
+      "management__explore__routes__SessionCreate": {
+        "properties": {
+          "dataset_resources": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Dataset Resources",
+            "type": "object"
+          },
+          "dataset_version_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 5,
+            "title": "Dataset Version Ids",
+            "type": "array"
+          },
+          "paper_file_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Paper File Ids",
+            "type": "array"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "title": "SessionCreate",
+        "type": "object"
+      },
       "management__inbox__service__InboxItem": {
         "properties": {
           "created_at": {
@@ -30013,6 +31534,37 @@
           "reason_code"
         ],
         "title": "Capability",
+        "type": "object"
+      },
+      "management__papers__profiles__Finding": {
+        "additionalProperties": false,
+        "properties": {
+          "chunk_id": {
+            "title": "Chunk Id",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Page"
+          },
+          "text": {
+            "default": "",
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chunk_id"
+        ],
+        "title": "Finding",
         "type": "object"
       },
       "management__projects__schemas__settings__Capability": {
@@ -30189,6 +31741,27 @@
         ],
         "title": "Decision",
         "type": "object"
+      },
+      "management__workspace__router__SessionCreate": {
+        "properties": {
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Mode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Given: made the Workspace's mode (`agent.mode`), which every session of it works in. Left out: the mode in force."
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role",
+            "default": "assistant"
+          }
+        },
+        "title": "SessionCreate",
+        "type": "object"
       }
     }
   },
@@ -30338,6 +31911,112 @@
         "summary": "Platform Versions",
         "tags": [
           "configuration"
+        ]
+      }
+    },
+    "/api/v1/admin/embedding": {
+      "get": {
+        "operationId": "get_embedding_api_v1_admin_embedding_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Embedding",
+        "tags": [
+          "model configuration"
+        ]
+      },
+      "put": {
+        "description": "Test the provider and model (with the new key, if one is sent), keep the key as that\nprovider's, publish the choice and queue every document indexed with another embedding.",
+        "operationId": "save_embedding_api_v1_admin_embedding_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddingUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Save Embedding",
+        "tags": [
+          "model configuration"
+        ]
+      }
+    },
+    "/api/v1/admin/embedding/test": {
+      "post": {
+        "operationId": "probe_embedding_api_v1_admin_embedding_test_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmbeddingProbe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Probe Embedding",
+        "tags": [
+          "model configuration"
         ]
       }
     },
@@ -31878,7 +33557,8 @@
             "schema": {
               "enum": [
                 "stage",
-                "review"
+                "review",
+                "explore"
               ],
               "title": "Role",
               "type": "string"
@@ -31933,7 +33613,8 @@
             "schema": {
               "enum": [
                 "stage",
-                "review"
+                "review",
+                "explore"
               ],
               "title": "Role",
               "type": "string"
@@ -31978,7 +33659,8 @@
             "schema": {
               "enum": [
                 "stage",
-                "review"
+                "review",
+                "explore"
               ],
               "title": "Role",
               "type": "string"
@@ -32023,7 +33705,8 @@
             "schema": {
               "enum": [
                 "stage",
-                "review"
+                "review",
+                "explore"
               ],
               "title": "Role",
               "type": "string"
@@ -35276,6 +36959,36 @@
         "summary": "Unseal Envelope",
         "tags": [
           "engine jobs"
+        ]
+      }
+    },
+    "/api/v1/internal/papers/embedding": {
+      "get": {
+        "description": "The embedding provider, model and base URL the admin chose, and every provider's saved\nkey (a document indexed earlier may use another provider).",
+        "operationId": "embedding_api_v1_internal_papers_embedding_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Embedding",
+        "tags": [
+          "papers service"
         ]
       }
     },
@@ -39955,6 +41668,269 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/package": {
+      "post": {
+        "description": "Upload one ZIP or several files as an uncombined collection. A same-name dataset follows the project's data.same_name policy. If the response is lost, check the dataset list and versions before retrying; this operation has no idempotency key.",
+        "operationId": "create_dataset_package_api_v1_projects__project_id__datasets_package_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_create_dataset_package_api_v1_projects__project_id__datasets_package_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasetUploadResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required (ROLE_REQUIRED), or a Reviewer while `access.reviewers_see_data` is off (DATASET_ACCESS_DENIED)"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project or dataset was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project is archived or the name is taken"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The file is larger than the upload limit, or the data file in a zip is larger than the dataset engine reads (DATASET_TOO_LARGE)"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Only .csv, .tsv, .xlsx, .sav, .zsav, .dta and .zip files are accepted"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The file is not a usable dataset (INVALID_DATASET), or its type is not in the project's `data.types` (DATASET_FILE_TYPE_NOT_ALLOWED)"
+          }
+        },
+        "summary": "Create a dataset collection",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/package/inspect": {
+      "post": {
+        "operationId": "inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_inspect_dataset_package_api_v1_projects__project_id__datasets_package_inspect_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Inspect a collection before creation",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/package/progress": {
+      "post": {
+        "operationId": "start_collection_progress_api_v1_projects__project_id__datasets_package_progress_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollectionProgressStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Start Collection Progress",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/package/progress/{progress_id}": {
+      "get": {
+        "operationId": "read_collection_progress_api_v1_projects__project_id__datasets_package_progress__progress_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "progress_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Progress Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Collection Progress",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}": {
       "delete": {
         "description": "Only the member who uploaded the dataset, or a Project Manager: anyone else gets `DATASET_OWNER_ONLY` (403). Only a dataset no research run has used: a run must always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use it instead.",
@@ -40927,6 +42903,67 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/package": {
+      "post": {
+        "operationId": "add_package_version_api_v1_projects__project_id__datasets__dataset_id__versions_package_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_add_package_version_api_v1_projects__project_id__datasets__dataset_id__versions_package_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Upload a package version",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/usage": {
       "get": {
         "description": "Read-only. For every version of the dataset (newest first, at most 100): how many runs used it and the five most recent. Same access as listing the versions.",
@@ -40996,6 +43033,67 @@
           }
         },
         "summary": "Which research runs used each version of a dataset",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}": {
+      "get": {
+        "operationId": "get_dataset_version_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read a dataset version",
         "tags": [
           "datasets"
         ]
@@ -41075,6 +43173,78 @@
           }
         },
         "summary": "Download the file of a dataset version",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/export": {
+      "get": {
+        "operationId": "export_dataset_package_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__export_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "format",
+            "required": false,
+            "schema": {
+              "const": "datapackage",
+              "default": "datapackage",
+              "title": "Format",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Export a Data Package",
         "tags": [
           "datasets"
         ]
@@ -41162,6 +43332,152 @@
         "tags": [
           "workspaces",
           "dataset lifecycle"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/name-suggestion": {
+      "post": {
+        "operationId": "dataset_name_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__name_suggestion_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NameSuggestion_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Dataset Name",
+        "tags": [
+          "content names"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/package": {
+      "patch": {
+        "operationId": "patch_dataset_package_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__package_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Body",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Edit an unused package",
+        "tags": [
+          "datasets"
         ]
       }
     },
@@ -41273,6 +43589,159 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/relations/suggest": {
+      "get": {
+        "operationId": "suggest_dataset_relations_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__relations_suggest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Suggest package relations",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/resources/{name}/preview": {
+      "get": {
+        "operationId": "preview_package_resource_api_v1_projects__project_id__datasets__dataset_id__versions__version_id__resources__name__preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "reveal",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Reveal",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Preview Package Resource",
+        "tags": [
+          "datasets"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{version_id}/withdraw": {
       "post": {
         "description": "Marks the version `withdrawn` with the reason, changing nothing else; audited. Every\nWorkspace opened from it gets an `input.withdrawn` record with the reason in its stream.",
@@ -41375,6 +43844,1231 @@
         "tags": [
           "workspaces",
           "dataset lifecycle"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/intent": {
+      "post": {
+        "description": "Recognize explicit report commands without creating a draft session.",
+        "operationId": "classify_project_intent_api_v1_projects__project_id__explore_intent_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Classify Project Intent",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions": {
+      "get": {
+        "description": "The project's analysis sessions, the most recently active first.",
+        "operationId": "list_sessions_api_v1_projects__project_id__explore_sessions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_dict_str__Any___"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Sessions",
+        "tags": [
+          "project explore"
+        ]
+      },
+      "post": {
+        "description": "A session; it may start with no data and load it later (PATCH).",
+        "operationId": "create_session_api_v1_projects__project_id__explore_sessions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/management__explore__routes__SessionCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Create Session",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}": {
+      "delete": {
+        "description": "Remove the session with its steps.",
+        "operationId": "delete_session_api_v1_projects__project_id__explore_sessions__session_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Delete Session",
+        "tags": [
+          "project explore"
+        ]
+      },
+      "get": {
+        "operationId": "read_session_api_v1_projects__project_id__explore_sessions__session_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Session",
+        "tags": [
+          "project explore"
+        ]
+      },
+      "patch": {
+        "description": "Rename a session or change its data; its steps keep the tables they\nread.",
+        "operationId": "update_session_api_v1_projects__project_id__explore_sessions__session_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Update Session",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/analyze": {
+      "post": {
+        "operationId": "analyze_session_api_v1_projects__project_id__explore_sessions__session_id__analyze_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionAnalyze"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Analyze Session",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/ask": {
+      "post": {
+        "description": "Ask Data Formulator about the session's data; with ``parent_step_id`` the question\nfollows up on that step's answer. Each version is read under the seal's rules (a Look in the\nWorkspace that sealed it). A failed or timed-out call is a stored step with status \"error\".\n404 NOT_FOUND, 409 DATASET_FILE_MISSING, PARENT_UNREADABLE, SEALED_IN_SEVERAL,\nPARENT_NOT_ANSWERED; 503 FORMULATOR_OFF.",
+        "operationId": "ask_in_session_api_v1_projects__project_id__explore_sessions__session_id__ask_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Ask In Session",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/ask/stream": {
+      "post": {
+        "description": "Stream observed progress and the persisted result, without changing the existing ask API.",
+        "operationId": "stream_ask_api_v1_projects__project_id__explore_sessions__session_id__ask_stream_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Stream Ask",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/ask/{request_id}/cancel": {
+      "post": {
+        "operationId": "cancel_ask_api_v1_projects__project_id__explore_sessions__session_id__ask__request_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Request Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Cancel Ask",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/data": {
+      "get": {
+        "operationId": "session_data_api_v1_projects__project_id__explore_sessions__session_id__data_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_dict_str__Any___"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Session Data",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/intent": {
+      "post": {
+        "description": "Recognize explicit report commands; this does not start a job or call a model.",
+        "operationId": "classify_session_intent_api_v1_projects__project_id__explore_sessions__session_id__intent_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Classify Session Intent",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/steps/{step_id}": {
+      "get": {
+        "operationId": "read_step_api_v1_projects__project_id__explore_sessions__session_id__steps__step_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Step",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/steps/{step_id}/cancel": {
+      "post": {
+        "operationId": "cancel_report_api_v1_projects__project_id__explore_sessions__session_id__steps__step_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Cancel Report",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/steps/{step_id}/citations/{number}/confirm": {
+      "post": {
+        "operationId": "confirm_paper_citation_api_v1_projects__project_id__explore_sessions__session_id__steps__step_id__citations__number__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Step Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "number",
+            "required": true,
+            "schema": {
+              "title": "Number",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Confirm Paper Citation",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/steps/{step_id}/explain": {
+      "post": {
+        "operationId": "rewrite_explanation_api_v1_projects__project_id__explore_sessions__session_id__steps__step_id__explain_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Rewrite Explanation",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/steps/{step_id}/explanation/stream": {
+      "get": {
+        "description": "The detailed explanation as the model writes it: ``draft`` events with its JSON text\n(``reset`` when it starts again), then ``done``; read the step for the saved explanation.",
+        "operationId": "stream_explanation_api_v1_projects__project_id__explore_sessions__session_id__steps__step_id__explanation_stream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Stream Explanation",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/steps/{step_id}/insight": {
+      "post": {
+        "operationId": "chart_insight_api_v1_projects__project_id__explore_sessions__session_id__steps__step_id__insight_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InsightBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Chart Insight",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/suggestions": {
+      "get": {
+        "operationId": "suggestions_api_v1_projects__project_id__explore_sessions__session_id__suggestions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_str__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Suggestions",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sessions/{session_id}/title/regenerate": {
+      "post": {
+        "operationId": "regenerate_title_api_v1_projects__project_id__explore_sessions__session_id__title_regenerate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Regenerate Title",
+        "tags": [
+          "project explore"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/explore/sources": {
+      "get": {
+        "description": "The platform-stored dataset versions of the project (latest first within a dataset), whether\neach can be read now, and the data Workspaces that sealed it. Never a row.",
+        "operationId": "list_sources_api_v1_projects__project_id__explore_sources_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_dict_str__Any___"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Sources",
+        "tags": [
+          "project explore"
         ]
       }
     },
@@ -41539,7 +45233,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_ProjectFileItem_"
+                  "$ref": "#/components/schemas/UploadResponse"
                 }
               }
             },
@@ -41691,6 +45385,219 @@
           }
         },
         "summary": "Delete a project file",
+        "tags": [
+          "project files"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/files/{file_id}/classification": {
+      "get": {
+        "operationId": "get_classification_api_v1_projects__project_id__files__file_id__classification_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Classification",
+        "tags": [
+          "project files"
+        ]
+      },
+      "put": {
+        "operationId": "confirm_classification_api_v1_projects__project_id__files__file_id__classification_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassificationConfirm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Confirm Classification",
+        "tags": [
+          "project files"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/files/{file_id}/classification/suggest": {
+      "post": {
+        "operationId": "suggest_classification_api_v1_projects__project_id__files__file_id__classification_suggest_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Suggest Classification",
+        "tags": [
+          "project files"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/files/{file_id}/content": {
+      "get": {
+        "operationId": "inline_project_file_api_v1_projects__project_id__files__file_id__content_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "file_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "File Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Inline Project File",
         "tags": [
           "project files"
         ]
@@ -43169,6 +47076,517 @@
         "summary": "Change your notice choices in this project",
         "tags": [
           "notification-preferences"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/papers": {
+      "get": {
+        "description": "Any project member can read. When the paper service is not configured, answers 200 with enabled=false and an empty items list.",
+        "operationId": "list_project_papers_api_v1_projects__project_id__papers_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PapersListResponse_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project, file, or paper was not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List indexed papers for the project",
+        "tags": [
+          "project papers"
+        ]
+      },
+      "post": {
+        "description": "Project Manager or Researcher only. CSV, TSV and XLSX are limited to 5 MiB.",
+        "operationId": "index_project_paper_api_v1_projects__project_id__papers_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IndexPaperIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PaperItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project, file, or paper was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported file kind, already indexed, legal hold, or archived project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paper indexing is not enabled (PAPERS_OFF)"
+          }
+        },
+        "summary": "Index a project file as a searchable paper",
+        "tags": [
+          "project papers"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/papers/{paper_id}": {
+      "delete": {
+        "description": "Project Manager or Researcher only.",
+        "operationId": "delete_project_paper_api_v1_projects__project_id__papers__paper_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NoneType_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project, file, or paper was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported file kind, already indexed, legal hold, or archived project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paper indexing is not enabled (PAPERS_OFF)"
+          }
+        },
+        "summary": "Remove a paper from the index (keeps the project file)",
+        "tags": [
+          "project papers"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/papers/{paper_id}/name-suggestion": {
+      "post": {
+        "operationId": "paper_name_api_v1_projects__project_id__papers__paper_id__name_suggestion_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "refresh",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Refresh",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_NameSuggestion_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Paper Name",
+        "tags": [
+          "content names"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/papers/{paper_id}/profile": {
+      "get": {
+        "operationId": "get_profile_api_v1_projects__project_id__papers__paper_id__profile_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Get Profile",
+        "tags": [
+          "project papers"
+        ]
+      },
+      "patch": {
+        "operationId": "update_profile_api_v1_projects__project_id__papers__paper_id__profile_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfilePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Update Profile",
+        "tags": [
+          "project papers"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/papers/{paper_id}/reindex": {
+      "post": {
+        "description": "Project Manager or Researcher only.",
+        "operationId": "reindex_project_paper_api_v1_projects__project_id__papers__paper_id__reindex_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "paper_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Paper Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_PaperItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Project Manager or Researcher role is required"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "The project, file, or paper was not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported file kind, already indexed, legal hold, or archived project"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Paper indexing is not enabled (PAPERS_OFF)"
+          }
+        },
+        "summary": "Re-upload and re-parse an indexed paper",
+        "tags": [
+          "project papers"
         ]
       }
     },
@@ -50657,6 +55075,71 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/ask": {
+      "post": {
+        "description": "A question in plain words about the Workspace's table, answered by Data Formulator with\nits code, at most 200 result rows and a chart. Outside the phases: the answer is kept nowhere.\nBefore the seal the outcome column is left out; after it, only the exploration rows are read,\nand the read is a look in the study record (``part``, ``with_outcome`` say which). 503\nFORMULATOR_OFF when the explorer or the model is not configured.",
+        "operationId": "ask_formulator_api_v1_projects__project_id__workspaces__workspace_id__data_ask_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FormulatorAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Ask Formulator",
+        "tags": [
+          "workspaces",
+          "workspace data"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/cards": {
       "get": {
         "description": "A card for each finding (three levels of explanation) and for each step of the latest\nWorking Revision.",
@@ -52425,6 +56908,71 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/outcome": {
+      "post": {
+        "description": "Declare the outcome column of the latest data version after the checks ran without one\n(the same declaration ``checks`` makes), before the seal. Answers\n``{dataset_version, outcome}``; 409 DATA_REFUSED when the column is not in the table or\nanother outcome is already declared; 409 when there are no checks yet.",
+        "operationId": "declare_outcome_api_v1_projects__project_id__workspaces__workspace_id__data_outcome_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutcomeDeclaration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Declare Outcome",
+        "tags": [
+          "workspaces",
+          "workspace data"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/params": {
       "get": {
         "description": "The Workspace's thresholds, every change made to them (who, old, new, why) and the bounds\nof the integrity rules no change crosses.",
@@ -53760,9 +58308,90 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/schema": {
+      "get": {
+        "description": "The schema of a dataset version of the project before it is loaded: column names with a\ntype (integer, number, boolean, datetime, text; inferred from the first rows), the row and\ncolumn counts. Never a row. 404 NOT_FOUND, 409 DATASET_FILE_MISSING (the file is gone from\nstorage), 422 PLATFORM_STORAGE_REQUIRED, as ``checks``.",
+        "operationId": "read_version_schema_api_v1_projects__project_id__workspaces__workspace_id__data_schema_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dataset_version_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Dataset Version Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resource_name",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Resource Name"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_VersionSchema_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Version Schema",
+        "tags": [
+          "workspaces",
+          "workspace data"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/seal": {
       "post": {
-        "description": "Seal the latest data version (once: another decision on the same content is refused) and\nrun the suite again, the outcome read on the exploration rows only.",
+        "description": "Seal the latest data version (once: another decision on the same content is refused) and\nrun the suite again, the outcome read on the exploration rows only. The seal needs a declared\noutcome (``checks`` with ``outcome``, or ``outcome``): 409 OUTCOME_REQUIRED without one.",
         "operationId": "decide_seal_api_v1_projects__project_id__workspaces__workspace_id__data_seal_post",
         "parameters": [
           {
@@ -54059,6 +58688,392 @@
         "tags": [
           "workspaces",
           "workspace data"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/threads": {
+      "get": {
+        "description": "The threads of the Workspace, newest first.",
+        "operationId": "list_threads_api_v1_projects__project_id__workspaces__workspace_id__data_threads_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_dict_str__Any___"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Threads",
+        "tags": [
+          "workspaces",
+          "workspace data threads"
+        ]
+      },
+      "post": {
+        "description": "A new thread; its title is \"Thread N\" when none is given.",
+        "operationId": "create_thread_api_v1_projects__project_id__workspaces__workspace_id__data_threads_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Create Thread",
+        "tags": [
+          "workspaces",
+          "workspace data threads"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/threads/{thread_id}": {
+      "delete": {
+        "description": "Remove the thread and its steps.",
+        "operationId": "delete_thread_api_v1_projects__project_id__workspaces__workspace_id__data_threads__thread_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Delete Thread",
+        "tags": [
+          "workspaces",
+          "workspace data threads"
+        ]
+      },
+      "get": {
+        "description": "The thread and its steps, oldest first.",
+        "operationId": "read_thread_api_v1_projects__project_id__workspaces__workspace_id__data_threads__thread_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Thread",
+        "tags": [
+          "workspaces",
+          "workspace data threads"
+        ]
+      },
+      "patch": {
+        "operationId": "rename_thread_api_v1_projects__project_id__workspaces__workspace_id__data_threads__thread_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadRename"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Rename Thread",
+        "tags": [
+          "workspaces",
+          "workspace data threads"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/threads/{thread_id}/ask": {
+      "post": {
+        "description": "Ask Data Formulator in the thread; with ``parent_step_id`` the question follows up on that\nstep's answer. The Workspace's table is read again under the seal's rules (a Look after the\nseal). A failed or timed-out call is a stored step with status \"error\". 409 DATA_REFUSED or\nNOT_SEALED when the table is not readable yet; 503 FORMULATOR_OFF.",
+        "operationId": "ask_in_thread_api_v1_projects__project_id__workspaces__workspace_id__data_threads__thread_id__ask_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Thread Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ThreadAsk"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Ask In Thread",
+        "tags": [
+          "workspaces",
+          "workspace data threads"
         ]
       }
     },
@@ -60311,6 +65326,57 @@
       }
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions": {
+      "get": {
+        "operationId": "list_sessions_api_v1_projects__project_id__workspaces__workspace_id__sessions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_SessionItem__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Sessions",
+        "tags": [
+          "workspaces"
+        ]
+      },
       "post": {
         "operationId": "open_session_api_v1_projects__project_id__workspaces__workspace_id__sessions_post",
         "parameters": [
@@ -60339,7 +65405,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SessionCreate"
+                "$ref": "#/components/schemas/management__workspace__router__SessionCreate"
               }
             }
           },

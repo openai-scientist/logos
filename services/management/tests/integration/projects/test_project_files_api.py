@@ -1,13 +1,18 @@
+import asyncio
 import hashlib
+from uuid import UUID, uuid4
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
+from management.papers.models import PaperProfile
+from management.projects.models import DocumentClassification, ProjectFile
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
+from tests.integration.db.test_postgres_invariants import postgres_harness  # noqa: F401
 
 PDF = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"
 CSV = b"student_id,score\n1,70\n"
@@ -15,6 +20,78 @@ XLSX = b"PK\x03\x04" + b"\x00" * 26
 XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 24
 TXT = "Mã sinh viên: mã số của sinh viên.\n".encode()
 MD = b"# Codebook\n\n- score: exam score, 0 to 100\n"
+
+
+@pytest.mark.db
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_uploads(postgres_harness: Harness, tmp_path) -> None:  # noqa: F811
+    async with postgres_harness.client() as client:
+        session = await login(postgres_harness, client, uid="race", email="race@example.com")
+        project = await create_project(client, session)
+        results = await asyncio.gather(
+            upload_file(client, session, project["id"], "one.pdf", PDF),
+            upload_file(client, session, project["id"], "two.pdf", PDF),
+        )
+        assert [result.status_code for result in results] == [201, 201]
+        assert sorted(result.json()["meta"]["duplicate"] for result in results) == [False, True]
+        assert len({result.json()["data"]["id"] for result in results}) == 1
+        assert len(list((tmp_path / "storage").rglob("original.pdf"))) == 1
+        async with postgres_harness.factory() as db:
+            assert len((await db.scalars(select(ProjectFile))).all()) == 1
+            assert len((await db.scalars(select(DocumentClassification))).all()) == 1
+
+
+@pytest.mark.asyncio
+async def test_duplicate_upload_and_existing_duplicates(harness: Harness, tmp_path) -> None:
+    async with harness.client() as client:
+        session = await login(harness, client, uid="dup-owner", email="dup@example.com")
+        project = await create_project(client, session)
+        other = await create_project(client, session, name="Other project")
+        first = await upload_file(client, session, project["id"], "first.pdf", PDF)
+        repeated = await upload_file(client, session, project["id"], "renamed.pdf", PDF)
+        separate = await upload_file(client, session, other["id"], "other.pdf", PDF)
+        assert first.json()["meta"]["duplicate"] is False
+        assert repeated.json()["meta"]["duplicate"] is True
+        assert repeated.json()["data"]["id"] == first.json()["data"]["id"]
+        assert repeated.json()["data"]["filename"] == "first.pdf"
+        assert separate.json()["meta"]["duplicate"] is False
+        assert separate.json()["data"]["id"] != first.json()["data"]["id"]
+        assert len(list((tmp_path / "storage").rglob("original.pdf"))) == 2
+
+        async with harness.factory() as db:
+            original = await db.get(ProjectFile, UUID(first.json()["data"]["id"]))
+            legacy = ProjectFile(
+                id=uuid4(),
+                project_id=original.project_id,
+                kind=original.kind,
+                original_filename="legacy.pdf",
+                content_type=original.content_type,
+                storage_key="legacy-key",
+                size_bytes=original.size_bytes,
+                sha256=original.sha256,
+                created_by_user_id=original.created_by_user_id,
+            )
+            db.add(legacy)
+            db.add(
+                PaperProfile(
+                    project_file_id=original.id,
+                    sha256=original.sha256,
+                    profile={"title": "Distinctive research title"},
+                    model="test",
+                    prompt_version="1",
+                )
+            )
+            await db.commit()
+            classifications = (await db.scalars(select(DocumentClassification))).all()
+            assert len(classifications) == 2  # One per actual upload, none for reuse.
+
+        base = f"{PROJECTS}/{project['id']}/files"
+        page = (await client.get(base, params={"limit": 1})).json()
+        assert page["meta"]["pagination"]["total"] == 2
+        assert page["data"][0]["duplicate"] is True
+        found = (await client.get(base, params={"q": "distinctive research"})).json()
+        assert [item["id"] for item in found["data"]] == [first.json()["data"]["id"]]
+        assert found["data"][0]["duplicate"] is True
 
 
 async def upload_file(

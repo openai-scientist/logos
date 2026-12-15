@@ -23,7 +23,6 @@ from uuid import UUID
 import httpx
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_agent import ConfigError, Role
 from logos_contract.language import DEFAULT_LANGUAGE, code_language_rule
 from logos_dataset.answer import answer_chart, read_answer
 from logos_dataset.rebuild import table_bytes, table_from_bytes
@@ -31,7 +30,6 @@ from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.configuration.agent_models import config_of
 from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.datasets.governance import ensure_data_use
@@ -284,18 +282,17 @@ async def ask(
 ) -> StudyRecord:
     """Answer ``question`` and keep the answer as a cell of the Workspace. ``missing_values`` and
     ``keep_values``: values of a column the code must treat as missing, or keep."""
+    from management.workspace.data import formulator
+
     ensure_explore(workspace)
     settings = app_state.settings
     if not settings.explorer_url or not settings.model_gateway_enabled:
         raise APIError(503, "EXPLORER_OFF", "Exploration is not available on this server.")
     values = (await effective(db, workspace.project_id, workspace.id)).values
     try:
-        config = await config_of(db, app_state.secret_box, Role.ASSISTANT, values)
-    except ConfigError as error:
-        raise APIError(503, "EXPLORER_OFF", str(error)) from error
-    if config is None:
-        raise APIError(503, "EXPLORER_OFF", "No model is configured for the Workspaces.")
-    model = config.model
+        model = (await formulator.model(db, app_state)).model
+    except APIError:
+        raise APIError(503, "EXPLORER_OFF", "No model is configured for the Workspaces.") from None
     sandbox = client_and_options(app_state)
     if sandbox is None:
         raise APIError(503, "EXPLORE_SANDBOX_OFF", "No sandbox runs code on this server.")

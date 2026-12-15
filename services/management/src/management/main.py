@@ -47,8 +47,13 @@ from management.core.telemetry import emit, set_sink
 from management.datasets.approval import router as dataset_approval_router
 from management.datasets.governance_router import router as data_governance_router
 from management.datasets.personal_columns import router as personal_columns_router
+from management.datasets.progress import ProgressRegistry
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
+from management.explore.document_classifier import classify as classify_document
+from management.explore.names import router as content_names_router
+from management.explore.paper_profiles import generate as generate_paper_profile
+from management.explore.routes import router as explore_router
 from management.identity.default_admin import ensure_default_admin
 from management.identity.google_oauth import build_google_oauth
 from management.identity.router.auth import router as auth_router
@@ -78,6 +83,12 @@ from management.notifications.notification_stream import NotificationHub
 from management.notifications.preferences_router import router as notification_preferences_router
 from management.notifications.router import router as notifications_router
 from management.notifications.search import router as search_router
+from management.papers.client import papers_enabled
+from management.papers.internal import router as internal_papers_router
+from management.papers.jobs import poll_forever as poll_papers_forever
+from management.papers.router import router as papers_router
+from management.papers.service import queue_file as queue_paper_file
+from management.projects.classification import poll_forever as poll_document_classifications
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
@@ -171,6 +182,7 @@ v1_router.include_router(personal_columns_router)
 v1_router.include_router(platform_inbox_router)
 v1_router.include_router(data_governance_router)
 v1_router.include_router(project_files_router)
+v1_router.include_router(papers_router)
 v1_router.include_router(runs_router)
 v1_router.include_router(run_artifacts_router)
 v1_router.include_router(run_package_router)
@@ -197,6 +209,7 @@ v1_router.include_router(engine_callback_router)
 v1_router.include_router(dataset_import_router)
 v1_router.include_router(runner_jobs_router)
 v1_router.include_router(internal_pi_router)
+v1_router.include_router(internal_papers_router)
 v1_router.include_router(run_pi_router)
 v1_router.include_router(run_case_router)
 v1_router.include_router(run_document_router)
@@ -206,6 +219,8 @@ v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
 v1_router.include_router(admin_configuration_router)
+v1_router.include_router(explore_router)
+v1_router.include_router(content_names_router)
 v1_router.include_router(skills_router)
 
 
@@ -294,6 +309,9 @@ def create_app(
         await ensure_default_admin(app_session_factory, settings)
         await seed_on_start(app_session_factory, app.state)
         await seed_profiles(app_session_factory, app.state.secret_box)
+        from management.explore.reports import interrupt_stale
+
+        await interrupt_stale(app_session_factory)
         # the sandboxes an earlier start left are held by no turn of this one
         held = sandbox_registry()
         LIVE_SANDBOXES.on_open, LIVE_SANDBOXES.on_close = held.opened, held.closed
@@ -306,9 +324,17 @@ def create_app(
         withdrawals = asyncio.create_task(withdrawals_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
+        paper_poller = asyncio.create_task(poll_papers_forever(app.state))
+        document_classifier = asyncio.create_task(poll_document_classifications(app.state))
+        from management.explore.names import poll_names_forever
+
+        name_poller = asyncio.create_task(poll_names_forever(app.state))
         try:
             yield
         finally:
+            name_poller.cancel()
+            paper_poller.cancel()
+            document_classifier.cancel()
             audit_checkpoints.cancel()
             notice_emails.cancel()
             sweeper.cancel()
@@ -351,6 +377,11 @@ def create_app(
     app.state.session_factory = app_session_factory
     app.state.get_db = get_db
     app.state.file_store = build_file_store(settings)
+    app.state.collection_progress = ProgressRegistry()
+    app.state.papers_enabled = papers_enabled
+    app.state.queue_paper_file = queue_paper_file
+    app.state.generate_paper_profile = generate_paper_profile
+    app.state.classify_document = classify_document
     app.state.engines = build_engine_registry(settings)
     app.state.pi_client = build_pi_client(settings)
     app.state.writing_bank = build_writing_bank_client(settings)
@@ -398,6 +429,7 @@ def create_app(
             (
                 f"{settings.api_prefix}/internal/engines/",
                 f"{settings.api_prefix}/internal/pi/",
+                f"{settings.api_prefix}/internal/papers/",
                 f"{settings.api_prefix}/internal/runner/",
             )
         )

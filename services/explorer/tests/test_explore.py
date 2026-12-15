@@ -14,6 +14,7 @@ class FakeWorkspace:
 
     def write_parquet(self, frame, name):
         CALLS["table_rows"] = len(frame)
+        CALLS.setdefault("table_names", []).append(name)
 
 
 class FakeClient:
@@ -115,6 +116,33 @@ def test_rules_reach_the_agent(client):
     assert CALLS["init"]["language_instruction"] == "L"
 
 
+def test_multiple_tables_preserve_rules_and_measured_output(client):
+    body = _body(coding_rules="R", language_instruction="L")
+    del body["table"]
+    del body["table_name"]
+    body["tables"] = [{"name": "a", "table": [{"a": 1}]}, {"name": "b", "table": [{"b": 2}]}]
+    out = client.post("/explore", json=body).json()
+    assert out["status"] == "ok"
+    assert CALLS["table_names"] == ["a", "b"]
+    assert CALLS["run"][0] == [{"name": "a"}, {"name": "b"}]
+    assert CALLS["init"]["agent_coding_rules"] == "R"
+    assert out["model_saw"]["calls"] == 1
+
+
+def test_explanation_call_does_not_change_agent_prompt_measurement(client, monkeypatch):
+    import app
+
+    def explain(client, *args):
+        client.get_completion(messages=[{"role": "user", "content": "explanation"}])
+        return "An explanation."
+
+    monkeypatch.setattr(app, "_passes_through", lambda *args: False)
+    monkeypatch.setattr(app, "_explain", explain)
+    out = client.post("/explore", json=_body()).json()
+    assert out["explanation"] == "An explanation."
+    assert out["model_saw"]["calls"] == 1
+
+
 def test_without_dialog_runs(client):
     out = client.post("/explore", json=_body()).json()
     assert out["status"] == "ok"
@@ -147,3 +175,28 @@ def test_lease_is_masked_in_errors(client):
     assert out["status"] == "error"
     assert LEASE not in out["message"]
     assert "[lease]" in out["message"]
+
+
+def test_a_histogram_answer_comes_back_as_counts_per_bin(client, monkeypatch):
+    import pandas as pd
+
+    ages = pd.DataFrame({"age": [20 + i % 60 for i in range(4521)]})
+    FakeWorkspace.read_data_as_df = lambda self, name: CALLS.setdefault("read", name) and ages
+    histogram = {
+        **_result(),
+        "content": {
+            "rows": ages.head(200).to_dict("records"),
+            "virtual": {"row_count": 4521, "table_name": "d-age"},
+        },
+        "refined_goal": {"chart": {"chart_type": "Histogram", "encodings": {"x": "age"}}},
+    }
+    monkeypatch.setattr(FakeAgent, "_ask", lambda self: [histogram])
+    try:
+        out = client.post("/explore", json=_body()).json()
+    finally:
+        del FakeWorkspace.read_data_as_df
+    assert CALLS["read"] == "d-age"
+    assert out["chart"]["chart_type"] == "Bar Chart" and out["columns"] == ["age", "count"]
+    assert out["row_count"] == len(out["rows"]) < 200
+    assert sum(row["count"] for row in out["rows"]) == 4521
+    assert out["refined_goal"]["binned"]["rows"] == 4521

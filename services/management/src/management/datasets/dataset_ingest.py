@@ -246,6 +246,9 @@ def _version(dataset_id: UUID, number: int, csv: StoredCsv, user_id: UUID) -> Da
         version_number=number,
         storage_key=csv.storage_key,
         original_filename=csv.filename,
+        name_suggestion={"status": "pending", "attempts": 0}
+        if csv.source_type == "upload"
+        else None,
         size_bytes=csv.stored.size_bytes,
         sha256=csv.stored.sha256,
         content_sha256=csv.content_sha256,

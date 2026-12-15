@@ -1784,7 +1784,10 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
     async def hanging() -> str | None:
         jobs = jobs_of(app_state)
         steps = await jobs.run(app_state, workspace_id, service.steps, actor)
-        features = await jobs.run(app_state, workspace_id, service.features, actor)
+        try:
+            features = await jobs.run(app_state, workspace_id, service.features, actor)
+        except CleaningError:
+            features = []  # no table is loaded yet: nothing can have been proposed
         asks = [
             f"data_approve_step(step_id={x['id']})" for x in steps if x.get("state") == "proposed"
         ] + [

@@ -11,9 +11,12 @@ from management.core.responses import ApiResponse, ResponseMeta
 
 
 class DatasetVersionItem(BaseModel):
+    name_suggestion: dict | None = None
     id: str
     dataset_id: str
     version_number: int
+    layout: Literal["file", "package"]
+    resource_count: int = Field(description="Package resources, or 1 for a file version.")
     original_filename: str
     size_bytes: int
     sha256: str = Field(description="SHA-256 of the stored file, as lowercase hex.")
@@ -108,6 +111,8 @@ class ApprovalDecision(BaseModel):
 
 
 class DatasetItem(BaseModel):
+    display_name: str | None = None
+    name_edited: bool = False
     id: str
     project_id: str
     name: str
@@ -140,6 +145,9 @@ class DatasetUploadResponse(ApiResponse[DatasetItem]):
 
 
 class DatasetPreview(BaseModel):
+    resource: str | None = Field(
+        default=None, description="Primary resource name for a package preview."
+    )
     dataset_id: str
     version_id: str
     columns: list[str] = Field(description="In file order.")

@@ -3,6 +3,7 @@ import json
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
@@ -36,6 +37,114 @@ async def test_non_admin_forbidden(harness):
     async with harness.client() as client:
         await login(harness, client, uid="member", email="member@example.com")
         assert (await client.get(MODELS)).status_code == 403
+        assert (await client.get("/api/v1/admin/embedding")).status_code == 403
+
+
+async def test_embedding_providers_keep_their_own_keys(harness):
+    from management.papers.client import embedding_preference, provider_key
+    from management.papers.models import PaperIndex
+    from management.research.model_profiles import load_integrations
+
+    tested = []
+
+    def papers_service(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        tested.append(body)
+        if body["model"] == "wide-model":
+            return httpx.Response(422, json={"detail": "wide-model gives 768 dimensions"})
+        return httpx.Response(200, json={"latency_ms": 5, "model": body["model"]})
+
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("papers-token")
+    harness.app.state.papers_transport = httpx.MockTransport(papers_service)
+    url = "/api/v1/admin/embedding"
+    internal = "/api/v1/internal/papers/embedding"
+    box = harness.app.state.secret_box
+    async with harness.client() as client:
+        auth = await admin_session(harness, client)
+        headers = mutation_headers(auth["csrf_token"])
+        info = (await client.get(url)).json()["data"]
+        assert (info["provider"], info["model"], info["version"]) == ("huggingface", None, 0)
+        providers = {p["id"]: p for p in info["providers"]}
+        assert set(providers) == {"huggingface", "openai", "gemini", "jina", "openai_compatible"}
+        assert "text-embedding-3-small" in providers["openai"]["models"]
+        assert providers["openai_compatible"]["needs_base_url"]
+        assert not any(p["key_configured"] for p in providers.values())
+
+        wide = await client.put(
+            url,
+            json={"provider": "openai", "model": "wide-model", "version": 0, "api_key": "sk"},
+            headers=headers,
+        )
+        assert wide.status_code == 503 and "768 dimensions" in wide.text
+        no_url = await client.put(
+            url, json={"provider": "openai_compatible", "model": "m", "version": 0}, headers=headers
+        )
+        assert no_url.status_code == 422
+
+        saved = await client.put(
+            url,
+            json={
+                "provider": "openai",
+                "model": "text-embedding-3-small",
+                "version": 0,
+                "api_key": " sk-key ",
+            },
+            headers=headers,
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["data"]["version"] == 1 and "sk-key" not in saved.text
+        assert tested[-1] == {
+            "provider": "openai",
+            "model": "text-embedding-3-small",
+            "base_url": None,
+            "api_key": "sk-key",
+        }
+        probe = await client.post(
+            url + "/test",
+            json={
+                "provider": "openai_compatible",
+                "model": "nomic-embed-text",
+                "base_url": "http://ollama:11434/v1/",
+            },
+            headers=headers,
+        )
+        assert probe.status_code == 200 and tested[-1]["base_url"] == "http://ollama:11434/v1"
+        info = (await client.get(url)).json()["data"]
+        assert (info["provider"], info["model"]) == ("openai", "text-embedding-3-small")
+        assert {p["id"] for p in info["providers"] if p["key_configured"]} == {"openai"}
+        # The embedding-only key stays out of the integrations and the research runs.
+        assert (await client.get("/api/v1/admin/integrations")).json()["data"] == []
+        hidden = await client.put(
+            "/api/v1/admin/integrations/embedding_openai", json={"value": "x"}, headers=headers
+        )
+        assert hidden.status_code == 404
+        hf = await client.put(
+            "/api/v1/admin/integrations/huggingface", json={"value": "hf-key"}, headers=headers
+        )
+        assert hf.status_code == 200
+        async with harness.factory() as db:
+            assert (await embedding_preference(db))[1] == 1
+            assert await provider_key(db, box, "openai") == "sk-key"
+            assert set(await load_integrations(db, box)) == {"huggingface"}
+
+        for token in ({}, {"X-Papers-Token": "wrong"}):
+            assert (await client.get(internal, headers=token)).status_code == 401
+        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
+        assert served.json() == {
+            "provider": "openai",
+            "model": "text-embedding-3-small",
+            "base_url": None,
+            "keys": {"openai": "sk-key", "huggingface": "hf-key"},
+        }
+        stale = await client.put(
+            url,
+            json={"provider": "openai", "model": "text-embedding-3-small", "version": 0},
+            headers=headers,
+        )
+        assert stale.status_code == 409
+    async with harness.factory() as db:
+        assert (await db.scalars(select(PaperIndex))).all() == []
 
 
 async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):
@@ -134,3 +243,64 @@ async def test_a_new_key_supersedes_the_old_and_a_revoked_key_starts_nothing(har
             "CREDENTIAL_UNAVAILABLE",
             "M09.CREDENTIAL_REVOKED",
         )
+
+
+async def test_the_explore_role_is_set_tested_and_read_apart_from_the_research_models(
+    harness, provider
+):
+    async with harness.client() as client:
+        session = await admin_session(harness, client)
+        headers = mutation_headers(session["csrf_token"])
+        before = (await client.get(MODELS)).json()["data"]
+        assert before["explore"] is None and before["stage"] is None
+        put = await client.put(
+            MODELS + "/explore",
+            json={**model_payload("draft", "explore-secret"), "base_url": "https://p.example/v1"},
+            headers=headers,
+        )
+        assert put.status_code == 200, put.text
+        data = (await client.get(MODELS)).json()["data"]
+        assert data["explore"]["has_api_key"] and data["explore"]["credential_version"] == 1
+        assert data["stage"] is None and data["review"] is None
+        assert "explore-secret" not in put.text
+        tested = await client.post(MODELS + "/explore/test", headers=headers)
+        assert tested.json()["data"]["ok"] is True
+        seen, _ = provider
+        assert seen[-1].headers["authorization"] == "Bearer explore-secret"
+        history = (await client.get(MODELS + "/explore/credentials")).json()["data"]
+        assert [(v["version"], v["state"]) for v in history] == [(1, "active")]
+    async with harness.factory() as db:
+        # research runs still need stage and review; explore is not one of them
+        with pytest.raises(APIError) as caught:
+            await load_models(db, harness.app.state.secret_box)
+    assert caught.value.code == "MODELS_NOT_CONFIGURED"
+
+
+async def test_a_new_embedding_model_queues_documents_indexed_with_another(harness):
+    from management.papers.models import PaperIndex
+    from tests.integration.workspace.helpers import study
+    from tests.integration.workspace.test_explore_document_context import _document
+
+    harness.settings.papers_service_url = "http://papers.test"
+    harness.settings.papers_service_token = SecretStr("papers-token")
+    harness.app.state.papers_transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"latency_ms": 5})
+    )
+    async with harness.client() as client:
+        s = await study(harness, client)
+        old, _ = await _document(harness, client, s, "old.txt", b"old", paper=True)
+        same, _ = await _document(harness, client, s, "same.txt", b"same", paper=True)
+        async with harness.factory() as db:
+            rows = {str(r.project_file_id): r for r in (await db.scalars(select(PaperIndex)))}
+            rows[same].pipeline_version = "docling-x-hf:org/small-384-v2"
+            await db.commit()
+        auth = await admin_session(harness, client)
+        saved = await client.put(
+            "/api/v1/admin/embedding",
+            json={"provider": "huggingface", "model": "org/small", "version": 0},
+            headers=mutation_headers(auth["csrf_token"]),
+        )
+        assert saved.json()["data"]["reindexing"] == 1
+    async with harness.factory() as db:
+        rows = {str(r.project_file_id): r for r in (await db.scalars(select(PaperIndex)))}
+        assert rows[old].status == "queued" and rows[same].status == "searchable"
