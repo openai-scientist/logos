@@ -30,6 +30,7 @@ from logos_design import critique as review
 from logos_design.ceiling import check_pinnable
 from logos_design.fill import Filled
 from logos_design.model import DataLimit, Protocol
+from logos_design.standard import standard_of
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -39,7 +40,9 @@ from management.core.responses import ApiResponse, error_response, ok
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
+from management.projects.settings_service import effective_section
 from management.workspace import objects, skill_context
+from management.workspace.configuration import in_use
 from management.workspace.data.store import Actor
 from management.workspace.design import (
     aggregates,
@@ -243,7 +246,7 @@ def _steps(design: Design, protocol: Protocol | None, problems, running: bool) -
     later (ed-methods.html), seven under ed-1.1."""
     from logos_design.explain import NINE_STEPS, SEVEN_STEPS, nine, step_of
 
-    nine_steps = nine(load(protocol.standard) if protocol is not None else load())
+    nine_steps = nine(standard_of(protocol) if protocol is not None else load())
     held: dict[str, list[str]] = {}
     for p in problems:
         if p.blocking:
@@ -483,6 +486,7 @@ async def create_design(
                 "question": question.model_dump(mode="json"),
                 "data": data.model_dump(mode="json"),
                 "data_workspace_id": str(body.data_workspace_id),
+                **await _configured(writes, workspace),
             },
             status="draft",
             actor_kind="user",
@@ -869,6 +873,7 @@ async def _create_from_input(
                 "data": data.model_dump(mode="json"),
                 "data_workspace_id": str(UUID(doc.data.workspace_id)),
                 "input": doc.model_dump(mode="json", by_alias=True),
+                **await _configured(writes, workspace),
                 **({"handoff": approved.provenance} if approved is not None else {}),
             },
             status="draft",
@@ -1208,6 +1213,13 @@ async def refresh_data(
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
 
 
+async def _configured(db: AsyncSession, workspace: Workspace) -> dict[str, Any]:
+    """What the configuration gives a design when it is made: its level, when one is set. The
+    design keeps it, so a later change of the configuration reaches only new designs."""
+    level = (await in_use(db, workspace))["design.alpha"]
+    return {} if level is None else {"alpha": level}
+
+
 async def _ensure_current_handoff(db: AsyncSession, workspace: Workspace, design: Design) -> None:
     await facts.lock_publication(db, workspace.project_id, design.data)
     if design.handoff is not None and not await intake.still_current(
@@ -1346,6 +1358,16 @@ async def approve_design(
             and not protocol.data.sealed.spent
         ):
             raise APIError(409, "SEALED_OPENED", "The sealed rows were opened. Revise the design.")
+        if (await effective_section(writes, project_id, "review"))["before_lock"] and not (
+            protocol.critique and protocol.critique.independent
+        ):
+            raise APIError(
+                409,
+                "REVIEW_REQUIRED",
+                "This project locks a plan only after an independent review: run the critique "
+                "on a reviewer model other than the assistant's, then submit again.",
+                reason="review.before_lock",
+            )
         held = await service.sealed_held_by_other(writes, project_id, design)
         if held is not None and protocol.level == "confirmation" and protocol.validation.sealed:
             raise APIError(
@@ -1661,7 +1683,7 @@ async def run_critique(
         await ensure_turn_allowed(request.app.state, reads, project_id)
         made = await _filled_or_refused(reads, project_id, design)
     plan_hash = dry_check.content_hash(made.protocol)
-    budget = int(load(made.protocol.standard).budgets["critique_runs"])
+    budget = int(standard_of(made.protocol).budgets["critique_runs"])
     if service.critique_attempts(design, plan_hash) >= budget:
         raise APIError(
             409,

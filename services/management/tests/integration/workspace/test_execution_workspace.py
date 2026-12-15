@@ -196,10 +196,15 @@ async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, lis
 async def test_a_family_runs_confirms_once_is_read_together_and_packed(
     harness: Harness, confirmable, monkeypatch, tmp_path: Path
 ):
-    # every step asked for by hand: what the platform does by itself has its own test below
-    monkeypatch.setattr(harness.app.state.settings, "workspace_execution_proactive", False)
     async with harness.client() as client:
         s = await study(harness, client)
+        # guided: every step is asked for by hand; what the platform does by itself has its own
+        # test below
+        guided = await client.patch(
+            f"{s.base.removesuffix('/workspaces')}/configuration",
+            json={"version": 0, "set": {"agent.mode": "guided"}}, headers=s.headers,
+        )  # fmt: skip
+        assert guided.status_code == 200, guided.text
         user = s.session["user"]["id"]
         data_ws, design_ws, key, views = await _family(harness, client, s, monkeypatch)
         assert [v["protocol"]["level"] for v in views] == ["confirmation", "confirmation"]
@@ -961,6 +966,60 @@ async def _data(harness, client, s, name: str) -> dict:
     unmet = [c for level in ready["levels"] for c in level["conditions"] if not c["holds"]]
     assert ready["level"] == "confirmation", unmet  # reached, never set by the test
     return ws
+
+
+async def test_in_guided_mode_each_step_waits_for_the_researcher(
+    harness: Harness, confirmable, monkeypatch
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        user = s.session["user"]["id"]
+        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            await _lock(harness, design_ws, view, user)
+        root = await _received(harness, client, s, design_ws, key)
+        exec_id = root.rsplit("/", 1)[1]
+        guided = await client.patch(
+            f"{root}/configuration", json={"version": 0, "set": {"agent.mode": "guided"}},
+            headers=s.headers,
+        )  # fmt: skip
+        assert guided.status_code == 200, guided.text
+
+        async def ready() -> list[str]:
+            rows = await records(harness, exec_id)
+            return [r.payload["key"] for r in rows if r.kind == initiative.READY]
+
+        # nothing started by itself: the step is said once, however often the Workspace looks
+        initiative.go_on(harness.app.state, UUID(exec_id), UUID(user))
+        await _quiet(harness)
+        initiative.go_on(harness.app.state, UUID(exec_id), UUID(user))
+        await _quiet(harness)
+        assert (await client.get(f"{root}/execution")).json()["data"]["runs"] == []
+        (held,) = await ready()
+        assert held.startswith("runs:development:")
+
+        # the Platform's limit, not the design's estimate, is when a run is stopped
+        from management.configuration import resolve
+
+        async with harness.factory() as db:
+            await resolve.publish(
+                db, "platform", "platform", parent_version=0,
+                set_={"execution.run_minutes_limit": 10}, unset=[], user_id=None,
+            )  # fmt: skip
+            await db.commit()
+        went = await client.post(f"{root}/execution/continue", headers=s.headers)
+        assert went.status_code == 202, went.text
+        await _quiet(harness)
+        started = [r for r in await records(harness, exec_id) if r.kind == execution.STARTED]
+        for row in started:
+            began = row.created_at.replace(tzinfo=UTC)
+            allowed = datetime.fromisoformat(row.payload["deadline"]) - began
+            assert allowed.total_seconds() <= 10 * 60 * 2 + execution.GRACE_SECONDS, allowed
+        state = (await client.get(f"{root}/execution")).json()["data"]
+        assert [r["status"] for r in state["runs"]] == ["done", "done"], state["runs"]
+        # the next step waits in its turn: the assistant is not asked until the researcher says
+        assert state["asked"] == []
+        assert (await ready())[-1].startswith("ask:developed:")
 
 
 @pytest.mark.live

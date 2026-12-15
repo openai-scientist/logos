@@ -2057,3 +2057,76 @@ async def test_a_question_without_a_hypothesis_is_designed_on_what_answers_it(ha
             json={"title": "Question", "hypothesis_id": "Q1", "input": doc}, headers=s.headers,
         )  # fmt: skip
         assert refused.status_code == 422, refused.text
+
+
+async def test_a_design_keeps_the_level_the_configuration_gave_when_it_was_made(
+    harness: Harness,
+):
+    from logos_design.model import Protocol
+    from logos_design.standard import load, standard_of
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        settings = f"{s.base.removesuffix('/workspaces')}/configuration"
+        set_ = await client.patch(
+            settings, json={"version": 0, "set": {"design.alpha": 0.01}}, headers=s.headers
+        )
+        assert set_.status_code == 200, set_.text
+        data_ws, design_ws, url, view = await _decided(harness, client, s)
+        assert view["protocol"]["alpha"] == 0.01
+        assert view["protocol"]["diagnosis"]["alpha"] == 0.01
+        # a later change reaches only the designs made after it
+        back = await client.patch(
+            settings, json={"version": 1, "unset": ["design.alpha"]}, headers=s.headers
+        )
+        assert back.status_code == 200, back.text
+        kept = (await client.get(url)).json()["data"]["protocol"]
+        assert kept["alpha"] == 0.01
+        # what Execution reads of the locked plan is the plan's level, never the standard's
+        assert standard_of(Protocol.model_validate(kept)).alpha == 0.01
+        fresh = (await _design(client, s, design_ws, data_ws)).json()["data"]
+        put = await client.put(
+            f"{_base(s, design_ws)}/{fresh['id']}/decisions",
+            json={"decisions": DECISIONS, "base_seq": fresh["base_seq"]}, headers=s.headers,
+        )  # fmt: skip
+        plain = put.json()["data"]["protocol"]
+        # with no level set the plan is the standard's, as a plan locked before this was
+        assert "alpha" not in plain
+        assert plain["diagnosis"]["alpha"] == load(plain["standard"]).alpha
+
+
+async def test_a_project_asking_for_review_before_lock_refuses_an_unreviewed_plan(
+    harness: Harness,
+):
+    from management.workspace import objects
+    from management.workspace.design.service import KIND
+    from management.workspace.models import Workspace
+    from management.workspace.record import study_writes
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, design_ws, url, view = await _decided(harness, client, s)
+        asked = await client.patch(
+            f"{s.base.removesuffix('/workspaces')}/settings/review",
+            json={"version": 0, "values": {"before_lock": True}}, headers=s.headers,
+        )  # fmt: skip
+        assert asked.status_code == 200, asked.text
+        # submitted with the critique of the assistant's own model: not independent
+        async with study_writes(harness.app.state, UUID(design_ws["id"])) as db:
+            held = await db.get(Workspace, UUID(design_ws["id"]), with_for_update=True)
+            protocol = {**view["protocol"], "critique": {"plan_hash": "x", "independent": False}}
+            await objects.create_object(
+                db, held, object_kind=KIND, object_id=view["id"], status="proposed",
+                actor_kind="user", actor_user_id=UUID(s.session["user"]["id"]),
+                data={"protocol": protocol, "warnings": [], "after_lock": False},
+            )  # fmt: skip
+        refused = await client.post(f"{url}/approve", headers=s.headers)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == "REVIEW_REQUIRED"
+        relaxed = await client.patch(
+            f"{s.base.removesuffix('/workspaces')}/settings/review",
+            json={"version": 1, "values": {"before_lock": False}}, headers=s.headers,
+        )  # fmt: skip
+        assert relaxed.status_code == 200, relaxed.text
+        approved = await client.post(f"{url}/approve", headers=s.headers)
+        assert approved.status_code == 200, approved.text

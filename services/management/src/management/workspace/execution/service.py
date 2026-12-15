@@ -40,7 +40,7 @@ from fastapi.concurrency import run_in_threadpool
 from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
-from logos_design.standard import load
+from logos_design.standard import standard_of
 from logos_execution import contents, package, report
 from logos_execution.family import (
     Member,
@@ -65,6 +65,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.workspace import objects, products, runs
+from management.workspace.configuration import in_use
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
@@ -598,7 +599,7 @@ async def _execute(
                 _table, protocol, part, whole, development
             )
             split = _split(whole, development)
-            s = load(protocol.standard)
+            s = standard_of(protocol)
             plan = run_plan(protocol, part, train_rows=train_rows, standard=s)
             if variant is not None:
                 plan = plan_of(protocol, variant, plan)
@@ -616,7 +617,8 @@ async def _execute(
                     "curves_plan.json": json.dumps({"min_rows": min_cell}).encode(),
                 }
                 more = {"curves.py": "curves.json"}
-            timeout = int(float(s.execution["budget_minutes"]) * 60)
+            # the Platform's technical limit, not the time the design was estimated to need
+            timeout = await run_seconds_limit(app_state, workspace_id)
             kept: dict[str, bytes | None] = {
                 f"pred_{c['id']}.parquet": None for c in plan.get("configs") or []
             }
@@ -700,6 +702,14 @@ async def _execute(
     await _write(app_state, workspace_id, DONE, payload, user_id)
 
 
+async def run_seconds_limit(app_state, workspace_id: UUID) -> int:
+    """How long a run may work in the sandbox before it is stopped
+    (``execution.run_minutes_limit``)."""
+    async with study_reads(app_state, workspace_id) as db:
+        used = await in_use(db, await db.get(Workspace, workspace_id))
+    return int(used["execution.run_minutes_limit"]) * 60
+
+
 async def start_runs(
     app_state, workspace: Workspace, part: Part, designs: list[str] | None, *, user_id: UUID,
     by_code: bool = False,
@@ -709,6 +719,7 @@ async def start_runs(
     the platform started them, for ``user_id`` who accepted the family."""
     from management.workspace.execution import initiative
 
+    limit = await run_seconds_limit(app_state, workspace.id)
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
@@ -742,7 +753,7 @@ async def start_runs(
                     jobs.append((design, fork))
         for design, fork in jobs:
             job_id = str(uuid4())
-            budget = float(load(family.protocols[design].standard).execution["budget_minutes"]) * 60
+            budget = limit
             waves = (len(_tasks) + len(started)) // SLOTS + 1
             deadline = now + timedelta(seconds=waves * budget + GRACE_SECONDS)
             what = f"{design} on the {part} rows" + (f" ({fork})" if fork else "")

@@ -330,8 +330,10 @@ asks the assistant to analyse and draft; an independent review reads the drafts 
 assistant takes up its points; a second review reads the conclusions. The phases move on as the
 record holds: there is no card to approve a move. What is left to the researcher, and needs a
 button: open the seal (with the reason), approve a deviation, write a conclusion per hypothesis,
-assemble the package. The `runs` and `read` routes stay, for a run that failed or a platform with
-`WORKSPACE_EXECUTION_PROACTIVE=false`. Follow it on the Workspace's event stream.
+assemble the package. The `runs` and `read` routes stay, for a run that failed. In `guided` mode
+(`agent.mode` of the configuration) nothing of this starts by itself: each step that is due is
+recorded once as `execution.ready` (`key`, `summary`), and `POST /workspaces/{w}/execution/continue`
+takes it. Follow it on the Workspace's event stream.
 
 | Route | Returns |
 |---|---|

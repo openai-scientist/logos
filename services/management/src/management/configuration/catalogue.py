@@ -18,9 +18,10 @@ PLATFORM, PROJECT, WORKSPACE = "platform", "project", "workspace"
 #: From the widest to the nearest: the nearest scope that sets a value wins.
 SCOPES = (PLATFORM, PROJECT, WORKSPACE)
 
-#: ``run``: the value is frozen when a Run opens, and that Run keeps it to its end. ``now``: it
-#: holds from the agent's next turn.
-Applies = Literal["run", "now"]
+#: ``run``: the value is frozen when a Run opens, and that Run keeps it to its end. ``design``: it
+#: is copied into a design when the design is made, and its Protocol keeps it through the lock.
+#: ``now``: it holds from the next step that reads it.
+Applies = Literal["run", "design", "now"]
 #: What the researcher means by a setting; None: an advanced one.
 Intent = Literal["breadth", "depth", "autonomy", "evidence", "explanation"]
 
@@ -38,6 +39,8 @@ assert set(Effort.__args__) == set(EFFORTS)  # type: ignore[attr-defined]
 ModelName = Annotated[str, Field(min_length=1, max_length=200)]
 ModelNames = Annotated[list[ModelName], AfterValidator(_distinct)]
 Count = Annotated[int, Field(strict=True, ge=1, le=1000)]
+Level = Annotated[float, Field(gt=0, le=0.2)]
+Minutes = Annotated[int, Field(strict=True, ge=10, le=24 * 60)]
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,21 @@ CATALOGUE: Mapping[str, Setting] = {
             kinds=("question",),
         ),
         Setting(
+            "design.alpha", Level | None, None, "design",
+            "Level of each test",
+            "The chance of a false positive each primary test is held to, before a family of "
+            "hypotheses shares it out. It is copied into a design when the design is made, and a "
+            "locked plan keeps its own. Empty: the design standard's level.",
+            kinds=("design",),
+        ),
+        Setting(
+            "execution.run_minutes_limit", Minutes, 240, "now",
+            "Longest run in the sandbox",
+            "A run of a locked plan that works longer is stopped, so a run that hangs does not "
+            "hold the sandbox. It is not the time a design is estimated to need.",
+            scopes=(PLATFORM,), kinds=("execution",),
+        ),
+        Setting(
             "agent.allowed_models", ModelNames, [], "now",
             "Models offered for the agent",
             "The models of the stage endpoint a project or a Workspace may choose beside the "
@@ -162,6 +180,7 @@ CATALOGUE: Mapping[str, Setting] = {
         ),
     )
 }  # fmt: skip
+
 
 #: The settings that say how much work the researcher expects; what a Run did is counted against
 #: them, and they never stop it.

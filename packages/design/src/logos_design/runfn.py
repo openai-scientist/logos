@@ -16,7 +16,7 @@ import pprint
 from typing import Any
 
 from logos_design.model import Config, Protocol
-from logos_design.standard import Standard, load
+from logos_design.standard import Standard, standard_of
 
 #: The scorer names the inner search uses to pick settings inside the training fold. The
 #: conclusion is never scored by these: the platform's scorer scores the outer predictions.
@@ -54,7 +54,7 @@ def _base_model(config: Config) -> tuple[str, int | None]:
 
 def configs(protocol: Protocol, standard: Standard | None = None) -> dict[str, dict[str, Any]]:
     """The configurations the function builds, as plain data it embeds."""
-    s = standard or load(protocol.standard)
+    s = standard or standard_of(protocol)
     out: dict[str, dict[str, Any]] = {}
     for c in protocol.matrix:
         if c.role == "estimate":
@@ -261,7 +261,7 @@ def build(config_id, seed):
 
 def source(protocol: Protocol, standard: Standard | None = None) -> str:
     """The text of the run function of this Protocol."""
-    s = standard or load(protocol.standard)
+    s = standard or standard_of(protocol)
     kind = (
         "none"
         if protocol.question_type == "cluster"

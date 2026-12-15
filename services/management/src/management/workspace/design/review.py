@@ -26,7 +26,7 @@ from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, to
 from logos_design import Decisions, DesignError
 from logos_design.explain import nine
 from logos_design.model import Protocol
-from logos_design.standard import load
+from logos_design.standard import standard_of
 from pydantic import ValidationError
 
 from management.core.errors import APIError
@@ -189,7 +189,7 @@ def _finished(outcome, who: str) -> None:
 
 def check_step(protocol: Protocol, step: str) -> None:
     """Refuse a step the agents do not review."""
-    if not nine(load(protocol.standard)) or step not in STEP_FIELDS:
+    if not nine(standard_of(protocol)) or step not in STEP_FIELDS:
         raise APIError(409, "NO_STEP_REVIEW", "The agents review steps 1 to 7 of a nine-step plan")
 
 
@@ -198,7 +198,7 @@ async def review_step(
 ) -> dict[str, Any]:
     """Run the step's methodologist then its skeptic; returns the review to record."""
     check_step(protocol, step)
-    s = load(protocol.standard)
+    s = standard_of(protocol)
     teach = (
         s.step(step)
         if step != "plan"

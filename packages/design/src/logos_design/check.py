@@ -20,7 +20,7 @@ from typing import Any
 from logos_design.model import ConfigRun, DryRun, Finding, LeakItem, Protocol
 from logos_design.problems import Problem
 from logos_design.runfn import NO_PREPROCESSING, configs, returns, tuned
-from logos_design.standard import Standard, load
+from logos_design.standard import Standard, standard_of
 
 SANDBOX_FILES = ("harness.py", "score.py")
 #: Modules a run function may not import: they reach the disk, the network, the process or the
@@ -164,7 +164,7 @@ def columns(protocol: Protocol) -> list[str]:
 
 def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = True) -> dict:
     """The plan.json the harness and the scorer read."""
-    s = standard or load(protocol.standard)
+    s = standard or standard_of(protocol)
     v = protocol.validation
     kind = (
         "none"
@@ -528,7 +528,7 @@ def report(
 ) -> DryRun:
     """The dry run the design keeps, from what the sandbox wrote (or the reason it wrote
     nothing)."""
-    s = standard or load(protocol.standard)
+    s = standard or standard_of(protocol)
     run_sha = sha256(run_source)
     base = {
         "plan_hash": plan_hash(protocol, run_sha),

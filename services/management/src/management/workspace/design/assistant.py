@@ -21,7 +21,7 @@ from uuid import UUID
 
 from logos_agent import PhaseNow, Role
 from logos_design.explain import nine
-from logos_design.standard import load
+from logos_design.standard import load, standard_of
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -269,7 +269,7 @@ async def fix_dry_run(app_state, workspace_id: UUID, design_id: str, user_id: UU
     if dry["status"] == "passed":
         return None
     failed = len(run.failures(design, made.protocol))
-    standard = load(made.protocol.standard)
+    standard = standard_of(made.protocol)
     allowed = 1 + int(standard.budgets["dry_run_fixes"])
     if failed >= allowed:
         return None

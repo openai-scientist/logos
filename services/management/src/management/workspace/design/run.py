@@ -30,7 +30,7 @@ import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_design import check
 from logos_design.model import DryRun, Finding, Protocol
-from logos_design.standard import load
+from logos_design.standard import load, standard_of
 
 from management.core.errors import APIError
 from management.workspace.data import service as data_service
@@ -65,7 +65,7 @@ def _twin(
         raise KeyError(missing[0])
     table = table[wanted].reset_index(drop=True)
     outcome = protocol.decisions.outcome or protocol.data.outcome
-    seed = int(load(protocol.standard).execution["twin_seed"])
+    seed = int(standard_of(protocol).execution["twin_seed"])
     if outcome:
         shuffled = np.random.default_rng(seed).permutation(len(table))
         table[outcome] = table[outcome].to_numpy()[shuffled]
@@ -233,7 +233,7 @@ async def dry_run(
     step=None,
     design_id: str | None = None,
 ) -> DryRun:
-    s = load(protocol.standard)
+    s = standard_of(protocol)
     sent = check.sandbox_files()
     try:
         if protocol.data.publication_id is not None:
@@ -497,7 +497,7 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
             409, "DRY_RUN_PASSED", "The dry run already passed on this version", reason="BR-ED-19"
         )
     failed = failures(design, protocol)
-    allowed = 1 + int(load(protocol.standard).budgets["dry_run_fixes"])
+    allowed = 1 + int(standard_of(protocol).budgets["dry_run_fixes"])
     if len(failed) >= allowed:
         raise APIError(
             409,

@@ -53,7 +53,12 @@ class SettingView(BaseModel):
     title: str
     help: str
     intent: str | None = Field(description="What the researcher means by it; null: advanced.")
-    applies: str = Field(description="`run`: frozen when a Run opens. `now`: from the next turn.")
+    applies: str = Field(
+        description=(
+            "`run`: frozen when a Run opens. `design`: copied into a design when it is made. "
+            "`now`: from the next step that reads it."
+        )
+    )
     value_schema: dict[str, Any] = Field(description="The JSON Schema a value is checked by.")
     choices: list[str] | None = Field(description="For a model: the ones offered.")
     value: Any = Field(description="In force here now.")

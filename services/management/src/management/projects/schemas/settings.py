@@ -63,7 +63,8 @@ class RunsSettings(_Section):
 
 
 class ReviewSettings(_Section):
-    #: An approved independent review of the run is needed before its plan is locked.
+    #: A plan is locked only after an independent review: of the run in a research pipeline, by
+    #: the critique on another model in a Design Workspace.
     before_lock: bool = False
 
 

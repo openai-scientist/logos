@@ -68,6 +68,9 @@ class Design:
     data: DataFacts
     data_workspace_id: str
     handoff: dict[str, Any] | None = None
+    #: The level of each primary test the configuration gave when the design was made
+    #: (``design.alpha``); None: the standard's.
+    alpha: float | None = None
     decisions: Decisions | None = None
     deviations: list[Deviation] = field(default_factory=list)
     statement: str | None = None
@@ -137,6 +140,7 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
         data=DataFacts.model_validate(data["data"]),
         data_workspace_id=data["data_workspace_id"],
         handoff=data.get("handoff"),
+        alpha=data.get("alpha"),
     )
     statuses: dict[int, str] = {}
     for row in mine:
@@ -352,6 +356,7 @@ def filled(design: Design, *, held_by: str | None = None) -> Filled | None:
             aggregates=agg,
             family_combine=(design.family_choice or {}).get("combine"),
             family_reason=(design.family_choice or {}).get("reason"),
+            alpha=design.alpha,
         )
 
     made = filled_with(None)

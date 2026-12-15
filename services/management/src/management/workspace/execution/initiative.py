@@ -17,7 +17,10 @@ restart:
    researcher's conclusions once they are all written. The assistant takes up the first
    review's points, once.
 
-``workspace_execution_proactive`` off: only the phases move, the rest is asked for by hand."""
+In ``guided`` mode (``agent.mode``) code starts none of it by itself: the phases move, and each
+step that is due is recorded as ready (``READY``) until the researcher says to go on
+(``go_on(..., asked=True)``), which does that one step. Approvals are the researcher's in every
+mode."""
 
 from __future__ import annotations
 
@@ -32,13 +35,15 @@ from management.core.errors import APIError
 from management.workspace import phases
 from management.workspace.configuration import in_use
 from management.workspace.execution import service
-from management.workspace.models import AgentSession, Workspace
+from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
 logger = logging.getLogger("management.workspace.execution")
 
 #: the first words of a turn the platform asked for
 ASKED = "[platform]"
+#: a step code would take by itself, held for the researcher in guided mode
+READY = "execution.ready"
 #: every step running in this process
 tasks: set[asyncio.Task] = set()
 
@@ -221,7 +226,26 @@ async def _state(app_state, workspace_id: UUID) -> tuple[Workspace, service.Stat
         return workspace, state, await data_readable(db, state)
 
 
-async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
+async def _held(app_state, workspace: Workspace, key: str, text: str) -> None:
+    """Say once what code would do now, and do nothing: the researcher says when."""
+    async with study_writes(app_state, workspace.id) as db:
+        last = await db.scalar(
+            select(StudyRecord)
+            .where(StudyRecord.workspace_id == workspace.id, StudyRecord.kind == READY)
+            .order_by(StudyRecord.seq.desc())
+            .limit(1)
+        )
+        if last is not None and last.payload.get("key") == key:
+            return
+        await append_record(
+            db, workspace.id, kind=READY, actor_kind="platform", actor_user_id=None,
+            payload={"key": key, "summary": f"Ready, waiting for you to go on: {text}"},
+        )  # fmt: skip
+
+
+async def _step(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False) -> None:
+    """Do the step that is due. ``asked``: the researcher said to go on, so a step held in guided
+    mode is taken."""
     from management.workspace.execution import critic
 
     workspace, state, data = await _state(app_state, workspace_id)
@@ -229,27 +253,43 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
     if f is None:
         return
     await phases.advance(app_state, workspace)
-    if not app_state.settings.workspace_execution_proactive:
-        return
     if service.progress(state).broken_locks or data is False:
         return
+    async with study_reads(app_state, workspace_id) as db:
+        guided = (await in_use(db, workspace))["agent.mode"] == "guided"
+    held = guided and not asked
     for part in ("development", "sealed") if state.seal is not None else ("development",):
         waits = [
             d for d, p in state.needed()
             if p == part and (d, p) not in state.done and (d, p) not in state.running
         ]  # fmt: skip
+        if waits and held:
+            return await _held(
+                app_state, workspace, f"runs:{part}:{','.join(waits)}",
+                f"start the {part} runs of {', '.join(waits)}.",
+            )  # fmt: skip
         if waits:
             await service.start_runs(
                 app_state, workspace, part, waits, user_id=user_id, by_code=True
             )
             return
+    if readable(state) and held:
+        return await _held(
+            app_state, workspace, "read", "read the family by its locked rules: every result is in."
+        )
     if readable(state):
         await service.read_results(app_state, workspace, user_id=user_id, by_code=True)
         await phases.advance(app_state, workspace)
         workspace, state, _ = await _state(app_state, workspace_id)
+        held = guided  # the researcher's go-on took this step, not the next
     if await _turn(app_state, workspace_id):
         return
     moment = due(state)
+    if moment is not None and held:
+        return await _held(
+            app_state, workspace, f"ask:{moment.key}:{moment.on}",
+            f"ask the assistant to look at what came in ({moment.key}).",
+        )  # fmt: skip
     if moment is not None:
         try:
             await _ask(app_state, workspace, user_id, moment, f)
@@ -258,6 +298,11 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
             logger.info("the assistant was not asked (%s): %s", moment.key, error.code)
         else:
             return
+    if review_due(state) and held:
+        return await _held(
+            app_state, workspace, f"review:{stage_of(state)}",
+            f"start the independent review of the {stage_of(state)}.",
+        )  # fmt: skip
     if review_due(state):
         try:
             await critic.review(app_state, workspace, user_id=user_id)
@@ -269,21 +314,29 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
 
 _running: dict[UUID, asyncio.Task] = {}
 _again: dict[UUID, UUID] = {}
+_asked: set[UUID] = set()
 
 
-def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
+def go_on(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False) -> None:
     """Do what is due in the Workspace, in the background, one step at a time: called while a
-    step runs, it runs once more after it."""
+    step runs, it runs once more after it. ``asked``: the researcher said to go on, so the step
+    held for them in guided mode is taken (only that one)."""
     if workspace_id in _running:
         _again[workspace_id] = user_id
+        if asked:
+            _asked.add(workspace_id)
         return
+    if asked:
+        _asked.add(workspace_id)
 
     async def steps() -> None:
         by: UUID | None = user_id
         try:
             while by is not None:
                 try:
-                    await _step(app_state, workspace_id, by)
+                    taken = workspace_id in _asked
+                    _asked.discard(workspace_id)
+                    await _step(app_state, workspace_id, by, asked=taken)
                 except Exception:  # noqa: BLE001 - the Workspace still goes on by hand
                     logger.warning("execution did not go on by itself", exc_info=True)
                 by = _again.pop(workspace_id, None)

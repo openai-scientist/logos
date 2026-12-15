@@ -196,7 +196,7 @@ def readings(
             "The other hypotheses of the family",
             k=family.primary,
             alpha=f"{family.alpha:g}",
-            base=f"{float(s.data.get('diagnosis', {}).get('alpha', 0.05)):g}",
+            base=f"{s.alpha:g}",
         )
     return found
 
@@ -259,7 +259,7 @@ def family_plan(
     tested = [m for m in fam.members if m.primary and m.claim != "exploratory"]
     rules_of: dict[str, Any] = s.data.get("family", {})
     chosen: FamilyCombine = combine or rules_of.get("default", "holm")
-    base = float(s.data.get("diagnosis", {}).get("alpha", 0.05))
+    base = s.alpha
     alpha = base
     me = next((m for m in fam.members if m.id == this), None)
     mine_tested = me is not None and me in tested

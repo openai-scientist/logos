@@ -25558,7 +25558,7 @@
       "SettingView": {
         "properties": {
           "applies": {
-            "description": "`run`: frozen when a Run opens. `now`: from the next turn.",
+            "description": "`run`: frozen when a Run opens. `design`: copied into a design when it is made. `now`: from the next step that reads it.",
             "title": "Applies",
             "type": "string"
           },
@@ -56798,6 +56798,61 @@
           }
         },
         "summary": "Conclude",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/continue": {
+      "post": {
+        "description": "Take the step the Workspace holds for the researcher in guided mode (the latest\n``execution.ready``): start the runs, read the family, ask the assistant or the review.",
+        "operationId": "go_on_api_v1_projects__project_id__workspaces__workspace_id__execution_continue_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Go On",
         "tags": [
           "workspaces",
           "workspace execution"
