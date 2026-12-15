@@ -29,7 +29,7 @@ from logos_data.objects import (
     Step,
     Stored,
 )
-from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
+from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
 from logos_dataset import charts, structured_text, worklist
 from logos_dataset import eda as eda_core
 from logos_dataset import handoff as handoff_core
@@ -69,6 +69,7 @@ from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
 from management.workspace import objects
+from management.workspace.data import store
 from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
@@ -744,43 +745,81 @@ async def mark_stale_after_role(
     return await _mark_stale(app_state, workspace_id, cause, computed, why)
 
 
+async def stale_after_defaults(
+    db,
+    app_state,
+    workspace: Workspace,
+    before: dict[str, Any] | None,
+    after: dict[str, Any],
+    run_id: str,
+) -> int:
+    """A Run opened with other default thresholds than the Run before (the Platform's or the
+    project's configuration changed): what the old ones made is marked stale, as for a change in
+    the Workspace, unless the Workspace had set that threshold itself. Nothing reruns by itself.
+    A Run opened before Runs kept their configuration ran on the suite's own defaults."""
+    if before is None:
+        return 0
+    record = await store.load(db, app_state, workspace)
+    own = {c.field for c in record.items(ParamsChange)}  # type: ignore[attr-defined]
+    suite = Params().model_dump()
+    moved = sorted(
+        key.removeprefix("data.")
+        for key, value in after.items()
+        if key.startswith("data.")
+        and key.removeprefix("data.") not in own
+        and before.get(key, suite.get(key.removeprefix("data."))) != value
+    )
+    if not moved:
+        return 0
+    cause = objects.ref("workspace.run", run_id, 1)
+    why = f"the default of {', '.join(moved)} changed. Nothing reruns by itself"
+    return await _stale_in(db, workspace, cause, computed_under_params(record), why)
+
+
 async def _mark_stale(
     app_state, workspace_id: UUID, cause: dict[str, Any], computed: list[str], why: str
 ) -> int:
-    marks = {object_id(c, workspace_id) for c in computed}
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
-        rows = await db.scalars(
-            select(StudyRecord)
-            .where(
-                StudyRecord.workspace_id == workspace_id,
-                StudyRecord.object_id.in_(marks),
-                StudyRecord.kind.like("object.%"),
-            )
-            .order_by(StudyRecord.seq.asc())
+        return await _stale_in(db, workspace, cause, computed, why)
+
+
+async def _stale_in(
+    db, workspace: Workspace, cause: dict[str, Any], computed: list[str], why: str
+) -> int:
+    workspace_id = workspace.id
+    marks = {object_id(c, workspace_id) for c in computed}
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_id.in_(marks),
+            StudyRecord.kind.like("object.%"),
         )
-        upstream: list[tuple[str, int]] = []
-        for row in rows:
-            key = (row.object_id, row.version)
-            if row.kind == "object.stale" or key in upstream:
-                continue
-            upstream.append(key)
-            await append_record(
-                db,
-                workspace_id,
-                kind="object.stale",
-                payload={
-                    "summary": f"{row.object_kind} version {row.version} is stale: {why}.",
-                    "by": cause,
-                },
-                actor_kind="user",
-                actor_user_id=None,
-                refs=[objects.ref(row.object_kind, row.object_id, row.version), cause],
-                object_id=row.object_id,
-                object_kind=row.object_kind,
-                version=row.version,
-            )
-        await objects._mark_stale(db, workspace.project_id, upstream, cause)
+        .order_by(StudyRecord.seq.asc())
+    )
+    upstream: list[tuple[str, int]] = []
+    for row in rows:
+        key = (row.object_id, row.version)
+        if row.kind == "object.stale" or key in upstream:
+            continue
+        upstream.append(key)
+        await append_record(
+            db,
+            workspace_id,
+            kind="object.stale",
+            payload={
+                "summary": f"{row.object_kind} version {row.version} is stale: {why}.",
+                "by": cause,
+            },
+            actor_kind="user",
+            actor_user_id=None,
+            refs=[objects.ref(row.object_kind, row.object_id, row.version), cause],
+            object_id=row.object_id,
+            object_kind=row.object_kind,
+            version=row.version,
+        )
+    await objects._mark_stale(db, workspace.project_id, upstream, cause)
     return len(upstream)
 
 

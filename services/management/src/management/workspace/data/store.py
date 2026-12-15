@@ -36,6 +36,7 @@ from logos_data.objects import (
     Seal,
     Stored,
 )
+from logos_data.params import SETTABLE
 from logos_data.record import MemoryRecord
 from logos_dataset.explore import CLAIMS
 from sqlalchemy import func, select
@@ -96,6 +97,8 @@ class WorkspaceRecord(MemoryRecord):
         self.purpose: str | None = None  # the Workspace's purpose, from its opening
         self.parent_table: bytes | None = None  # read when the core holds no layer 1 of it yet
         self.change: str | None = None
+        #: the thresholds it starts from, before its own changes (``defaults_of``)
+        self.defaults: dict[str, Any] = {}
         self._derived: dict[Hashable, tuple[Hashable, Any]] = {}
 
     def begin(self) -> None:
@@ -135,7 +138,8 @@ class WorkspaceRecord(MemoryRecord):
     def state_key(self) -> Hashable:
         """What every derived value rests on: the lines held and the revision's fields."""
         steps = None if self.steps is None else json.dumps(self.steps, sort_keys=True, default=str)
-        return (len(self.lines), steps, self.opened_from, self.outcome, self.purpose)
+        defaults = json.dumps(self.defaults, sort_keys=True, default=str)
+        return (len(self.lines), steps, self.opened_from, self.outcome, self.purpose, defaults)
 
     def derived(
         self,
@@ -274,7 +278,17 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
         projections.built += 1
     held.record.begin()
+    held.record.defaults = await defaults_of(db, workspace)
     return held.record
+
+
+async def defaults_of(db: AsyncSession, workspace: Workspace) -> dict[str, Any]:
+    """The thresholds the data Workspace starts from: what the Platform and the project set,
+    as its open Run was opened with them."""
+    from management.workspace.configuration import in_use
+
+    used = await in_use(db, workspace)
+    return {field: used[f"data.{field}"] for field in SETTABLE}
 
 
 async def written(db: AsyncSession, app_state, workspace_id: UUID, record: WorkspaceRecord) -> None:

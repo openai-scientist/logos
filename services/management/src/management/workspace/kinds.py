@@ -69,6 +69,10 @@ class WorkspaceKind:
     received: Callable[..., Any] | None = None
     #: what goes on once a turn of its agent ends: the same call as ``received``
     turn_ended: Callable[..., Any] | None = None
+    #: what a new Run of it changes in what came before: ``run_opened(db, app_state, workspace,
+    #: before, after, run_id)``, ``before`` and ``after`` the configuration of the Run before and
+    #: of this one, in the transaction that opens it
+    run_opened: Callable[..., Any] | None = None
     instructions: str = ""
     #: what code counted in the open Run of the work a researcher may say they expect:
     #: ``counted(db, workspace)``, by setting of the catalogue
@@ -102,6 +106,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.jobs import readiness_level as data_readiness
     from management.workspace.data.jobs import rows_at as data_rows
     from management.workspace.data.phase_hooks import entered as data_entered
+    from management.workspace.data.service import stale_after_defaults as data_stale_after_defaults
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
     from management.workspace.design.assistant import phase_reader as design_phase
@@ -123,6 +128,7 @@ def registry() -> dict[str, WorkspaceKind]:
             data_toolkit,
             {"question": "data.handoff"},
             reads_datasets=True,
+            run_opened=data_stale_after_defaults,
             plan=DATA_PLAN,
             phases=data_phases,
             facts=data_facts,

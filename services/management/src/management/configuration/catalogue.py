@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
 from logos_agent.config import EFFORTS
+from logos_data.params import SETTABLE, Params, ParamsRefused, checked_value
 from pydantic import AfterValidator, Field, TypeAdapter, ValidationError
 
 PLATFORM, PROJECT, WORKSPACE = "platform", "project", "workspace"
@@ -181,6 +182,29 @@ CATALOGUE: Mapping[str, Setting] = {
     )
 }  # fmt: skip
 
+
+def _threshold(field: str) -> Setting:
+    """A threshold of the data check suite as a default a Platform or a project gives its data
+    Workspaces: its type and default are the suite's own (``logos_data.params.Params``). A
+    Workspace changes it in its record, with a reason, never here."""
+    info = Params.model_fields[field]
+
+    def held(value: Any) -> Any:
+        try:
+            return checked_value(field, value)
+        except ParamsRefused as error:
+            raise ValueError(str(error)) from error
+
+    return Setting(
+        f"data.{field}", Annotated[info.annotation, AfterValidator(held)], info.default, "run",
+        field.replace("_", " ").capitalize(),
+        "A threshold of the data checks, as every data Workspace starts with it. A Workspace "
+        "changes it with a reason, and what its old value made is marked stale.",
+        scopes=(PLATFORM, PROJECT), kinds=("data",),
+    )  # fmt: skip
+
+
+CATALOGUE = {**CATALOGUE, **{f"data.{f}": _threshold(f) for f in SETTABLE}}
 
 #: The settings that say how much work the researcher expects; what a Run did is counted against
 #: them, and they never stop it.

@@ -280,3 +280,68 @@ async def test_the_sandbox_holds_the_table_after_the_recipe_but_not_for_the_blin
     assert "y" not in clean.columns  # the outcome stays out, as in features.parquet
     assert set(clean.columns) - set(raw.columns) <= set(box.columns)  # its flags may be named
     assert CLEAN not in blind.files and blind.files[FEATURES] == box.files[FEATURES]
+
+
+async def test_the_project_gives_the_default_thresholds_and_a_new_run_marks_what_they_made(
+    harness: Harness,
+):
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client, sealed=False)
+        configuration = f"{s.base.removesuffix('/workspaces')}/configuration"
+        # a project may not loosen an integrity rule, and a Workspace sets its own in its record
+        loose = await client.patch(
+            configuration, json={"version": 0, "set": {"data.min_cell": 3}}, headers=s.headers
+        )
+        assert loose.status_code == 422 and "integrity rule" in loose.text
+        here = await client.patch(
+            f"{s.base}/{ws['id']}/configuration",
+            json={"version": 0, "set": {"data.min_cell": 8}}, headers=s.headers,
+        )  # fmt: skip
+        assert here.status_code == 422, here.text
+        runs = f"{s.base}/{ws['id']}/runs"
+        if not [r for r in (await client.get(runs)).json()["data"] if r["status"] == "running"]:
+            opened = await client.post(runs, json={"title": "First"}, headers=s.headers)
+            assert opened.status_code == 201, opened.text
+        saved = await client.patch(
+            configuration, json={"version": 0, "set": {"data.min_cell": 8}}, headers=s.headers
+        )
+        assert saved.status_code == 200, saved.text
+        # the open Run keeps the defaults it was opened with
+        async with harness.factory() as db:
+            assert await min_cell_of(harness.app.state, db, UUID(ws["id"])) == 5
+        (run,) = [r for r in (await client.get(runs)).json()["data"] if r["status"] == "running"]
+        ended = await client.post(
+            f"{s.base}/{ws['id']}/runs/{run['id']}/finish", headers=s.headers,
+            json={"status": "stopped", "reason": "new defaults"},
+        )  # fmt: skip
+        assert ended.status_code == 200, ended.text
+        made = await client.post(
+            f"{s.base}/{ws['id']}/runs", json={"title": "Again"}, headers=s.headers
+        )
+        assert made.status_code == 201, made.text
+        async with harness.factory() as db:
+            assert await min_cell_of(harness.app.state, db, UUID(ws["id"])) == 8
+        stale = [r for r in await records(harness, ws["id"]) if r.kind == "object.stale"]
+        assert stale and all("default of min_cell changed" in r.payload["summary"] for r in stale)
+
+        # the Workspace's own change wins over the project's default, and a later default of the
+        # same threshold marks nothing it made
+        own = await client.post(
+            f"{base}/params", headers=s.headers,
+            json={"field": "min_cell", "value": 12, "reason": "the ethics board asks for it"},
+        )  # fmt: skip
+        assert own.status_code in (200, 201), own.text
+        await client.patch(
+            configuration, json={"version": 1, "set": {"data.min_cell": 9}}, headers=s.headers
+        )
+        marked = len([r for r in await records(harness, ws["id"]) if r.kind == "object.stale"])
+        second = made.json()["data"]
+        await client.post(
+            f"{s.base}/{ws['id']}/runs/{second['id']}/finish", headers=s.headers,
+            json={"status": "stopped", "reason": "again"},
+        )  # fmt: skip
+        await client.post(f"{s.base}/{ws['id']}/runs", json={"title": "Third"}, headers=s.headers)
+        async with harness.factory() as db:
+            assert await min_cell_of(harness.app.state, db, UUID(ws["id"])) == 12
+        after = len([r for r in await records(harness, ws["id"]) if r.kind == "object.stale"])
+        assert after == marked

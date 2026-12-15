@@ -438,6 +438,12 @@ async def start_run(
         ],  # fmt: skip
         based_on=[{"kind": RUN, "id": s["run_id"], "version": s["run_version"]} for s in sources],
     )
+    from management.workspace import kinds
+
+    opened = kinds.kind_of(workspace.kind).run_opened
+    if opened is not None and runs:
+        before = (runs[-1].data.get("configuration") or {}).get("values")
+        await opened(db, app_state, workspace, before or {}, settings["values"], run_id)
     return Run(run_id, workspace.id, number, row, data=data)
 
 

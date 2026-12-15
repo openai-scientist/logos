@@ -3,8 +3,9 @@
 The defaults are those the dataset stage gives its screening, so a check reads a table here as it
 does there. Every finding records the parameters of its check.
 
-A Workspace keeps its own ``Params``: the defaults with the changes of its record
-(``ParamsChange``) laid over them, in order. A change names its reason and who made it. The rules
+A Workspace keeps its own ``Params``: the defaults its record was opened under (``defaults``, the
+Platform's and the project's configuration), with the changes of its record (``ParamsChange``)
+laid over them, in order. A change names its reason and who made it. The rules
 that keep the data honest have a bound in code that no change crosses (``INTEGRITY``): a cell is
 never shown on fewer than five rows, and the false discovery rate of a correction is never looser
 than 0.01."""
@@ -239,10 +240,32 @@ class ParamsRefused(ValueError):
     """A change of ``Params`` that is not taken, with why."""
 
 
+#: The thresholds a Platform or a project may give its data Workspaces as their defaults.
+SETTABLE = tuple(f for f in Params.model_fields if f != "chart_weights")
+
+
+def checked_value(field: str, value: Any) -> Any:
+    """``value`` as ``field`` holds it, inside the bound of its integrity rule; ``ParamsRefused``
+    with why."""
+    if field not in SETTABLE:
+        raise ParamsRefused(f"no threshold {field}")
+    try:
+        new = getattr(Params(**{field: value}), field)
+    except ValueError as error:
+        raise ParamsRefused(f"{field} cannot take {value!r}") from error
+    bound = INTEGRITY.get(field)
+    if bound is not None:
+        side, limit = bound
+        if (side == "min" and new < limit) or (side == "max" and new > limit):
+            word = "below" if side == "min" else "above"
+            raise ParamsRefused(f"{field} cannot go {word} {limit:g}: an integrity rule")
+    return new
+
+
 def params_of(record: StudyRecord) -> Params:
-    """This record's ``Params``: the defaults with every ``ParamsChange`` laid over them, in
-    order."""
-    values: dict[str, Any] = {}
+    """This record's ``Params``: the defaults it was opened under, with every ``ParamsChange``
+    laid over them, in order."""
+    values: dict[str, Any] = dict(getattr(record, "defaults", None) or {})
     for change in record.items(ParamsChange):
         values[change.field] = change.new  # type: ignore[attr-defined]
     return Params(**values)
@@ -256,21 +279,8 @@ def change_params(
     The change is appended; what depends on it is marked stale by the Workspace."""
     if not reason.strip():
         raise ParamsRefused("a change of a threshold needs its reason")
-    if field not in Params.model_fields or field == "chart_weights":
-        raise ParamsRefused(f"no threshold {field}")
+    new = checked_value(field, value)
     current = params_of(record)
-    try:
-        changed = current.model_copy(update={field: value})
-        changed = Params(**changed.model_dump())  # validates the new value
-    except ValueError as error:
-        raise ParamsRefused(f"{field} cannot take {value!r}") from error
-    new = getattr(changed, field)
-    bound = INTEGRITY.get(field)
-    if bound is not None:
-        side, limit = bound
-        if (side == "min" and new < limit) or (side == "max" and new > limit):
-            word = "below" if side == "min" else "above"
-            raise ParamsRefused(f"{field} cannot go {word} {limit:g}: an integrity rule")
     old = getattr(current, field)
     if new == old:
         raise ParamsRefused(f"{field} is already {old!r}")
