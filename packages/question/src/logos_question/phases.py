@@ -1389,12 +1389,16 @@ def _context_row(
 
 
 def _question_row(record: StudyRecord, data: DataView | None, questions: list[Question]) -> Row:
-    from logos_question.data_view import unsearched, unused_leads
+    from logos_question.data_view import unopened_parts, unsearched, unused_leads
 
     found, unused = leads(record), unused_leads(record)
     # what the package still holds that opens nothing: said for the agent and the reader to see,
     # never a debt to write off one by one
-    opened = {"leads": len(found), "leads_unused": unused}
+    opened = {
+        "leads": len(found),
+        "leads_unused": unused,
+        "package_parts_unopened": unopened_parts(record),
+    }
     lead_work = []
     noted = {d.subject for d in record.items(Decision) if d.stop == LEAD}  # type: ignore[attr-defined]
     left = [c for c in unsearched(record) if f"column:{c}" not in noted]
@@ -1452,6 +1456,10 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
         work.append(_work("say what opened each question (refs), in its next version",
                           "question_propose (replaces)", bare))  # fmt: skip
     if unused:
+        if gaps := opened["package_parts_unopened"]:
+            work.append(_work("no question rests yet on these parts of the data handoff: "
+                              + ", ".join(gaps) + "; read them (question_read_data) and say "
+                              "whether one opens a direction", "question_propose"))  # fmt: skip
         work.append(_work(f"{len(unused)} of {len(found)} leads of the data handoff open no "
                           "question yet: look whether one gives a direction of its own or changes "
                           "the answer of one you hold (nothing is owed for the rest)",

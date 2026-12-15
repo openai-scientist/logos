@@ -104,10 +104,9 @@ RECORD_ANSWER = (
 )
 SOURCES = (
     "the selected Project Documents and academic literature; a literature-only Run starts here",
-    "when a data handoff is pinned, it is the first evidence of a data question: read_input "
-    "gives its overview, then read every page of topic=analyses (what the data stage computed: "
-    "tests, mined subgroups, with their statistics), findings, patterns and candidates before "
-    "you open questions, and dictionary for column meaning and timing. A lead the data "
+    "when a data handoff is pinned, it is the first evidence of a data question: "
+    "question_read_data gives all of it at once (package), each item with its id and numbers; "
+    "read it whole before you open questions, and read_input for an item in full. A lead the data "
     "stage computed but did not write up as a pattern is still a lead. When a meaning or time "
     "window for a named variable is missing, record that precise data need with "
     "question_record_data_need.",
@@ -899,10 +898,14 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
     async def question_read_data() -> Result:
-        """What the data stage settled: the data version, its columns and their confirmed roles,
-        whether a person confirmed the domain, the looks at the outcome so far, and the questions
-        the data stage left (``candidates``), how many patterns, findings and analyses its
-        handoff holds (read them with read_input by topic), what its checks found (``issues``:
+        """What the data stage settled, and its whole handoff at once (``package``): the
+        dictionary, every finding by kind with its numbers (relations to the outcome, drift and
+        change points over time, columns that move together, codes, limits), the patterns, the
+        subgroups and rules its mining kept, the looks, limitations, constraints, timing and the
+        directions it left. Read all of it before you open a question: each item's id is what a
+        question rests on (refs), and read_input gives an item whole. Also the data version, its
+        columns and their confirmed roles, whether a person confirmed the domain, what its checks
+        found (``issues``:
         carry them as limitations, never build a question on a column they make unusable) and
         the checks it skipped for want of an outcome. Consult this when the Run has a data
         input. In a literature-only Run, frame a question from the selected documents and
@@ -936,6 +939,8 @@ def question_toolkit(context) -> list[ToolSpec]:
                 },
                 "leads": data_view.leads(record),
                 "leads_unused": data_view.unused_leads(record),
+                "package": data_view.package_map(record),
+                "package_parts_unopened": data_view.unopened_parts(record),
                 "issues": [
                     {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
                     for i in data.issues

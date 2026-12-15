@@ -391,6 +391,11 @@ def test_a_rule_found_both_ways_is_one_lead_and_a_drift_is_a_lead():
     held = SimpleNamespace(facts=facts)
     assert list(data_view.leads(held)) == ["finding-d", "run-r#a=1 -> b=1"]
     assert data_view._reversed("run-r#a=1 -> b=1") == "run-r#b=1 -> a=1"
+    # the whole package at once, each part named, and what no question rests on is seen
+    shown = data_view.package_map(held)
+    assert [f["id"] for f in shown["findings_by_kind"]["drift"]] == ["finding-d", "finding-c"]
+    assert list(shown["mined"]) == ["run-r#a=1 -> b=1"]
+    assert data_view.parts(held) == {"finding-d": "drift", "run-r#a=1 -> b=1": "rule"}
 
 
 def test_an_open_question_is_revised_with_its_refs_and_the_chosen_one_is_not():

@@ -257,6 +257,79 @@ def evidence_ids(record: StudyRecord) -> dict[str, str]:
     return found
 
 
+def _scalars(values: Any) -> dict[str, Any]:
+    """The numbers and words of a finding's statistics or counts, without the nested tables."""
+    if not isinstance(values, Mapping):
+        return {}
+    return {k: v for k, v in values.items() if isinstance(v, (int, float, str, bool)) or v is None}
+
+
+def package_map(record: StudyRecord) -> dict[str, Any]:
+    """The whole data handoff at once, each item with its id, columns and numbers, so the study
+    starts from all of it: the dictionary, every finding by kind (the outcome's relations, how
+    columns move with time, change and with each other, their codes and limits), the patterns,
+    the subgroups and rules the mining kept, the looks, the limitations and constraints, the
+    timing settled and the directions the data stage left. ``read_input`` gives an item whole."""
+    facts = getattr(record, "facts", None) or facts_of(record)
+    by_kind: dict[str, list[dict[str, Any]]] = {}
+    for f in facts.get("findings") or []:
+        by_kind.setdefault(str(f.get("kind")), []).append({
+            "id": f.get("id"), "columns": f.get("columns"), "status": f.get("status"),
+            "part": f.get("part"), "reads_outcome": f.get("reads_outcome"),
+            "counts": _scalars(f.get("counts")), "statistics": _scalars(f.get("statistics")),
+        })  # fmt: skip
+    mined = {}
+    for a in facts.get("analyses") or []:
+        mined |= _found(a["id"], a.get("output") or {})
+    return {
+        "dictionary": facts.get("dictionary") or [],
+        "outcome": facts.get("outcome"),
+        "roles": facts.get("roles") or {},
+        "findings_by_kind": by_kind,
+        "patterns": facts.get("patterns") or [],
+        "mined": {k: v for k, v in mined.items() if k in leads(record) or " -> " not in k},
+        "analyses": [
+            {"id": a.get("id"), "command": str(a.get("command") or "").splitlines()[0][:200]}
+            for a in facts.get("analyses") or []
+        ],
+        "looks": [
+            {"id": x.get("id"), "check": x.get("check"), "columns": x.get("columns")}
+            for x in facts.get("looks") or []
+        ],
+        "limitations": facts.get("limitations") or [],
+        "constraints": facts.get("data_constraints") or [],
+        "transformations": facts.get("transformations") or [],
+        "timing": facts.get("timing") or [],
+        "directions_left": facts.get("candidates") or [],
+    }
+
+
+def parts(record: StudyRecord) -> dict[str, str]:
+    """Each lead of the data handoff (what its own tests kept) and each limitation, by the part
+    of the package it is (a kind of finding, pattern, subgroup, rule), so what no question uses
+    is seen."""
+    facts = getattr(record, "facts", None) or facts_of(record)
+    kind = {str(f["id"]): str(f.get("kind")) for f in facts.get("findings") or [] if f.get("id")}
+    out = {
+        k: "rule" if " -> " in k else "subgroup" if "#" in k else kind.get(k, "pattern")
+        for k in leads(record)
+    }
+    out |= {str(x["id"]): "limitation" for x in facts.get("limitations") or [] if x.get("id")}
+    return out
+
+
+def unopened_parts(record: StudyRecord) -> list[str]:
+    """The parts of the data handoff no open question rests on (a kind of finding, patterns,
+    subgroups, rules, limitations): shown beside the questions, never owed."""
+    from logos_question import proposals
+
+    used = {r for q in proposals.questions(record) for r in q.refs}
+    used |= {_reversed(r) for r in used}
+    held = parts(record)
+    opened = {held[r] for r in used if r in held}
+    return sorted(set(held.values()) - opened)
+
+
 def evidence_of(record: StudyRecord, ids: list[str]) -> dict[str, Any]:
     """The items of the data handoff named by ``ids``, whole, so a reader checks a claim on
     them: a pattern, a finding with its numbers, an analysis with its command and output, a
