@@ -38,8 +38,6 @@ from logos_execution.family import few_units
 from management.workspace import objects
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.sandbox import client_and_options
-from management.workspace.data.sandbox import image as sandbox_image
 from management.workspace.design.routes import settle_reviews
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
@@ -49,6 +47,8 @@ from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
 from management.workspace.ready import READY
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.sandbox import client_and_options
+from management.workspace.sandbox import image as sandbox_image
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import add_member

@@ -141,9 +141,9 @@ from management.skills.service import seed_on_start
 from management.workspace.configuration_routes import (
     admin_router as admin_configuration_router,
 )
-from management.workspace.data.sandbox import reap_orphans
-from management.workspace.data.sandbox import registry as sandbox_registry
 from management.workspace.router import router as workspaces_router
+from management.workspace.sandbox import reap_orphans
+from management.workspace.sandbox import registry as sandbox_registry
 from management.workspace.turns import Spending
 
 logger = logging.getLogger("management.http")

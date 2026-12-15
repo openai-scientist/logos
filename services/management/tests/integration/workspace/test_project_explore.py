@@ -13,6 +13,7 @@ import pytest
 from sqlalchemy import select
 
 from management.datasets.models import DatasetVersion
+from management.explore import explanations
 from management.explore.models import ProjectExploreStep
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.identity import login, mutation_headers
@@ -26,6 +27,14 @@ from tests.integration.workspace.test_workspace_formulator import (
     _explorer,
     _model,  # noqa: F401 - the autouse fixture
 )
+
+
+@pytest.fixture(autouse=True)
+async def _explanations_written(harness):
+    """An answer's explanation is written in the background: it ends before the database."""
+    yield
+    await asyncio.gather(*explanations.running.values(), return_exceptions=True)
+
 
 DIALOG = [
     {"role": "system", "content": "SECRET-SYSTEM"},
@@ -152,8 +161,6 @@ async def test_data_reference_selection_is_passed_to_formulator_and_revalidated(
 
 
 async def test_detailed_explanation_background_and_rewrite(harness):
-    from management.explore import explanations
-
     gate = asyncio.Event()
     requests = []
     fail = False
@@ -619,7 +626,11 @@ async def test_streamed_data_ask_reports_only_observed_work_and_sources(harness)
         events = [(frame[0].removeprefix("event: "), json.loads(frame[1][6:])) for frame in frames]
         progress = [event for name, event in events if name == "progress"]
         assert [event["type"] for event in progress] == [
-            "route", "retrieve", "synthesize", "code", "summary"
+            "route",
+            "retrieve",
+            "synthesize",
+            "code",
+            "summary",
         ]
         assert progress[1]["sources"] == [{"id": version, "label": "Bank", "kind": "dataset"}]
         assert events[-1][0] == "result" and events[-1][1]["status"] == "ok"

@@ -47,11 +47,11 @@ from logos_execution.plan import run_plan
 
 from management.core.errors import APIError
 from management.workspace.data.jobs import min_cell_of
-from management.workspace.data.sandbox import disclosure
 from management.workspace.execution import service
 from management.workspace.exposure import OPEN, STRICT, scope_of
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.sandbox import disclosure
 
 MAX_ITEMS = 50
 MAX_TABLES, MAX_ROWS, MAX_COLUMNS, CELL_CHARS = 8, 100, 12, 80
@@ -337,7 +337,7 @@ async def _run_once(
     from agents.sandbox import Manifest
     from agents.sandbox.entries import File
 
-    from management.workspace.data.sandbox import client_and_options
+    from management.workspace.sandbox import client_and_options
 
     found = client_and_options(app_state)
     if found is None:

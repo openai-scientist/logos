@@ -55,6 +55,9 @@ class WorkspaceKind:
     #: the same rows, for code a Workspace downstream writes: ``rows(app_state, workspace_id,
     #: version, columns, comparisons, actor)`` gives the table, its outcome and the looks to keep
     rows: Callable[..., Any] | None = None
+    #: the fewest rows a figure made from those rows may rest on: ``min_cell(app_state, db,
+    #: workspace_id)``, the rule of the Workspace that holds them
+    min_cell: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
     #: a completed Run hands on only through the kind's completion, after its independent review
@@ -102,6 +105,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from logos_question.phases import PLAN as QUESTION_PLAN
 
     from management.workspace.data.agent import phase_access as data_phases
+    from management.workspace.data.jobs import min_cell_of as data_min_cell
     from management.workspace.data.jobs import mine_at as data_mine
     from management.workspace.data.jobs import readiness_level as data_readiness
     from management.workspace.data.jobs import rows_at as data_rows
@@ -135,6 +139,7 @@ def registry() -> dict[str, WorkspaceKind]:
             readiness=data_readiness,
             mine=data_mine,
             rows=data_rows,
+            min_cell=data_min_cell,
             entered=data_entered,
             prepare_completion=_data_completion,
             tutor_tools=frozenset(

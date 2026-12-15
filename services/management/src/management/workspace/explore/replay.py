@@ -20,10 +20,10 @@ from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.data.lifecycle import HANDOFF
-from management.workspace.data.sandbox import client_and_options
 from management.workspace.explore import rules, service
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import study_writes
+from management.workspace.sandbox import client_and_options
 
 #: The most cells one move runs again, the newest questions first; the others are listed skipped.
 MAX_REPLAYED = 50

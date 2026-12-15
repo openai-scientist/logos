@@ -15,8 +15,8 @@ from logos_dataset import charts
 
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.sandbox import image
 from management.workspace.record import Actor
+from management.workspace.sandbox import image
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,

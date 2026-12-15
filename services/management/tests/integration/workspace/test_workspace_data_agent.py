@@ -27,7 +27,8 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.ask import OWN_WORDS_NEXT
 from management.workspace.data import fetch
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.sandbox import NO_CODE_TEXT, image
+from management.workspace.data.sandbox import NO_CODE_TEXT
+from management.workspace.sandbox import image
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login

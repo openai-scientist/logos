@@ -5,8 +5,8 @@ from uuid import UUID
 
 from logos_data.params import Params
 
-from management.workspace.data.sandbox import disclosure
 from management.workspace.record import append_record, study_writes
+from management.workspace.sandbox import disclosure
 from management.workspace.turns import continuation
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace

@@ -37,7 +37,6 @@ from management.datasets.models import DatasetVersion
 from management.projects.settings_service import effective_section
 from management.workspace import objects
 from management.workspace.data.lifecycle import HANDOFF
-from management.workspace.data.sandbox import client_and_options
 from management.workspace.data.tables import ParentUnreadable, cached_parent
 from management.workspace.explore import catalog, issues, rules
 from management.workspace.explore.sandbox_run import Rerun, SandboxFailed, rerun
@@ -49,6 +48,7 @@ from management.workspace.model_lease import (
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
+from management.workspace.sandbox import client_and_options
 
 logger = logging.getLogger("management.workspace.explore")
 

@@ -100,7 +100,7 @@ async def _sandbox(
     from agents.sandbox import Manifest
     from agents.sandbox.entries import File
 
-    from management.workspace.data.sandbox import client_and_options
+    from management.workspace.sandbox import client_and_options
 
     found = client_and_options(app_state)
     if found is None:

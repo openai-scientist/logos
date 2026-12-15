@@ -12,13 +12,7 @@ from logos_agent import ShellRun
 from management.workspace.data import service, store
 from management.workspace.data.agent import CLAIM_LOWERED
 from management.workspace.data.jobs import min_cell_of
-from management.workspace.data.sandbox import (
-    CLEAN,
-    EXPLORATION,
-    FEATURES,
-    RUN_LOOK,
-    data_sandbox,
-)
+from management.workspace.data.sandbox import CLEAN, EXPLORATION, FEATURES, RUN_LOOK, data_sandbox
 from management.workspace.models import Workspace
 from management.workspace.record import core_id
 from tests.helpers.harness import Harness

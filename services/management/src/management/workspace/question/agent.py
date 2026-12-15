@@ -683,9 +683,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         from logos_data.objects import Look
         from logos_dataset.runs import add_run
 
-        from management.workspace import kinds
-        from management.workspace.data import sandbox
-        from management.workspace.data.jobs import min_cell_of
+        from management.workspace import kinds, sandbox
         from management.workspace.exposure import OPEN, scope_of
         from management.workspace.record import parse
 
@@ -699,8 +697,11 @@ def question_toolkit(context) -> list[ToolSpec]:
             if source is None or not held.pinned or version is None:
                 raise Refused("No data handoff is pinned: there are no rows to analyse.")
             # the output answers to the data's own exposure, not to this Workspace's
+            min_cell = kinds.kind_of(source.kind).min_cell
+            if min_cell is None:
+                raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
             policy = sandbox.disclosure(
-                await min_cell_of(context.app_state, db, source.id),
+                await min_cell(context.app_state, db, source.id),
                 open_=await scope_of(db, source) == OPEN,
             )
         rows = kinds.kind_of(source.kind).rows

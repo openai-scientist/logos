@@ -76,6 +76,7 @@ from sqlalchemy import func, select
 
 from management.core.errors import APIError
 from management.workspace import answer_check, objects
+from management.workspace import sandbox as shared_sandbox
 from management.workspace.configuration import critic_of
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
@@ -997,7 +998,7 @@ async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
 async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> Any:
     """The SDK's sandbox, started with the tables the run held (by their sha256): the outcome's
     rows are read through the seal's gate again, a new ``Look``."""
-    found = data_sandbox_module.client_and_options(app_state)
+    found = shared_sandbox.client_and_options(app_state)
     if found is None:
         return "unavailable"
     tables = run.get("tables") or {}
@@ -1037,7 +1038,7 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
         "utf-8", "replace"
     )
     now = await _work_on(context, actor, data_sandbox_module.features)
-    policy = data_sandbox_module.disclosure(now["min_cell"])
+    policy = shared_sandbox.disclosure(now["min_cell"])
     shown = judge(text, run["command"], policy, frozenset(now["columns"]))
     usable = shown.execution_status == "succeeded" and shown.output_status != "withheld"
     return shown.output if usable else None

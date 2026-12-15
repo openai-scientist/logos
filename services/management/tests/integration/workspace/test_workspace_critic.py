@@ -22,9 +22,9 @@ from management.workspace.data import critic as critic_module
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.lifecycle import recipe_id
-from management.workspace.data.sandbox import image
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, object_id, study_writes
+from management.workspace.sandbox import image
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (

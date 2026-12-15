@@ -124,7 +124,7 @@ def _local_sandbox(harness: Harness) -> None:
     if sys.platform == "win32":
         from types import SimpleNamespace
 
-        from management.workspace.data.sandbox import client_and_options
+        from management.workspace.sandbox import client_and_options
 
         found = client_and_options(SimpleNamespace())
         if found is None:

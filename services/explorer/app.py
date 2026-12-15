@@ -28,8 +28,8 @@ from typing import Any
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 import anyio
-import numpy as np
 import httpx
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
@@ -638,7 +638,7 @@ def _value_step(values: pd.Series) -> float | None:
 
 
 def _is_histogram(chart: dict[str, Any]) -> bool:
-    return bool(re.search(r"histogram", str(chart.get("chart_type") or ""), re.I))
+    return bool(re.search(r"histogram", str(chart.get("chart_type") or ""), re.IGNORECASE))
 
 
 def _bin_histogram(frame: pd.DataFrame, chart: dict[str, Any]) -> dict[str, Any] | None:
@@ -663,7 +663,7 @@ def _bin_histogram(frame: pd.DataFrame, chart: dict[str, Any]) -> dict[str, Any]
         # Whole numbers on a common step (scores of 10, 20, … 100): a bar per value, so no
         # bin is empty only because it falls between two values.
         width, start = step, low
-        count = int(round((high - low) / step)) + 1
+        count = round(float(high - low) / step) + 1
         index = ((values - start) / width).round().astype(int)
         labels = [_number(start + i * width) for i in range(count)]
     else:

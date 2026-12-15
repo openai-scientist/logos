@@ -212,7 +212,8 @@ SUMMARIES = {QUEUED: "queued", FINISHED: "finished", FAILED: "failed"}
 
 
 def _job_summary(kind: str, state: str, extra: dict[str, Any]) -> str:
-    """Human-readable summary for Study Record job events (counts and names only, never cell values)."""
+    """Human-readable summary for Study Record job events: counts and names only, never cell
+    values."""
     if state == FAILED:
         err = extra.get("error")
         return f"Job {kind} failed: {err}." if err else f"Job {kind}: failed."

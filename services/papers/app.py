@@ -9,9 +9,9 @@ import json
 import logging
 import math
 import os
+import re
 import tempfile
 import time
-import re
 import urllib.error
 import urllib.request
 from contextlib import asynccontextmanager
@@ -113,7 +113,7 @@ def embedding_config() -> dict:
         headers={"X-Papers-Token": os.environ.get("PAPERS_SERVICE_TOKEN", "")},
     )
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:  # noqa: S310 - internal URL
+        with urllib.request.urlopen(request, timeout=5) as response:
             answer = json.loads(response.read())
     except (OSError, ValueError):
         logger.warning("Could not read the embedding settings from management")
@@ -190,7 +190,7 @@ class RemoteEmbedding:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
+            with urllib.request.urlopen(request, timeout=120) as response:
                 return json.loads(response.read())
         except urllib.error.HTTPError as exc:
             raise HTTPException(502, provider_error(self.provider, exc)) from exc
@@ -226,7 +226,7 @@ class HuggingFaceEmbedding(RemoteEmbedding):
             {"Authorization": f"Bearer {self.api_key}"},
         )
         if not isinstance(values, list):
-            raise ValueError("Unexpected feature-extraction answer")
+            raise TypeError("Unexpected feature-extraction answer")
         return [self._pool(item) for item in values]
 
     @staticmethod

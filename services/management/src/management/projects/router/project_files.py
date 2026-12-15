@@ -33,8 +33,8 @@ from management.infra.file_store import (
     safe_filename,
 )
 from management.papers.models import PaperEvidence, PaperIndex, PaperProfile
-from management.papers.service import index_supported
 from management.projects import classification
+from management.projects.indexable import index_supported
 from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import DocumentClassification, ProjectFile
 from management.research.models import ResearchRun

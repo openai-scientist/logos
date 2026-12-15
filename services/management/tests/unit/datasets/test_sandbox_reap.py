@@ -4,7 +4,7 @@ proxy lists no container, so nothing else is looked for; those of this start sta
 
 from types import SimpleNamespace
 
-from management.workspace.data import sandbox
+from management.workspace import sandbox
 
 
 class Engine:
