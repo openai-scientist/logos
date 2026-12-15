@@ -381,6 +381,17 @@ class Live(api.Platform):
     async def use_again(self, workspace: str) -> None:
         """Set what the project spent before this run apart: only this run's is checked."""
         usage = await self.call("GET", f"/projects/{self.project}/spending/usage")
+        budget = usage.get("budget") or {}
+        self.monitor.line(
+            f"dự án dùng lại: còn {budget.get('remaining')} token trong tháng "
+            f"({budget.get('status')})"
+        )
+        if budget.get("enforced") and budget.get("status") == "exceeded":
+            # every turn would be refused: stop before spending on a run that cannot go on
+            raise RuntimeError(
+                "the reused project spent its monthly token limit: a Project Manager raises it "
+                "in Settings → Spending before this run"
+            )
         self.spent_before = {k: usage["totals"].get(f"{k}_tokens") or 0 for k in self.spent_before}
         self.turns_before = {
             (r.get("payload") or {}).get("turn_id")
