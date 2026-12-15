@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, Literal
 
 from logos_agent import Refused, Result, ToolSpec, answer_of, tool
 from pydantic import BaseModel, Field
@@ -23,12 +23,14 @@ from management.workspace.models import Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
 PROPOSED = "configuration.proposed"
-#: When a value chosen now is first in force, by how its setting applies.
+#: When a value chosen now is first in force, by how its setting applies: the card says it
+#: before the researcher chooses.
 APPLIES = {
     "run": "from the next Run; the open Run keeps what it opened with",
     "design": "in designs made from now on; a design already made keeps its own",
     "now": "from the next step that reads it",
 }
+WHEN = {"run": "next_run", "design": "new_designs", "now": "next_step"}
 
 
 class ProposedValue(BaseModel):
@@ -49,6 +51,8 @@ def _problem(workspace: Workspace, arguments: Mapping[str, Any]) -> str | None:
         return f"{key} is not a setting of this Workspace"
     if WORKSPACE not in setting.scopes:
         return f"{key} is set by the {' or the '.join(setting.scopes)}, not in a Workspace"
+    if arguments.get("applies") != WHEN[setting.applies]:
+        return f"{key} applies {APPLIES[setting.applies]}: give applies={WHEN[setting.applies]}"
     if not str(arguments.get("evidence") or "").strip():
         return "name what in this work shows the change is needed"
     options = arguments.get("options") or []
@@ -78,26 +82,30 @@ def toolkit(context) -> list[ToolSpec]:
         asks=problem,
         waits=lambda _arguments: True,
         words=["chosen", "setting", "applies", "response", "answer", "version"],
-        title="Propose a change of the configuration: {setting}",
+        title="Propose a change of this Workspace's configuration: {setting}",
     )
     async def propose_setting(
-        setting: str, reason: str, evidence: str, options: list[ProposedValue]
+        setting: str,
+        reason: str,
+        evidence: str,
+        applies: Literal["next_run", "new_designs", "next_step"],
+        options: list[ProposedValue],
     ) -> Result:
         """Propose that this Workspace change a setting of its configuration for the work to
         come, when this work shows the value in force does not fit the study: ``evidence`` names
         what showed it (a count against what the researcher expected, a result, a refusal), and
         ``reason`` why another value serves the study better. Offer the value in force and the
-        values you would change it to, each with what it changes. Nothing changes unless the
+        values you would change it to, each with what it changes, and ``applies``: when a chosen
+        value is first in force (the setting's own; a wrong one is refused with the right one).
+        The change is this Workspace's, never the project's. Nothing changes unless the
         researcher chooses a value; their own words are an answer to act on, not a value."""
         given = answer_of()
         if given is None:
             async with study_reads(context.app_state, context.workspace_id) as db:
                 workspace = await db.get(Workspace, context.workspace_id)
-                raise Refused(
-                    _problem(workspace, {"setting": setting, "evidence": evidence,
-                                         "options": [o.model_dump() for o in options]})
-                    or "the researcher gave no answer"
-                )  # fmt: skip
+                given_now = {"setting": setting, "evidence": evidence, "applies": applies,
+                             "options": [o.model_dump() for o in options]}  # fmt: skip
+                raise Refused(_problem(workspace, given_now) or "the researcher gave no answer")
         response, text = given["response"], str(given.get("text") or "")
         applies = APPLIES[CATALOGUE[setting].applies]
         data: dict[str, Any] = {"setting": setting, "response": response, "applies": applies}

@@ -490,7 +490,7 @@ def platform_method(y, out):
         else "Difference of the two means or shares" if side is not None
         else "Mean or share over the rows"
     )  # fmt: skip
-    half = float(stats.t.ppf(0.975, df)) * se if np.isfinite(se) else float("nan")
+    half = float(stats.t.ppf(1 - float(PLAN.get("alpha") or 0.05) / 2, df)) * se if np.isfinite(se) else float("nan")
     out["estimate"] = {
         **facts,
         "df": float(df),

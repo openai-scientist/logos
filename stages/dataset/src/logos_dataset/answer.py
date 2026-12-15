@@ -72,12 +72,14 @@ def read_answer(
     rows_read: int,
     effects: Mapping[str, Any] | None,
     units: Collection[str],
+    min_cell: int | None = None,
 ) -> Reading:
-    """Which column counts, the small groups, and the summary of ``result``."""
+    """Which column counts, the small groups, and the summary of ``result``. ``min_cell``: the
+    smallest group shown as it is, the project's threshold (the suite's own when None)."""
     intent = chart_intent or {}
     n_col = _n_column(result)
     x, y, color = _roles(result, intent)
-    min_cell = Params().min_cell
+    min_cell = Params().min_cell if min_cell is None else min_cell
     flags: list[str] = []
     small: list[str] = []
     keys = set(((effects or {}).get("grain") or {}).get("keys") or [])

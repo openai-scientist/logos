@@ -263,7 +263,8 @@ async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_
         ]  # fmt: skip
         proposal = {
             "setting": DEPTH, "reason": "the kept studies disagree on the effect",
-            "evidence": "2 of 9 kept studies were read in full", "options": options,
+            "evidence": "2 of 9 kept studies were read in full", "applies": "next_run",
+            "options": options,
         }  # fmt: skip
         elsewhere = {**proposal, "setting": "execution.run_minutes_limit"}
         s.model = ScriptedModel([
@@ -306,3 +307,13 @@ async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_
             ("answer", None),
         ]
         assert made[0]["evidence"] == "2 of 9 kept studies were read in full"
+
+
+async def test_giving_back_a_setting_that_does_not_exist_is_refused(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        project = f"{s.base.removesuffix('/workspaces')}/configuration"
+        refused = await client.patch(
+            project, json={"version": 0, "unset": ["agent.modle"]}, headers=s.headers
+        )
+        assert refused.status_code == 422 and "agent.modle" in refused.text

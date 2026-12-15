@@ -169,7 +169,7 @@ def decide(
                 key=t.key,
                 conclusion=conclusion,
                 text=TEXTS[conclusion],
-                interval=t.evidence.interval(),
+                interval=t.evidence.interval(1 - alpha),
                 estimate=t.evidence.estimate,
                 p=raw[t.key],
                 p_adjusted=adjusted[t.key],
@@ -182,7 +182,7 @@ def decide(
     for t in tests:
         if t.key in decisions:
             continue
-        low, high = t.evidence.interval()
+        low, high = t.evidence.interval(1 - alpha)
         if t.rule.template == "stability":
             # the mean stability over the resamples is read against the threshold (Hennig 2007)
             conclusion = apply(t.rule, t.evidence.estimate, t.evidence.estimate)

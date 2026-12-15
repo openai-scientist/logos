@@ -124,3 +124,14 @@ def test_a_spread_of_origins_is_shown_not_tested_and_a_description_reads_its_pre
 def test_only_comparison_rules_have_tests():
     with pytest.raises(ValueError):
         behind(Rule(template="precision", target=0.1, text="t"), spread([1.0]))
+
+
+def test_the_interval_shown_is_at_the_level_the_plan_tests_at():
+    evidence = registered(0.03, 0.03 - 1.959963984540054 * 0.01,
+                          0.03 + 1.959963984540054 * 0.01, n=100)  # fmt: skip
+    claimed = [Claimed(key="k", design="d", member="H1", rule=SIGN, evidence=evidence)]
+    [usual] = decide(claimed, within={}, family=None, level="confirmation")
+    [strict] = decide(claimed, within={}, family=None, level="confirmation", alpha=0.01)
+    assert usual.interval == pytest.approx(evidence.interval(0.95))
+    assert strict.interval == pytest.approx(evidence.interval(0.99))
+    assert strict.interval[0] < usual.interval[0]

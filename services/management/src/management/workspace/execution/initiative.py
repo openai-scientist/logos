@@ -296,6 +296,8 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = F
         except APIError as error:
             # no model, the budget spent, or the researcher asked first: the work stands without
             logger.info("the assistant was not asked (%s): %s", moment.key, error.code)
+            if guided:
+                return  # the go-on was for this step: the next waits for the researcher
         else:
             return
     if review_due(state) and held:

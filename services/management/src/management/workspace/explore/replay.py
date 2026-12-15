@@ -16,6 +16,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.data.lifecycle import HANDOFF
@@ -117,8 +118,9 @@ async def advance(
         )
         if before.get("code") and str(before.get("output_variable") or "").isidentifier():
             failed = await service.rerun_into(
-                cell, sandbox, table, str(before.get("question") or ""), len(frame), units
-            )
+                cell, sandbox, table, str(before.get("question") or ""), len(frame), units,
+                (await effective(db, workspace.project_id, workspace.id)).values["data.min_cell"],
+            )  # fmt: skip
         else:
             failed = ("error.no_code", {})
         if failed is not None:

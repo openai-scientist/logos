@@ -728,20 +728,7 @@ async def prepare_completion(
         latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), revision)
         record = await store.load(writes, app_state, held)
         await at_revision(app_state, writes, record, latest)
-        review = await critic.latest(writes, held)
-        if review is None or review["critique"]["state"] not in final_review.REVIEWED:
-            raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
-        changed = review["state"] == "stale"
-        findings = review["critique"].get("disagreements", [])
-        verified_repairs = any(
-            (decision := finding.get("resolved") or {}).get("choice") == "fixed"
-            and decision.get("evidence")
-            for finding in findings
-        )
-        final_review.require_repairs(changed, restatement, verified_repairs)
-        final_review.require_clear(
-            critic.open_blockers(review, service.purpose_of(record), include_stale=True)
-        )
+        reviewed = await reviewed_terms(writes, held, record, restatement)
         if await lifecycle.published_from_recipe(writes, held, revision):
             rows = await writes.scalars(
                 select(StudyRecord).where(
@@ -767,22 +754,7 @@ async def prepare_completion(
         contract = service.research_contract(record)
         if not contract:
             raise APIError(409, "NO_DATA_HANDOFF", "Run the dataset checks before finishing")
-        contract["critic_findings"] = findings
-        contract["critic_review"] = {
-            "object_id": review["object_id"],
-            "version": review["version"],
-            "state": "repaired" if changed else review["critique"]["state"],
-            "repair_note": restatement if changed else None,
-        }
-        contract["limitations"].extend(
-            {
-                "id": f"{review['object_id']}:{index}",
-                "kind": "critique",
-                "text": limit,
-                "columns": [],
-            }
-            for index, limit in enumerate(review["limitations"])
-        )
+        reviewed(contract)
         await _publish_assessed(
             app_state,
             writes,
@@ -844,15 +816,11 @@ async def publish_revision_as(
                 raise APIError(409, "ALREADY_PUBLISHED", f"Revision {number} is already published")
             record = await store.load(writes, app_state, held)
             await at_revision(app_state, writes, record, latest)
-            # the same rule as the completion of a Run: an open blocker is never published over
-            final_review.require_clear(
-                critic.open_blockers(
-                    await critic.latest(writes, held),
-                    service.purpose_of(record),
-                    include_stale=True,
-                )
-            )
+            # the same rule as the completion of a Run
+            reviewed = await reviewed_terms(writes, held, record, restatement)
             contract = service.research_contract(record)
+            if contract:
+                reviewed(contract)
             own_run = None
             if await runs.open_run(writes, workspace.id) is None:
                 dataset = await writes.get(Dataset, parent.dataset_id)
@@ -880,6 +848,47 @@ async def publish_revision_as(
                 )  # fmt: skip
         cleanup.pop_all()
     return version
+
+
+async def reviewed_terms(writes, held, record, restatement: str | None):
+    """The one rule every path that publishes a revision follows: an independent final review is
+    complete, work changed after it is restated with a repair shown, and no open blocker stands.
+    Returns what puts the review into the contract: its findings, its state, and its
+    limitations, a review by the agent's own model among them."""
+    review = await critic.latest(writes, held)
+    if review is None or review["critique"]["state"] not in final_review.REVIEWED:
+        raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
+    changed = review["state"] == "stale"
+    findings = review["critique"].get("disagreements", [])
+    verified_repairs = any(
+        (decision := finding.get("resolved") or {}).get("choice") == "fixed"
+        and decision.get("evidence")
+        for finding in findings
+    )
+    final_review.require_repairs(changed, restatement, verified_repairs)
+    final_review.require_clear(
+        critic.open_blockers(review, service.purpose_of(record), include_stale=True)
+    )
+    state = review["critique"]["state"]
+    limits = list(review["limitations"])
+    if state == "not_independent":
+        limits.append("The final review ran on the agent's own model, so it is not independent.")
+
+    def into(contract: dict[str, Any]) -> None:
+        contract["critic_findings"] = findings
+        contract["critic_review"] = {
+            "object_id": review["object_id"],
+            "version": review["version"],
+            "state": "repaired" if changed else state,
+            "repair_note": restatement if changed else None,
+        }
+        contract["limitations"].extend(
+            {"id": f"{review['object_id']}:{index}", "kind": "critique", "text": limit,
+             "columns": []}
+            for index, limit in enumerate(limits)
+        )  # fmt: skip
+
+    return into
 
 
 @router.post(

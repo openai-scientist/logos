@@ -203,6 +203,7 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "metrics": metrics,
         "groups": groups,
         "adjust_for": list(protocol.adjust_for),
+        "alpha": s.alpha,
     }
 
 

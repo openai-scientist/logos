@@ -134,3 +134,9 @@ def test_the_core_holds_no_text_for_a_reader():
     keys = {s for s in strings if isinstance(s, str) and s.startswith("answer.")}
     assert keys == {"answer.extremes", "answer.distribution", "answer.single", "answer.shape"}
     assert charts.lines.__kwdefaults__["x_type"] == "quantitative"
+
+
+def test_the_project_threshold_sets_which_groups_are_small():
+    result = _appointments()[["appointments", "n"]]
+    got = answer.read_answer(result, {}, 1000, {}, set(), min_cell=13)
+    assert got["small"] == ["3", "4", "7", "12"]

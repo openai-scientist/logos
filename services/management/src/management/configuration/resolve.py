@@ -17,7 +17,14 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.configuration import store
-from management.configuration.catalogue import CATALOGUE, PLATFORM, PROJECT, WORKSPACE, checked
+from management.configuration.catalogue import (
+    CATALOGUE,
+    PLATFORM,
+    PROJECT,
+    WORKSPACE,
+    Refused,
+    checked,
+)
 from management.configuration.models import ConfigVersion
 
 logger = logging.getLogger(__name__)
@@ -92,6 +99,9 @@ async def publish(
     """Publish the scope's next version with ``set_`` chosen and ``unset`` given back to the wider
     scope; what else the version holds is kept. Returns the version in force and each change
     (``from`` and ``to``; None: not set here). Nothing changed: no version is published."""
+    for key in unset:
+        if key not in CATALOGUE:
+            raise Refused(key, "there is no such setting")
     current = await store.head(db, scope, scope_id)
     before = chosen(current)
     after = {k: v for k, v in before.items() if k not in unset}

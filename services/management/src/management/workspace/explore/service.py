@@ -243,12 +243,17 @@ async def _call_explorer(app_state, request: dict[str, Any], token: str):
 
 
 def _read(
-    rerun_: Rerun, cell: Mapping[str, Any], question: str, rows_read: int, units: list[str]
+    rerun_: Rerun,
+    cell: Mapping[str, Any],
+    question: str,
+    rows_read: int,
+    units: list[str],
+    min_cell: int | None = None,
 ) -> dict[str, Any]:
     """What the cell shows of a re-run that gave a result."""
     result = rerun_.result
     intent = cell.get("chart_intent") or None
-    reading = read_answer(result, intent, rows_read, rerun_.effects, units)
+    reading = read_answer(result, intent, rows_read, rerun_.effects, units, min_cell)
     support = rerun_.effects.get("support") or {}
     if support.get("agrees") is False:
         reading["flags"].append("n_disagrees")
@@ -366,7 +371,9 @@ async def ask(
         if not cell["code"] or not output_variable.isidentifier():
             failed = ("error.no_code", {})
         else:
-            failed = await rerun_into(cell, sandbox, table, question, len(frame), units)
+            failed = await rerun_into(
+                cell, sandbox, table, question, len(frame), units, values["data.min_cell"]
+            )
     if failed is not None:
         cell.update(status="error", error_key=failed[0], error_params=failed[1])
 
@@ -394,6 +401,7 @@ async def rerun_into(
     question: str,
     rows_read: int,
     units: list[str],
+    min_cell: int | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """Run the code again and fill ``cell`` from that run; the error key when it fails."""
     try:
@@ -407,7 +415,7 @@ async def rerun_into(
     if ran.effects.get("status") != "ok" or ran.result is None:
         return "error.code_failed", {"error": str(ran.effects.get("error") or "error")[:300]}
     try:
-        shown = await run_in_threadpool(_read, ran, cell, question, rows_read, units)
+        shown = await run_in_threadpool(_read, ran, cell, question, rows_read, units, min_cell)
     except Exception as exc:  # noqa: BLE001 - a result the reading cannot take is said so
         logger.warning("explore reading failed: %s", type(exc).__name__)
         return "error.result_unreadable", {"error": type(exc).__name__}
