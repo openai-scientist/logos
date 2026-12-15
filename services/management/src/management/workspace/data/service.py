@@ -756,7 +756,9 @@ async def stale_after_defaults(
     """A Run opened with other default thresholds than the Run before (the Platform's or the
     project's configuration changed): what the old ones made is marked stale, as for a change in
     the Workspace, unless the Workspace had set that threshold itself. Nothing reruns by itself.
-    A Run opened before Runs kept their configuration ran on the suite's own defaults."""
+    A Run opened before Runs kept their configuration ran on the suite's own defaults; the first
+    Run (``before`` None) marks nothing."""
+    store.forget(app_state, workspace.id)
     if before is None:
         return 0
     record = await store.load(db, app_state, workspace)

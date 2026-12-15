@@ -40,6 +40,7 @@ from management.core.sessions import (
     require_active_principal,
 )
 from management.db.session import get_db
+from management.workspace.configuration import follow_mode
 from management.workspace.models import Workspace
 from management.workspace.runs import open_run
 
@@ -119,18 +120,20 @@ class Place:
         project = self.project_id if self.scope == WORKSPACE else None
         return (await resolve.effective(db, project)).values
 
+    async def under(self, db: AsyncSession) -> list[Workspace]:
+        """The Workspaces its choices reach."""
+        if self.workspace is not None:
+            return [self.workspace]
+        query = select(Workspace)
+        if self.scope != PLATFORM:
+            query = query.where(Workspace.project_id == self.project_id)
+        return list(await db.scalars(query))
+
     async def open_runs(self, db: AsyncSession) -> list[dict[str, Any]]:
         if self.scope == PLATFORM:
             return []
-        under = (
-            [self.workspace]
-            if self.workspace is not None
-            else list(
-                await db.scalars(select(Workspace).where(Workspace.project_id == self.project_id))
-            )
-        )
         found = []
-        for workspace in under:
+        for workspace in await self.under(db):
             if (run := await open_run(db, workspace.id)) is not None:
                 found.append(
                     {"workspace_id": str(workspace.id), "run_id": run.id, "number": run.number}
@@ -238,7 +241,12 @@ async def _publish(
             details={"version": row.version if row else 0, "changes": changes},
         )
         await db.flush()
-    return await view(db, place)
+    shown = await view(db, place)
+    if "agent.mode" in changes:  # the mode holds at once: running turns follow it, once written
+        under = await place.under(db)
+        await db.commit()
+        await follow_mode(request.app.state, under)
+    return shown
 
 
 async def _versions(db: AsyncSession, place: Place) -> list[ConfigurationVersion]:

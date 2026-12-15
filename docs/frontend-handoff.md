@@ -331,9 +331,17 @@ assistant takes up its points; a second review reads the conclusions. The phases
 record holds: there is no card to approve a move. What is left to the researcher, and needs a
 button: open the seal (with the reason), approve a deviation, write a conclusion per hypothesis,
 assemble the package. The `runs` and `read` routes stay, for a run that failed. In `guided` mode
-(`agent.mode` of the configuration) nothing of this starts by itself: each step that is due is
-recorded once as `execution.ready` (`key`, `summary`), and `POST /workspaces/{w}/execution/continue`
-takes it. Follow it on the Workspace's event stream.
+(`agent.mode` of the configuration) nothing of this starts by itself: see "Held steps" below.
+
+Held steps. In `guided` mode no work starts by itself in any Workspace: the Execution steps, the
+question's final review, the data critique, the assistant's repair of a failed dry run. Each is
+recorded once as `workspace.ready` (`key`, `summary`); `GET /workspaces/{w}/ready` lists those
+still waiting (key to summary) and `POST /workspaces/{w}/continue` with `{"key"}` starts one
+(`workspace.continued`; 409 `NOTHING_READY` when none waits under the key).
+
+One mode. A Workspace has one mode, `agent.mode` of its configuration: every session's `mode`
+shows it, `POST .../sessions` with a `mode` and `POST .../sessions/{s}/mode` publish it as the
+Workspace's own, and a mode changed in the configuration reaches running turns at once.
 
 In every Workspace with an open Run the agent may propose a lasting change of the Workspace's
 configuration with `propose_setting`: a question card (`setting`, `reason`, `evidence`, `options`

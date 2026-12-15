@@ -35,10 +35,11 @@ from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.workspace import final_review, objects, runs
 from management.workspace import phases as phase_service
+from management.workspace.configuration import mode_of
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
 from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
-from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -459,15 +460,9 @@ async def undo_step(
 
 
 async def guided(app_state, workspace_id: UUID) -> bool:
-    """Whether the Workspace works in guided mode: the mode of its latest agent session."""
+    """Whether the Workspace works in guided mode (``agent.mode``)."""
     async with study_reads(app_state, workspace_id) as db:
-        mode = await db.scalar(
-            select(AgentSession.mode)
-            .where(AgentSession.workspace_id == workspace_id)
-            .order_by(AgentSession.created_at.desc())
-            .limit(1)
-        )
-    return mode == "guided"
+        return await mode_of(db, await db.get(Workspace, workspace_id)) == "guided"
 
 
 @router.post(

@@ -26,8 +26,8 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import exposure, objects, runs, skill_context, tutor
-from management.workspace.configuration import agent_model, in_use
+from management.workspace import exposure, objects, ready, runs, skill_context, tutor
+from management.workspace.configuration import agent_model, choose_mode, follow_mode, mode_of
 from management.workspace.configuration_routes import router as configuration_router
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
 from management.workspace.data.routes import router as data_router
@@ -115,7 +115,9 @@ class InputItem(BaseModel):
 
 class SessionCreate(BaseModel):
     mode: Mode | None = Field(
-        default=None, description="The Workspace's own setting (`agent.mode`) when left out."
+        default=None,
+        description="Given: made the Workspace's mode (`agent.mode`), which every session of it "
+        "works in. Left out: the mode in force.",
     )
     role: Role = Role.ASSISTANT
 
@@ -165,6 +167,12 @@ class Decisions(BaseModel):
 class ModeChange(BaseModel):
     mode: Mode
     reason: str | None = Field(default=None, max_length=4000)
+
+
+class GoOn(BaseModel):
+    key: str = Field(
+        min_length=1, max_length=200, description="The held step, as `ready` lists it."
+    )
 
 
 class MessageCreate(BaseModel):
@@ -231,11 +239,12 @@ def workspace_item(row: Workspace) -> WorkspaceItem:
     )
 
 
-def session_item(row: AgentSession) -> SessionItem:
+def session_item(row: AgentSession, mode: str) -> SessionItem:
+    """``mode``: the Workspace's (``agent.mode``), which every session of it works in."""
     return SessionItem(
         id=row.id,
         workspace_id=row.workspace_id,
-        mode=row.mode,
+        mode=mode,
         role=row.role,
         status=row.status,
         turn_id=row.turn_id,
@@ -476,6 +485,45 @@ async def upgrade_skill(
     )
 
 
+@router.get(
+    "/{project_id}/workspaces/{workspace_id}/ready", response_model=ApiResponse[dict[str, str]]
+)
+async def held_steps(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, str]]:
+    """In guided mode, what code would start by itself and holds for you: key to what it does."""
+    await require_project_access(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    await db.commit()
+    return ok(await ready.pending(request.app.state, workspace.id))
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/continue",
+    status_code=202,
+    response_model=ApiResponse[dict[str, str]],
+)
+async def go_on(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: GoOn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, str]]:
+    """Start the step held under ``key`` (``workspace.ready``): 409 NOTHING_READY when none waits
+    under it."""
+    await _writable(db, principal, project_id)
+    workspace = await _workspace(db, project_id, workspace_id)
+    await db.commit()
+    await ready.take(request.app.state, workspace.id, principal.user.id, body.key)
+    return ok({"continued": body.key})
+
+
 @router.post(
     "/{project_id}/workspaces/{workspace_id}/sessions",
     status_code=201,
@@ -485,6 +533,7 @@ async def open_session(
     project_id: UUID,
     workspace_id: UUID,
     body: SessionCreate,
+    request: Request,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
@@ -492,16 +541,20 @@ async def open_session(
     if body.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor through the Workspace's ask")
     workspace = await _workspace(db, project_id, workspace_id)
+    if body.mode is not None:
+        await choose_mode(db, request.app.state, workspace, str(body.mode), principal.user.id)
+        await db.commit()
+        await follow_mode(request.app.state, [workspace])
+    mode = await mode_of(db, workspace)
     row = AgentSession(
         workspace_id=workspace.id,
-        mode=str(body.mode or (await in_use(db, workspace))["agent.mode"]),
         role=str(body.role),
         status="idle",
         created_by=principal.user.id,
     )
     db.add(row)
     await db.flush()
-    return ok(session_item(row))
+    return ok(session_item(row, mode))
 
 
 @router.get(
@@ -518,7 +571,8 @@ async def read_session(
     """Read the owner's session status and current turn after reconnecting."""
     await require_project_access(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
-    return ok(session_item(await _session(db, workspace, session_id, principal.user.id)))
+    row = await _session(db, workspace, session_id, principal.user.id)
+    return ok(session_item(row, await mode_of(db, workspace)))
 
 
 @router.post(
@@ -647,7 +701,7 @@ async def decide_approvals(
     session = await _session(db, workspace, session_id, principal.user.id)
     if session.status != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
-    if session.mode == Mode.GUIDED:
+    if await mode_of(db, workspace) == Mode.GUIDED:
         missing = [
             d.call_id
             for d in body.decisions
@@ -695,8 +749,10 @@ async def change_mode(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[SessionItem]:
-    """Change the session's mode at any time: a running turn follows it from its next tool call,
-    the next turns from their start. The change goes into the Study Record."""
+    """Change the mode at any time. It is the Workspace's (``agent.mode`` in its configuration,
+    the next version of which this publishes), so every session of it follows: a running turn
+    from its next tool call, the next turns from their start. The change goes into the Study
+    Record."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     await _session(db, workspace, session_id, principal.user.id)
@@ -705,8 +761,11 @@ async def change_mode(
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
-        before, row.mode = row.mode, str(body.mode)
-        running = turns_of(request.app.state).set_mode(session_id, body.mode)
+        held = await writes.get(Workspace, workspace.id)
+        before = await choose_mode(
+            writes, request.app.state, held, str(body.mode), principal.user.id
+        )
+        running = turns_of(request.app.state).busy(session_id)
         await append_record(
             writes,
             workspace.id,
@@ -723,7 +782,8 @@ async def change_mode(
             actor_kind="user",
             actor_user_id=principal.user.id,
         )
-        item = session_item(row)
+        item = session_item(row, str(body.mode))
+    await follow_mode(request.app.state, [workspace])
     return ok(item)
 
 
@@ -787,7 +847,7 @@ async def cancel_turn(
     if not await turns_of(request.app.state).cancel(session.id):
         raise APIError(409, "NOT_RUNNING", "No turn of this session is running")
     await db.refresh(session)
-    return ok(session_item(session))
+    return ok(session_item(session, await mode_of(db, workspace)))
 
 
 @router.post(

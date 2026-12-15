@@ -441,9 +441,10 @@ async def start_run(
     from management.workspace import kinds
 
     opened = kinds.kind_of(workspace.kind).run_opened
-    if opened is not None and runs:
-        before = (runs[-1].data.get("configuration") or {}).get("values")
-        await opened(db, app_state, workspace, before or {}, settings["values"], run_id)
+    if opened is not None:
+        # the Run before; None for the first, or one opened before Runs kept their configuration
+        before = ((runs[-1].data.get("configuration") or {}).get("values") or {}) if runs else None
+        await opened(db, app_state, workspace, before, settings["values"], run_id)
     return Run(run_id, workspace.id, number, row, data=data)
 
 

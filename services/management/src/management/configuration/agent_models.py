@@ -46,11 +46,17 @@ def offered(row: ModelProfile | None, values: Mapping[str, Any], name: str) -> l
 
 
 async def config_of(
-    db: AsyncSession, secret_box, role: Role, values: Mapping[str, Any]
+    db: AsyncSession,
+    secret_box,
+    role: Role,
+    values: Mapping[str, Any],
+    *,
+    kept: frozenset[str] = frozenset(),
 ) -> AgentConfig | None:
     """The endpoint, key, model and effort ``role`` runs on under ``values`` (the resolved
     settings), or None when the Platform has no usable profile for it. ``ConfigError`` when the
-    chosen model is not offered."""
+    chosen model is not offered. ``kept``: the roles whose model an open Run took from the
+    profile itself; it runs to its end on that model when the Admin changes the profile's."""
     name = PROFILE_OF[role]
     row = await profile_of(db, name)
     key = await db.scalar(
@@ -69,7 +75,7 @@ async def config_of(
         log.warning("the key of the %s model cannot be opened", name)
         return None
     model = values[f"{PREFIX[name]}.model"] or row.model
-    if model not in offered(row, values, name):
+    if PREFIX[name] not in kept and model not in offered(row, values, name):
         raise ConfigError(
             f"the model {model} is not offered by the Platform for the {PREFIX[name]}: choose "
             "another in the settings; an open Run keeps its model, so finish it first"

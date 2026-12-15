@@ -250,21 +250,6 @@ async def read_results(
     return ok(found)
 
 
-@router.post("/continue", status_code=202, response_model=ApiResponse[dict[str, Any]])
-async def go_on(
-    project_id: UUID,
-    workspace_id: UUID,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """Take the step the Workspace holds for the researcher in guided mode (the latest
-    ``execution.ready``): start the runs, read the family, ask the assistant or the review."""
-    workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
-    initiative.go_on(request.app.state, workspace.id, principal.user.id, asked=True)
-    return ok({"continued": True})
-
-
 @router.post("/conclusions", status_code=201, response_model=ApiResponse[dict[str, Any]])
 async def conclude(
     project_id: UUID,

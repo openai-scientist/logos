@@ -276,10 +276,17 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         raws: dict[str, bytes] = {}
         await _raws(db, app_state, workspace.id, lines, raws)
         held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
+        # the defaults hold for the Run: read once, and again when a Run opens (``forget``)
+        held.record.defaults = await defaults_of(db, workspace)
         projections.built += 1
     held.record.begin()
-    held.record.defaults = await defaults_of(db, workspace)
     return held.record
+
+
+def forget(app_state, workspace_id: UUID) -> None:
+    """The kept record of ``workspace_id`` is read again at the next operation: a Run opened, and
+    its defaults may differ."""
+    projections_of(app_state).held.pop(workspace_id, None)
 
 
 async def defaults_of(db: AsyncSession, workspace: Workspace) -> dict[str, Any]:

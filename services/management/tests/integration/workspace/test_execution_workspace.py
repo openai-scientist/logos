@@ -47,6 +47,7 @@ from management.workspace.execution import initiative
 from management.workspace.execution import service as execution
 from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
+from management.workspace.ready import READY
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -198,13 +199,6 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
 ):
     async with harness.client() as client:
         s = await study(harness, client)
-        # guided: every step is asked for by hand; what the platform does by itself has its own
-        # test below
-        guided = await client.patch(
-            f"{s.base.removesuffix('/workspaces')}/configuration",
-            json={"version": 0, "set": {"agent.mode": "guided"}}, headers=s.headers,
-        )  # fmt: skip
-        assert guided.status_code == 200, guided.text
         user = s.session["user"]["id"]
         data_ws, design_ws, key, views = await _family(harness, client, s, monkeypatch)
         assert [v["protocol"]["level"] for v in views] == ["confirmation", "confirmation"]
@@ -233,6 +227,13 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         )  # fmt: skip
         assert done.status_code == 200, done.text
         exec_ws = await workspace(client, s, kind="execution", name="Execution")
+        # guided: every step is asked for by hand; what the platform does by itself has its own
+        # test below
+        guided = await client.patch(
+            f"{s.base}/{exec_ws['id']}/configuration",
+            json={"version": 0, "set": {"agent.mode": "guided"}}, headers=s.headers,
+        )  # fmt: skip
+        assert guided.status_code == 200, guided.text
         projects = s.base[: -len("/workspaces")]
         asked = await client.post(
             f"{projects}/links",
@@ -366,6 +367,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # the assistant reads the family and its reading and explains; a deviation it proposes
         # waits for the researcher, and is recorded only once approved
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+        await _quiet(harness)
         sess = await agent_session(client, s, exec_ws["id"])
         s.model.extend([
             [function_call("execution_status", {}, call_id="st")],
@@ -432,7 +434,9 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         before = len((await client.get(base)).json()["data"]["deviations"])
         approved = await client.post(
             f"{s.base}/{exec_ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "dv", "approve": True}]}, headers=s.headers,
+            json={"decisions": [{"call_id": "dv", "approve": True,
+                                 "prediction": "The slope is reported beside the AUC."}]},
+            headers=s.headers,
         )  # fmt: skip
         assert approved.status_code == 202, approved.text
         await settle(harness)
@@ -987,7 +991,7 @@ async def test_in_guided_mode_each_step_waits_for_the_researcher(
 
         async def ready() -> list[str]:
             rows = await records(harness, exec_id)
-            return [r.payload["key"] for r in rows if r.kind == initiative.READY]
+            return [r.payload["key"] for r in rows if r.kind == READY]
 
         # nothing started by itself: the step is said once, however often the Workspace looks
         initiative.go_on(harness.app.state, UUID(exec_id), UUID(user))
@@ -996,7 +1000,8 @@ async def test_in_guided_mode_each_step_waits_for_the_researcher(
         await _quiet(harness)
         assert (await client.get(f"{root}/execution")).json()["data"]["runs"] == []
         (held,) = await ready()
-        assert held.startswith("runs:development:")
+        assert held.startswith("execution:runs:development:")
+        assert list((await client.get(f"{root}/ready")).json()["data"]) == [held]
 
         # the Platform's limit, not the design's estimate, is when a run is stopped
         from management.configuration import resolve
@@ -1007,7 +1012,7 @@ async def test_in_guided_mode_each_step_waits_for_the_researcher(
                 set_={"execution.run_minutes_limit": 10}, unset=[], user_id=None,
             )  # fmt: skip
             await db.commit()
-        went = await client.post(f"{root}/execution/continue", headers=s.headers)
+        went = await client.post(f"{root}/continue", json={"key": held}, headers=s.headers)
         assert went.status_code == 202, went.text
         await _quiet(harness)
         started = [r for r in await records(harness, exec_id) if r.kind == execution.STARTED]
@@ -1019,7 +1024,7 @@ async def test_in_guided_mode_each_step_waits_for_the_researcher(
         assert [r["status"] for r in state["runs"]] == ["done", "done"], state["runs"]
         # the next step waits in its turn: the assistant is not asked until the researcher says
         assert state["asked"] == []
-        assert (await ready())[-1].startswith("ask:developed:")
+        assert (await ready())[-1].startswith("execution:ask:developed:")
 
 
 @pytest.mark.live

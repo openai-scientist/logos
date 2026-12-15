@@ -624,7 +624,8 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         in_run = active_run is not None
         scope = await scope_of(db, workspace)
         general = await effective_section(db, workspace.project_id, "general")
-        explanation = (await in_use(db, workspace))["agent.explanation"]
+        used = await in_use(db, workspace)
+        explanation, mode = used["agent.explanation"], used["agent.mode"]
     # the researcher reads the project's language; the model is told it, never guesses it
     language = str(general.get("language") or DEFAULT_LANGUAGE)
     role = Role(session.role)
@@ -645,7 +646,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown, language=language,
-            in_run=in_run, model_settings=settings, explanation=explanation,
+            in_run=in_run, model_settings=settings, explanation=explanation, mode=mode,
         )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
@@ -663,6 +664,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         in_run=in_run,
         model_settings=settings,
         explanation=explanation,
+        mode=mode,
     )
 
 
@@ -706,12 +708,14 @@ def build_runtime(
     in_run: bool = False,
     model_settings=None,
     explanation: str = "standard",
+    mode: str = "together",
 ):
     """The agent of a session. ``language``: what the researcher reads, the project's
     ``general.language`` (``language_rule``; none for the default, English). ``skills``: the
     Workspace's Skills from the Registry (``make_runtime`` reads them; none when not given).
     ``run_note``: what it is told of the Run it works in (``runs.instructions_for``).
-    ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``)."""
+    ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``);
+    ``mode``: how far it goes by itself, the Workspace's ``agent.mode``."""
     role = Role(session.role)
     context = _context(app_state, workspace, session, user_id, model, scope)
     kit = _kit(app_state, workspace)
@@ -786,7 +790,7 @@ def build_runtime(
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_service.reader(app_state, workspace.id, actor)
             tools += phase_service.toolkit(context)
-            settle = hanging_of(app_state, workspace.id, actor, session.mode, phase)
+            settle = hanging_of(app_state, workspace.id, actor, mode, phase)
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
@@ -795,7 +799,7 @@ def build_runtime(
         if not by_code:
             tools += phase_service.toolkit(context)
         if phased is not None and workspace.kind != "question" and not by_code:
-            settle = phase_service.going_on(session.mode, phase, phased.keys[-1])
+            settle = phase_service.going_on(mode, phase, phased.keys[-1])
 
     if workspace_questions and role != Role.CRITIC:
         # a question the researcher asked back about is asked again before the turn ends
@@ -821,7 +825,7 @@ def build_runtime(
         sandbox=sandbox.sandbox() if sandbox is not None and sandbox.available else None,
         record=StudyRecordPort(context),
         disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
-        mode=Mode(session.mode),
+        mode=Mode(mode),
         role=role,
         skills=skills,
         claim=claim_of(context),

@@ -26,7 +26,7 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.workspace import runs
-from management.workspace.configuration import agent_model, in_use
+from management.workspace.configuration import agent_model
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import study_reads, study_writes
 from management.workspace.screen import (  # noqa: F401 - the design's routes take them from here
@@ -138,7 +138,6 @@ async def session_for(
         if row is None:
             row = AgentSession(
                 workspace_id=workspace.id,
-                mode=(await in_use(db, workspace))["agent.mode"],
                 role="assistant",
                 status="idle",
                 created_by=user_id,

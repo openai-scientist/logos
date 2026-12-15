@@ -157,3 +157,29 @@ async def test_the_environment_fills_the_profiles_once(harness: Harness, monkeyp
     assert (agent.model, agent.api_key, agent.reasoning_effort) == (
         "first-model", "first-key", "high")  # fmt: skip
     assert critic.model == "first-critic"
+
+
+async def test_an_open_run_keeps_the_profiles_model_when_the_admin_changes_it(harness: Harness):
+    from sqlalchemy import update
+
+    async with harness.client() as client:
+        s, ws = await _opened(harness, client)
+        await profiles(harness)
+        runs = f"{s.base}/{ws['id']}/runs"
+        first = await client.post(runs, json={"title": "First"}, headers=s.headers)
+        assert first.status_code == 201, first.text
+        async with harness.factory() as db:
+            await db.execute(
+                update(ModelProfile).where(ModelProfile.role == "stage").values(model="agent-new")
+            )
+            await db.commit()
+        state, workspace_id = harness.app.state, UUID(ws["id"])
+        # the open Run goes on with the model it opened with, on the profile's endpoint and key
+        held = await model_config(state, workspace_id, Role.ASSISTANT)
+        assert (held.model, held.api_key) == ("agent-model", "key-stage")
+        await client.post(
+            f"{runs}/{first.json()['data']['id']}/finish", headers=s.headers,
+            json={"status": "stopped", "reason": "new model"},
+        )  # fmt: skip
+        await client.post(runs, json={"title": "Second"}, headers=s.headers)
+        assert (await model_config(state, workspace_id, Role.ASSISTANT)).model == "agent-new"

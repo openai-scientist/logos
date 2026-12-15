@@ -3351,6 +3351,37 @@
         "title": "ApiResponse[dict[str, Any]]",
         "type": "object"
       },
+      "ApiResponse_dict_str__str__": {
+        "properties": {
+          "data": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Data",
+            "type": "object"
+          },
+          "message": {
+            "default": "OK",
+            "title": "Message",
+            "type": "string"
+          },
+          "meta": {
+            "$ref": "#/components/schemas/ResponseMeta"
+          },
+          "success": {
+            "const": true,
+            "default": true,
+            "title": "Success",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "data",
+          "meta"
+        ],
+        "title": "ApiResponse[dict[str, str]]",
+        "type": "object"
+      },
       "ApiResponse_list_ActivityAction__": {
         "properties": {
           "data": {
@@ -13512,6 +13543,22 @@
           "action"
         ],
         "title": "GateAnswerIn",
+        "type": "object"
+      },
+      "GoOn": {
+        "properties": {
+          "key": {
+            "description": "The held step, as `ready` lists it.",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "GoOn",
         "type": "object"
       },
       "GoogleDriveConfig": {
@@ -25445,7 +25492,7 @@
                 "type": "null"
               }
             ],
-            "description": "The Workspace's own setting (`agent.mode`) when left out."
+            "description": "Given: made the Workspace's mode (`agent.mode`), which every session of it works in. Left out: the mode in force."
           },
           "role": {
             "$ref": "#/components/schemas/Role",
@@ -50546,6 +50593,70 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/continue": {
+      "post": {
+        "description": "Start the step held under ``key`` (``workspace.ready``): 409 NOTHING_READY when none waits\nunder it.",
+        "operationId": "go_on_api_v1_projects__project_id__workspaces__workspace_id__continue_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoOn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Go On",
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/cards": {
       "get": {
         "description": "A card for each finding (three levels of explanation) and for each step of the latest\nWorking Revision.",
@@ -56804,61 +56915,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/continue": {
-      "post": {
-        "description": "Take the step the Workspace holds for the researcher in guided mode (the latest\n``execution.ready``): start the runs, read the family, ask the assistant or the review.",
-        "operationId": "go_on_api_v1_projects__project_id__workspaces__workspace_id__execution_continue_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Go On",
-        "tags": [
-          "workspaces",
-          "workspace execution"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/deviations": {
       "post": {
         "description": "Record a change from a locked Protocol: what, why, and whether it changes a test. Whether\na result had been seen is read from the record, not asked.",
@@ -59720,6 +59776,60 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/ready": {
+      "get": {
+        "description": "In guided mode, what code would start by itself and holds for you: key to what it does.",
+        "operationId": "held_steps_api_v1_projects__project_id__workspaces__workspace_id__ready_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__str__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Held Steps",
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/requests": {
       "post": {
         "description": "A request from this Workspace back to another: it appears in the target's stream with\nthe target's preview of its impact.",
@@ -60541,7 +60651,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/sessions/{session_id}/mode": {
       "post": {
-        "description": "Change the session's mode at any time: a running turn follows it from its next tool call,\nthe next turns from their start. The change goes into the Study Record.",
+        "description": "Change the mode at any time. It is the Workspace's (``agent.mode`` in its configuration,\nthe next version of which this publishes), so every session of it follows: a running turn\nfrom its next tool call, the next turns from their start. The change goes into the Study\nRecord.",
         "operationId": "change_mode_api_v1_projects__project_id__workspaces__workspace_id__sessions__session_id__mode_post",
         "parameters": [
           {

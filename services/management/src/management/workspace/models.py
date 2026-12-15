@@ -87,7 +87,6 @@ class AgentSession(Base):
     workspace_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
-    mode: Mapped[str] = mapped_column(String(20), nullable=False)
     role: Mapped[str] = mapped_column(String(20), nullable=False)
     # idle, running or waiting_approval
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="idle")

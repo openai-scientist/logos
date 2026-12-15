@@ -18,8 +18,8 @@ restart:
    review's points, once.
 
 In ``guided`` mode (``agent.mode``) code starts none of it by itself: the phases move, and each
-step that is due is recorded as ready (``READY``) until the researcher says to go on
-(``go_on(..., asked=True)``), which does that one step. Approvals are the researcher's in every
+step that is due is held for the researcher (``workspace.ready``, ``ready``) until they say to
+go on, which does that one step. Approvals are the researcher's in every
 mode."""
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from management.core.errors import APIError
 from management.workspace import phases
 from management.workspace.configuration import in_use
 from management.workspace.execution import service
-from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
 logger = logging.getLogger("management.workspace.execution")
@@ -43,7 +43,6 @@ logger = logging.getLogger("management.workspace.execution")
 #: the first words of a turn the platform asked for
 ASKED = "[platform]"
 #: a step code would take by itself, held for the researcher in guided mode
-READY = "execution.ready"
 #: every step running in this process
 tasks: set[asyncio.Task] = set()
 
@@ -174,7 +173,6 @@ async def _session(app_state, workspace_id: UUID, user_id: UUID) -> AgentSession
         if row is None:
             row = AgentSession(
                 workspace_id=workspace_id, role="assistant", status="idle", created_by=user_id,
-                mode=(await in_use(db, await db.get(Workspace, workspace_id)))["agent.mode"],
             )  # fmt: skip
             db.add(row)
             await db.flush()
@@ -227,20 +225,15 @@ async def _state(app_state, workspace_id: UUID) -> tuple[Workspace, service.Stat
 
 
 async def _held(app_state, workspace: Workspace, key: str, text: str) -> None:
-    """Say once what code would do now, and do nothing: the researcher says when."""
-    async with study_writes(app_state, workspace.id) as db:
-        last = await db.scalar(
-            select(StudyRecord)
-            .where(StudyRecord.workspace_id == workspace.id, StudyRecord.kind == READY)
-            .order_by(StudyRecord.seq.desc())
-            .limit(1)
-        )
-        if last is not None and last.payload.get("key") == key:
-            return
-        await append_record(
-            db, workspace.id, kind=READY, actor_kind="platform", actor_user_id=None,
-            payload={"key": key, "summary": f"Ready, waiting for you to go on: {text}"},
-        )  # fmt: skip
+    """Say once what code would do now, and do nothing: the researcher says when (``ready``)."""
+    from management.workspace import ready
+
+    await ready.hold(app_state, workspace.id, f"execution:{key}", text)
+
+
+async def take_step(app_state, workspace_id: UUID, user_id: UUID, _argument: str) -> None:
+    """The researcher's go-on for a step held in guided mode: take the step that is due."""
+    go_on(app_state, workspace_id, user_id, asked=True)
 
 
 async def _step(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False) -> None:

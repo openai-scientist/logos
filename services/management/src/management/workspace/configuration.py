@@ -47,6 +47,9 @@ class InUse:
 
     values: Mapping[str, Any]
     opened: datetime
+    #: the roles (``agent``, ``critic``) whose model the open Run took from the Platform's
+    #: profile, no scope having chosen one: the Run keeps it if the Admin changes the profile
+    kept: frozenset[str] = frozenset()
 
     def __getitem__(self, key: str) -> Any:
         return self.values[key]
@@ -67,8 +70,64 @@ async def in_use(db: AsyncSession, workspace: Workspace) -> InUse:
     run = await open_run(db, workspace.id)
     if run is None:
         return InUse(now.values, datetime.now(UTC))
-    frozen = (run.data.get("configuration") or {}).get("values") or {}
-    return InUse({**now.values, **frozen}, run.started.created_at)
+    copy = run.data.get("configuration") or {}
+    frozen, origin = copy.get("values") or {}, copy.get("from") or {}
+    kept = frozenset(
+        prefix
+        for prefix in ("agent", "critic")
+        if frozen.get(f"{prefix}.model") and origin.get(f"{prefix}.model") in (None, "default")
+    )
+    return InUse({**now.values, **frozen}, run.started.created_at, kept)
+
+
+async def mode_of(db: AsyncSession, workspace: Workspace) -> str:
+    """How far the Workspace's agent goes by itself (``agent.mode``): one mode for its every
+    session, its checks and the work code starts for it."""
+    return (await in_use(db, workspace))["agent.mode"]
+
+
+async def choose_mode(
+    db: AsyncSession, app_state, workspace: Workspace, mode: str, user_id: UUID | None
+) -> str:
+    """Make ``mode`` the Workspace's own (the next version of its configuration) when another
+    holds now; once it is written, ``follow_mode`` has its running turns follow it. Returns the
+    mode that held before."""
+    from management.configuration import resolve, store
+    from management.configuration.catalogue import WORKSPACE
+
+    before = await mode_of(db, workspace)
+    if before != mode:
+        head = await store.head(db, WORKSPACE, str(workspace.id))
+        await resolve.publish(
+            db, WORKSPACE, str(workspace.id), parent_version=head.version if head else 0,
+            set_={"agent.mode": mode}, unset=[], user_id=user_id,
+        )  # fmt: skip
+    return before
+
+
+async def follow_mode(app_state, workspaces: list[Workspace]) -> None:
+    """The running turns of ``workspaces`` follow the mode now in force; called once the change
+    is written, as a running turn writes what it does."""
+    from logos_agent import Mode
+    from sqlalchemy import select
+
+    from management.workspace.models import AgentSession
+    from management.workspace.turns import turns_of
+
+    turns = turns_of(app_state)
+    for workspace in workspaces:
+        async with study_reads(app_state, workspace.id) as db:
+            mode = Mode(await mode_of(db, workspace))
+            sessions = list(
+                await db.scalars(
+                    select(AgentSession.id).where(
+                        AgentSession.workspace_id == workspace.id, AgentSession.role != "tutor"
+                    )
+                )
+            )
+        for session_id in sessions:
+            if turns.busy(session_id):
+                turns.set_mode(session_id, mode)
 
 
 async def opening(db: AsyncSession, app_state, workspace: Workspace) -> dict[str, Any]:
@@ -134,7 +193,9 @@ def model_name(model: Any) -> str:
 async def model_config(app_state, workspace_id: UUID, role: Role) -> AgentConfig | None:
     async with study_reads(app_state, workspace_id) as db:
         used = await in_use(db, await db.get(Workspace, workspace_id))
-        return await config_of(db, getattr(app_state, "secret_box", None), role, used.values)
+        return await config_of(
+            db, getattr(app_state, "secret_box", None), role, used.values, kept=used.kept
+        )
 
 
 async def model_of(app_state, workspace_id: UUID, role: Role) -> AgentModel | None:

@@ -15,7 +15,7 @@ import json
 from typing import Any
 from uuid import UUID
 
-from logos_agent import Mode, Result, Role, ToolSpec, tool
+from logos_agent import Result, Role, ToolSpec, tool
 from logos_agent.events import APPROVAL_DECIDED, APPROVAL_REQUESTED
 from sqlalchemy import select
 
@@ -76,7 +76,6 @@ async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSe
         if row is None:
             row = AgentSession(
                 workspace_id=workspace.id,
-                mode=Mode.TOGETHER.value,
                 role=Role.TUTOR.value,
                 status="idle",
                 created_by=user_id,

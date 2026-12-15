@@ -317,3 +317,92 @@ async def test_giving_back_a_setting_that_does_not_exist_is_refused(harness: Har
             project, json={"version": 0, "unset": ["agent.modle"]}, headers=s.headers
         )
         assert refused.status_code == 422 and "agent.modle" in refused.text
+
+
+async def test_one_mode_for_the_workspace_and_what_starts_by_itself_waits_in_guided_mode(
+    harness: Harness, monkeypatch
+):
+    from management.workspace import ready
+    from management.workspace.data import phase_hooks as data_hooks
+    from management.workspace.question import phase_hooks as question_hooks
+    from tests.integration.workspace.helpers import records, settle
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question")
+        own = f"{s.base}/{ws['id']}/configuration"
+        # a session opened in a mode makes it the Workspace's, and every session works in it
+        first = await agent_session(client, s, ws["id"], mode="guided")
+        assert _setting((await client.get(own)).json()["data"], "agent.mode")["value"] == "guided"
+        second = await agent_session(client, s, ws["id"])
+        assert (first["mode"], second["mode"]) == ("guided", "guided")
+        moved = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{second['id']}/mode", headers=s.headers,
+            json={"mode": "together", "reason": "faster"},
+        )  # fmt: skip
+        assert moved.status_code == 200, moved.text
+        again = await client.get(f"{s.base}/{ws['id']}/sessions/{first['id']}")
+        assert again.json()["data"]["mode"] == "together"
+        await client.post(
+            f"{s.base}/{ws['id']}/sessions/{first['id']}/mode", headers=s.headers,
+            json={"mode": "guided"},
+        )  # fmt: skip
+
+        # the independent review the last phase starts is held, and the go-on starts it
+        reviewed: list = []
+
+        async def review(app_state, workspace_id, user_id):
+            reviewed.append(workspace_id)
+
+        monkeypatch.setattr(question_hooks, "_review", review)
+        user = UUID(s.session["user"]["id"])
+        question_hooks.entered(harness.app.state, UUID(ws["id"]), user, "critique")
+        await settle(harness)
+        from management.workspace import final_review
+
+        await final_review.background_of(harness.app.state).settle()
+        assert reviewed == []
+        listed = (await client.get(f"{s.base}/{ws['id']}/ready")).json()["data"]
+        assert list(listed) == ["question.review"]
+        wrong = await client.post(
+            f"{s.base}/{ws['id']}/continue", json={"key": "data.critique"}, headers=s.headers
+        )
+        assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "NOTHING_READY"
+        went = await client.post(
+            f"{s.base}/{ws['id']}/continue", json={"key": "question.review"}, headers=s.headers
+        )
+        assert went.status_code == 202, went.text
+        await final_review.background_of(harness.app.state).settle()
+        assert reviewed == [UUID(ws["id"])]
+        assert await ready.pending(harness.app.state, UUID(ws["id"])) == {}
+        assert [r.kind for r in await records(harness, ws["id"])
+                if r.kind.startswith("workspace.")][-2:] == [ready.READY, ready.TAKEN]  # fmt: skip
+
+        # in another mode it starts at once
+        critiqued: list = []
+
+        async def critique(app_state, workspace_id, user_id, argument):
+            critiqued.append(workspace_id)
+
+        monkeypatch.setattr(data_hooks, "start_critique", critique)
+        await data_hooks.entered(harness.app.state, UUID(ws["id"]), user, "explore")
+        assert critiqued == [] and "data.critique" in await ready.pending(
+            harness.app.state, UUID(ws["id"])
+        )
+        await _save(client, s, own, (await client.get(own)).json()["data"]["version"],
+                    {"agent.mode": "auto"})  # fmt: skip
+        await data_hooks.entered(harness.app.state, UUID(ws["id"]), user, "explore")
+        assert critiqued == [UUID(ws["id"])]
+
+
+def test_the_migration_keeps_a_workspaces_mode_only_where_it_differs():
+    path = Path(__file__).parents[3] / "alembic/versions/20261215_0139_one_mode_per_workspace.py"
+    spec = importlib.util.spec_from_file_location("one_mode", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    assert migration.kept("together", [None, None, None]) is None
+    assert migration.kept("guided", [None, None, None]) == "guided"
+    assert migration.kept("guided", [None, {"agent.mode": "guided"}, None]) is None
+    assert (
+        migration.kept("auto", [{"agent.mode": "guided"}, {"agent.mode": "auto"}, None]) == "auto"
+    )
