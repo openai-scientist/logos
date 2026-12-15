@@ -19,7 +19,7 @@ from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.core.errors import APIError
+from management.configuration.agent_models import explore_config
 from management.datasets.governance import versions_allowed
 
 # GATEWAY_PATH and revoke_lease are imported from here by the router and the explorations.
@@ -197,17 +197,16 @@ async def _pinned_versions(db: AsyncSession, workspace: Workspace) -> list:
     return found
 
 
-async def _workspace_model(db: AsyncSession, app_state) -> ModelConfig:
-    """The model a Workspace's turns use, as a provider config: the admin's "explore" profile,
-    else the data agent's (``LOGOS_AGENT_*``), else the stage profile."""
-    from management.workspace.data import formulator
-
-    model = await formulator.model(db, app_state)
+async def _workspace_model(db: AsyncSession, app_state) -> ModelConfig | None:
+    """The model Explore's turns use, as a provider config (``explore_config``)."""
+    config = await explore_config(db, getattr(app_state, "secret_box", None))
+    if config is None:
+        return None
     return ModelConfig(
         provider="openai_compatible",
-        base_url=model.base_url,
-        model=model.model,
-        api_key=SecretStr(model.api_key),
+        base_url=config.base_url,
+        model=config.model,
+        api_key=SecretStr(config.api_key),
     )
 
 
@@ -223,10 +222,10 @@ async def _admit_workspace(db: AsyncSession, app_state, lease: ModelLease) -> Mo
         raise LeaseRefused(
             403, "data_use_denied", "The Workspace's data has no data-use grant in force"
         )
-    try:
-        return await _workspace_model(db, app_state)
-    except APIError as exc:
-        raise LeaseRefused(403, "credential_unavailable", "The model key is not available") from exc
+    config = await _workspace_model(db, app_state)
+    if config is None:
+        raise LeaseRefused(403, "credential_unavailable", "The model key is not available")
+    return config
 
 
 async def admit_call(db: AsyncSession, app_state, token: str, role: str):

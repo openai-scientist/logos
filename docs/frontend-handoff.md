@@ -51,19 +51,19 @@ contributor access, a writable project, and the normal session/CSRF headers. Suc
 
 | Method and path | Body | Success `data` and status |
 |---|---|---|
-| GET `/sessions` | — | 200: array of sessions for this workspace. |
-| POST `/sessions` | `{mode?: "guided"\|"together"\|"auto", role?: "guide"\|"demo"\|"tutor"\|"assistant"\|"critic"}` | 201: session; defaults `together`, `assistant`. |
+| GET `/sessions` | — | 200: the workspace's sessions, oldest first; another researcher's design conversations and tutors are not listed. |
+| POST `/sessions` | `{mode?: "guided"\|"together"\|"auto", role?: "guide"\|"demo"\|"tutor"\|"assistant"\|"critic"}` | 201: session; `mode`, when given, becomes the workspace's mode; role defaults to `assistant`. |
 | POST `/sessions/{session_id}/turns` | `{text}` (1–20000 characters) | 202: `{turn_id}`. |
 | POST `/sessions/{session_id}/messages` | `{text}` (1–20000 characters) | 202: `{turn_id, queued: true}`; delivered before the next model call. Start a turn when idle. |
 | POST `/sessions/{session_id}/approvals` | `{decisions: [{call_id, approve, prediction?, response?, answer?}]}`; at least one decision | 202: `{turn_id}` for the resumed turn. `response` is `choose`, `answer`, `clarify`, `delegate`, or `defer`; for `choose`, `answer` is an offered option label. `answer` alone is also accepted. |
-| POST `/sessions/{session_id}/mode` | `{mode, reason?}` | 200: updated session; a running turn uses it at its next tool call. |
+| POST `/sessions/{session_id}/mode` | `{mode, reason?}` | 200: updated session; the mode is the workspace's, so every session takes it, and a running turn uses it at its next tool call. |
 | POST `/sessions/{session_id}/cancel` | — | 200: session after the running turn has ended. |
 | GET `/events?after={seq}` | — | 200: `text/event-stream`, described below. |
 | GET `/data/progress` | — | 200: `{phases, critique, critique_limitations, constraints, readiness, verification, label, coverage, clean_version}`. Fields other than `phases` may be null or empty before data is loaded. |
 
 Each session is `{id, workspace_id, mode, role, status, turn_id}`. A workspace can have multiple
-sessions; GET `/sessions` discovers them after reload, with no guaranteed order or automatic
-selection. A session is `idle`, `running`, or `waiting_approval`; `turn_id` can be null. Replay
+sessions, all in the workspace's one mode; GET `/sessions` discovers them after reload, oldest
+first, with no automatic selection. A session is `idle`, `running`, or `waiting_approval`; `turn_id` can be null. Replay
 the workspace stream to restore waiting calls and prior messages; the session list does not
 contain them. The stream contains records from all sessions in the workspace, so use `turn_id`
 to group agent events. The stream's record does not add `session_id` to each turn event.
@@ -188,7 +188,7 @@ the phases: the answer is kept nowhere and enters no finding, pattern or handoff
 | `rows_hidden`, `message` | `rows_hidden` (bool, default `false`) is `true` when the answer is the table itself: `row_count` equals `rows_read` and every result column is a column of the table (a copy, a column subset, a reorder, a sort). Then `rows` is `[]` and `message` is "This answer is the table itself; ask for a summary, a grouping or a chart."; `row_count`, `columns` and `chart` stay, `status` stays `ok`. Show the message, not an empty table. A filter, a top N, a grouping or a new column keeps its rows. |
 | `explanation` | `string` or `null`: one or two plain-language sentences about the result, in the language of the question, e.g. "Class 2 has the most wines (71); class 3 the fewest (48)." (max 600 chars). Show it under the result. `null` when none was produced (the model call failed or timed out; the answer itself is still `ok`) and always `null` when `rows_hidden` is `true`. Also on every `Step`. |
 
-Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the admin's "explore" model, else the data agent's `LOGOS_AGENT_*`, else the stage model); 409
+Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the admin's "explore" model, else the stage model); 409
 `NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (there are no checks yet).
 After the seal each ask is one look at the outcome in the study record. Asking needs no outcome:
 after checks run with `outcome: null`, every ask reads every row and every column

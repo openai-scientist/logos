@@ -412,9 +412,22 @@ async def list_sessions(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[SessionItem]]:
     await require_project_access(db, principal, project_id)
-    await _workspace(db, project_id, workspace_id)
-    rows = await db.scalars(select(AgentSession).where(AgentSession.workspace_id == workspace_id))
-    return ok([session_item(row) for row in rows])
+    workspace = await _workspace(db, project_id, workspace_id)
+    mode = await mode_of(db, workspace)
+    rows = await db.scalars(
+        select(AgentSession)
+        .where(AgentSession.workspace_id == workspace_id)
+        .order_by(AgentSession.created_at)
+    )
+    # a design's conversation and a tutor are the researcher's own (``_session``)
+    return ok(
+        [
+            session_item(row, mode)
+            for row in rows
+            if (row.design_id is None and row.role != Role.TUTOR)
+            or row.created_by == principal.user_id
+        ]
+    )
 
 
 @router.post(

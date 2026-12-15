@@ -30,10 +30,8 @@ ANSWER = {
 
 
 @pytest.fixture(autouse=True)
-def _model(monkeypatch):
-    monkeypatch.setenv("LOGOS_AGENT_BASE_URL", "http://model.test/v1")
-    monkeypatch.setenv("LOGOS_AGENT_API_KEY", KEY)
-    monkeypatch.setenv("LOGOS_AGENT_MODEL", "m")
+async def _model(harness: Harness):
+    await _save_profile(harness, "stage", "m", KEY)
 
 
 def _explorer(harness: Harness, sent: list[dict], reply=None) -> None:
@@ -137,11 +135,14 @@ async def test_off_without_an_explorer(harness: Harness):
     assert answer.json()["error"]["code"] == "FORMULATOR_OFF"
 
 
-async def test_off_without_a_model_in_the_environment_or_the_database(
-    harness: Harness, monkeypatch
-):
-    for name in ("LOGOS_AGENT_BASE_URL", "LOGOS_AGENT_API_KEY", "LOGOS_AGENT_MODEL"):
-        monkeypatch.delenv(name, raising=False)
+async def test_off_without_a_model_profile(harness: Harness):
+    from sqlalchemy import delete
+
+    from management.research.models import CredentialVersion, ModelProfile
+
+    async with harness.factory() as db, db.begin():
+        await db.execute(delete(CredentialVersion))
+        await db.execute(delete(ModelProfile))
     sent: list[dict] = []
     _explorer(harness, sent)
     async with harness.client() as client:
@@ -175,21 +176,16 @@ async def _save_profile(harness, role: str, model: str, key: str) -> None:
         )
 
 
-async def test_the_explore_profile_is_the_model_and_stage_is_the_fallback(
-    harness: Harness, monkeypatch
-):
-    for name in ("LOGOS_AGENT_BASE_URL", "LOGOS_AGENT_API_KEY", "LOGOS_AGENT_MODEL"):
-        monkeypatch.delenv(name, raising=False)
+async def test_the_explore_profile_is_the_model_and_stage_is_the_fallback(harness: Harness):
     sent: list[dict] = []
     _explorer(harness, sent)
-    await _save_profile(harness, "stage", "stage-model", "stage-key")
     async with harness.client() as client:
         s, _ws, base = await _checked_and_sealed(harness, client)
         first = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
         await _save_profile(harness, "explore", "explore-model", "explore-key")
         second = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
     assert first.status_code == second.status_code == 200
-    assert (sent[0]["model"], sent[0]["lease"]) == ("stage-model", "stage-key")
+    assert (sent[0]["model"], sent[0]["lease"]) == ("m", KEY)
     assert (sent[1]["model"], sent[1]["lease"]) == ("explore-model", "explore-key")
     assert sent[1]["gateway_base"] == "http://explore.test/v1"
     assert "explore-key" not in first.text + second.text

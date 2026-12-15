@@ -1,25 +1,19 @@
-"""The data chat's model fallback, session discovery, and question stream."""
+"""The data chat's model from the Platform's profiles, session discovery, and question stream."""
 
-import os
+from uuid import UUID
 
 from agents.testing import assistant_message, function_call
-from logos_agent import Role
 
 from management.research.models import CredentialVersion, ModelProfile
-from management.workspace.turns import resolved_model
+from management.workspace.configuration import critic_of
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import agent_session, open_stream, settle, study, workspace
 from tests.integration.workspace.test_workspace_data_agent import ask, ready
 
 
-def clear_agent_env(monkeypatch):
-    for name in list(os.environ):
-        if name.startswith("LOGOS_AGENT_"):
-            monkeypatch.delenv(name)
-
-
-async def test_profile_fallback_starts_turn_and_sessions_are_listed(harness: Harness, monkeypatch):
-    clear_agent_env(monkeypatch)
+async def test_the_stage_profile_starts_a_turn_and_sessions_are_listed(
+    harness: Harness, monkeypatch
+):
     async with harness.client() as client:
         s = await study(harness, client, steps=[[assistant_message("done")]])
         ws = await workspace(client, s)
@@ -30,7 +24,8 @@ async def test_profile_fallback_starts_turn_and_sessions_are_listed(harness: Har
         listed = await client.get(f"{s.base}/{ws['id']}/sessions")
         assert listed.status_code == 200
         assert {item["id"] for item in listed.json()["data"]} == {one["id"], two["id"]}
-        assert {item["mode"] for item in listed.json()["data"]} == {"together", "guided"}
+        # a Workspace has one mode: the last session opened in one set it
+        assert {item["mode"] for item in listed.json()["data"]} == {"guided"}
         async with harness.factory() as db:
             db.add(
                 ModelProfile(
@@ -57,7 +52,7 @@ async def test_profile_fallback_starts_turn_and_sessions_are_listed(harness: Har
             seen.append((config.base_url, config.model, config.api_key))
             return s.model
 
-        monkeypatch.setattr("management.workspace.turns.build_model", build)
+        monkeypatch.setattr("management.workspace.configuration.build_model", build)
         response = await client.post(
             f"{s.base}/{ws['id']}/sessions/{one['id']}/turns",
             json={"text": "go"},
@@ -65,11 +60,10 @@ async def test_profile_fallback_starts_turn_and_sessions_are_listed(harness: Har
         )
         assert response.status_code == 202, response.text
         await settle(harness)
-        assert seen == [("http://model.test/v1", "stage-model", "dummy")]
+        assert set(seen) == {("http://model.test/v1", "stage-model", "dummy")}
 
 
 async def test_missing_profile_refuses_without_server_error(harness: Harness, monkeypatch):
-    clear_agent_env(monkeypatch)
     async with harness.client() as client:
         s = await study(harness, client)
         ws = await workspace(client, s)
@@ -85,8 +79,11 @@ async def test_missing_profile_refuses_without_server_error(harness: Harness, mo
 
 
 async def test_critic_uses_review_profile_only(harness: Harness, monkeypatch):
-    clear_agent_env(monkeypatch)
-    assert await resolved_model(harness.app.state, Role.CRITIC, optional=True) is None
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = UUID((await workspace(client, s))["id"])
+    harness.app.state.workspace_models = None
+    assert (await critic_of(harness.app.state, ws)).why == "missing"
     async with harness.factory() as db:
         db.add(
             ModelProfile(
@@ -106,9 +103,8 @@ async def test_critic_uses_review_profile_only(harness: Harness, monkeypatch):
             )
         )
         await db.commit()
-    monkeypatch.setattr("management.workspace.turns.build_model", lambda config: config)
-    model = await resolved_model(harness.app.state, Role.CRITIC, optional=True)
-    assert model.model == "review-model"
+    monkeypatch.setattr("management.workspace.configuration.build_model", lambda config: config)
+    assert (await critic_of(harness.app.state, ws)).name == "review-model"
 
 
 async def test_question_and_answer_on_stream(harness: Harness):

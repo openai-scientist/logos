@@ -228,10 +228,7 @@ async def test_a_workspace_lease_is_refused_once_ended_on_another_role_or_withou
     assert len(seen) == 1
 
 
-async def test_a_workspace_lease_goes_with_its_workspace_or_without_its_model(
-    harness: Harness, monkeypatch
-):
-    monkeypatch.delenv("LOGOS_AGENT_BASE_URL", raising=False)
+async def test_a_workspace_lease_goes_with_its_workspace_or_without_its_model(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         async with harness.factory() as db:

@@ -1,7 +1,8 @@
 """The models the Workspaces' agents run on: the Platform's model profiles, the only source of an
 endpoint, its key and its own model. The assistant takes the ``stage`` profile, the critic the
-``review`` profile: two models, so the critic reads the work independently. A project or a
-Workspace chooses another model of the same endpoint, or another effort, through the catalogue.
+``review`` profile: two models, so the critic reads the work independently. Explore takes the
+``explore`` profile when saved, else the ``stage`` one. A project or a Workspace chooses another
+model of the same endpoint, or another effort, through the catalogue.
 
 The LOGOS_AGENT_* environment only fills the profiles of a Platform that has none
 (``seed_profiles``, at start-up); after that it is not read.
@@ -45,6 +46,37 @@ def offered(row: ModelProfile | None, values: Mapping[str, Any], name: str) -> l
     return list(dict.fromkeys([*own, *values[f"{PREFIX[name]}.allowed_models"]]))
 
 
+async def opened(db: AsyncSession, secret_box, name: str) -> tuple[ModelProfile, str] | None:
+    """The profile ``name`` with its newest key opened, or None when it has no usable one."""
+    row = await profile_of(db, name)
+    key = await db.scalar(
+        select(CredentialVersion)
+        .where(CredentialVersion.role == name)
+        .order_by(CredentialVersion.version.desc())
+        .limit(1)
+    )
+    if row is None or not row.base_url or key is None or not key.ciphertext:
+        return None
+    if key.state == "revoked" or secret_box is None:
+        return None
+    try:
+        return row, str(secret_box.open(key.ciphertext)["api_key"])
+    except (SecretBoxError, KeyError, TypeError):
+        log.warning("the key of the %s model cannot be opened", name)
+        return None
+
+
+async def explore_config(db: AsyncSession, secret_box) -> AgentConfig | None:
+    """The model Explore runs on: the ``explore`` profile, else the assistant's ``stage``
+    profile; None when neither is usable."""
+    for name in ("explore", "stage"):
+        found = await opened(db, secret_box, name)
+        if found is not None:
+            row, api_key = found
+            return AgentConfig(base_url=row.base_url, model=row.model, api_key=api_key)
+    return None
+
+
 async def config_of(
     db: AsyncSession,
     secret_box,
@@ -58,22 +90,10 @@ async def config_of(
     chosen model is not offered. ``kept``: the roles whose model an open Run took from the
     profile itself; it runs to its end on that model when the Admin changes the profile's."""
     name = PROFILE_OF[role]
-    row = await profile_of(db, name)
-    key = await db.scalar(
-        select(CredentialVersion)
-        .where(CredentialVersion.role == name)
-        .order_by(CredentialVersion.version.desc())
-        .limit(1)
-    )
-    if row is None or not row.base_url or key is None or not key.ciphertext:
+    found = await opened(db, secret_box, name)
+    if found is None:
         return None
-    if key.state == "revoked" or secret_box is None:
-        return None
-    try:
-        api_key = secret_box.open(key.ciphertext)["api_key"]
-    except (SecretBoxError, KeyError, TypeError):
-        log.warning("the key of the %s model cannot be opened", name)
-        return None
+    row, api_key = found
     model = values[f"{PREFIX[name]}.model"] or row.model
     if PREFIX[name] not in kept and model not in offered(row, values, name):
         raise ConfigError(
