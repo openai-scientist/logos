@@ -405,6 +405,12 @@ def signals(folder: Path, batons: dict[str, Json | None]) -> list[str]:
     asked = set(_get(q, "question", "targets", "predictors") or []) if q else None
     design = at("design")
     protocol = None if isinstance(design, str) else _get(_read(design / "design.json"), "protocol")
+    draft = False
+    if protocol is None:
+        # no design handed on: the last draft still shows whether the signals reached it
+        drafts = sorted((folder / "design").glob("*/before_submit.json"))
+        protocol = _get(_read(drafts[-1]), "protocol") if drafts else None
+        draft = protocol is not None
     used = set(protocol.get("features") or []) if protocol else None
     seen = {c.get("name"): c for c in _get(protocol, "data", "columns") or []}
     execution = at("execution")
@@ -456,7 +462,8 @@ def signals(folder: Path, batons: dict[str, Json | None]) -> list[str]:
                 if facts.get("forbidden")
                 else "không đưa vào"
             )
-            steps.append(carried or ("–" if lost else why))
+            mark = carried and f"{carried} (nháp)" if draft else carried
+            steps.append(mark or ("–" if lost else why))
             lost = lost or carried != "có"
         if model is None:
             steps.append(missing(execution))
