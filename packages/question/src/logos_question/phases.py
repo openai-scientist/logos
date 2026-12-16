@@ -340,8 +340,8 @@ PLAN = PhasePlan(
                 Exit(
                     "screened",
                     "screening",
-                    "every study screened is kept or set aside by a line of the criteria, with "
-                    "its reason",
+                    "every study found is screened: kept, passed on or set aside by a line of "
+                    "the criteria, with its reason",
                     "Let the agent search and screen studies against the criteria.",
                 ),
                 Exit(
@@ -1595,23 +1595,26 @@ def _literature_row(record: StudyRecord) -> Row:
         else:
             work.append(_work("search for studies that found the opposite, and give each kept card "
                               "its stance", "question_search_literature"))  # fmt: skip
-    # every record found is accounted for (PRISMA): screened, or left by a recorded scope
-    left = review.prisma(record)["not_screened"]
+    # every record found is accounted for (PRISMA): each has a screening decision; a recorded
+    # scope says what the review could not assess, it does not leave found papers unread
+    unread = review.unscreened(record)
+    left = len(unread)
     scoped = review.scoped(record)
-    if cards and left and not scoped:
-        work.append(_work(f"screen the {left} found papers not screened yet, or record the scope "
-                          "that leaves them and why", "question_screen_round"))  # fmt: skip
+    if cards and left:
+        work.append(_work(f"screen at title the {left} found papers with no decision yet, in "
+                          "batches, each by a line of the criteria: a title off the criteria is "
+                          "excluded with that line, one that may fit passes on to its abstract",
+                          "question_screen_round", unread[:40]))  # fmt: skip
     return Row(
         {"focal": focal,
          "scope": scope, "protocol": strategy,
          "screened": na("the review records its assessed scope and limitations")
          if not cards and scoped else check(
-             bool(cards) and (not left or scoped is not None),
-             f"{len(cards)} studies screened, each with its line and reason"
-             + (f"; {left} found papers left by the recorded scope" if left else
-                "; every found paper is accounted for"),
+             bool(cards) and not left,
+             f"{len(cards)} studies screened, each with its line and reason; every found paper "
+             "has a screening decision",
              "no study is screened yet" if not cards else
-             f"{left} found papers are not screened and no recorded scope leaves them"),
+             f"{left} found papers have no screening decision", papers=unread[:40]),
          "assessment": assessment, "quotes": quotes},
         bool(cards) or protocol is not None,
         {"screened": len(cards), "kept": len(kept), "prisma": review.prisma(record),

@@ -384,6 +384,22 @@ def rounds_of(record: StudyRecord, paper_id: str) -> list[str]:
     ]
 
 
+def unscreened(record: StudyRecord) -> list[str]:
+    """The found papers no one screened yet: no card and no decision of any screening round of
+    the current protocol (a paper passed at title and waiting for its abstract was screened)."""
+    rules = protocol(record)
+    decided: set[str] = set()
+    if rules is not None and rules.staged:
+        from logos_question.literature import screening
+
+        decided = {paper for paper, _ in screening.decisions(record, rules.id)}
+    return [
+        paper
+        for paper, state in statuses(record).items()
+        if state == NOT_SCREENED and paper not in decided
+    ]
+
+
 def screening_exclusions(record: StudyRecord) -> dict[str, ScreeningDecision]:
     rules = protocol(record)
     if rules is None or not rules.staged:

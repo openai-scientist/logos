@@ -579,7 +579,7 @@ def test_final_review_is_available_when_the_run_reaches_review():
     assert "read_review_feedback" not in PLAN.tools_refused("handoff")
 
 
-def test_every_found_paper_is_screened_or_left_by_a_recorded_scope():
+def test_every_found_paper_has_a_screening_decision():
     record = MemoryRecord()
     papers = [FoundPaper(id=f"p{i}", title=f"Study {i}", abstract="Work outcomes") for i in (1, 2)]
     review.log_search(record, queries=["work"], found=2, records=papers, errors=[], by="agent:q")
@@ -588,4 +588,9 @@ def test_every_found_paper_is_screened_or_left_by_a_recorded_scope():
     row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
     # one paper found and never screened: not accounted for, and the work names how many
     assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is False
-    assert any("screen the 1 found papers" in w["text"] for w in row["work"])
+    work = next(w for w in row["work"] if "screen at title the 1 found papers" in w["text"])
+    assert work["ids"] == ["p2"]
+    record.append(SourceCard(title="Study 2", paper="p2", included=False, reason="off topic",
+                             criterion="exclude_1", proposed_by="agent:q"))  # fmt: skip
+    row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
+    assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is True
