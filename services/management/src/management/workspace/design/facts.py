@@ -126,6 +126,35 @@ def _part(look: Look, seal) -> str:
     return "all"
 
 
+def _parent(name: str, names: set[str]) -> str | None:
+    """The column a derived one was made from: the data stage names each ``{column}__{what}``
+    (a flag, a part of a structured text), and a derived column is no more known before the
+    outcome, nor more allowed, than the column it was made from."""
+    head = name.rsplit("__", 1)[0] if "__" in name else None
+    while head:
+        if head in names:
+            return head
+        head = head.rsplit("__", 1)[0] if "__" in head else None
+    return None
+
+
+def _inherited(names: list[str], flagged: set[str]) -> set[str]:
+    """``flagged`` with every column derived from one of them."""
+    every = set(names)
+    return flagged | {n for n in names if _parent(n, every) in flagged}
+
+
+def _levels(names: list[str], scoped: dict[str, str]) -> dict[str, str]:
+    """``scoped`` with every derived column held at its source column's level."""
+    every = set(names)
+    out = dict(scoped)
+    for name in names:
+        parent = _parent(name, every)
+        if parent in scoped and name not in scoped:
+            out[name] = scoped[parent]
+    return out
+
+
 def _read(record, workspace_id: str, published: bool, revision: int | None) -> dict[str, Any]:
     """On the data host: the handoff and what the design needs beside it, as plain facts."""
     work = data_service.cleaning(record)
@@ -142,6 +171,10 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
         for col in part.get("columns", [])
     }
     roles = confirmed_roles(work.record, work.version.id)
+    names = [str(n) for n in work.frame.columns]
+    forbidden = _inherited(names, forbidden)
+    open_timing = _inherited(names, open_timing)
+    scoped = _levels(names, scoped)
     columns = [
         ColumnFact(
             name=str(name),
@@ -324,6 +357,9 @@ async def published_input(
         for part in document["readiness"].get("scoped", [])
         for col in part.get("columns", [])
     }
+    forbidden = _inherited(version.column_names, forbidden)
+    timing = _inherited(version.column_names, timing)
+    scoped = _levels(version.column_names, scoped)
     try:
         whole, exploration = await _publication_rows(app_state, db, version, document)
     except ParentUnreadable as error:

@@ -612,6 +612,19 @@ def fill(
         limits.append(f"Unclear variables left out of the main analysis: {', '.join(unclear)}.")
     if decisions.sesoi_unknown:
         limits.append("No smallest difference that matters: the result gives an interval only.")
+    held_back = [
+        c.name
+        for c in data.columns
+        if c.timing_open
+        and not (c.forbidden or c.measured_after_outcome)
+        and c.name != (decisions.outcome or data.outcome)
+    ]
+    if held_back and qtype in PREDICTIVE:
+        limits.append(
+            f"{len(held_back)} columns are left out of every model because the data stage did "
+            f"not settle when they are measured: {', '.join(held_back)}. Answer their timing in "
+            "the data Workspace and publish a new revision to use them."
+        )
 
     matrix = _matrix(question, data, decisions, s)
     validation, choices = _validation(question, data, decisions, s, ceil, level)
