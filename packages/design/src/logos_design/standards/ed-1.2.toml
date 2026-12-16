@@ -262,10 +262,14 @@ gaussian_mixture = "GaussianMixture"
 # The small random search (tuning_budget settings per configuration, inner folds).
 [search_spaces.logistic_regression]
 C = [0.01, 0.1, 1.0, 10.0, 100.0]
+# The forest's search: the share of columns tried at a split and the leaf size are what tuning
+# changes most (Probst, Wright & Boulesteix 2019); more trees only steady the forest. Measured in
+# the sandbox (2 CPUs) on 27,000 rows and 25 columns: 300 trees and every column at a split took
+# 1,216 s for one origin's search, past the dry run's clock with 5 origins; this one takes 88 s.
 [search_spaces.random_forest]
-n_estimators = [100, 300]
+n_estimators = [100]
 min_samples_leaf = [1, 5, 20]
-max_features = ["sqrt", 0.5, 1.0]
+max_features = ["sqrt", 0.3]
 [search_spaces.gradient_boosting]
 learning_rate = [0.03, 0.1, 0.3]
 max_leaf_nodes = [15, 31, 63]
