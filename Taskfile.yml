@@ -125,6 +125,11 @@ tasks:
     cmds:
       - uv run --package logos-eval python -m logos_eval.bench {{.CLI_ARGS}}
 
+  chain:
+    desc: "The four Workspaces in a chain, each run K times on the same package of the one before, its last package handed on; then a stability summary in the terminal (repeats ending in a package, time, tokens, server faults, chain integrity). Run by hand, in no test tier: task chain -- run --stack NAME [--fake-model] [--max-usd X] [--repeats 3 | data=2,question=3,...] [--data bank|generated-N] [--run NAME] (the same --run goes on where it stopped) | report --run NAME | list; a real model costs money"
+    cmds:
+      - uv run --package logos-eval python -m logos_eval.chain {{.CLI_ARGS}}
+
   bench:s1:
     desc: "S1 bench (data understanding) on the frozen answer key, run by hand, in no test tier (logos and plain_agent call real models and cost money): task bench:s1 -- fetch | run --system fake|library|logos|plain_agent | report; see eval/BENCHMARKS.md"
     cmds:
