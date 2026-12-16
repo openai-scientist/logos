@@ -53,8 +53,9 @@ def test_repeated_rows_and_a_class_outcome_wait_for_a_decision(tmp_path):
     cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
     (repeats,) = _owed(cleaning, "duplicates")
     assert repeats["state"] == "open"
-    cleaning.keep_as_is(repeats["findings"][0], "two clients may be alike", "ana")
+    kept = cleaning.keep_as_is(repeats["findings"][0], "two clients may be alike", "ana")
     assert _owed(cleaning, "duplicates")[0]["how"] == "kept as it is"
+    assert kept.columns == []  # repeated rows limit the table, not the first column compared
 
     assert _states(cleaning, "explore")["metric_settled"] == "unknown"
     with pytest.raises(CleaningError, match="metric, the baseline and the reason"):
@@ -62,6 +63,9 @@ def test_repeated_rows_and_a_class_outcome_wait_for_a_decision(tmp_path):
     made = settle_metric(cleaning, "PR-AUC", "the share of yes", "yes is rare", "agent:a")
     assert made.kind == CLASS_METRIC and "yes, is" in made.text
     assert _states(cleaning, "explore")["metric_settled"] == "pass"
+    # how the outcome is scored does not hold the outcome back to an exploration
+    scoped = handoff(cleaning)["readiness"]["scoped"]
+    assert made.id not in [part["limitation"] for part in scoped]
 
 
 def test_a_column_a_document_times_waits_for_its_answer_and_the_handoff_lists_it_all(tmp_path):
