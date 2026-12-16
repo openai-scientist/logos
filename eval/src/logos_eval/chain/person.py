@@ -149,6 +149,11 @@ def _meanings(dictionary: Json) -> dict[str, Json]:
     return out
 
 
+#: the moment each prediction is made, and when its outcome is read, as the person states them
+TIME_ZERO = "just before the event each row records, from what is known at that moment"
+HORIZON = "when the event each row records ends"
+
+
 def fields(document: Json, chosen: Json, dictionary: Json, data: Json, table: bytes) -> Json:
     """The fields of the design input, as a person fills them from what they hold."""
     question = document.get("question") or {}
@@ -197,7 +202,9 @@ def fields(document: Json, chosen: Json, dictionary: Json, data: Json, table: by
         if kind == "predict"
         else "associational",
         "population": {"text": str(question.get("population") or "the units of the table")},
-        "outcome": {"column": outcome},
+        # when a prediction is made and when its outcome is read: what the person knows of
+        # how the rows were recorded (the critic and the design ask for both)
+        "outcome": {"column": outcome, "horizon": HORIZON},
         "direction": "none" if kind == "predict" else _direction(chosen),
         "origin": {
             "kind": "exploration"
@@ -219,6 +226,7 @@ def fields(document: Json, chosen: Json, dictionary: Json, data: Json, table: by
             "rows": int(published.get("row_count") or 1),
             "source": "The table the researcher uploaded, with its documentation",
             "unit": str(question.get("unit") or "one row of the table"),
+            "time_zero": TIME_ZERO,
             "dictionary": rows,
         },
         "researcher": {
@@ -306,16 +314,16 @@ def population(view: Json) -> str:
     the moment, what is known then, and what the outcome is."""
     outcome = (view.get("data") or {}).get("outcome") or "the outcome"
     return (
-        "Each record later than the rows a model is trained on, predicted just before its "
-        "contact is made, from what is known at that moment only; the outcome is "
-        f"{outcome} of that record, known when its contact ends."
+        "Each record later than the rows a model is trained on, predicted just before the "
+        "event it records, from what is known at that moment only; the outcome is "
+        f"{outcome} of that record, known when that event ends."
     )[:400]
 
 
 def fix_reason(item: Json) -> str:
     """What the person changed for a blocking item of the critic."""
     return (
-        "The population now states the prediction time (just before each contact), what is "
+        "The population now states the prediction time (just before each recorded event), what is "
         "known then and when the outcome is known; the split states its order and that tuning "
         f"reads only the rows before each origin. Item: {str(item.get('text') or '')[:200]}"
     )
