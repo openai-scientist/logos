@@ -249,6 +249,7 @@ def _changes(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
                 "cells_changed": change["cells_changed"],
                 "columns_dropped": change["columns_removed"],
                 "columns_added": change["columns_added"],
+                "columns_changed": [c for c, n in change["cells_by_column"].items() if n],
             }
         )
         frame = after
@@ -389,7 +390,8 @@ def verify(cleaning: Cleaning, version: CleanVersion) -> Verification:
     except (RebuildError, StepRefused, KeyError) as error:
         conditions.append({"name": "rebuild", "holds": False, "error": str(error)})
     made = next(c for c in conditions if c["name"] == "steps")["changes"]
-    added = {c for change in made for c in change["columns_added"]}
+    # what a step made or rewrote: a finding there afterwards is that step's consequence
+    added = {c for change in made for c in (*change["columns_added"], *change["columns_changed"])}
     rerun, _new = _rerun(cleaning, version, found, added)
     conditions.append({"name": "rerun", **rerun})
     card = cleaning.coverage(version=version, unknown=unknown)

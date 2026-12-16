@@ -263,3 +263,29 @@ def test_final_review_is_available_when_the_run_reaches_review():
     assert "run_final_review" in PLAN.tools_refused("survey")
     assert "run_final_review" not in PLAN.tools_refused("verify")
     assert "read_review_feedback" not in PLAN.tools_refused("handoff")
+
+
+def test_a_finding_on_a_column_a_step_rewrote_is_its_consequence_not_new(tmp_path, monkeypatch):
+    # 999 taken out as missing in pdays: what the checks find in pdays afterwards (its spread,
+    # its drift) comes from that step, and is carried as its consequence
+    from logos_data.objects import Finding
+    from logos_dataset import verify as module
+
+    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
+    code = next(f for f in cleaning.findings() if f.kind == "end_code")
+    cleaning.classify(code.id, "error", "999 is not a number of days", "a")
+    step = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
+                            findings=[code.id], reason="never contacted", by="agent:a")  # fmt: skip
+    cleaning.approve(step.id, "ana", "the codebook")
+    found = module.findings_of
+
+    def with_drift(table, *args):
+        drift = Finding(check="drift", check_version="1", kind="drift", columns=["pdays"],
+                        based_on=[cleaning.version.id])  # fmt: skip
+        return [*found(table, *args), drift]
+
+    monkeypatch.setattr(module, "findings_of", with_drift)
+    result = module.verify(cleaning, cleaning.head())
+    rerun = next(c for c in result.conditions if c["name"] == "rerun")
+    assert [c["columns"] for c in rerun["consequences"]] == [["pdays"]]
+    assert not [f for f in rerun["new_unhandled"] if "pdays" in f["columns"]]
