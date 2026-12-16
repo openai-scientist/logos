@@ -19,6 +19,7 @@ from logos_question import (
     canvas,
     cards,
     data_view,
+    ethics,
     feasibility,
     framing,
     handoff,
@@ -26,6 +27,7 @@ from logos_question import (
     phases,
     proposals,
     review,
+    synthesis,
 )
 from logos_question.families import Family
 from logos_question.handoff import HandoffRefused
@@ -356,12 +358,46 @@ async def read_canvas(
     """The stage as the run screen draws a run: the discourse graph (``nodes``, ``edges``) and
     the nine pieces of the research canvas (``pieces``), from the Study Record only."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    result = await _run(
-        request,
-        workspace,
-        principal,
-        lambda record, data: {**canvas.canvas(record, data), "intake": record.question_intake},
-    )
+
+    def work(record: store.QuestionRecord, data: data_view.DataView) -> dict[str, Any]:
+        given = phases.intake_of(record)
+        research_intake = (
+            None
+            if given is None
+            else given.model_dump(include={"problem", "documents", "papers", "scope", "by"})
+        )
+        purpose_obj = framing.purpose(record)
+        purpose = (
+            None
+            if purpose_obj is None
+            else purpose_obj.model_dump(
+                include={"use", "users", "if_a", "if_b", "same_action", "by"}
+            )
+        )
+        questions = proposals.questions(record)
+        chosen = next((q for q in questions if q.chosen_by), None)
+        gaps = [
+            {
+                "id": g.id,
+                "kind": g.kind,
+                "text": g.text,
+                "scope": g.scope,
+                "justification": g.justification.model_dump(mode="json") if g.justification else None,
+                "cards": list(g.based_on),
+            }
+            for g in synthesis.gaps(record)
+        ]
+        return {
+            **canvas.canvas(record, data),
+            "intake": record.question_intake,
+            "research_intake": research_intake,
+            "purpose": purpose,
+            "ethics": ethics.checklist(record, [chosen] if chosen else questions, data),
+            "gaps": gaps,
+            "critique": handoff._critique(record),
+        }
+
+    result = await _run(request, workspace, principal, work)
     return ok(result)
 
 

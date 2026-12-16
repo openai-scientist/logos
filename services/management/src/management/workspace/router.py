@@ -966,6 +966,7 @@ async def stream_events(
     async def frames():
         yield "retry: 3000\n\n"
         current = start_seq
+        caught_up_sent = False
         async with hub.subscribe(workspace_id) as queue:
             while True:
                 try:
@@ -986,6 +987,9 @@ async def stream_events(
                     yield f"event: record\nid: {seq}\ndata: {data}\n\n"
                 if len(page) == STREAM_PAGE:
                     continue
+                if not caught_up_sent:
+                    caught_up_sent = True
+                    yield f'event: caught-up\ndata: {{"seq":{current}}}\n\n'
                 while True:
                     try:
                         message = await asyncio.wait_for(queue.get(), KEEP_ALIVE_SECONDS)

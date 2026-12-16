@@ -469,7 +469,7 @@ PROVIDER_UNAVAILABLE = "provider_unavailable"
 #: it ever read at each call. The session keeps every result whole; nothing is hidden, only not
 #: repeated. A result shorter than ``TRIM_ABOVE`` characters is always sent as it is.
 #: How many times one turn may be told to go on after it answered (``settle``).
-SETTLE_NUDGES = 4
+SETTLE_NUDGES = 12
 KEPT_RESULTS = 12
 TRIM_ABOVE = 600
 #: Older results are shortened ``TRIM_STEP`` at a time, not one more at each call: what the model

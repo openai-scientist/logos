@@ -191,12 +191,13 @@ GO_ON = (
 )
 
 
-def going_on(mode: str | None, phase, last: str):
+def going_on(mode: Any, phase, last: str):
     """The settle hook of a phased kind in auto mode: before ``last``, the model is told to go on
-    (``GO_ON``); None otherwise."""
+    (``GO_ON``); None otherwise. ``mode`` may be a string or a zero-arg callable reading live mode."""
 
     async def check() -> str | None:
-        if mode != "auto":
+        current = mode() if callable(mode) else mode
+        if current != "auto":
             return None
         now = await phase()
         return None if now is None or now.key == last else GO_ON.format(phase=now.key)

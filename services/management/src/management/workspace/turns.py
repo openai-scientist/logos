@@ -789,6 +789,8 @@ def build_runtime(
     # a tool waits while a question it depends on is put off, whatever the Workspace's kind
     workspace_questions = kit is not None and context.design_id is None
     blocked = blocked_of(app_state, workspace.id) if workspace_questions else None
+    holder: list[Runtime] = []
+    live_mode = lambda: holder[0].mode.value if holder else mode  # noqa: E731
     settle = None
     phase = None
     if context.design_id is not None and kind.session_phase is not None:
@@ -807,13 +809,12 @@ def build_runtime(
         by_code = phased is not None and phased.by_code
         if not by_code:
             tools += phase_service.toolkit(context)
-        if phased is not None and workspace.kind != "question" and not by_code:
-            settle = phase_service.going_on(mode, phase, phased.keys[-1])
+        if phased is not None and not by_code:
+            settle = phase_service.going_on(live_mode, phase, phased.keys[-1])
 
     if workspace_questions and role != Role.CRITIC:
         # a question the researcher asked back about is asked again before the turn ends
         settle = with_asked_back(app_state, workspace.id, settle)
-    holder: list[Runtime] = []
     if sandbox is not None:
         # the SDK's own shell tool asks the runtime's budget before it runs
         sandbox.budget = lambda _ctx, _params, call_id: holder[0]._spent(call_id)
