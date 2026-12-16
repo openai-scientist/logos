@@ -514,10 +514,14 @@ class BlindReview(Stored):
     digest of its content) before the comparison: the questions it would ask of this data for this
     purpose, what the data cannot answer, the rival explanations it expects named, the studies its
     own searches found that a review should hold, and its screening of a sample of the review's
-    papers. ``basis_sha256``: the research basis it was made on."""
+    papers. ``basis_sha256``: the research basis it was made on; ``brief_sha256`` and
+    ``sample``: the brief it read and the papers it was given to screen, the whole of what it saw
+    of the study, so a later round that would see the same reuses it."""
 
     model: str = Field(min_length=1)
     basis_sha256: str = Field(min_length=1)
+    brief_sha256: str = ""
+    sample: list[str] = []
     questions: list[str] = []
     out_of_reach: list[str] = []
     rivals: list[str] = []

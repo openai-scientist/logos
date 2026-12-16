@@ -790,6 +790,8 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         assert finding["answer"]["outcome"] == "disagree"
         assert finding["answer"]["evidence"] == [subject, decision]
         assert "not found: ['nowhere']" in sent(assistant, "unread")
+        # the report says what only another round reads: nothing, the question it read stands
+        assert '"new_since_review": []' in sent(assistant, "feedback")
 
 
 async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitation(
@@ -822,7 +824,20 @@ async def test_a_hypothesis_new_since_the_review_is_read_by_another_round(harnes
     reads it, and no round runs again on work that did not change since."""
     async with harness.client() as client:
         s, _, ws, _, _, chosen = await _ready_question(harness, client)
-        critic = _critic(reviews=2)
+        # the brief is the same in the second round: its blind analysis is reused, only the
+        # comparison runs again
+        critic = ScriptedModel(
+            [
+                [function_call("critic_read_brief", {}, call_id="brief")],
+                [assistant_message("Locked the blind analysis.")],
+                *[
+                    [function_call("question_critic_read", {}, call_id="read")],
+                    [assistant_message("Nothing to object.")],
+                ]
+                * 2,
+            ]
+        )
+        critic.model = "independent-question-critic"
         harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
         question_url = f"{s.base}/{ws['id']}/question"
 

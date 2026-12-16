@@ -319,6 +319,8 @@ async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
                     }
                     for index, item in enumerate(found.objections)
                 ],
+                # what only another round can read: no version of it was reviewed
+                "new_since_review": phases.beyond_review(record),
             }
         )
     if report is not None and report["state"] == "stale":
@@ -344,11 +346,12 @@ def toolkit(context) -> list[ToolSpec]:
         title="Run the independent final review",
     )
     async def run_final_review() -> Result:
-        """At Verify or Critique, retry an independent review that did not start, or, once you
-        repaired what the last review found or stated something it did not read, have the work
-        reviewed again: each round reads the current versions, within the Run's budget of rounds.
-        The Run starts review when it reaches the review phase. If a review is running, wait for
-        it."""
+        """At Verify or Critique, retry an independent review that did not start, or have the work
+        reviewed again once you stated something the last review did not read (a question's
+        report lists it as ``new_since_review``): each round reads the current versions, within
+        the Run's budget of rounds. A repair recorded as fixed with record_finding_recheck, citing
+        its revision, already stands for that revision: it needs no new round. The Run starts
+        review when it reaches the review phase. If a review is running, wait for it."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
         if await _running_review(workspace):
@@ -410,6 +413,7 @@ def toolkit(context) -> list[ToolSpec]:
         test) is repaired first and recorded once, as fixed. Record it confirmed only when the
         repair takes what this work does not have, and say what in ``needs`` (which new rows,
         which fact or choice, and who holds it).
+        Findings you have rechecked are recorded side by side: one call for each, in one turn.
         This tool records evidence and does not apply changes to data or to a research question.
         """
         if not evidence or not reason.strip():

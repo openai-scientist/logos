@@ -571,6 +571,19 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
         exits = {e["key"]: e["met"] for e in check["exit"]}
         assert exits["resolved"] is False  # the open blocker waits for its recheck
 
+        # another round on the same brief and sample reuses the locked blind analysis: only the
+        # comparison runs again, so its expected studies stay what they were
+        again = ScriptedModel([[call("question_critic_read", "r1")], [assistant_message("same")]])
+        again.model = "critic-model"
+        harness.app.state.workspace_models = lambda role: (
+            again if role == Role.CRITIC else assistant
+        )
+        second = await client.post(f"{base}/critique", headers=s.headers)
+        assert second.status_code == 201, second.text
+        assert second.json()["data"]["state"] == "done", second.json()["data"]
+        assert second.json()["data"]["blind"] == critique["blind"]
+        assert second.json()["data"]["objections"][0]["check"] == "missed_study"
+
         # blind means blind: the first run has no tool that reads the work, and asking for one
         # ends the review failed on the record, never in an error
         peeking = ScriptedModel([[call("question_critic_read", "b2")]])
@@ -597,6 +610,8 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
     assert kinds.count("question.question") == 1  # the reviewer changed nothing
     # the blind analysis is on the record before the critique that compares with it
     assert kinds.index("question.blindreview") < kinds.index("question.critique")
+    # one blind analysis for the two rounds of critic-model; the failed ones locked none
+    assert kinds.count("question.blindreview") == 1 and kinds.count("question.critique") == 4
     blind = next(r for r in rows if r.object_kind == "question.blindreview").payload["data"]
     assert blind["rivals"] == ["the season of the call"]
     assert [e["paper"]["id"] for e in blind["expected"]] == ["p1"]

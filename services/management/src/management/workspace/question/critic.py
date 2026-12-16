@@ -22,6 +22,8 @@ recorded as ``not_independent``: a limitation, not a refusal."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
@@ -331,25 +333,29 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             blind=blind,
         )
 
-    # 1. blind: the brief, the documents and its own searches; committed before the comparison
-    notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"))
-    trace = _ReviewRecord(context)
-    status, output = await _ran(
-        runtime(notes.tools(app_state), BLIND_INSTRUCTIONS, trace, blind=True),
-        "Analyse this study blind, then lock your analysis by ending your turn.",
-    )
-    if status != "done" or "critic_read_brief" not in trace.seen:
-        why = (
-            f"The blind analysis ended with {status}. Run the review again."
-            if status != "done"
-            else "The reviewer did not read the brief."
+    # 1. blind: the brief, the documents and its own searches; committed before the comparison.
+    # What it sees of the study is the brief and its sample alone: a later round that would see
+    # the same reuses the analysis already committed, so no new search reshuffles what it expects
+    notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"), _brief_digest(record))
+    blind = _same_blind(record, name or "none", notes)
+    if blind is None:
+        trace = _ReviewRecord(context)
+        status, output = await _ran(
+            runtime(notes.tools(app_state), BLIND_INSTRUCTIONS, trace, blind=True),
+            "Analyse this study blind, then lock your analysis by ending your turn.",
         )
-        return await _save(app_state, workspace, actor, failed(output, why))
-    blind = notes.lock(name or "none", basis)
-    async with study_writes(app_state, workspace.id) as db:
-        held = await store.load(db, workspace)
-        held.append(blind)
-        await store.flush(db, workspace, held, actor)
+        if status != "done" or "critic_read_brief" not in trace.seen:
+            why = (
+                f"The blind analysis ended with {status}. Run the review again."
+                if status != "done"
+                else "The reviewer did not read the brief."
+            )
+            return await _save(app_state, workspace, actor, failed(output, why))
+        blind = notes.lock(name or "none", basis)
+        async with study_writes(app_state, workspace.id) as db:
+            held = await store.load(db, workspace)
+            held.append(blind)
+            await store.flush(db, workspace, held, actor)
     counted = independent.counted(record, blind, on)
     agreement = independent.agreement(record, blind)
 
@@ -419,11 +425,26 @@ async def _save(app_state, workspace: Workspace, actor: Actor, made: Critique) -
     return made.model_dump(mode="json")
 
 
+def _brief_digest(record) -> str:
+    text = json.dumps(_brief(record), sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _same_blind(record, model: str, notes: _BlindNotes) -> BlindReview | None:
+    """The latest blind analysis of ``model`` made on the same brief and the same sample, if any."""
+    found = [b for b in record.items(BlindReview) if b.model == model]
+    last = found[-1] if found else None
+    if last is None or not last.brief_sha256:
+        return None
+    same = last.brief_sha256 == notes.brief and last.sample == [p.id for p in notes.sample]
+    return last if same else None
+
+
 class _BlindNotes:
     """What the reviewer notes blind, and the tools it notes it with: none reads the assistant's
     work. The papers it may expect come from its own searches or the review's."""
 
-    def __init__(self, record, code: str) -> None:
+    def __init__(self, record, code: str, brief: str = "") -> None:
         self.record = record
         self.code = code
         self.papers: dict[str, FoundPaper] = {}
@@ -439,12 +460,18 @@ class _BlindNotes:
         protocol = review.protocol(record)
         self.criteria = [] if protocol is None else [*protocol.include, *protocol.exclude]
         self.criterion_ids = screening.criteria(protocol) if protocol else {}
-        self.sample = independent.sample(record, phases.review_basis(record, include_stop=True))
+        # seeded by the brief, so a revision of the work alone does not draw another sample
+        self.brief = brief
+        self.sample = independent.sample(
+            record, brief or phases.review_basis(record, include_stop=True)
+        )
 
     def lock(self, model: str, basis: str) -> BlindReview:
         return BlindReview(
             model=model,
             basis_sha256=basis,
+            brief_sha256=self.brief,
+            sample=[p.id for p in self.sample],
             questions=self.notes["question"],
             out_of_reach=self.notes["out_of_reach"],
             rivals=self.notes["rival"],

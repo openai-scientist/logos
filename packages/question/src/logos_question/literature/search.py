@@ -154,8 +154,10 @@ class MultiSourceSearch:
             # at once; the provider's own spacing keeps them under its rate, so no pause is
             # added between two strings here.
             gate = asyncio.Semaphore(max(1, int(getattr(provider, "concurrency", 1))))
+            spent = False
 
             async def one(query: str) -> None:
+                nonlocal spent
                 async with gate:
                     left = (
                         self._source_wait - (time.monotonic() - started)
@@ -165,6 +167,7 @@ class MultiSourceSearch:
                     if left is not None and left <= 0:
                         report.per_source[provider.name].errors.append(f"{query!r}: {WAIT_SPENT}")
                         answers[(query, provider.name)] = []
+                        spent = True
                         return
                     try:
                         answers[(query, provider.name)] = await asyncio.wait_for(
@@ -174,8 +177,14 @@ class MultiSourceSearch:
                     except TimeoutError:
                         report.per_source[provider.name].errors.append(f"{query!r}: {WAIT_SPENT}")
                         answers[(query, provider.name)] = []
+                        spent = True
 
             await asyncio.gather(*(one(q) for q in named))
+            # a source that used up its time failed this search, as a throttled one does: its
+            # breaker counts it once, so a source that keeps running out is not waited on again
+            breaker = getattr(provider, "breaker", None)
+            if spent and breaker is not None:
+                breaker.on_failure()
             if on_source is not None:
                 try:
                     on_source(
