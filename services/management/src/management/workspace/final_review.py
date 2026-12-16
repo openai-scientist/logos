@@ -448,7 +448,9 @@ def toolkit(context) -> list[ToolSpec]:
         wrong name, a scope too wide, a missing threshold or comparison, a hypothesis no row can
         test) is repaired first and recorded once, as fixed. Record it confirmed only when the
         repair takes what this work does not have, and say what in ``needs`` (which new rows,
-        which fact or choice, and who holds it).
+        which fact or choice, and who holds it). A finding that asks the data stage for what a
+        later stage decides (the split, the models, the metrics, the tuning) is dismissed, citing
+        the work that shows the data's own part done; it is not a blocker of this stage.
         ``also``: the other findings of the same review you rechecked, each checked as this one;
         one that does not hold is returned refused with why, the others are recorded.
         This tool records evidence and does not apply changes to data or to a research question.

@@ -131,7 +131,10 @@ COMPARE_INSTRUCTIONS = (
     "evidence it needs is rejected; every cited run is replayed. Before you call a code, a unit "
     "or a column's meaning an open question, read the source documents (critic_documents, "
     "critic_read_document). You may propose a step (data_propose_step); the researcher reviews "
-    "it. Do not assume you are right. Answer in the researcher's language."
+    "it. The data stage prepares and documents the data; how it is split, which models and "
+    "metrics are used and how they are tuned are decided by the design stage after it, so a "
+    "difference about those blocks no purpose here: leave blocking_purposes empty and say it "
+    "for the design stage. Do not assume you are right. Answer in the researcher's language."
 )
 
 
@@ -930,7 +933,8 @@ def _disagree_tool(work: _Work) -> ToolSpec:
         """Record a difference: a problem the assistant missed, a step you disagree with, or a
         conclusion that changes with the treatment; cite your run or finding ids, and the
         assistant's step, finding or run ids (none for a problem it missed). Rate the impact.
-        List only purposes that cannot be met with this issue present. For a blocker, specify
+        List only purposes that cannot be met with this issue present: the data's own, never the
+        split, models, metrics or tuning the design stage decides. For a blocker, specify
         exactly what a researcher must change or demonstrate to clear it."""
         work.differences.append(
             {"kind": kind, "text": text, "critic_evidence": list(critic_evidence),
