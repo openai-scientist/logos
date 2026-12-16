@@ -371,7 +371,15 @@ def split_text(v: Validation) -> str:
             f"{v.folds}-fold cross-validation by {', '.join(v.group_by)}: a unit stays on one side"
         )
     if s.startswith("rolling"):
-        return f"{v.origins} rolling origins in time order by {', '.join(v.time_by)}"
+        # with no time column, the data stage's rule to keep the order is the order of the file
+        order = f"by {', '.join(v.time_by)}" if v.time_by else "of the rows in the file"
+        text = f"{v.origins} rolling origins in time order {order}"
+        if v.tuning != "none":
+            text += (
+                "; settings are tuned only on the rows before each origin, on inner splits in "
+                "the same order, so no test row is seen before it is scored"
+            )
+        return text
     if s == "sealed_part":
         return "One estimate on the sealed rows, read once"
     if s == "none_blind":

@@ -171,9 +171,11 @@ def _model(name, k, seed, balanced):
     if name == "random_forest":
         from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 
+        # the trees grow on every core the run may use (a container's CPU quota counts): the
+        # forest is the same whatever their number, only sooner
         if binary:
-            return RandomForestClassifier(class_weight=weight, random_state=seed, n_jobs=1)
-        return RandomForestRegressor(random_state=seed, n_jobs=1)
+            return RandomForestClassifier(class_weight=weight, random_state=seed, n_jobs=-1)
+        return RandomForestRegressor(random_state=seed, n_jobs=-1)
     if name in ("gradient_boosting", "gradient_boosting_lags"):
         from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 

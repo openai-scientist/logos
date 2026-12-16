@@ -292,3 +292,28 @@ def test_ex03_an_outcome_without_a_declared_positive_class():
     problem = next(p for p in filled.problems if p.code == "EX-ED-03")
     assert "positive class" in problem.message
     assert not any(p.field == "primary_metric" for p in filled.problems)
+
+
+def test_columns_left_out_for_open_timing_are_named_in_the_limits():
+    data = bank_data(columns=[*bank_data().columns, ColumnFact(name="balance", timing_open=True)])
+    filled = fill(bank_question(), data, bank_decisions())
+    [limit] = [x for x in filled.protocol.limits if "data stage did not settle" in x]
+    assert "balance" in limit and "balance" not in filled.protocol.features
+    assert not [
+        x
+        for x in fill(bank_question(), bank_data(), bank_decisions()).protocol.limits
+        if "data stage did not settle" in x
+    ]
+
+
+def test_a_rolling_split_names_its_order_and_where_tuning_looks():
+    from logos_design.model import Validation
+    from logos_design.parts import split_text
+
+    by_file = split_text(Validation(scheme="rolling_origin", origins=5, tuning="tuning:defaults"))
+    assert "by \n" not in by_file + "\n" and "of the rows in the file" in by_file
+    assert "tuned only on the rows before each origin" in by_file
+    by_day = split_text(
+        Validation(scheme="rolling_origin", origins=5, time_by=["day"], tuning="none")
+    )
+    assert by_day == "5 rolling origins in time order by day"
