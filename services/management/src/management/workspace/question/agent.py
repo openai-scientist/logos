@@ -36,6 +36,7 @@ from logos_question import (
     rules,
     synthesis,
 )
+from logos_question import challenge as challenge_core
 from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING
 from logos_question.families import Family
 from logos_question.handoff import REQUEST_BACK
@@ -432,15 +433,32 @@ def question_toolkit(context) -> list[ToolSpec]:
             purpose = framing.purpose(record)
             # the kept studies each question takes in, and those none takes in, beside the choice
             papers, untaken = synthesis.papers_of_questions(record, options)
+            # what the reviewer of the open questions found on each, and its score
+            challenged = challenge_core.latest(record, "questions")
+
+            def reviewed(q):
+                if challenged is None or q.id not in challenged.on:
+                    return None
+                return {
+                    "points": [p.model_dump() for p in challenged.points if p.on == q.id],
+                    "score": next((s.model_dump() for s in challenged.scores if s.on == q.id),
+                                  None),
+                }  # fmt: skip
+
             return {
                 "current": current.model_dump() if current else None,
-                "proposed": {**selected.model_dump(), "papers": papers.get(selected.id, [])},
+                "proposed": {
+                    **selected.model_dump(),
+                    "papers": papers.get(selected.id, []),
+                    "challenge": reviewed(selected),
+                },
                 "alternatives": [
                     {
                         "id": q.id,
                         "text": q.text,
                         "refs": q.refs,
                         "papers": papers.get(q.id, []),
+                        "challenge": reviewed(q),
                         "why_not": why_not.get(q.id, ""),
                     }
                     for q in options
@@ -1945,11 +1963,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Ask for an independent challenge",
     )
     async def question_request_challenge() -> Result:
-        """Once the main question is chosen and its hypotheses drafted, a reviewer on another
-        model challenges them before they are fixed: a stronger lead, a missing rival, a test
-        that cannot run as specified, evidence used beyond what it shows; and it scores every
-        candidate and hypothesis 1 to 10 on data, literature, testable, purpose and novelty. It
-        takes a few minutes and changes nothing; recheck each point on the data and answer it
+        """A reviewer on another model challenges the work and scores it 1 to 10 on data,
+        literature, testable, purpose and novelty. It takes a few minutes and changes nothing.
+        Before the researcher chooses the main question, it is on the open questions: a stronger
+        lead no question takes up, a question these rows cannot answer, an answer that changes no
+        decision; revise or take back a question for a point that holds, then ask for the choice:
+        the card shows each question's points and scores, and nothing is owed to answer. Once the
+        question is chosen and its hypotheses drafted, it is on the candidates and hypotheses
+        before they are fixed: a stronger lead, a missing rival, a test that cannot run as
+        specified, evidence used beyond what it shows; a question challenged before the choice
+        is not reopened. Recheck each of these points on the data and answer it
         (question_answer_challenge), and show the researcher the score table as the reviewer
         gave it, with why, when you offer the hypotheses to choose from. Ask again after the
         candidates or hypotheses changed, so the new versions are scored."""
@@ -1965,6 +1988,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         return Result(
             {
                 "challenge": made["id"],
+                "stage": made["stage"],
                 "state": made["state"],
                 "reason": made.get("reason", ""),
                 "points": [{"index": i, **p} for i, p in enumerate(made.get("points", []))],

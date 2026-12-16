@@ -1,7 +1,11 @@
-"""The independent challenge of the hypothesis phase, before the hypotheses are fixed: a reviewer on
-another model reads the chosen question, the leads of the data handoff, the candidates and the
+"""The independent challenge, by a reviewer on another model, in two stages. Before the researcher
+chooses the main question (``questions``), it reads the open questions and the leads of the data
+handoff, points out a stronger lead, a question these rows cannot answer or one whose answer
+changes no decision, and scores each question; its points and scores stand beside the choice, and
+no answer is owed. Once the question is chosen (``hypotheses``), it reads the candidates and the
 hypotheses, and points out a stronger lead, a missing rival, a test that cannot run as specified,
-or evidence used beyond what it shows. Code keeps what it can check (each point rests on ids of
+or evidence used beyond what it shows; a question challenged before it was chosen is not reopened
+here. Code keeps what it can check (each point rests on ids of
 the record; one that cites none is set aside with why), and the assistant answers every point: it
 accepts it and changes the work, or rejects it with the evidence. Code checks that an answer is on
 its point: it cites what the point rests on, and an acceptance cites the work changed since the
@@ -33,9 +37,28 @@ STOP = "challenge"
 ANSWERS = ("accepted", "rejected")
 
 
-def latest(record: StudyRecord) -> Challenge | None:
-    found = list(record.items(Challenge))
+def latest(record: StudyRecord, stage: str = "hypotheses") -> Challenge | None:
+    found = [c for c in record.items(Challenge) if c.stage == stage]  # type: ignore[attr-defined]
     return found[-1] if found else None  # type: ignore[return-value]
+
+
+def stage_of(record: StudyRecord) -> str:
+    """``questions`` until the researcher chose the main question, ``hypotheses`` after."""
+    return "hypotheses" if _main(record) else "questions"
+
+
+def _main(record: StudyRecord) -> str | None:
+    from logos_question.phases import latest as current
+
+    main = [q.id for q in current(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
+    return main[-1] if main else None
+
+
+def settled(record: StudyRecord) -> bool:
+    """Whether the questions faced a challenge before the researcher chose one: the chosen
+    question is then not reopened by the challenge of its hypotheses."""
+    found = latest(record, "questions")
+    return found is not None and found.state == "done"
 
 
 def subject(challenge: Challenge, index: int) -> str:
@@ -61,11 +84,17 @@ def kept(
 ) -> tuple[list[ChallengePoint], list[str]]:
     """The points code keeps, and why each other one is set aside: a point stands on ids of the
     record (or of the context the reviewer read); a reference code cannot find is dropped from
-    it, and a point left with none is set aside."""
+    it, and a point left with none is set aside. Once the researcher chose a question challenged
+    before the choice, a point on a question is set aside: the final review reads it."""
     known = independent.known_ids(record, None, data)
+    closed = stage_of(record) == "hypotheses" and settled(record)
     out: list[ChallengePoint] = []
     aside: list[str] = []
     for p in points:
+        if closed and p.on.startswith("question"):
+            aside.append(f"{p.text[:200]}: the question was challenged before the researcher "
+                         "chose it; the final review reads it")  # fmt: skip
+            continue
         evidence = [e for e in p.evidence if e in known or independent.CONTEXT_REF.fullmatch(e)]
         if not evidence:
             aside.append(f"{p.text[:200]}: it cites nothing on the record ({p.evidence})")
@@ -118,7 +147,7 @@ def scored(
     for s in scores:
         evidence = [e for e in s.evidence if e in known or independent.CONTEXT_REF.fullmatch(e)]
         if s.on not in on:
-            aside.append(f"a score on {s.on}: not a current candidate or hypothesis")
+            aside.append(f"a score on {s.on}: not one of what the challenge is on")
         elif not evidence:
             aside.append(f"a score on {s.on}: it cites nothing on the record ({s.evidence})")
         else:
@@ -141,16 +170,15 @@ def score_of(record: StudyRecord, item_id: str) -> Score | None:
 
 
 def subjects(record: StudyRecord) -> list[str]:
-    """What a challenge is on: the chosen main question, its current candidates and its current
-    hypotheses. The other directions travel with the handoff; they are not what is fixed here."""
-    from logos_question.phases import latest as current
-
-    main = [q.id for q in current(list(record.items(Question))) if q.main and q.chosen_by]  # type: ignore[attr-defined]
-    if not main:
-        return []
-    candidates = [c["id"] for c in hypothesis_candidates.view(record, main[-1]) if c["current"]]
-    mine = [h.id for h in proposals.hypotheses(record) if h.question == main[-1]]
-    return [main[-1], *candidates, *mine]
+    """What a challenge is on. Before the choice: every open question. After: the chosen
+    question (unless it was challenged before the choice), its current candidates and its
+    current hypotheses; the other directions travel with the handoff, they are not fixed here."""
+    main = _main(record)
+    if main is None:
+        return [q.id for q in proposals.questions(record)]
+    candidates = [c["id"] for c in hypothesis_candidates.view(record, main) if c["current"]]
+    mine = [h.id for h in proposals.hypotheses(record) if h.question == main]
+    return [*([] if settled(record) else [main]), *candidates, *mine]
 
 
 def answer(

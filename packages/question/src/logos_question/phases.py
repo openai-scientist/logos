@@ -598,8 +598,9 @@ PLAN = PhasePlan(
                     "challenged",
                     "framework",
                     "before the hypotheses are fixed, a reviewer on another model "
-                    "challenged the chosen question, its leads, rivals and tests, scored every "
-                    "candidate and hypothesis 1 to 10 with its evidence, and every point is "
+                    "challenged the chosen question (unless it did so before the choice), its "
+                    "leads, rivals and tests, scored every candidate and hypothesis 1 to 10 "
+                    "with its evidence, and every point is "
                     "answered, accepted and acted on or rejected with the evidence, and the "
                     "reviewer's recheck finds it resolved",
                     "Once the main question and its hypotheses are drafted, ask for the challenge "
@@ -1741,6 +1742,15 @@ def _synthesis_row(
                           "each open question; add, revise (replaces) or take back questions "
                           "with what they teach together", "question_propose",
                           [q.id for q in questions]))  # fmt: skip
+        from logos_question import challenge
+
+        asked = challenge.latest(record, "questions")
+        if asked is None or sorted(asked.on) != sorted(challenge.subjects(record)):
+            work.append(_work("have the open questions challenged by the reviewer before the "
+                              "choice, and revise or take back a question for a point that "
+                              "holds: the choice card shows each question's points and scores, "
+                              "and the hypotheses do not reopen a question challenged here",
+                              "question_request_challenge", [q.id for q in questions]))  # fmt: skip
         work.append(_work("then ask the researcher to choose the main one, naming the gap it "
                           "fills", "question_request_choose",
                           [q.id for q in questions]))  # fmt: skip

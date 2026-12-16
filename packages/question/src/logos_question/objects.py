@@ -557,10 +557,10 @@ SCORED = ("data", "literature", "testable", "purpose", "novelty")
 
 
 class Score(BaseModel):
-    """The reviewer's score of one candidate or hypothesis (``on``), 1 to 10 on each of
-    ``SCORED``: how well the data handoff grounds it, how well the literature does, how cleanly
-    a design could refute it, how much its answer serves the researcher's purpose, and how much
-    it adds beyond the obvious reading; with the ids it read and why, in plain words."""
+    """The reviewer's score of one open question, candidate or hypothesis (``on``), 1 to 10 on
+    each of ``SCORED``: how well the data handoff grounds it, how well the literature does, how
+    cleanly a design could refute it, how much its answer serves the researcher's purpose, and
+    how much it adds beyond the obvious reading; with the ids it read and why, in plain words."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -575,11 +575,14 @@ class Score(BaseModel):
 
 
 class Challenge(Stored):
-    """An independent challenge of the chosen question, its leads, rivals and hypotheses before
-    they are fixed, by a model other than the assistant's (``done``), or ``not_independent`` with
-    its ``reason``. Each point is answered by a decision of the stop ``challenge``; a change made
-    for it does not undo it. ``set_aside``: points code did not keep, each with why."""
+    """An independent challenge by a model other than the assistant's (``done``), or
+    ``not_independent`` with its ``reason``. ``stage``: ``questions``, of the open questions
+    before the researcher chooses the main one, its points and scores shown on the choice; or
+    ``hypotheses``, of the chosen question's candidates, rivals and hypotheses before they are
+    fixed, each point answered by a decision of the stop ``challenge`` (a change made for it does
+    not undo it). ``set_aside``: points code did not keep, each with why."""
 
+    stage: Literal["questions", "hypotheses"] = "hypotheses"
     state: Literal["done", "not_independent", "failed"]
     model: str | None = None
     reason: str = ""
