@@ -81,7 +81,7 @@ class FakePlatform:
 
     def take(self, dataset, request):
         name, data = _upload(request)
-        raw = self.version(dataset, "raw", None, None, content=data)
+        raw = self.version(dataset, "original", None, None, content=data)
         raw["sha256"] = hashlib.sha256(data).hexdigest()
         # what the platform states about its Intake, as the replay finds it for a CSV
         text = pd.read_csv(io.BytesIO(data), dtype=str, keep_default_na=False)

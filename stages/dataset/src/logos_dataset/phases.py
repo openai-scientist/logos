@@ -105,7 +105,9 @@ HINTS: dict[str, str] = {
     "columns_read": "Give each column a meaning, quoting the codebook where there is one.",
     "unit_settled": "Say what one row is: a person, a visit, a transaction. If nobody can tell, "
     "settle that it is not known: it is carried as a limitation.",
-    "context_settled": "Say where the data came from and what it covers.",
+    "context_settled": "Understand the data on every topic (domain, environment, entity, "
+    "observation unit, data generation, attribute semantics, provenance, potential problems), "
+    "each with its evidence, confidence, what stays unknown and what it implies.",
     "outcome_decided": "Name the outcome, or say the data has none yet.",
     "checks_ran": "Run the checks over the whole table.",
     "coverage": "Check every kind of error the card shows unchecked (data_coverage) with code of "
@@ -114,9 +116,14 @@ HINTS: dict[str, str] = {
     "classified": "Classify each finding as an error, a signal or unknown, with its evidence.",
     "decided": "Decide what to do with each error, each code among the values and repeated rows.",
     "none_pending": "Approve or reject the steps waiting for you.",
+    "rebuilt": "Verify the recipe (data_verify): it must rebuild from the original file and its "
+    "steps hold before the data is explored.",
     "explored": "Explore the data with methods checked against chance.",
     "outcome_looked": "State what you expect before looking at the outcome.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
+    "patterns_assessed": "Assess each pattern in the candidate registry (data_assess_pattern): "
+    "relevant, not relevant, unstable, a duplicate, rejected or a research opportunity, with "
+    "the reason and the evidence.",
     "patterns_challenged": "Hand on what carries the outcome (or that nothing does, with the run "
     "that shows it), and try to break each pattern about the outcome with your own code: name "
     "the other explanation that fits best, test it on the exploration rows with their outcome "
@@ -132,11 +139,17 @@ HINTS: dict[str, str] = {
 MINIMUM: dict[str, tuple[str, ...]] = {
     "choose": ("data_version",),
     "intake": ("layer_read", "seal_decided", "order_read"),
-    "understand": ("columns_read", "unit_settled", "outcome_decided", "timing_read"),
+    "understand": (
+        "columns_read",
+        "unit_settled",
+        "context_settled",
+        "outcome_decided",
+        "timing_read",
+    ),
     "survey": ("checks_ran", "coverage"),
     "diagnose": ("classified",),
-    "treat": ("decided", "none_pending"),
-    "explore": ("patterns_checked", "metric_settled"),
+    "treat": ("decided", "none_pending", "rebuilt"),
+    "explore": ("patterns_checked", "patterns_assessed", "metric_settled"),
     "verify": ("verified", "critique"),
     "handoff": ("published",),
 }
@@ -177,7 +190,11 @@ PLAN = PhasePlan(
     name="data",
     # a Workspace that holds a data version starts at its intake; before, at choosing one
     start=lambda record: WITH_DATA if any(True for _ in record.items(DatasetVersion)) else FIRST,
-    cross_phase_tools=frozenset({"data_classify_finding", "data_reject_finding"}),
+    # a decision that changes no data is recorded where it is found: an answer of timing found in
+    # Explore does not send the study back through Understand, Survey, Diagnose and Treat
+    cross_phase_tools=frozenset(
+        {"data_classify_finding", "data_reject_finding", "data_settle_timing"}
+    ),
     phases=tuple(
         Phase(
             key,

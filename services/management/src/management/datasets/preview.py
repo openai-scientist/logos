@@ -26,6 +26,7 @@ from pathlib import Path
 
 import pyreadstat
 from logos_contract.delimited import delimiter_of
+from logos_dataset.layers import column_names, encoding_of
 
 from management.core.errors import APIError
 from management.datasets.table_inspection import (
@@ -79,20 +80,38 @@ def _personal_value(value: str) -> bool:
     return False
 
 
+#: The first rows read for values that look personal, as the preview reads them.
+PERSONAL_SCAN_ROWS = 500
+
+
+def personal_values(columns: list[str], rows: list[list[str]]) -> list[str]:
+    """The columns where some cell reads as personal (an email, a phone number)."""
+    return [
+        name
+        for j, name in enumerate(columns)
+        if any(j < len(row) and _personal_value(row[j]) for row in rows)
+    ]
+
+
+def is_masked_value(name: str, value: str, decided: dict[str, bool]) -> bool:
+    """Use the same explicit decisions and detectors for previews and aggregates."""
+    personal = decided.get(name, guess_personal_column(name))
+    cleared = name in decided and not decided[name]
+    return bool(value) and (personal or (not cleared and _personal_value(value)))
+
+
 def mask(
     columns: list[str], rows: list[list[str]], decided: dict[str, bool] | None = None
 ) -> Preview:
     """Hide personal data. A column somebody decided on follows that decision for every cell;
     any other column is judged from its header and its cells."""
     decided = decided or {}
-    personal = [decided.get(name, guess_personal_column(name)) for name in columns]
-    cleared = [name in decided and not decided[name] for name in columns]
     masked = 0
     out: list[list[str]] = []
     for row in rows:
         cells = []
         for index, value in enumerate(row):
-            if value and (personal[index] or (not cleared[index] and _personal_value(value))):
+            if is_masked_value(columns[index], value, decided):
                 cells.append(REDACTED)
                 masked += 1
             else:
@@ -134,14 +153,15 @@ def _text_rows(
     if not complete:
         # Cut at a line end so no character is split; the last row may still be partial.
         buffer = buffer[: buffer.rfind(b"\n") + 1]
-    text = buffer.decode("utf-8-sig", errors="replace")
+    text = buffer.decode(encoding_of(buffer), errors="replace")
     delimiter = delimiter_of(text.partition("\n")[0], f"data{extension}")
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
     header = next(reader, [])
     rows = [row for row in reader if row]
     if not complete and rows:
         rows.pop()
-    return [name.strip() for name in header], rows[:limit]
+    # named as the version names them: a missing or repeated name has its positional one
+    return column_names([name.strip() for name in header], len(header))[0], rows[:limit]
 
 
 def _cell(value: object) -> str:
@@ -160,6 +180,10 @@ def _statistical_rows(path: Path, extension: str, limit: int) -> tuple[list[str]
 
 
 def _file_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[list[str]]]:
+    if extension == ".xlsx":
+        from management.datasets.package import workbook_rows
+
+        return workbook_rows(path.read_bytes(), limit)
     if extension != ".zip":
         return _statistical_rows(path, extension, limit)
     with zipfile.ZipFile(path) as archive:

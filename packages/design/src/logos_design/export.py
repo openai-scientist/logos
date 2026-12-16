@@ -15,7 +15,7 @@ from logos_design.check import splits_total
 from logos_design.critique import accepted_limits
 from logos_design.model import Protocol
 from logos_design.runfn import tuned
-from logos_design.standard import load
+from logos_design.standard import standard_of
 
 _TEX = {
     "\\": r"\textbackslash{}",
@@ -53,7 +53,7 @@ def value_text(value: Any) -> str:
 def manifest(protocol: Protocol) -> list[dict[str, Any]]:
     """Every run Execution makes for the main analysis: configuration, repeat, fold and seed.
     At confirmation the re-check with unseen seeds draws its seeds after the lock (BR-ED-20)."""
-    s = load(protocol.standard)
+    s = standard_of(protocol)
     base = int(s.execution["seed_base"])
     v = protocol.validation
     runs = []

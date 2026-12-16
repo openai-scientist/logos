@@ -182,7 +182,7 @@ class Live(api.Platform):
         if dataset is None:
             made = await self.call("POST", base, data={"name": name}, files=files)
             dataset = made["id"]
-            raw = (await self.versions(dataset, "raw"))[0]
+            raw = (await self.versions(dataset, "original"))[0]
         else:
             raw = await self.call("POST", f"{base}/{dataset}/versions", files=files)
         if filename.endswith((".csv", ".tsv")):

@@ -25,6 +25,7 @@ from management.datasets.models import (
     Dataset,
     DatasetVersion,
 )
+from management.papers.models import PaperEvidence, PaperIndex
 from management.projects.models import (
     Comment,
     Notification,
@@ -53,6 +54,7 @@ from management.research.models import (
     WritingDocumentVersion,
 )
 from management.research.release.models import ShareGrant
+from management.workspace.models import Workspace
 
 
 async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
@@ -60,6 +62,11 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
     runs = select(ResearchRun.id).where(ResearchRun.project_id == project_id)
     stages = select(StageRun.id).where(StageRun.research_run_id.in_(runs))
     datasets = select(Dataset.id).where(Dataset.project_id == project_id)
+
+    workspaces = [
+        str(w)
+        for w in await db.scalars(select(Workspace.id).where(Workspace.project_id == project_id))
+    ]
 
     keys: list[str] = []
     for column, where in (
@@ -129,9 +136,14 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         delete(Dataset).where(Dataset.project_id == project_id),
         delete(DataConnection).where(DataConnection.project_id == project_id),
         delete(GoogleConnectionGrant).where(GoogleConnectionGrant.project_id == project_id),
+        delete(PaperEvidence).where(PaperEvidence.project_id == project_id),
+        delete(PaperIndex).where(PaperIndex.project_id == project_id),
         delete(ProjectFile).where(ProjectFile.project_id == project_id),
         delete(ConfigVersion).where(
             ConfigVersion.scope_type == "project", ConfigVersion.scope_id == str(project_id)
+        ),
+        delete(ConfigVersion).where(
+            ConfigVersion.scope_type == "workspace", ConfigVersion.scope_id.in_(workspaces)
         ),
         delete(ConfigSnapshot).where(ConfigSnapshot.project_id == project_id),
         delete(NotificationPreference).where(NotificationPreference.project_id == project_id),

@@ -123,10 +123,10 @@ async def workspace(client: AsyncClient, s, kind="data", name="Dữ liệu A") -
     return response.json()["data"]
 
 
-async def agent_session(client, s, workspace_id: str, mode="together", role="assistant") -> dict:
-    response = await client.post(
-        f"{s.base}/{workspace_id}/sessions", json={"mode": mode, "role": role}, headers=s.headers
-    )
+async def agent_session(client, s, workspace_id: str, mode=None, role="assistant") -> dict:
+    """A session of the Workspace; ``mode``: made the Workspace's mode first."""
+    body = {"role": role, **({"mode": mode} if mode else {})}
+    response = await client.post(f"{s.base}/{workspace_id}/sessions", json=body, headers=s.headers)
     assert response.status_code == 201, response.text
     return response.json()["data"]
 

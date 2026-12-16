@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.research.models import CostEntry
+from management.workspace import configuration
 from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.objects import active_inputs, creation, ref
@@ -140,6 +141,8 @@ class Run:
                if "question_intake" in started else {}),
             "lineage": started.get("lineage", {}),
             "conditions": started.get("conditions", []),
+            "configuration": started.get("configuration"),
+            "requested": ended.get("requested"),
             "environment": started.get("environment", {}),
             "outputs": ended.get("outputs"),
             "metrics": ended.get("metrics"),
@@ -196,30 +199,25 @@ def _version(name: str) -> str | None:
         return None
 
 
-def environment_of(app_state) -> dict[str, Any]:
-    """What a Run runs on: the models of the assistant and the critic with their settings, the
-    versions of the code and its libraries, the check suite and the build. Never a key."""
-    from logos_agent.config import AgentConfig, ConfigError
+def environment_of(app_state, settings: dict[str, Any]) -> dict[str, Any]:
+    """What a Run runs on: the models of the assistant and the critic with their efforts, as its
+    configuration (``settings``) fixes them, the versions of the code and its libraries, the
+    check suite and the build. Never a key."""
     from logos_data.params import SUITE_VERSION
 
     models: dict[str, Any]
     if getattr(app_state, "workspace_models", None) is not None:
         models = {"source": "app.state.workspace_models (tests)"}
+    elif settings["agent.model"] is None:
+        models = {"source": "not configured"}
     else:
-        try:
-            config = AgentConfig.from_env()
-        except ConfigError:
-            models = {"source": "not configured"}
-        else:
-            critic = config.critic()
-            models = {
-                "source": "environment",
-                "assistant": config.model,
-                "assistant_reasoning_effort": config.reasoning_effort,
-                "api": config.api,
-                "critic": None if critic is None else critic.model,
-                "critic_reasoning_effort": None if critic is None else critic.reasoning_effort,
-            }
+        models = {
+            "source": "platform",
+            "assistant": settings["agent.model"],
+            "assistant_reasoning_effort": settings["agent.effort"],
+            "critic": settings["critic.model"],
+            "critic_reasoning_effort": settings["critic.effort"],
+        }
     return {
         "models": models,
         "packages": {name: _version(name) for name in PACKAGES},
@@ -402,6 +400,7 @@ async def start_run(
         if bound:
             lineage = {**(lineage or {}), "bound_by_links": bound}
     number = len(runs) + 1
+    settings = await configuration.opening(db, app_state, workspace)
     data = {
         "number": number,
         "title": title,
@@ -411,7 +410,8 @@ async def start_run(
         "datasets": datasets if datasets is not None else await datasets_of(db, workspace, inputs),
         "lineage": {**(lineage or {}), "from_runs": sources},
         "conditions": list(dict.fromkeys(conditions or [])),
-        "environment": environment_of(app_state),
+        "configuration": settings,
+        "environment": environment_of(app_state, settings["values"]),
         **({"plan": plan} if plan else {}),
         **(
             {"question_intake": question_intake, "question_data": question_data}
@@ -438,6 +438,13 @@ async def start_run(
         ],  # fmt: skip
         based_on=[{"kind": RUN, "id": s["run_id"], "version": s["run_version"]} for s in sources],
     )
+    from management.workspace import kinds
+
+    opened = kinds.kind_of(workspace.kind).run_opened
+    if opened is not None:
+        # the Run before; None for the first, or one opened before Runs kept their configuration
+        before = ((runs[-1].data.get("configuration") or {}).get("values") or {}) if runs else None
+        await opened(db, app_state, workspace, before, settings["values"], run_id)
     return Run(run_id, workspace.id, number, row, data=data)
 
 
@@ -491,6 +498,9 @@ def instructions_for(run: Run | None) -> str | None:
             "another Workspace handed on what is pinned as this Workspace's inputs (read them "
             "with read_input); nothing else of that Workspace is yours to use."
         )
+    settings = run.data.get("configuration") or {}
+    if expected := configuration.expectations_text(settings.get("values") or {}):
+        lines.append(expected)
     conditions = run.data.get("conditions") or []
     if conditions:
         lines.append(
@@ -640,6 +650,27 @@ async def metrics_of(
     }
 
 
+async def requested_of(
+    db: AsyncSession, workspace: Workspace, run: Run, rows: list[StudyRecord]
+) -> list[dict[str, Any]]:
+    """The work the researcher said they expect of this Run beside what code counted in it and
+    the agent's reason for less; empty when they left the amounts to the agent."""
+    from management.workspace import kinds
+
+    values = (run.data.get("configuration") or {}).get("values") or {}
+    if not configuration.asked(values):
+        return []
+    counted = kinds.kind_of(workspace.kind).counted
+    reasons = {
+        str(r.payload["setting"]): str(r.payload["reason"])
+        for r in rows
+        if r.kind == configuration.EXPLAINED
+    }
+    return configuration.requested(
+        values, {} if counted is None else await counted(db, workspace), reasons
+    )
+
+
 async def ensure_finishable(db: AsyncSession, workspace: Workspace, run: Run) -> None:
     if run.finished is not None:
         raise APIError(409, "RUN_FINISHED", "This Run is finished; a correction is a new Run")
@@ -692,6 +723,7 @@ async def finish_run(
         "datasets": await datasets_of(db, workspace, inputs),
         "outputs": await described_outputs(db, rows),
         "metrics": await metrics_of(db, rows, run.started.created_at, finished_at),
+        "requested": await requested_of(db, workspace, run, rows),
     }
     title = run.data.get("title")
     run.finished = await append_record(
@@ -721,6 +753,7 @@ async def detail(
     if run.finished is None:
         item["outputs"] = await described_outputs(db, rows)
         item["metrics"] = await metrics_of(db, rows, run.started.created_at, None)
+        item["requested"] = await requested_of(db, workspace, run, rows)
     page = [r for r in rows if r.seq > after][: max(1, min(limit, PAGE))]
     return {
         **item,

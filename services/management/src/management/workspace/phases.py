@@ -14,6 +14,7 @@ back, or one that leaves a condition open, waits for the researcher.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -129,7 +130,10 @@ async def move(
     # what the kind starts once a phase is entered, after the move is written, whoever moved
     started = kinds.kind_of(workspace.kind).entered
     if started is not None and actor.user_id is not None:
-        started(app_state, workspace.id, actor.user_id, moved["phase"])
+        if inspect.isawaitable(
+            begun := started(app_state, workspace.id, actor.user_id, moved["phase"])
+        ):
+            await begun
     return moved
 
 

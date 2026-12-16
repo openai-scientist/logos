@@ -15,8 +15,8 @@ from logos_dataset import charts
 
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.sandbox import image
 from management.workspace.record import Actor
+from management.workspace.sandbox import image
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
     RAW_VALUE,
@@ -190,7 +190,10 @@ async def test_a_chart_rests_on_a_run_keeps_the_honesty_rules_and_the_outcome_wa
         assert [r.payload["data"]["run"] for r in rows if r.object_kind == "data.chart"]
         assert "bar_not_from_zero" in _received(s, "c2")
         assert "read the outcome" in _received(s, "c3")
-        assert _received(s, "o1").startswith("refused") and "no prediction" in _received(s, "o1")
+        # a prediction is the researcher's own: one the agent wrote is refused
+        assert _received(s, "o1").startswith("refused") and "researcher's answer" in _received(
+            s, "o1"
+        )
         assert sum(1 for r in rows if r.object_kind == "data.chart"
                    and r.kind == "object.committed") == 1  # fmt: skip
         await _ask_then(harness, client, s, ws, sess, ["o2"])
@@ -223,7 +226,8 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
         await _say(harness, client, s, ws, sess,
                    function_call("data_seal", {"method": "tail_by_order", "fraction": 0.2},
                                  call_id="seal"))  # fmt: skip
-        await _approve(harness, client, s, ws, sess, "seal", mode)
+        if mode == "guided":  # elsewhere the agent decides the seal, code checks it
+            await _approve(harness, client, s, ws, sess, "seal", mode)
         # each phase's work in its phase, as the researcher moved through them
         await at_phase(harness, ws["id"], "understand")
         await _say(harness, client, s, ws, sess, function_call(
@@ -258,13 +262,15 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
         await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
             "kind": "to_missing", "columns": ["pdays"],
             "params_json": '{"values": [999], "reason": "not_applicable"}',
-            "findings": [nines["id"]], "reason": "999 là mã chưa liên lạc",
+            "findings": [nines["id"]], "evidence": [nines["id"]],
+            "reason": "999 là mã chưa liên lạc",
             "alternative": "flag_value", "why_not": "không cần cờ"}, call_id="p1"))  # fmt: skip
         step = next(x for x in (await client.get(f"{base}/steps")).json()["data"]
                     if x["kind"] == "to_missing")  # fmt: skip
         approve = function_call("data_approve_step", {"step_id": step["id"]}, call_id="a1")
         await _say(harness, client, s, ws, sess, approve)
-        await _approve(harness, client, s, ws, sess, "a1", mode)
+        if mode == "guided":  # elsewhere the agent decides a change of values itself
+            await _approve(harness, client, s, ws, sess, "a1", mode)
         run = await _run(harness, ws, {"hanoi": {"n": 3, "share": 0.5}})
         await _say(
             harness, client, s, ws, sess,
@@ -311,6 +317,7 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
     assert criteria == {
         "explored": "pass", "outcome_looked": "pass", "patterns_checked": "unknown",
         "patterns_challenged": "unknown",
+        "patterns_assessed": "unknown",  # the pattern still waits in the candidate registry
         "metric_settled": "unknown",  # y is a class: how it is scored is not settled
     }, explore["exit"]  # fmt: skip
     assert explore["decision"] == "open"

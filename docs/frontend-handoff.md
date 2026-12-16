@@ -3,6 +3,127 @@
 What the frontend can read from the backend and what it still does wrong. No HTTP route, status
 code or existing enum value changed. Every field below is additive.
 
+## Dataset packages (BE-1)
+
+Routes below are under `/api/v1/projects/{project_id}/datasets/{dataset_id}`. Mutations require
+the CSRF header; reads require access to raw project data. JSON uses the standard response envelope.
+
+- `POST /versions/package` accepts multipart `files` (repeat for several files, or send one ZIP)
+  and returns 201. `data` is the existing version item plus `layout: "package"`, `descriptor`,
+  and `package_sha256`. ZIPs may have `datapackage.json`, Kaggle `dataset-metadata.json`, or
+  neither. Without roles the largest table by bytes is `primary`, others are `aside`. A package
+  has at most 19 resources, so the descriptor fits within the 20-member ZIP limit.
+- `GET /versions/{version_id}` returns a version item with `layout`. Package data also includes
+  `descriptor`, `package_sha256`, `resources`, and `combine`. A resource is `{name, path, format,
+  mediatype, bytes, sha256, md5, row_count, column_names, schema, role, key, position}`; counts,
+  columns and schema may be null for non-table files. `combine` is `{status: "ok", primary:
+  {label, rows}, parts, rows, columns}` or `{status: "refused", reason, message, details}`.
+  Stack parts have `role`, `label`, `rows`; lookup parts also have `key`, `matched_rows`,
+  `unmatched_rows`, and `columns_added`.
+- `PATCH /versions/{version_id}/package` accepts `{resources?: [{name, role, key?}], metadata?:
+  {name?, title?, description?, version?, licenses?, contributors?, keywords?, sources?,
+  homepage?, doi?, "logos:relations"?}}`. Resources are a partial update and exactly one table
+  must remain `primary`. It returns the GET shape. A used package returns 409 `PACKAGE_IN_USE`;
+  a refused combination is retained and reported in `combine`.
+- `GET /versions/{version_id}/resources/{name}/preview?limit=100&reveal=false` returns
+  `{dataset_id, version_id, columns, rows, truncated, masking_applied, masked_cells,
+  masking_available, detection_status, classification_stored}`. Limit is 1–500. The existing
+  dataset-level personal-column decisions apply across resources.
+- `GET /versions/{version_id}/export?format=datapackage` returns a ZIP with root
+  `datapackage.json` and resources. It checks descriptor and resource hashes; 409
+  `PACKAGE_INTEGRITY_ERROR` means a stored object or recorded digest does not match.
+
+The version row's descriptor JSON and `descriptor_key` identify the current descriptor.
+Descriptors are write-once at
+`projects/{p}/datasets/{d}/{version}/descriptors/{package_sha256}.json`; resources are under
+that version's `resources/` directory. PATCH writes a descriptor and changes the DB pointer;
+older descriptor objects remain for cleanup. Export places the current descriptor at the ZIP
+root. Approval and data-use classification are dataset-wide and cover every resource. Intake,
+Workspace and runs for packages are not part of BE-1. Explore supports package resources as described below.
+
+## Data agent chat (data Workspace)
+
+Paths below are relative to `/api/v1/projects/{project_id}/workspaces/{workspace_id}`. The
+workspace must belong to the project. Reads require an active project member; mutations require
+contributor access, a writable project, and the normal session/CSRF headers. Successful JSON is
+`{success: true, message, data, meta: {request_id, pagination}}`; errors are
+`{success: false, message, error: {code, details, reason?}, meta: {request_id}}`.
+
+| Method and path | Body | Success `data` and status |
+|---|---|---|
+| GET `/sessions` | — | 200: the workspace's sessions, oldest first; another researcher's design conversations and tutors are not listed. |
+| POST `/sessions` | `{mode?: "guided"\|"together"\|"auto", role?: "guide"\|"demo"\|"tutor"\|"assistant"\|"critic"}` | 201: session; `mode`, when given, becomes the workspace's mode; role defaults to `assistant`. |
+| POST `/sessions/{session_id}/turns` | `{text}` (1–20000 characters) | 202: `{turn_id}`. |
+| POST `/sessions/{session_id}/messages` | `{text}` (1–20000 characters) | 202: `{turn_id, queued: true}`; delivered before the next model call. Start a turn when idle. |
+| POST `/sessions/{session_id}/approvals` | `{decisions: [{call_id, approve, prediction?, response?, answer?}]}`; at least one decision | 202: `{turn_id}` for the resumed turn. `response` is `choose`, `answer`, `clarify`, `delegate`, or `defer`; for `choose`, `answer` is an offered option label. `answer` alone is also accepted. |
+| POST `/sessions/{session_id}/mode` | `{mode, reason?}` | 200: updated session; the mode is the workspace's, so every session takes it, and a running turn uses it at its next tool call. |
+| POST `/sessions/{session_id}/cancel` | — | 200: session after the running turn has ended. |
+| GET `/events?after={seq}` | — | 200: `text/event-stream`, described below. |
+| GET `/data/progress` | — | 200: `{phases, critique, critique_limitations, constraints, readiness, verification, label, coverage, clean_version}`. Fields other than `phases` may be null or empty before data is loaded. |
+
+Each session is `{id, workspace_id, mode, role, status, turn_id}`. A workspace can have multiple
+sessions, all in the workspace's one mode; GET `/sessions` discovers them after reload, oldest
+first, with no automatic selection. A session is `idle`, `running`, or `waiting_approval`; `turn_id` can be null. Replay
+the workspace stream to restore waiting calls and prior messages; the session list does not
+contain them. The stream contains records from all sessions in the workspace, so use `turn_id`
+to group agent events. The stream's record does not add `session_id` to each turn event.
+
+Guided waits for every data change and decisions, and asks for a prediction before approving a
+non-question change. Together permits format changes and waits for value, row and outcome
+changes and decisions. Auto also permits an evidenced value change, but waits for an
+unevidenced value change, row/outcome changes and decisions. Questions that require a researcher
+wait regardless of mode; method questions may run without waiting. See `needs_approval` and the
+question's `responses`; do not assume all tool calls pause.
+
+Usual errors include 401 for no active session, 403 for access/CSRF, 404 `NOT_FOUND` for a
+workspace or session outside the project, 422 validation errors and `PREDICTION_REQUIRED`,
+`NOT_A_QUESTION`, `ANSWER_NOT_OFFERED`, 409 `SESSION_BUSY`, `NOTHING_WAITING`, or `NOT_RUNNING`,
+and 503 `AGENT_UNAVAILABLE` when no usable model is configured. Project budget/frozen errors may
+also refuse a turn or resume. A 202 only starts background work; completion or failure arrives
+on the stream.
+
+The stream begins `retry: 3000`. A persisted frame is `event: record`, `id: <seq>`, and
+`data: <JSON record>` with `{id, seq, study_id, workspace_id, kind, object_id, object_kind,
+version, status, refs, based_on, labels, payload, actor: {kind, user_id, label}, created_at}`.
+The sequence is per workspace. `?after=N` replays strictly after N; a valid `Last-Event-ID`
+header takes precedence. `event: delta` has no id and its data is the transient agent event
+(`type: "message.delta"`, `text` plus the common fields below); it is never persisted or
+replayed. Replace accumulated deltas with `message.done.text` when it arrives. `: keep-alive`
+is a comment every 15 seconds of silence; `event: session-ended` has `{code}` when access ends.
+
+Agent event payloads share `{v, type, summary, turn_id, role, model}`. Other workspace records
+need not have these fields. Render `summary` and preserve unknown `kind`/payload fields:
+
+| Record kind | Payload fields and use |
+|---|---|
+| `turn.started` | `mode`, `text`, `input_sha256`, `instructions_sha256`, `tools`. |
+| `message.done` | `text`, `claim`; complete answer. Live `message.delta` has `text`. |
+| `tool.started` | `tool`, `call_id`, `title`, `why`, `labels` (`reads_outcome`, `changes_data`, `decision`), `arguments`, `phase`; some shell calls omit arguments. |
+| `tool.finished` | `tool`, `call_id`, `status` (`ran`, `refused`, `withheld`, `failed`), `duration_ms`, `sent_sha256`, `refs`, optionally `result`, `result_sha256`, `discarded`, `execution_status`, `output_status`. Results are disclosure-filtered. |
+| `approval.requested` | `call_id`, `tool`, `title`, `why`, `reason`, `arguments`, `labels`; change calls may have `preview`, guided calls may have `question`. `preview` may be null or absent. |
+| `approval.requested` for `ask_researcher` | Also `question`, `kind`, `context` (`seen`, `refs`), `options` (`label`, `consequence`, `recommended`), `explanation`, `responses`; `arguments` also carries `safe_default`, `scope`, `blocks`. Submit the exact `call_id` and selected label. |
+| `approval.decided` | `call_id`, `tool`, `decision` (`approved`/`rejected`), `elapsed_ms`, optional `prediction`, `response`, `answer`. |
+| `turn.finished` | `status`: `done`, `waiting_approval`, `failed`, `cancelled`, `incomplete`, `paused`, or `interrupted`; optional `error`, `reason`, `provider`. |
+| `usage` | `calls_started`, `calls`, `requests`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, `reasoning_effort`, `total_tokens`, `timing`, `spans`, `retries`. |
+| `critic.answer_unchecked` | `summary`, `question`, `limitation`; `critic.answer_contradiction` adds `answer`, `text`, `evidence`. A critique itself is an object record with `object_kind: "critic.critique"`, `payload.data` containing `state`, `model`, `dataset_version` and either `reason`, `limitation` or `blind_analysis`, `findings`, `disagreements`, `text` and counts. Refresh progress for critique state. |
+| `phase.entered`, `phase.summary` | `summary`, `phase`, `by`, `number`; entered adds `from_phase`, `reason`, and summary adds `text`, `open`, `counts`. Refresh `/data/progress` for current phase, exit conditions and limitations. |
+
+Other records include `ask.answered`, `nudge.fast_approval`, `session.mode_changed`,
+`user.message.queued`/`user.message.delivered`, `plan.updated` and seal/disclosure notices.
+The data toolkit includes `data_findings`, `data_coverage`, dictionary/role and timing tools,
+`data_add_chart`, document/search/intake tools, `data_propose_step`, `data_preview_step`,
+`data_approve_step`, `data_reject_step`, feature/pattern/verification tools,
+`propose_phase_change`, and sandbox tools; use `tool` and `title`, not a closed list.
+
+Harness observation: a scripted `ask_researcher` produced `approval.requested` with `call_id:
+"q1"`, question `What is one row?`, options `one client` (recommended) and `one call`, each
+with its consequence, followed by `turn.finished` with `waiting_approval`. Posting a `choose`
+decision for `one client` produced `approval.decided` with `decision: "approved"`,
+`response: "choose"`, `answer: "one client"`, then tool events, `message.done`, `usage`, and
+`turn.finished` with `done`. The critic was unavailable in this run (`critic.answer_unchecked`).
+Data-change previews, independent critic results and phase changes above are source-derived,
+not observed in this particular run; actual local-stack model execution was not performed.
+
 ## Handoff defects fixed at the source
 
 | Where | Field | Meaning |
@@ -50,6 +171,177 @@ How to lay a report out without inferring anything:
 
 The stage story artifact (`stage.story/v1`) gained `steps`, `tables`, `code`, `evidence` and
 more figure fields, all optional. Old stories still validate.
+
+## Ask Data Formulator (data Workspace)
+
+`POST /projects/{project_id}/workspaces/{workspace_id}/data/ask`, body `{"question": "..."}`
+(1 to 4000 characters), write access and CSRF as for the other data routes. A side branch outside
+the phases: the answer is kept nowhere and enters no finding, pattern or handoff.
+
+| Field | Meaning |
+|---|---|
+| `status` | `ok` or `error`. An explorer failure or timeout is `error` with a short `message`, still HTTP 200. |
+| `question`, `code`, `rows`, `row_count`, `columns`, `chart`, `refined_goal`, `df_version` | The answer (`ok` only). `rows` holds at most 200 rows. `chart` may be empty. |
+| `part` | `all` (every row, outcome column left out) or `exploration` (the exploration rows, with the outcome). |
+| `rows_read`, `with_outcome` | How many rows the explorer read, and whether the outcome column was in them. |
+| `label` | `khám phá` when the outcome was read; show it beside the answer. Else `null`. |
+| `rows_hidden`, `message` | `rows_hidden` (bool, default `false`) is `true` when the answer is the table itself: `row_count` equals `rows_read` and every result column is a column of the table (a copy, a column subset, a reorder, a sort). Then `rows` is `[]` and `message` is "This answer is the table itself; ask for a summary, a grouping or a chart."; `row_count`, `columns` and `chart` stay, `status` stays `ok`. Show the message, not an empty table. A filter, a top N, a grouping or a new column keeps its rows. |
+| `explanation` | `string` or `null`: one or two plain-language sentences about the result, in the language of the question, e.g. "Class 2 has the most wines (71); class 3 the fewest (48)." (max 600 chars). Show it under the result. `null` when none was produced (the model call failed or timed out; the answer itself is still `ok`) and always `null` when `rows_hidden` is `true`. Also on every `Step`. |
+
+Errors: 503 `FORMULATOR_OFF` when the explorer is not configured, or no model is (the admin's "explore" model, else the stage model); 409
+`NOT_SEALED` or `DATA_REFUSED` when the table cannot be read yet (there are no checks yet).
+After the seal each ask is one look at the outcome in the study record. Asking needs no outcome:
+after checks run with `outcome: null`, every ask reads every row and every column
+(`part: "all"`, `with_outcome: false`, no look). Once an outcome is declared and before the seal,
+its column is left out of what the explorer reads.
+
+### Load flow: name, add data, load, ask, seal (all under `.../workspaces/{workspace_id}/data`)
+
+1. Create the Workspace with a name and `kind: data` (existing route).
+2. Add data: a dataset version of the project, from the existing dataset routes (upload, import
+   from a connection, or an existing version). Before loading, show its schema:
+   `GET /schema?dataset_version_id={uuid}` answers `{dataset_version_id, columns: [{name,
+   type}], rows, column_count}`; `type` is `integer`, `number`, `boolean`, `datetime` or `text`
+   (inferred from the first rows). Never a row. Errors: 404 `NOT_FOUND`, 409
+   `DATASET_FILE_MISSING` (file gone from storage: upload again), 409 `PARENT_UNREADABLE`, 422
+   `PLATFORM_STORAGE_REQUIRED`.
+3. Load: `POST /checks` `{dataset_version_id, outcome: string | null, positive?: string | null}`
+   (202, `{id, kind: "checks", status: "queued"}`). The outcome is optional. Same 404/409/422
+   errors as the schema, refused before the job starts.
+4. Follow the job: `GET /jobs/{job_id}` every second or two, `{id, kind, status, result, error}`.
+   `status` is `queued` (checking), `finished` (ready; `result` has `dataset_version`, `findings`,
+   `skipped`, `looks`, `recommendation`, `seal`) or `failed` (`error` is the backend's message,
+   shown as is; for an unexpected failure only the exception's type name, e.g. `ValueError`).
+   404 when the job is unknown. Ask Data Formulator as soon as it is `finished`.
+5. Declare the outcome later (needed before the seal): `POST /outcome` `{outcome: column}`
+   answers 200 `{dataset_version, outcome}` at once (no job). 409 `DATA_REFUSED` when the column
+   is not in the table or another outcome is already declared, or when no checks ran yet.
+   Re-running `POST /checks` with the same version and an outcome also declares it, but runs the
+   whole suite again; use `/outcome`. It does not set the `positive` class.
+6. Seal (optional, later): `POST /seal` (202 job), body `{"method": "none"}`. `method` is
+   required and is one of `none`, `random`, `tail_by_order`, `by_time`, `by_group`;
+   `fraction` is optional, defaults to `null`, and must be at least 0 and less than 1;
+   `columns` is an optional list of strings, default `[]`. A missing or invalid body returns
+   422 `VALIDATION_ERROR`. Without a declared outcome it answers 409
+   `OUTCOME_REQUIRED` ("Choose the outcome column before sealing...") and starts nothing: show the
+   outcome picker in the seal dialog, call `/outcome`, then seal again.
+
+Data routes that load a stored raw version, including `GET /progress`, return 409
+`DATASET_FILE_MISSING` with "The file of this dataset version is no longer in storage; upload it
+again." if its file is missing. Background jobs report the failure in their job error.
+
+### Threads: keep the questions and ask follow-ups
+
+All under `.../data/threads`; read routes need project read access, mutations need write access and
+CSRF. A thread is one line of exploration; a step is one question and its answer. A step may have a
+`parent_step_id`: the question is then asked as a follow-up on that step's answer, and several steps
+may share one parent (branches). A step without a parent is asked of the Workspace's table.
+
+| Route | Answer |
+|---|---|
+| `GET /threads` | `[Thread]`, newest first |
+| `POST /threads` `{title?: string<=200}` | `Thread` (201); the title defaults to `Thread N` |
+| `GET /threads/{thread_id}` | `{thread: Thread, steps: [Step]}`, steps oldest first |
+| `PATCH /threads/{thread_id}` `{title}` | `Thread` |
+| `DELETE /threads/{thread_id}` | 204; its steps go with it |
+| `POST /threads/{thread_id}/ask` `{question: 1..4000, parent_step_id?: uuid}` | `Step` (201) |
+
+`Thread` = `{id, title, created_at, created_by, step_count, last_step_at | null}`.
+`Step` = `{id, thread_id, parent_step_id | null, question, status, message | null, code | null,
+rows (<=200), rows_hidden (bool), row_count | null, columns, chart | null, refined_goal | null, explanation | null, part, rows_read,
+with_outcome, label, df_version | null, created_at, created_by}`, with the meaning of the fields of
+`/ask` above. An explorer failure or timeout is still a stored step (HTTP 201) with `status`
+`error` and a short `message`; it cannot be followed up (409 `PARENT_NOT_ANSWERED`). A thread or step
+that is not in the Workspace of the path is 404. Each ask, a follow-up too, reads the table again
+under the seal's rules, so after the seal it is one more look at the outcome. Errors as for `/ask`
+(503 `FORMULATOR_OFF`, 409 `NOT_SEALED` / `DATA_REFUSED`). The model's key and Data Formulator's
+dialog (kept only to ask follow-ups) are never returned. `POST /ask` stays as it is, stateless.
+
+## Project Explore (Data Formulator over the project's library)
+
+Data Formulator moves out of the data Workspace into a page of the project. An analysis **session**
+holds the loaded data (one to five dataset versions, or none yet) and its questions directly: there
+is no thread. Each question is a step; a step with a `parent_step_id` follows up on that step's
+answer, and several steps may share a parent, so the steps of a session form a tree. All routes
+are under `/api/v1/projects/{project_id}/explore`. Reading (sources, sessions) needs a member who
+may preview datasets (a Reviewer is refused with 403 `DATASET_ACCESS_DENIED` while the project
+hides data from reviewers); creating, renaming, deleting and asking need the role that may
+contribute (Project Manager or Researcher) and CSRF. The workspace routes `/data/ask` and
+`/data/threads` still work, but the frontend should stop using them. All `.../explore/threads`
+routes are gone.
+
+| Route | Answer |
+|---|---|
+| `GET /sources` | `[Source]`: every platform-stored dataset version, latest first within a dataset |
+| `GET /sessions` | `[Session]`, the most recently active first |
+| `POST /sessions` `{title?: string<=200, dataset_version_ids?: [uuid] (0..5, distinct)}` | `Session` (201); may start empty; title defaults to `Session N` |
+| `GET /sessions/{session_id}` | `{session: Session, steps: [Step]}`, steps oldest first; build the tree from `parent_step_id` |
+| `PATCH /sessions/{session_id}` `{title?, dataset_version_ids?}` | `Session`; changing the data keeps the steps, and each keeps the tables it read |
+| `DELETE /sessions/{session_id}` | 204; its steps go with it |
+| `POST /sessions/{session_id}/ask` `{question: 1..4000, parent_step_id?: uuid}` | `Step` (201); reads the session's data as it is now |
+
+`Session` = `{id, title, created_at, created_by, last_activity_at, dataset_version_ids: [uuid],
+step_count}` (`last_activity_at`: the later of the session and its last step).
+An ask in a session with no data is 409 `SESSION_HAS_NO_DATA`: load versions with the session's
+PATCH first. A `parent_step_id` that is not a step of this session is 404 `NOT_FOUND`; one that is
+an error step is 409 `PARENT_NOT_ANSWERED`. Threads that existed before this change were each
+turned into a session (title and data kept) with their steps.
+
+`Source` = `{dataset_id, dataset_name, version_id, version_label, rows, columns (count),
+source_kind (raw|intake|published), readable (bool), reason | null, sealed_in: [{workspace_id,
+workspace_name}]}`. `reason` when not readable: `DATASET_FILE_MISSING` (raw file gone from storage)
+or `PARENT_UNREADABLE` (an intake whose raw file, or a published version whose file, is gone).
+For a package, `Source` additionally has `layout: "package"` and `resources: [{name, role, row_count}]` (non-tabular resources have a null row count). `readable` is false with `DATASET_FILE_MISSING` if any tabular resource is missing.
+
+Versions kept on a runner (not on the platform) are not listed. An upload gives a raw version and
+its intake: both are sources.
+
+For a package, `GET /sessions/{session_id}/data` returns one item per tabular resource: `{dataset_version_id, dataset_name, table, row_count, part, columns: [{name, dtype, hidden}], preview}`. Table names are unique slugs of resource names across the session; non-tabular aside files are skipped. Missing files yield an item with `error: "DATASET_FILE_MISSING"` instead of preview fields. Ask and analyze read the same tables; explanations and insights use the saved results. A session still accepts up to five versions, with a maximum of ten total tables (409 `TOO_MANY_TABLES`). A sealed package is refused with 409 `PACKAGE_SEALED_UNSUPPORTED`.
+
+`Step` = the Workspace step (`id, session_id, parent_step_id | null, question, status (ok|error),
+message | null, code | null, rows (<=200), rows_hidden, row_count | null, columns, chart | null,
+refined_goal | null, explanation | null, part, rows_read, with_outcome, label, df_version | null,
+created_at, created_by`) plus `tables: [{dataset_version_id, name, part, rows_read, with_outcome}]`,
+what each table read. `name` is the table name the code of the answer uses (from the dataset's
+name). At the step level `part` is `exploration` when any table was, `rows_read` is the sum and
+`with_outcome` is true when any table carried an outcome. A follow-up (`parent_step_id`) and
+branches work as in the Workspace; a failed or timed-out explorer is a stored step with `status`
+`error` (HTTP 201) that cannot be followed up. Data Formulator's dialog and the model's key are
+never returned. An answer that is only a table read shown again has `rows: []` and `rows_hidden:
+true`.
+
+What a question may read (the seal is never weakened):
+
+- a version sealed in no data Workspace: every row and column, `part: "all"`, no Look (an outcome
+  column that a Workspace declared for it before sealing is left out);
+- a version sealed in exactly one data Workspace: that Workspace's exploration rows only
+  (`part: "exploration"`), with the outcome (`with_outcome: true`, `label: "khám phá"`); each read
+  is a Look (check `explore_project`) in that Workspace's study record;
+- a version sealed in several Workspaces: 409 `SEALED_IN_SEVERAL`, the message names the
+  Workspaces. Nothing is read. Tell the user to explore inside one of them or pick another version.
+
+Errors: 404 `NOT_FOUND` (session, step or version not in this project), 403, 409 `SESSION_HAS_NO_DATA`,
+`DATASET_FILE_MISSING` / `PARENT_UNREADABLE` / `SEALED_IN_SEVERAL` / `PARENT_NOT_ANSWERED`, 422
+(more than five or repeated versions; a version not stored on the platform: 422
+`PLATFORM_STORAGE_REQUIRED`), 503 `FORMULATOR_OFF`.
+
+## Explore model (admin, Models & Providers)
+
+Data Formulator (project Explore and the workspace ask) has its own model connection, the role
+`explore`, shown next to "Stage model" and "Review model". Its usage and rate limits are apart from
+the research stages. Same routes and shapes as `stage` / `review` (platform admin; PUT and POST need
+the CSRF header and a recent sign-in):
+
+| Route | Notes |
+| --- | --- |
+| `GET /api/v1/admin/models` | `{stage, review, explore}`, each a profile or `null` (`explore: null` = not configured; the other two are unchanged). |
+| `PUT /api/v1/admin/models/explore` | Body `{provider: "openai_compatible", base_url, model, api_key?, extra?}`; answers the profile (`provider, base_url, model, extra, has_api_key, credential_version, credential_state, updated_at`). A new `api_key` is a new key version. `explore` may use the same model as stage or review (no "must differ" rule). |
+| `POST /api/v1/admin/models/explore/test` | Body `{base_url?, model?, api_key?}`; answers `{ok, latency_ms, message}`. |
+| `GET /api/v1/admin/models/explore/credentials`, `POST .../explore/credentials/revoke` | Key history (no values) and revoke. |
+
+Project Explore and the Workspace ask (its model gateway calls too) use this model when it is saved
+(with a key in force); otherwise they fall back to the server's data-agent model, then the stage
+model. Research runs never need `explore`.
 
 ## Workspaces, Runs and links (new routes)
 
@@ -330,8 +622,24 @@ asks the assistant to analyse and draft; an independent review reads the drafts 
 assistant takes up its points; a second review reads the conclusions. The phases move on as the
 record holds: there is no card to approve a move. What is left to the researcher, and needs a
 button: open the seal (with the reason), approve a deviation, write a conclusion per hypothesis,
-assemble the package. The `runs` and `read` routes stay, for a run that failed or a platform with
-`WORKSPACE_EXECUTION_PROACTIVE=false`. Follow it on the Workspace's event stream.
+assemble the package. The `runs` and `read` routes stay, for a run that failed. In `guided` mode
+(`agent.mode` of the configuration) nothing of this starts by itself: see "Held steps" below.
+
+Held steps. In `guided` mode no work starts by itself in any Workspace: the Execution steps, the
+question's final review, the data critique, the assistant's repair of a failed dry run. Each is
+recorded once as `workspace.ready` (`key`, `summary`); `GET /workspaces/{w}/ready` lists those
+still waiting (key to summary) and `POST /workspaces/{w}/continue` with `{"key"}` starts one
+(`workspace.continued`; 409 `NOTHING_READY` when none waits under the key).
+
+One mode. A Workspace has one mode, `agent.mode` of its configuration: every session's `mode`
+shows it, `POST .../sessions` with a `mode` and `POST .../sessions/{s}/mode` publish it as the
+Workspace's own, and a mode changed in the configuration reaches running turns at once.
+
+In every Workspace with an open Run the agent may propose a lasting change of the Workspace's
+configuration with `propose_setting`: a question card (`setting`, `reason`, `evidence`, `options`
+each with `label`, `value`, `consequence`, `recommended`) answered as any question. Only `choose`
+publishes the next version of the Workspace's configuration, under the researcher's name; the
+outcome is recorded as `configuration.proposed`.
 
 | Route | Returns |
 |---|---|
@@ -469,3 +777,128 @@ one language. Records written before keep their words (the Study Record is appen
 | 2. Stage reports | written | no | no |
 | 3. Workspaces, Runs and links | written | no | no |
 | 4. Explore Workspace | written | no | no |
+
+### Project Explore: timing, cancellation and data preview
+
+Steps include `started_at` (ISO datetime, nullable for old steps) and `duration_ms`
+(integer, nullable for old steps). A session with the default title takes its first
+question as its title, trimmed to 80 characters; a custom title is retained.
+
+`POST /sessions/{id}/ask` accepts an optional UUID `request_id`. To stop an active
+request, `POST /sessions/{id}/ask/{request_id}/cancel` returns HTTP 202 with
+`data: {cancelled: true}`. The ask returns HTTP 409 `ASK_CANCELLED` and stores no
+step; an unknown or finished request returns 404 `ASK_NOT_RUNNING`. Cancellation
+is local to the server process handling the ask.
+
+`GET /sessions/{id}/data` returns a `data` array of `{dataset_version_id,
+dataset_name, table, row_count, part, columns: [{name, dtype, hidden}], preview}`.
+The preview contains at most 50 rows. Outcome columns are hidden from preview;
+sealed versions expose exploration rows only and record a Look. A table that
+cannot be read instead contains `dataset_version_id`, `dataset_name`, `table`,
+and `error` (such as `SEALED_IN_SEVERAL` or `DATASET_FILE_MISSING`).
+
+### Project Explore: reports and chart insights
+
+All routes below are under `/api/v1/projects/{project_id}/explore`, use the normal `data`
+response envelope, and mutations require the CSRF header. `POST /sessions/{id}/analyze` accepts
+`{question, parent_step_id?: UUID, max_steps?: 1..8}` (default 6) and returns HTTP 202 with a
+Step whose `kind` is `report`, `status` is `running`, `progress` is `[]` and `report` is null.
+Poll `GET /sessions/{id}/steps/{step_id}` while running. A second report in the same session
+returns 409 `REPORT_RUNNING`; a session without data returns 409 `SESSION_HAS_NO_DATA`.
+
+Every step now includes `kind: answer | report`, `progress`, `report` and `insight`. Progress is
+an array of `{at, type: explore | chart | summary | report | error, label}`. A completed report
+is `{title, summary, blocks}`, with markdown `{type: markdown, text}`, chart `{type: chart,
+chart_id, title, chart, rows, row_count, columns, code, insight}`, and table `{type: table, title,
+rows, row_count, columns}` blocks. Chart rows are capped at 200 and table rows at 50. To cancel,
+`POST /sessions/{id}/steps/{step_id}/cancel` returns 202 `{cancelled: true}` and the step becomes
+`cancelled`, retaining its progress and any charts already produced; otherwise it returns 404
+`STEP_NOT_RUNNING`. On server restart an unfinished report becomes `error` with message
+`interrupted`. Runs and cancellation are local to the management process.
+
+`POST /sessions/{id}/steps/{step_id}/insight` accepts `{chart_id?: string}` and returns
+`{title, takeaways: string[]}`. Omit `chart_id` for an answer; provide a report chart's ID for a
+report. The result is cached in `step.insight` or the corresponding chart block. Missing charts
+and models unable to interpret an image return 422 `INSIGHT_UNAVAILABLE`.
+
+Report reads follow the same version and Look checks as ask; for a sealed version the report
+receives only exploration rows and the outcome column is removed. The explorer runs one sandbox
+at a time. While a report is running, a concurrent ask fails promptly with 409 `EXPLORER_BUSY`;
+another session's report can be accepted and then finish as `error` with message
+`EXPLORER_BUSY` if the explorer was occupied. Retry after the current run completes.
+
+## Explore detailed explanations
+
+Successful Explore answers retain `explanation` and add `explanation_status` (`pending`,
+`ready`, or `failed`) and `explanation_detail`. Older steps and non-answer steps have null
+fields. Poll `GET /sessions/{session_id}/steps/{step_id}` while pending. When ready, detail
+contains `language`, Markdown `result`, `why` and `meaning`, `caveats` (strings), and `method`
+(items with `title`, Markdown `detail`, nullable `formula` and nullable two-integer
+`code_lines`). A failure leaves the answer intact. POST
+`/sessions/{session_id}/steps/{step_id}/explain` starts a rewrite and returns the pending step;
+an existing run returns 409 `EXPLANATION_RUNNING`.
+The detail uses the same result and seal rules as the answer; inspect `part` and `with_outcome`
+on the step to understand which data was available.
+
+
+### Dataset version layouts and package previews
+
+Every dataset version item includes `layout` (`file` or `package`) and `resource_count` (the number of package resources; `1` for a file version). Counts come from package metadata without reading table rows. The ordinary version preview returns the primary resource for a package and includes its name in `resource`; masking and audit rules also apply. Single-file download returns `409 USE_PACKAGE_EXPORT` for packages; use the package export endpoint. Bulk download excludes packages. Workspace checks and schema inspection return `409 PACKAGE_NOT_SUPPORTED` for packages; opening a raw package as a workspace version remains `409 VERSION_NOT_OPENABLE`.
+
+### Data Package relation suggestions
+
+All paths below start with `/api/v1/projects/{project_id}/datasets/{dataset_id}/versions`.
+`GET /{version_id}/relations/suggest` requires dataset read access and returns the usual
+`data` envelope. A non-package version returns 409 `NOT_A_PACKAGE`. The data shape is:
+
+```json
+{
+  "primary": "order-items",
+  "resources": [
+    {"name": "order-items", "role": "primary", "key": null, "via": null,
+     "cardinality": null, "coverage": null, "unique_on_lookup": null,
+     "confidence": "none", "reason": null},
+    {"name": "orders", "role": "lookup", "key": "order_id", "via": "order-items",
+     "cardinality": "many-to-one", "coverage": 1.0, "unique_on_lookup": true,
+     "confidence": "high", "reason": null}
+  ],
+  "stacks": [],
+  "sampled": false
+}
+```
+
+`role` is `primary`, `stack`, `lookup`, or `aside`; `key`, `via`, `cardinality`, `coverage`,
+`unique_on_lookup`, and `reason` may be null. Cardinality is `one-to-one`, `many-to-one`,
+`one-to-many`, or `many-to-many` in the direction from `via` to the resource. Coverage is a
+number from 0 to 1. `confidence` is `high`, `check`, or `none`; `check` stays aside until
+confirmed. Reasons include `column_clash`, `one_to_many`, and `not_tabular`. A sampled result
+never proposes a high-confidence lookup. Resources are ordered for combination, with lookup
+dependencies before their consumers. `stacks` lists candidate groups as
+`[{"head":"sales-january", "resources":["sales-january", "sales-february"]}]`, even when
+the group's head is not the selected primary.
+
+`POST /package` returns the version's existing fields plus `descriptor`, `package_sha256` and
+`relations` in `data`. Without declared roles or foreign keys it applies the detected primary,
+stacks and high-confidence lookups; sampled stacks and check-level suggestions stay aside.
+Declared roles or foreign keys take precedence. To change an unused package, send CSRF-protected
+`PATCH /{version_id}/package` with, for example:
+
+```json
+{"resources": [
+  {"name": "orders", "role": "lookup", "key": "order_id", "position": 1},
+  {"name": "customers", "role": "lookup", "key": "customer_id", "position": 2}
+]}
+```
+
+Each changed resource needs its name and role; `key` is used for lookups. `position` is an
+optional zero-based resource position in `[0, resource_count)`, and positions supplied in one
+request must be distinct. The server sorts requested positions together with existing positions
+and renumbers all resources. Put a provider before a lookup that needs its column. The PATCH
+response and `GET /{version_id}` include `resources` with their actual positions and `combine`:
+`{"status":"ok", "primary":..., "parts":..., "rows":..., "columns":...}` or
+`{"status":"refused", "reason":..., "message":..., "details":...}`. Combine keeps its
+existing checks for missing or non-unique keys, column clashes and incompatible stacks.
+
+### Explore session titles
+
+Session items include `title_source` (`default`, `data`, `auto`, or `user`), `first_question` (up to 160 characters, or null), and `dataset_names` (in loaded order). New empty sessions use `New analysis`; loading data names the session until an answer generates a title in the background. A non-empty `PATCH /projects/{project_id}/explore/sessions/{session_id}` title is user-owned and never replaced; send `{"title":""}` to reset to the current data/default title and allow the next answer to generate one. `POST /projects/{project_id}/explore/sessions/{session_id}/title/regenerate` returns 202 and regenerates from the first successful question; it returns 409 `TITLE_IS_USER` for user titles or `TITLE_NO_ANSWER` when no answer exists. Refresh session data to see the asynchronous result.

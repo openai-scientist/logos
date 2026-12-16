@@ -11,15 +11,35 @@ from management.core.responses import ApiResponse, ResponseMeta
 
 
 class DatasetVersionItem(BaseModel):
+    name_suggestion: dict | None = None
     id: str
     dataset_id: str
     version_number: int
+    layout: Literal["file", "package"]
+    resource_count: int = Field(description="Package resources, or 1 for a file version.")
     original_filename: str
     size_bytes: int
     sha256: str = Field(description="SHA-256 of the stored file, as lowercase hex.")
     row_count: int = Field(description="Data rows, not counting the header row.")
     column_names: list[str]
     source_type: Literal["upload", "connection", "public"]
+    sheet: str = Field(
+        default="",
+        description=(
+            "For an intake of a workbook, the sheet it is the table of: a workbook has one intake "
+            "per sheet that reads as a table, none joined to another. Empty otherwise."
+        ),
+    )
+    exceptions: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "What the original holds that a plain UTF-8 table would not, kept as found and never "
+            "a reason to refuse it: `encoding` when the file is not UTF-8, `renamed_columns` "
+            "(each positional name given to a missing or repeated header name, with the name "
+            "the header gave), `short_rows` (how many rows hold fewer cells than the widest, read "
+            "with the missing ones empty, and the first of them by 0-based position)."
+        ),
+    )
     source: dict[str, Any] | None = Field(
         description=(
             "For a version read from a data connection: `connection_id`, `connection_name`, "
@@ -37,20 +57,21 @@ class DatasetVersionItem(BaseModel):
             "`workspace_id` and `revision`. Never a cell of data."
         )
     )
-    kind: Literal["raw", "intake", "published"] = Field(
+    kind: Literal["original", "intake", "published"] = Field(
         description=(
-            "`raw`: a file as received. `intake`: the raw file as a typed table with nothing "
-            "lost (its parent is the raw file). `published`: a table the Platform "
-            "built from its parent and a recipe and froze."
+            "`original`: a file as received, byte for byte; it says nothing about whether the "
+            "data was processed before it came. `intake`: the original file as a typed table "
+            "with nothing lost (its parent is the original file). `published`: a table the "
+            "Platform built from its parent and a recipe and froze."
         )
     )
-    parent_version_id: str | None = Field(description="The direct parent; null for `raw`.")
+    parent_version_id: str | None = Field(description="The direct parent; null for `original`.")
     status: Literal["active", "superseded", "withdrawn"]
     status_reason: str | None = Field(
         description="Why it was withdrawn, or which version superseded it."
     )
     recipe_sha256: str | None
-    output_sha256: str | None = Field(description="Hash of the table; null for `raw`.")
+    output_sha256: str | None = Field(description="Hash of the table; null for `original`.")
     checks_version: str | None
     quality_label: dict[str, Any] | None = Field(
         description=(
@@ -108,6 +129,8 @@ class ApprovalDecision(BaseModel):
 
 
 class DatasetItem(BaseModel):
+    display_name: str | None = None
+    name_edited: bool = False
     id: str
     project_id: str
     name: str
@@ -140,6 +163,9 @@ class DatasetUploadResponse(ApiResponse[DatasetItem]):
 
 
 class DatasetPreview(BaseModel):
+    resource: str | None = Field(
+        default=None, description="Primary resource name for a package preview."
+    )
     dataset_id: str
     version_id: str
     columns: list[str] = Field(description="In file order.")

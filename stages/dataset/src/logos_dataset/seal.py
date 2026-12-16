@@ -111,10 +111,18 @@ def seal_of(record: StudyRecord, version: DatasetVersion, frame: pd.DataFrame) -
     """The seal first decided for this content: the same raw file, readable table or rows;
     ``frame`` is the layer 1 of ``version``."""
     rows = version_rows_sha256(version, frame)
-    for s in record.items(Seal):
-        if _seals_content(s, version.raw_sha256, version.tier1_sha256, rows):  # type: ignore[arg-type]
-            return s  # type: ignore[return-value]
+    for s in current_seals(record):
+        if _seals_content(s, version.raw_sha256, version.tier1_sha256, rows):
+            return s
     return None
+
+
+def current_seals(record: StudyRecord) -> list[Seal]:
+    """The seals of the record in order, but those a later seal replaced (changed before any
+    look at the outcome)."""
+    seals: list[Seal] = list(record.items(Seal))  # type: ignore[arg-type]
+    replaced = {b for s in seals for b in s.based_on}
+    return [s for s in seals if s.id not in replaced]
 
 
 #: The roles of the column dictionary that never name the unit a row belongs to
@@ -137,19 +145,40 @@ def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
 
 def _units_text(units: list[str]) -> str:
     return (
-        f"a random seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are "
-        "on both sides; seal by_group on the unit to confirm"
+        f"a seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are on both "
+        "sides; seal by_group on the unit to confirm"
     )
 
 
+def _split_units(frame: pd.DataFrame, seal: Seal, units: list[str]) -> list[str]:
+    """The columns of ``units`` one value of which is on both sides of ``seal``."""
+    aside = seal_mask(frame, seal)
+    return [
+        c
+        for c in units
+        if c in frame.columns
+        and set(frame.loc[aside, c].dropna()) & set(frame.loc[~aside, c].dropna())
+    ]
+
+
 def unit_limitation(
-    seal: Seal, findings: list[Finding], version: DatasetVersion, roles: dict[str, str]
+    seal: Seal,
+    findings: list[Finding],
+    version: DatasetVersion,
+    roles: dict[str, str],
+    frame: pd.DataFrame | None = None,
 ) -> Limitation | None:
-    """The limitation of a random seal over rows that repeat a unit: rows of one unit end on both
-    sides, so the confirmation part is not independent of the exploration part."""
-    units = unit_columns(findings, roles)
-    if seal.method != "random" or not units:
+    """The limitation of a seal that leaves rows of one unit on both sides, so the confirmation
+    part is not independent of the exploration part: a random seal over rows that repeat a unit
+    always may; any other seal does when one unit's rows straddle it, on ``frame``. A seal by
+    group on the unit keeps them together."""
+    units = [c for c in unit_columns(findings, roles) if c not in seal.columns]
+    if seal.method == "none" or not units:
         return None
+    if seal.method != "random":
+        units = _split_units(frame, seal, units) if frame is not None else []
+        if not units:
+            return None
     return Limitation(
         kind=UNITS_SPLIT, text=_units_text(units), columns=units, based_on=[version.id, seal.id]
     )
@@ -428,8 +457,8 @@ class SealGate:
         # elsewhere, or decided again after it, is refused
         recorded = [
             r
-            for r in self.record.items(Seal)
-            if _seals_content(r, s.raw_sha256, s.tier1_sha256, s.rows_sha256)  # type: ignore[arg-type]
+            for r in current_seals(self.record)
+            if _seals_content(r, s.raw_sha256, s.tier1_sha256, s.rows_sha256)
         ]
         if not recorded or recorded[0].id != s.id:
             raise SealError("this seal is not the one the study record holds for this content")

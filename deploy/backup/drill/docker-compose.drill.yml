@@ -5,7 +5,9 @@ name: logos-drill
 
 services:
   db:
-    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    build:
+      context: ../../..
+      dockerfile: deploy/postgres/Dockerfile
     environment:
       POSTGRES_DB: platform
       POSTGRES_USER: platform

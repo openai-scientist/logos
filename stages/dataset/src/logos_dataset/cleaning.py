@@ -41,9 +41,12 @@ import pandas as pd
 
 from logos_data.objects import (
     CleanVersion,
+    ColumnMeaning,
     Constraint,
     Coverage,
     DatasetVersion,
+    Document,
+    DocumentExtract,
     Evidence,
     Finding,
     Limitation,
@@ -104,6 +107,12 @@ KEPT_AS_IS = "kept_as_is"
 LATE_OUTCOME = "outcome_read_before_declared"
 LATE_LOOK = "late_outcome"
 AGENT_CHECK_VERSION = "agent"
+
+
+#: What a step may cite as the evidence that its treatment is right: a meaning quoted from a
+#: document, a document or its extract (the researcher's answers are kept as documents), a run of
+#: code, a finding, an item of evidence.
+EVIDENCE_KINDS = (ColumnMeaning, Document, DocumentExtract, Run, Finding, Evidence)
 
 
 class CleaningError(ValueError):
@@ -705,6 +714,7 @@ class Cleaning:
         derived_from: list[str] | None = None,
         outcome_free_evidence: bool = False,
         changes_something: bool = False,
+        evidence: list[str] | None = None,
     ) -> Step:
         """A proposed step, after the steps of the Working Revision. Refused at once
         (``StepRefused``, ``OutcomeUsed``) when it is not in the catalogue, names no column of the
@@ -720,6 +730,7 @@ class Cleaning:
             columns = [c for c in names if c not in protected]
         step_class, params = spec(kind, columns, params, names, protected, derived_from)
         answered = self._answered(findings or [], outcome_free_evidence)
+        cited = self._step_evidence(evidence or [])
         learns = CATALOGUE[kind].learns
         if changes_something and not learns:
             self._changes_something(kind, columns, params, step_class, frame)
@@ -733,6 +744,8 @@ class Cleaning:
             findings=answered,
             reason=reason,
             proposed_by=by,
+            evidence=cited,
+            basis="evidence" if cited else "assumption",
             state="in_fold" if learns else "proposed",
             locality=_LEARNS if learns else {},
             **(_learning(step_class) if learns else {}),
@@ -797,6 +810,25 @@ class Cleaning:
             based_on=[step.id],
         )
         return self._append(constraint)  # type: ignore[return-value]
+
+    def _step_evidence(self, refs: list[str]) -> list[str]:
+        """The objects a step cites as the evidence that its treatment is right, each one an
+        object of the record that read no outcome: cleaning is never chosen by the outcome."""
+        known = {item.id for kind in EVIDENCE_KINDS for item in self.record.items(kind)}
+        missing = [r for r in refs if r not in known]
+        if missing:
+            raise CleaningError(
+                f"{missing[0]} is no object of the record that can be evidence: cite a column "
+                "meaning, a document extract, a run, a finding or the researcher's answer"
+            )
+        read = [r for r in refs if self.reads_outcome(r)]
+        if read:
+            raise OutcomeUsed(
+                "evidence_reads_outcome",
+                f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
+                "relation with the outcome",
+            )
+        return list(dict.fromkeys(refs))
 
     def _answered(self, findings: list[str], outcome_free_evidence: bool) -> list[str]:
         """The findings a step answers, refused when one was rejected or (``outcome_free_evidence``)
@@ -952,9 +984,13 @@ class Cleaning:
             ),
         }
 
-    def approve(self, step_id: str, reviewer: str, reason: str | None = None) -> Review:
+    def approve(
+        self, step_id: str, reviewer: str, reason: str | None = None, *, by_agent: bool = False
+    ) -> Review:
         """The review of a proposed step: approved, handed on to the fold when it learns from
-        other rows, or rejected when it cannot be applied as asked."""
+        other rows, or rejected when it cannot be applied as asked. ``by_agent``: the agent
+        approved it where the Workspace's mode lets it; the step's ``basis`` stays what its
+        evidence made it."""
         step = self.step(step_id)
         if step.state != "proposed":
             raise CleaningError(f"this step is {step.state}, not proposed")
@@ -1009,9 +1045,10 @@ class Cleaning:
             return Review(rejected, None)
         approved = self._put(
             _reviewed(
-                step, state="approved", reviewer=reviewer, review_reason=reason, locality=local
+                step, state="approved", reviewer=reviewer, review_reason=reason, locality=local,
+                approved_by="agent" if by_agent else "researcher",
             )
-        )
+        )  # fmt: skip
         return Review(approved, None)
 
     def failing(self, without: str | None = None) -> list[str]:

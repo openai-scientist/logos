@@ -35,7 +35,7 @@ from logos_design.model import (
     Validation,
 )
 from logos_design.problems import Problem
-from logos_design.standard import Standard, load
+from logos_design.standard import Standard, load, standard_of
 
 #: Fields a deviation may change (level 2), and how to read the standard's value of each.
 DEVIABLE = (
@@ -552,14 +552,16 @@ def fill(
     twin: dict[str, Any] | None = None,
     family_combine: FamilyCombine | None = None,
     family_reason: str | None = None,
+    alpha: float | None = None,
 ) -> Filled:
     """The Protocol these inputs and decisions give, with every problem found. Raises
     ``DesignError`` for inputs that may not be pinned (EX-ED-01, EX-ED-02). ``twin``: the metric of
     every fold of one repeat run on a twin of the data (``{config id: [fold, ...]}``), read by the
     diagnosis of a comparison of models (step 6). ``family_combine``: how the hypotheses handed
     on with this one are read together, as the researcher set it for the family (the standard's
-    default when None), with ``family_reason``."""
-    s = standard or load()
+    default when None), with ``family_reason``. ``alpha``: the level of each primary test the study
+    set (``design.alpha``); the standard's when None."""
+    s = (standard or load()).at_level(alpha)
     check_pinnable(question, data)
     problems = decide.check(question, data, decisions, s)
     qtype = question.question_type
@@ -747,7 +749,7 @@ def fill(
         # the dry run's hash, since how the family combines changes no line the dry run runs
         texts: dict[str, str] = s.data.get("family", {}).get("rule", {})
         others = family.primary - 1
-        base = float(s.data.get("diagnosis", {}).get("alpha", 0.05))
+        base = s.alpha
         key = family.combine
         if key == "holm" and family.alpha == base:
             key = "holm_exploration"  # no level is shared out (see reading.family_plan)
@@ -766,7 +768,7 @@ def fill(
         said = s.data.get("family", {}).get("rule", {}).get("comparisons", "")
         if method and said:
             said = said.format(n=comparisons, method=method,
-                               base=float(s.data["diagnosis"]["alpha"]))  # fmt: skip
+                               base=s.alpha)  # fmt: skip
             rule = analysis.rule.model_copy(update={"family": said})
             analysis = analysis.model_copy(update={"rule": rule})
     found_diagnosis = _diagnosis(
@@ -855,6 +857,7 @@ def fill(
         problems += found_problems
     protocol = Protocol(
         standard=s.id,
+        alpha=alpha if alpha is not None and alpha != load(s.id).alpha else None,
         question_type=qtype,
         features=features,
         question=question,
@@ -928,7 +931,7 @@ def diagnosis_of(protocol: Protocol, twin: dict[str, Any] | None, standard: Stan
     Protocol without the nine steps."""
     if protocol.diagnosis is None:
         return None
-    s = standard or load(protocol.standard)
+    s = standard or standard_of(protocol)
     return _diagnosis(
         protocol.question,
         protocol.decisions,
@@ -966,7 +969,7 @@ def readings_of(protocol: Protocol, standard: Standard | None = None):
     """The readings again for a filled Protocol whose diagnosis changed (the twin's folds came)."""
     if not protocol.readings:
         return protocol.readings
-    s = standard or load(protocol.standard)
+    s = standard or standard_of(protocol)
     compared, reference = sides(protocol.question, protocol.decisions, s)
     return reading.readings(
         protocol.question,
@@ -1012,7 +1015,7 @@ def _diagnosis(
         return diagnose.not_applicable()
     if qtype == "describe":
         if found is None or found.half_width is None:
-            return diagnose.pending()
+            return diagnose.pending(common["alpha"])
         return Diagnosis(
             method="analytic",
             se=round(found.half_width / float(s.defaults["z"]), 6),
@@ -1022,7 +1025,7 @@ def _diagnosis(
         )
     if qtype == "compare_groups":
         if found is None or found.half_width is None:
-            return diagnose.pending()
+            return diagnose.pending(common["alpha"])
         return diagnose.analytic(
             found.half_width,
             z=float(s.defaults["z"]),
@@ -1033,7 +1036,7 @@ def _diagnosis(
     baseline = next((c.id for c in matrix if c.role == "baseline"), None)
     compared = [c.id for c in matrix if c.role == "compared"]
     if not twin or baseline is None or not compared or not d.primary_metric:
-        return diagnose.pending()
+        return diagnose.pending(common["alpha"])
     differences = diagnose.fold_differences(twin, baseline, compared, d.primary_metric)
     made = diagnose.from_twin(
         differences,
@@ -1043,7 +1046,7 @@ def _diagnosis(
         inflation=float(rules_of.get("twin_inflation", 1.0)),
         **common,
     )
-    return made or diagnose.pending()
+    return made or diagnose.pending(common["alpha"])
 
 
 def _science(

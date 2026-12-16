@@ -37,6 +37,9 @@ class Dataset(Base):
         Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
     )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_edited: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
     description: Mapped[str | None] = mapped_column(Text)
     created_by_user_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
@@ -63,17 +66,19 @@ class Dataset(Base):
 Index("uq_datasets_project_name", Dataset.project_id, func.lower(Dataset.name), unique=True)
 
 
-VERSION_KINDS = ("raw", "intake", "published")
+VERSION_KINDS = ("original", "intake", "published")
 VERSION_STATUSES = ("active", "superseded", "withdrawn")
 
 
 class DatasetVersion(Base):
     """One version of a dataset's data, of one ``kind``:
 
-    - ``raw``: one file, uploaded or read from a data connection, as received;
-    - ``intake``: the raw file as a typed table with the ledger of the cells kept as text; its
-      parent is the raw version, and it exists only when it gives back every cell of the raw file.
-      Its table is not stored: it is built again from the raw file and checked against
+    - ``original``: one file, uploaded or read from a data connection, as received. It says the
+      bytes are the ones taken in, nothing about the data's history: whether it was processed
+      before it came (raw or cleaned) is the data Workspace's conclusion, with its evidence;
+    - ``intake``: the original file as a typed table with the ledger of the cells kept as text;
+      its parent is the original version, and it exists only when it gives back every cell of the
+      file. Its table is not stored: it is built again from the original file and checked against
       ``output_sha256``;
     - ``published``: a table the Platform built from its parent (an intake or a published version)
       and a recipe, after its integrity checks; frozen, with its quality label.
@@ -87,19 +92,26 @@ class DatasetVersion(Base):
     __tablename__ = "dataset_versions"
     __table_args__ = (
         UniqueConstraint(
-            "dataset_id", "kind", "version_number", name="uq_dataset_versions_kind_number"
+            "dataset_id",
+            "kind",
+            "version_number",
+            "sheet",
+            name="uq_dataset_versions_kind_number",
         ),
-        CheckConstraint("kind IN ('raw', 'intake', 'published')", name="ck_dataset_versions_kind"),
+        CheckConstraint(
+            "kind IN ('original', 'intake', 'published')", name="ck_dataset_versions_kind"
+        ),
         CheckConstraint(
             "status IN ('active', 'superseded', 'withdrawn')", name="ck_dataset_versions_status"
         ),
         CheckConstraint(
-            "(kind = 'raw') = (parent_version_id IS NULL)", name="ck_dataset_versions_parent"
+            "(kind = 'original') = (parent_version_id IS NULL)", name="ck_dataset_versions_parent"
         ),
         CheckConstraint(
             "source_type IN ('upload', 'connection', 'public')",
             name="ck_dataset_versions_source_type",
         ),
+        CheckConstraint("layout IN ('file', 'package')", name="ck_dataset_versions_layout"),
         # An intake keeps no file: its table is built again from its raw file and checked
         # against `output_sha256` whenever it is read.
         CheckConstraint(
@@ -116,8 +128,17 @@ class DatasetVersion(Base):
     # None for an Intake: its table is built again from its raw file.
     storage_key: Mapped[str | None] = mapped_column(String(400), unique=True)
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    name_suggestion: Mapped[dict | None] = mapped_column(JSON)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    layout: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="file", server_default="file"
+    )
+    descriptor: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    descriptor_key: Mapped[str | None] = mapped_column(String(400))
+    package_sha256: Mapped[str | None] = mapped_column(String(64))
+    combine_summary: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    relation_suggestions: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     # Hash of the data, not of the bytes: a file saved again with its rows in another order, other
     # line ends or another encoding keeps it. None when the format has none.
     content_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
@@ -130,10 +151,18 @@ class DatasetVersion(Base):
     # than a foreign key, so deleting the connection leaves the version as it was. For a public
     # dataset: the host, the record, the licence, the citation and the file it came from.
     source_details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    #: what the original holds that a plain UTF-8 table would not, kept as found at upload
+    #: (``CsvSummary.exceptions``): it is taken, never refused for it
+    exceptions: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    #: the sheet of the original workbook an Intake is the table of; "" for any other version
+    sheet: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    #: the columns whose first rows hold a value that reads as personal (an email, a phone
+    #: number), found at upload before any agent reads the data
+    personal_values: Mapped[list[str] | None] = mapped_column(JSON)
     kind: Mapped[str] = mapped_column(
-        String(16), nullable=False, default="raw", server_default="raw"
+        String(16), nullable=False, default="original", server_default="original"
     )
-    # The direct parent: the raw file of an intake, the version a published one was built on.
+    # The direct parent: the original file of an intake, the version a published one was built on.
     parent_version_id: Mapped[UUID | None] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="CASCADE"), index=True
     )
@@ -153,6 +182,38 @@ class DatasetVersion(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(UTC)
     )
+
+
+class DatasetVersionResource(Base):
+    """One file retained as part of a dataset package version."""
+
+    __tablename__ = "dataset_version_resources"
+    __table_args__ = (
+        UniqueConstraint("version_id", "name", name="uq_dataset_version_resources_name"),
+        CheckConstraint(
+            "role IN ('primary', 'stack', 'lookup', 'aside')",
+            name="ck_dataset_version_resources_role",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    version_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("dataset_versions.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    path: Mapped[str] = mapped_column(String(400), nullable=False)
+    storage_key: Mapped[str] = mapped_column(String(400), nullable=False)
+    format: Mapped[str] = mapped_column(String(32), nullable=False)
+    mediatype: Mapped[str | None] = mapped_column(String(255))
+    bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    md5: Mapped[str] = mapped_column(String(32), nullable=False)
+    row_count: Mapped[int | None] = mapped_column(Integer)
+    column_names: Mapped[list[str] | None] = mapped_column(JSON)
+    schema_: Mapped[dict[str, Any] | None] = mapped_column("schema", JSON)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    key: Mapped[str | None] = mapped_column(String(255))
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 def same_data_as(sha256: str, content_sha256: str | None):

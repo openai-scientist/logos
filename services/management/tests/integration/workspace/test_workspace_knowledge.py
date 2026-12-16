@@ -90,7 +90,9 @@ async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness
         platform = await critic._platform_skills(
             harness.app.state, ws_row.id, Actor("agent", None, "critic:test")
         )
-        judge = critic._runtime(s.model, context, [], "Review.", box, blind=True, skills=platform)
+        judge = critic._runtime(
+            s.model, context, [], "Review.", box, blind=True, settings=None, skills=platform
+        )
         assert judge.role == Role.CRITIC
         assert "- missing-mechanisms:" in judge.instructions and READ_SKILL in judge.specs
 
@@ -179,6 +181,7 @@ async def test_the_context_rests_on_evidence_goes_stale_when_corrected_and_is_br
                 r, "agent:assistant", domain="visits of people to a clinic",
                 certainty="uncertain", evidence=[{"ref": "column:person"}, {"ref": "column:age"}],
                 datasheet={"unit_of_observation": "one visit of one person"},
+                unknowns=[{"what": "which clinic", "implication": "no site comparison"}],
             ),
         )  # fmt: skip
         first = settled["context"]

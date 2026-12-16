@@ -10,7 +10,7 @@ import pytest
 from logos_data.objects import DatasetVersion, Verification
 from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
-from logos_dataset.context import settle_context
+from logos_dataset.context import UNDERSTANDING, settle_context
 from logos_dataset.dictionary import declare_one_row_per_case, propose_meaning
 from logos_dataset.phases import PLAN
 from logos_dataset.study import check
@@ -24,6 +24,8 @@ def test_the_agent_can_classify_evidence_where_it_is_found_without_approving_a_r
     assert "data_reject_finding" not in in_survey
     assert "data_approve_step" in in_survey
     assert "data_request_handoff" in in_survey
+    # an answer of timing changes no data: it is recorded in Explore, with no way back
+    assert "data_settle_timing" not in PLAN.tools_refused("explore")
 
 
 def _study(tmp_path, frame, outcome=None, seal="random:0.2") -> Cleaning:
@@ -61,6 +63,11 @@ def _understood(cleaning: Cleaning) -> None:
     settle_context(
         cleaning.record, by="agent:a", domain="a survey of adults", certainty="settled",
         evidence=[{"ref": "column:city"}],
+        understanding=[
+            {"topic": t, "conclusion": f"{t} read from the columns", "confidence": "high",
+             "evidence": [{"ref": "column:city"}], "implication": "read as it is"}
+            for t in UNDERSTANDING
+        ],
     )  # fmt: skip
 
 
@@ -87,7 +94,11 @@ def test_a_clean_table_with_no_outcome_completes_without_a_finding_a_step_or_a_p
         if f.kind not in handoff_reference() and not f.reads_outcome:
             cleaning.classify(f.id, "signal", "a real feature of the table", "a")
     assert _states(cleaning, "diagnose")["classified"] == "pass"
-    assert _states(cleaning, "treat") == {"decided": "pass", "none_pending": "pass"}
+    assert _states(cleaning, "treat") == {
+        "decided": "pass",
+        "none_pending": "pass",
+        "rebuilt": "pass",
+    }
     explore = _states(cleaning, "explore")
     assert explore["outcome_looked"] == "na" and explore["patterns_checked"] == "na"
     assert explore["explored"] == "unknown"  # nothing explored yet is not a pass

@@ -4,9 +4,10 @@ The scope comes from the permission of the data, not from a rule of this module:
 dataset is classified ``public`` or ``internal`` is ``open``: tool results and the output of code
 reach the model as they are. A Workspace that reads a dataset of any other level, or one whose
 data is not known yet, is ``strict``: results pass ``CellDisclosure`` and code output passes
-``ExecDisclosure``. A kind that
-reads no dataset holds no row: it reads its own record, the literature, the project's documents and
-what an upstream Workspace handed on through its exit, so it is ``open``.
+``ExecDisclosure``. A dataset of an open level that holds a column of personal data the project
+masks (``holds_personal``) is ``strict`` too: a label alone keeps nothing from the model. A kind
+that reads no dataset holds no row: it reads its own record, the literature, the project's
+documents and what an upstream Workspace handed on through its exit, so it is ``open``.
 
 Whatever the scope, every tool result that reaches the model is one ``exposure`` record of the
 Study Record: which call, in which scope, on which part of the rows, whether it read the outcome,
@@ -26,6 +27,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.governance import classification
 from management.datasets.models import DatasetVersion
+from management.datasets.personal_columns import stored_overrides
+from management.datasets.preview import guess_personal_column
+from management.projects.settings_service import effective_section
 from management.workspace import kinds
 from management.workspace.data.store import SOURCE_PREFIX
 from management.workspace.models import StudyRecord, Workspace
@@ -63,7 +67,31 @@ async def scope_of(db: AsyncSession, workspace: Workspace) -> str:
     if version is None:
         return STRICT
     level, _ = await classification(db, version.dataset_id)
-    return OPEN if level in OPEN_LEVELS else STRICT
+    if level not in OPEN_LEVELS:
+        return STRICT
+    return STRICT if await holds_personal(db, workspace.project_id, version) else OPEN
+
+
+async def holds_personal(db: AsyncSession, project_id: UUID, version: DatasetVersion) -> bool:
+    """Whether the version has a column of personal data the project keeps from view: decided
+    ``personal`` by a person, or not decided and named like one or holding values that read as
+    personal at upload (``personal_values``). Such a column keeps the
+    Workspace ``strict`` whatever the dataset's level, so its values never reach the model."""
+    data = await effective_section(db, project_id, "data")
+    if not (data.get("pii") and data.get("mask")):
+        return False
+    decided = await stored_overrides(db, version.dataset_id)
+    # what was scanned on the version and on each it comes from, up to the original
+    scanned: set[str] = set()
+    seen: DatasetVersion | None = version
+    while seen is not None:
+        scanned |= set(seen.personal_values or [])
+        parent = seen.parent_version_id
+        seen = await db.get(DatasetVersion, parent) if parent is not None else None
+    return any(
+        decided.get(name, guess_personal_column(name) or name in scanned)
+        for name in version.column_names or []
+    )
 
 
 def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:

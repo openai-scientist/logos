@@ -179,7 +179,16 @@ def _checked(
             seal = asked
             _append_new(record, [seal])
         elif not same_decision(seal, asked):
-            raise SealError(f"this content is already sealed ({seal.method}, {seal.id})")
+            # the strategy changes only while nothing has read the outcome on its rows
+            if any(k.seal == seal.id for k in record.items(Look)):  # type: ignore[attr-defined]
+                raise SealError(
+                    f"this content is already sealed ({seal.method}, {seal.id}) and the outcome "
+                    "was read on its rows: the seal is kept"
+                )
+            seal = Seal(
+                **{**asked.model_dump(exclude={"id"}), "based_on": [*asked.based_on, seal.id]}
+            )
+            _append_new(record, [seal])
         if strata is not None and seal.strata is None and seal.method != "none":
             _append_new(record, [strata_limitation(ingested.frame, seal, strata, version)])
         # another outcome of classes: the seal keeps its class shares only by chance
@@ -191,7 +200,7 @@ def _checked(
             if limited is not None:
                 _append_new(record, [limited])
     if seal is not None:
-        limited = unit_limitation(seal, prof.findings, version, roles)
+        limited = unit_limitation(seal, prof.findings, version, roles, ingested.frame)
         if limited is not None:
             _append_new(record, [limited])
     looks_before = record.count(Look)
@@ -225,7 +234,7 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     _append_new(record, findings)
     if cleaning.seal is not None:
         limited = unit_limitation(
-            cleaning.seal, prof.findings, version, roles_of(record, version.id)
+            cleaning.seal, prof.findings, version, roles_of(record, version.id), cleaning.frame
         )
         if limited is not None:
             _append_new(record, [limited])

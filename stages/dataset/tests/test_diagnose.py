@@ -187,3 +187,10 @@ def test_a_finding_judged_an_error_then_rejected_is_no_problem_left(bank):
     rejected = cleaning.reject_finding(zeros.id, [run.id], "none beyond the threshold", "agent")
     assert rejected.status == "error"  # the rejection keeps what was said before it
     assert rejected.id not in {f.id for f in _problems(cleaning)}
+
+
+def test_a_number_written_with_a_dot_for_thousands_is_the_number_the_run_gave():
+    run = {"rows": 32950, "share": 0.375}
+    # Vietnamese writes 32950 as 32.950 and 37.5% as 37,5%
+    assert unknown("Trong 32.950 dòng, 37,5% là yes", run) == []
+    assert unknown("Trong 32.951 dòng", run) == ["32.951"]

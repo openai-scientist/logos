@@ -49,7 +49,7 @@ def _sandboxes_of_this_run_are_removed():
     holding it: when the session ends, every data sandbox this process made goes, found by the
     labels it carries (here Docker is reached directly, not through the proxy)."""
     yield
-    from management.workspace.data import sandbox
+    from management.workspace import sandbox
 
     try:
         import docker

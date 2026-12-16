@@ -64,17 +64,17 @@ from logos_question.objects import (
 )
 
 from management.core.errors import APIError
+from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
 from management.workspace.question import store
-from management.workspace.question.agent import READ_CHARS, literature_of
+from management.workspace.question.agent import READ_CHARS
+from management.workspace.question.literature import literature_of
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
-    independent_critic,
-    settings_for,
+    budget_of,
 )
 
 logger = logging.getLogger(__name__)
@@ -291,7 +291,7 @@ def _critic_context(app_state, workspace: Workspace, user_id: UUID, name: str | 
 
 
 def _critic_runtime(
-    app_state, context, critic, tools: list[ToolSpec], instructions: str, trace, *, blind=False
+    context, critic, settings, tools: list[ToolSpec], instructions: str, trace, *, blind=False
 ) -> Runtime:
     return Runtime(
         model=critic,
@@ -302,23 +302,25 @@ def _critic_runtime(
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="critic",
-        model_settings=settings_for(app_state, Role.CRITIC),
+        model_settings=settings,
+        budget=budget_of(context),
     )
 
 
 async def _blind(
-    app_state, workspace: Workspace, record, critic, name: str | None, context, actor
+    app_state, workspace: Workspace, record, reviewer, context, actor
 ) -> tuple[BlindReview | None, str, str]:
     """The reviewer's blind analysis of ``record``: the one committed on the same brief, or a
     new one run and committed now; with what it said and, when it failed, why."""
+    critic, name = reviewer.model, reviewer.name
     notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"), _brief_digest(record))
     if (same := _same_blind(record, name or "none", notes)) is not None:
         return same, "", ""
     trace = _ReviewRecord(context)
     status, output = await _ran(
         _critic_runtime(
-            app_state, context, critic, notes.tools(app_state), BLIND_INSTRUCTIONS, trace,
-            blind=True,
+            context, critic, reviewer.settings, notes.tools(app_state, workspace.id),
+            BLIND_INSTRUCTIONS, trace, blind=True,
         ),
         "Analyse this study blind, then lock your analysis by ending your turn.",
     )  # fmt: skip
@@ -353,19 +355,23 @@ def blind_ahead(app_state, workspace_id: UUID, user_id: UUID) -> None:
         return
 
     async def go() -> None:
-        critic, name, why = independent_critic(app_state)
-        if why or critic is None:
+        from management.workspace import ready
+
+        # in guided mode nothing starts by itself: the review waits for the researcher
+        if await ready.guided(app_state, workspace_id):
             return
         try:
-            await check_api(app_state, Role.CRITIC)
+            reviewer = await critic_of(app_state, workspace_id)
         except APIError:
+            return
+        if reviewer.why or reviewer.model is None:
             return
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
             record = await store.load(db, workspace)
-        actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
-        context = _critic_context(app_state, workspace, user_id, name)
-        await _blind(app_state, workspace, record, critic, name, context, actor)
+        actor = Actor("agent", user_id, f"{Role.CRITIC}:{reviewer.name or 'none'}")
+        context = _critic_context(app_state, workspace, user_id, reviewer.name)
+        await _blind(app_state, workspace, record, reviewer, context, actor)
 
     task = asyncio.create_task(go())
     tasks[workspace_id] = task
@@ -383,8 +389,8 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     # the blind analysis started ahead ends first, so the review reuses it
     if (ahead := _ahead_tasks(app_state).get(workspace.id)) is not None:
         await asyncio.gather(ahead, return_exceptions=True)
-    await check_api(app_state, Role.CRITIC)
-    critic, name, why = independent_critic(app_state)
+    reviewer = await critic_of(app_state, workspace.id)
+    critic, name, why = reviewer.model, reviewer.name, reviewer.why
     reason = why or ""
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
@@ -403,7 +409,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     context = _critic_context(app_state, workspace, user_id, name)
 
     def runtime(tools: list[ToolSpec], instructions: str, trace: _ReviewRecord) -> Runtime:
-        return _critic_runtime(app_state, context, critic, tools, instructions, trace)
+        return _critic_runtime(context, critic, reviewer.settings, tools, instructions, trace)
 
     def failed(text: str, why: str, blind: str | None = None) -> Critique:
         return Critique(
@@ -421,7 +427,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     # analysis already committed, so no new search reshuffles what it expects. Its screening
     # stays a sample of the review's papers, compared with their current decisions; the papers
     # the review added since are the ones a review asked for, so screening them blind adds nothing
-    blind, output, why = await _blind(app_state, workspace, record, critic, name, context, actor)
+    blind, output, why = await _blind(app_state, workspace, record, reviewer, context, actor)
     if blind is None:
         return await _save(app_state, workspace, actor, failed(output, why))
     counted = independent.counted(record, blind, on)
@@ -566,7 +572,7 @@ class _BlindNotes:
             self.papers[paper.id] = paper
         return found
 
-    def tools(self, app_state) -> list[ToolSpec]:
+    def tools(self, app_state, workspace_id: UUID) -> list[ToolSpec]:
         notes = self
 
         @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the brief")
@@ -587,12 +593,10 @@ class _BlindNotes:
             with their abstracts, framed as text from outside."""
             if not queries:
                 raise Refused("name at least one query")
-            if (notes.record.question_intake or {}).get("public_sources") in (
-                "selected_only",
-                "propose_first",
-            ):
+            if (notes.record.question_intake or {}).get("public_sources") == "selected_only":
                 raise Refused("Review the sources admitted to this Run's corpus.")
-            report = await literature_of(app_state).search(list(queries), limit=max(1, limit))
+            literature = await literature_of(app_state, workspace_id)
+            report, _ = await literature.search(queries, limit=max(1, limit))
             notes.searches += list(queries)
             found = notes._kept(report)
             papers = notes._shown(found[:SHOWN])
@@ -609,20 +613,21 @@ class _BlindNotes:
         ) -> Result:
             """The papers that papers of your searches cite (``references``) or that cite them
             (``cited_by``), framed."""
-            if (notes.record.question_intake or {}).get("public_sources") in (
-                "selected_only",
-                "propose_first",
-            ):
+            if (notes.record.question_intake or {}).get("public_sources") == "selected_only":
                 raise Refused("Review the sources admitted to this Run's corpus.")
-            chase = getattr(literature_of(app_state), "chase", None)
+            literature = await literature_of(app_state, workspace_id)
             known = {**review.found(notes.record), **notes.papers}
             seeds = [(i, known[i].doi) for i in paper_ids if i in known and known[i].doi]
-            if chase is None or not seeds or set(directions) - {"references", "cited_by"}:
+            if (
+                not literature.follows_citations
+                or not seeds
+                or set(directions) - {"references", "cited_by"}
+            ):
                 raise Refused(
                     "follow references or cited_by of papers with a DOI, from your searches or the "
                     "review's"
                 )
-            report = await chase(seeds, list(directions), limit=20)
+            report = await literature.chase(seeds, directions, limit=20)
             notes.searches += [f"{d}:{i}" for i, _ in seeds for d in directions]
             found = notes._kept(report)
             papers = notes._shown(found[:SHOWN])

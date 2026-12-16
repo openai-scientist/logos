@@ -231,7 +231,7 @@ async def test_an_upload_gets_an_intake_that_keeps_every_cell_and_gives_back_the
         s = await study(harness, client)
         dataset = await _upload(client, s, SCORES, "Scores")
         raw = dataset["latest_version"]
-        assert raw["kind"] == "raw" and raw["version_number"] == 1
+        assert raw["kind"] == "original" and raw["version_number"] == 1
         intake = await _intake(client, s, dataset)
         assert intake["parent_version_id"] == raw["id"]
         assert intake["version_number"] == 1 and intake["status"] == "active"
@@ -249,7 +249,7 @@ async def test_an_upload_gets_an_intake_that_keeps_every_cell_and_gives_back_the
         for path in ("download", "preview"):
             refused = await client.get(f"{base}/{path}")
             assert refused.status_code == 409
-            assert refused.json()["error"]["code"] == "DATASET_VERSION_NOT_RAW"
+            assert refused.json()["error"]["code"] == "DATASET_VERSION_NOT_ORIGINAL"
         lineage = await _lineage(client, s, raw)
         assert [child["id"] for child in lineage["children"]] == [intake["id"]]
         # the same bytes again reuse the Intake already built

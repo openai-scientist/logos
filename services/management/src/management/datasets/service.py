@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import UTC, datetime
 from typing import IO, Any
 from uuid import UUID, uuid4
@@ -31,7 +32,13 @@ from management.connections.service import (
 )
 from management.core.errors import APIError
 from management.core.sessions import Principal
-from management.datasets.csv_inspection import DuplicateColumns, InvalidCsv, check_header
+from management.datasets.csv_inspection import (
+    DuplicateColumns,
+    InvalidCsv,
+    check_header,
+    inspect_csv,
+    named_header,
+)
 from management.datasets.dataset_ingest import (
     StoredCsv,
     content_hash_of,
@@ -41,6 +48,7 @@ from management.datasets.dataset_ingest import (
     store_file,
 )
 from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.preview import PERSONAL_SCAN_ROWS, personal_values, read_rows
 from management.datasets.schemas import (
     ApprovalPerson,
     DatasetApproval,
@@ -86,6 +94,10 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         id=str(version.id),
         dataset_id=str(version.dataset_id),
         version_number=version.version_number,
+        layout=version.layout or "file",
+        resource_count=len((version.descriptor or {}).get("resources", []))
+        if version.layout == "package"
+        else 1,
         original_filename=version.original_filename,
         size_bytes=version.size_bytes,
         sha256=version.sha256,
@@ -93,6 +105,8 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         column_names=version.column_names,
         source_type=version.source_type,
         source=version.source_details,
+        sheet=version.sheet or "",
+        exceptions=version.exceptions or {},
         created_by_user_id=str(version.created_by_user_id),
         created_at=version.created_at,
         kind=version.kind,
@@ -103,6 +117,7 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         output_sha256=version.output_sha256,
         checks_version=version.checks_version,
         quality_label=version.quality_label,
+        name_suggestion=version.name_suggestion,
     )
 
 
@@ -134,6 +149,18 @@ def _approval(dataset: Dataset, names: dict[UUID, str]) -> DatasetApproval:
     )
 
 
+def dataset_display_name(dataset: Dataset, raw: DatasetVersion | None) -> str:
+    suggestion = raw.name_suggestion if raw else None
+    suggested = (
+        suggestion.get("name")
+        if suggestion
+        and suggestion.get("status") == "suggested"
+        and suggestion.get("sha256") == raw.sha256
+        else None
+    )
+    return dataset.name if dataset.name_edited else (suggested or dataset.name)
+
+
 def _dataset_item(
     dataset: Dataset, latest: DatasetVersion | None, names: dict[UUID, str]
 ) -> DatasetItem:
@@ -141,6 +168,8 @@ def _dataset_item(
         id=str(dataset.id),
         project_id=str(dataset.project_id),
         name=dataset.name,
+        display_name=dataset_display_name(dataset, latest),
+        name_edited=bool(dataset.name_edited),
         description=dataset.description,
         created_by_user_id=str(dataset.created_by_user_id),
         created_at=dataset.created_at,
@@ -164,7 +193,7 @@ async def _latest_versions(db: AsyncSession, dataset_ids: list[UUID]) -> dict[UU
         return {}
     newest = (
         select(DatasetVersion.dataset_id, func.max(DatasetVersion.version_number).label("number"))
-        .where(DatasetVersion.dataset_id.in_(dataset_ids), DatasetVersion.kind == "raw")
+        .where(DatasetVersion.dataset_id.in_(dataset_ids), DatasetVersion.kind == "original")
         .group_by(DatasetVersion.dataset_id)
         .subquery()
     )
@@ -173,7 +202,7 @@ async def _latest_versions(db: AsyncSession, dataset_ids: list[UUID]) -> dict[UU
             newest,
             (DatasetVersion.dataset_id == newest.c.dataset_id)
             & (DatasetVersion.version_number == newest.c.number)
-            & (DatasetVersion.kind == "raw"),
+            & (DatasetVersion.kind == "original"),
         )
     )
     return {version.dataset_id: version for version in rows}
@@ -192,7 +221,7 @@ async def _workbook_csv(file: IO[bytes], max_bytes: int) -> IO[bytes]:
             if not sheets:
                 raise ConnectorError("source_malformed", NOT_XLSX)
             stream = await book.read(sheets[0], max_rows=None)
-            check_header([column.name for column in stream.columns])
+            named_header([column.name for column in stream.columns])
             return await export_csv(stream, max_bytes=max_bytes)
         finally:
             await run_in_threadpool(workbook.close)
@@ -236,23 +265,46 @@ async def receive_csv(
     max_bytes: int,
     data: dict[str, Any],
 ) -> StoredCsv:
+    """``_receive``, then the columns whose first rows hold a value that reads as personal (an
+    email, a phone number), found before any agent reads the data."""
+    stored = await _receive(
+        upload_name, file, store, version_id, project_id, dataset_id, max_bytes, data
+    )
+    try:
+        columns, rows = await read_rows(store, stored.storage_key, PERSONAL_SCAN_ROWS)
+    except APIError:
+        return stored  # a file the preview cannot read is not scanned
+    found = personal_values(columns, rows)
+    return dataclasses.replace(stored, personal_values=found) if found else stored
+
+
+async def _receive(
+    upload_name: str | None,
+    file: IO[bytes],
+    store: FileStore,
+    version_id: UUID,
+    project_id: UUID,
+    dataset_id: UUID,
+    max_bytes: int,
+    data: dict[str, Any],
+) -> StoredCsv:
     """Validate the uploaded file and store it.
 
-    CSV, TSV, SPSS, Stata and zip files are stored as uploaded; an Excel workbook is stored
-    as the CSV of its first sheet. The extension picks the parser and the parser must read
-    the file, so a renamed file fails as INVALID_DATASET. Nothing is stored when the file
+    Every file is stored as uploaded, an Excel workbook whole: the original is never
+    replaced by a copy of one of its parts. The extension picks the parser and the parser must
+    read the file, so a renamed file fails as INVALID_DATASET. Nothing is stored when the file
     is rejected.
     """
     filename = safe_filename(upload_name, "dataset.csv")
     extension = require_accepted_extension(filename)
     if extension == ".xlsx":
         ensure_file_type_allowed(data, FILE_TYPES[extension])
+        # read through once to refuse a workbook its first sheet cannot be read from
         with await _workbook_csv(file, max_bytes) as handle:
-            key = storage_key(project_id, dataset_id, version_id)
-            summary, stored = await store_csv(handle, store, key)
-            digest = await content_hash_of(handle, ".csv")
-        # What is stored and downloaded is the CSV, so the name says so.
-        filename = filename[: -len(extension)] + ".csv"
+            summary = await run_in_threadpool(inspect_csv, handle)
+        key = storage_key(project_id, dataset_id, version_id, extension)
+        stored = await store_file(file, store, key)
+        digest = await content_hash_of(file, filename)
         return StoredCsv(
             version_id, key, filename, summary, stored, file_type="Excel", content_sha256=digest
         )

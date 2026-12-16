@@ -190,6 +190,16 @@ def code_rows(
     protected = set(protected_of(outcome))
     flags = flag_columns(before.columns)
     out: dict[str, dict[str, Any]] = {}
+    texts: dict[Any, pd.Series] = {}
+
+    def levels_of(other: Any) -> pd.Series:
+        """The column's levels as text, each distinct value read once."""
+        if other not in texts:
+            series = before[other]
+            mapping = {value: level_text(value) for value in series.dropna().unique()}
+            texts[other] = series.map(mapping).astype("object")
+        return texts[other]
+
     for column in before.columns:
         if column in protected or column not in after.columns:
             continue
@@ -200,7 +210,7 @@ def code_rows(
         for other in before.columns:
             if other in (column, *protected) or other in flags:
                 continue
-            levels = before[other].map(level_text, na_action="ignore").astype("object")
+            levels = levels_of(other)
             if not 2 <= levels.nunique() <= p.max_gate_levels:
                 continue
             tie = _tie(coded, levels.fillna("(missing)"))

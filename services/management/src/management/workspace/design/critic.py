@@ -26,17 +26,13 @@ from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, to
 from logos_design.model import Protocol
 
 from management.core.errors import APIError
+from management.workspace.configuration import Critic, critic_of
 from management.workspace.design import guidance
-from management.workspace.design.models import env_configured, platform_model
 from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
     budget_of,
-    check_api,
-    critic_for,
-    model_for,
-    settings_for,
 )
 
 #: The level 1 rules a note may name to block a submission (ED spec, section 11).
@@ -97,11 +93,6 @@ INSTRUCTIONS = (
 _NUMBER = re.compile(r"(?<![\w.])-?\d+(?:[.,]\d+)?")
 
 
-def _name(model: Any) -> str:
-    name = getattr(model, "model", None)
-    return name if isinstance(name, str) else type(model).__name__
-
-
 def _numbers(text: str) -> set[str]:
     return {n.replace(",", ".").rstrip("0").rstrip(".") or "0" for n in _NUMBER.findall(text)}
 
@@ -112,25 +103,12 @@ def protocol_text(protocol: Protocol) -> str:
     return "Protocol:\n" + json.dumps(body, ensure_ascii=False, indent=1)
 
 
-async def _models(app_state):
-    """The critic's model, the assistant's (to refuse a critic on the same model) and the critic's
-    settings: the server's LOGOS_AGENT_* models, else the Platform's review and stage profiles."""
-    if getattr(app_state, "workspace_models", None) is None and not env_configured():
-        critic = await platform_model(app_state, Role.CRITIC)
-        assistant = await platform_model(app_state, Role.ASSISTANT)
-        if critic is None:
-            return None, None, None
-        return critic.model(), assistant.model() if assistant else None, critic.settings()
+async def _critic(app_state, workspace_id: UUID) -> Critic:
+    """The critic, or none when its model cannot be used: the review then says so."""
     try:
-        await check_api(app_state, Role.CRITIC)
-        critic = critic_for(app_state)
+        return await critic_of(app_state, workspace_id)
     except APIError:
-        critic = None
-    try:
-        assistant = model_for(app_state, Role.ASSISTANT)
-    except APIError:
-        assistant = None
-    return critic, assistant, settings_for(app_state, Role.CRITIC)
+        return Critic(why="missing")
 
 
 def _finished(outcome) -> None:
@@ -149,11 +127,8 @@ async def run_critic(
 ) -> dict[str, Any]:
     """Run the critic on the Protocol; returns the items, whether it was independent and the
     critic's model."""
-    critic, assistant, settings = await _models(app_state)
-    reason = "missing" if critic is None else None
-    if critic is not None and assistant is not None and _name(assistant) == _name(critic):
-        reason = "same_model"
-    name = None if critic is None else _name(critic)
+    reviewer = await _critic(app_state, workspace.id)
+    critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     text = protocol_text(protocol)
     read = {
         "what": "the Protocol alone: not the assistant's reasoning, not the conversation",
@@ -220,7 +195,7 @@ async def run_critic(
         role=Role.CRITIC,
         blind=True,
         name="design-critic",
-        model_settings=settings,
+        model_settings=reviewer.settings,
     )
     # the design's id opens the text, so the screen finds this design's critic among the turns
     out = await runtime.run(f"[design {design_id}]\n" + text, turn_id=reviewed.turn_id)
@@ -259,11 +234,8 @@ async def verify_fixes(
 ) -> dict[str, Any]:
     """Ask the critic whether each item the researcher marked fixed is fixed in the Protocol now.
     Returns ``checks`` by item id, whether it was independent, and the model."""
-    critic, assistant, settings = await _models(app_state)
-    reason = "missing" if critic is None else None
-    if critic is not None and assistant is not None and _name(assistant) == _name(critic):
-        reason = "same_model"
-    name = None if critic is None else _name(critic)
+    reviewer = await _critic(app_state, workspace.id)
+    critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     if reason is not None:
         return {"checks": {}, "independent": False, "model": name, "reason": reason}
     wanted = {i["id"] for i in items}
@@ -306,7 +278,7 @@ async def verify_fixes(
         role=Role.CRITIC,
         blind=True,
         name="design-critic-fixes",
-        model_settings=settings,
+        model_settings=reviewer.settings,
     )
     listed = json.dumps(
         [

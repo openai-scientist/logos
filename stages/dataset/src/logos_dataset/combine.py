@@ -113,6 +113,8 @@ def _keys(series: pd.Series, numeric: bool) -> pd.Series:
     anything else as trimmed text; a missing cell matches nothing."""
     if numeric:
         return pd.to_numeric(series, errors="coerce").astype("Float64")
+    if isinstance(series.dtype, pd.StringDtype):
+        return series.str.strip()
     return series.map(lambda v: None if pd.isna(v) else str(v).strip()).astype("string")
 
 
@@ -121,7 +123,11 @@ def _numeric_key(*columns: pd.Series) -> bool:
         present = column.dropna()
         if present.empty:
             continue
-        if pd.to_numeric(present, errors="coerce").isna().any():
+        if ptypes.is_numeric_dtype(present) and not ptypes.is_bool_dtype(present):
+            continue
+        if pd.to_numeric(present.iloc[:1], errors="coerce").isna().any():
+            return False
+        if len(present) > 1 and pd.to_numeric(present, errors="coerce").isna().any():
             return False
     return True
 
@@ -158,14 +164,15 @@ def _lookup(table: pd.DataFrame, part: Part) -> pd.DataFrame:
     joined = table.assign(_join_key=ours.to_numpy()).merge(
         right, on="_join_key", how="left", validate="many_to_one", sort=False
     )
-    found = ours.isin(set(right["_join_key"]))
+    valid_keys = set(right["_join_key"].dropna().tolist())
+    matched = sum(1 for value in ours.dropna().tolist() if value in valid_keys)
     part.report = {
         "role": "lookup",
         "label": part.label,
         "key": key,
         "rows": len(part.frame),
-        "matched_rows": int(found.sum()),
-        "unmatched_rows": int(len(table) - found.sum()),
+        "matched_rows": matched,
+        "unmatched_rows": int(len(table) - matched),
         "columns_added": brought,
     }
     return joined.drop(columns=["_join_key"]).reset_index(drop=True)

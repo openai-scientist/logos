@@ -53,6 +53,7 @@ from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skip
 from logos_dataset.layers import frame_sha256
 from logos_dataset.profile import SEVERAL_UNITS, Profile, View, declared_mask
 from logos_dataset.seal import NotSealed, SealGate, group_codes, rows_digest, seed_of
+from logos_dataset.structured_text import map_once
 
 _NEGATIVE_CODE = re.compile(r"^(1|9+)$")
 ZERO_AT_END = "zero_at_end"
@@ -360,7 +361,7 @@ def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]
     found = []
     for column in read:
         cells = view.raw[column]
-        labels = cells.dropna().astype(str).map(recheck.spelled)
+        labels = map_once(cells.dropna().astype(str), recheck.spelled)
         if not 0 < labels.nunique() <= p.max_levels:
             continue
         rows, groups = recheck.label_variants(cells)
@@ -469,9 +470,20 @@ def _flagged(
     )
 
 
+def _on_columns(kind: str, view: View, columns: list[str], seed: int, p: Params, compute):
+    """A detector's result, computed once for the same cells of the columns it reads (``FACTS``):
+    a change of other columns, a cleaning step on a text column say, leaves it as it was."""
+    key = (frame_sha256(view.typed[list(columns)]), tuple(columns), seed, SUITE_VERSION,
+           p.model_dump_json())  # fmt: skip
+    return FACTS.of(kind, key, compute)
+
+
 def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
     columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
-    mcd = detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha, p=p)
+    mcd = _on_columns(
+        "mcd", view, columns, seed, p,
+        lambda: detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha, p=p),
+    )  # fmt: skip
     return [
         _flagged("mcd", "multivariate_outlier", mcd, {"alpha": p.outlier_alpha}, seed, based_on)
     ]
@@ -479,9 +491,12 @@ def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list
 
 def _isolation(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
     columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
-    found = detectors.isolation_outliers(
-        view.typed, columns, seed=seed, score_max=p.isolation_score_max, p=p
-    )
+    found = _on_columns(
+        "isolation_forest", view, columns, seed, p,
+        lambda: detectors.isolation_outliers(
+            view.typed, columns, seed=seed, score_max=p.isolation_score_max, p=p
+        ),
+    )  # fmt: skip
     params = {"score_max": p.isolation_score_max}
     return [_flagged("isolation_forest", "multivariate_outlier", found, params, seed, based_on)]
 
@@ -996,8 +1011,13 @@ def _outcome_relation(
 def separation(test: dict) -> float:
     """An effect size on one scale from 0 (none) to 1: twice the distance of an AUC from one
     half, or the size of Cramér's V, epsilon squared or Spearman's rho."""
-    value = float(test["value"])
-    return 2 * abs(value - 0.5) if test["effect"] == "auc" else abs(value)
+    raw = test.get("value")
+    if raw is None:
+        return 0.0
+    value = float(raw)
+    if not np.isfinite(value):
+        return 0.0
+    return 2 * abs(value - 0.5) if test.get("effect") == "auc" else abs(value)
 
 
 def strengths(findings: list[Finding]) -> dict[str, float]:

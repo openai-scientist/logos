@@ -32,11 +32,6 @@ import hashlib
 import io
 import json
 import logging
-import os
-import tempfile
-import threading
-import uuid
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -44,9 +39,7 @@ from typing import Any
 import pandas as pd
 from agents.sandbox import Manifest, SandboxRunConfig
 from agents.sandbox.entries import File
-from agents.sandbox.errors import ExecTimeoutError
 from logos_agent import (
-    ExecDisclosure,
     Refused,
     Result,
     Sandbox,
@@ -58,7 +51,7 @@ from logos_agent import (
 )
 from logos_agent import shell as shell_capability
 from logos_data.objects import DatasetVersion, Run
-from logos_data.params import Params
+from logos_data.params import params_of
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.facts import FACTS
 from logos_dataset.rebuild import recipe_sha256, table_bytes
@@ -72,16 +65,15 @@ from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.store import WorkspaceRecord
 from management.workspace.exposure import OPEN
 from management.workspace.record import Actor, object_id
+from management.workspace.sandbox import client_and_options, disclosure, image
 
 logger = logging.getLogger(__name__)
-IMAGE_ENV = "LOGOS_DATA_SANDBOX_IMAGE"
 CRITIC = "critic"  # the role of the independent review (``logos_agent.Role.CRITIC``)
-DEFAULT_IMAGE = "logos-data-sandbox:latest"
 FEATURES = "features.parquet"
 CLEAN = "clean.parquet"
 EXPLORATION = "exploration.csv"
 #: The same rows after the approved cleaning steps, loaded with it once there are any.
-CLEAN = "clean_exploration.csv"
+CLEAN_EXPLORATION = "clean_exploration.csv"
 UNAVAILABLE = "sandbox_unavailable"
 NO_CODE = "no_code_investigation"
 NO_CODE_TEXT = "cannot be investigated with code"
@@ -119,157 +111,6 @@ OPEN_INSTRUCTIONS = (
 )
 
 
-def disclosure(open_: bool = False) -> ExecDisclosure:
-    """What code may print: the rules of the guardrail, with the data core's ``min_cell``;
-    ``open_``: the Workspace's data may reach the model, so its output comes back as printed."""
-    return ExecDisclosure(min_cell=Params().min_cell, open=open_)
-
-
-def image() -> str:
-    return os.environ.get(IMAGE_ENV, DEFAULT_IMAGE)
-
-
-def client_and_options(app_state) -> tuple[Any, Any] | None:
-    """The SDK's Docker client with the network off, or None when Docker or the image is
-    missing."""
-    factory = getattr(app_state, "workspace_sandbox", None)
-    if factory is not None:
-        return factory()
-    try:
-        from agents.sandbox.sandboxes.docker import (
-            DockerSandboxClient,
-            DockerSandboxClientOptions,
-        )
-
-        import docker
-
-        engine = docker.from_env()
-        engine.images.get(image())
-    except Exception:  # no docker package, no daemon or no image: no sandbox
-        return None
-    return DockerSandboxClient(engine), DockerSandboxClientOptions(
-        image=image(), network_mode="none", labels={KIND_LABEL: "data", BOOT_LABEL: BOOT}
-    )
-
-
-#: Every data sandbox carries these labels: what it is, and the start of the process that made
-#: it (for an operator's ``docker ps --filter label=logos.sandbox=data``).
-KIND_LABEL, BOOT_LABEL = "logos.sandbox", "logos.sandbox.boot"
-BOOT = uuid.uuid4().hex
-#: The file, under the storage root, that lists the container of every data sandbox open now,
-#: with the start that made it. The Docker proxy lets no one list containers (no other
-#: container may be found through it), so the process keeps its own list.
-REGISTRY = "data-sandboxes.json"
-
-
-class SandboxRegistry:
-    """The containers of the data sandboxes this service opened and has not closed, by id, with
-    the start of the process that opened each: on disk, so a later start finds what an earlier
-    one left. Only an id the creation returned is ever written or deleted."""
-
-    def __init__(self, path: Path) -> None:
-        self.path = path
-        self._lock = threading.Lock()
-
-    def _read(self) -> dict[str, str]:
-        try:
-            return dict(json.loads(self.path.read_text(encoding="utf-8")))
-        except (OSError, ValueError):
-            return {}
-
-    def _write(self, held: dict[str, str]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        scratch = self.path.with_suffix(".tmp")
-        scratch.write_text(json.dumps(held), encoding="utf-8")
-        scratch.replace(self.path)
-
-    def opened(self, container_id: str) -> None:
-        with self._lock:
-            held = self._read()
-            held[container_id] = BOOT
-            self._write(held)
-
-    def closed(self, container_id: str) -> None:
-        with self._lock:
-            held = self._read()
-            if held.pop(container_id, None) is not None:
-                self._write(held)
-
-    def orphans(self) -> list[str]:
-        """The containers an earlier start opened and never closed."""
-        return [c for c, boot in self._read().items() if boot != BOOT]
-
-
-def registry() -> SandboxRegistry:
-    root = os.environ.get("STORAGE_LOCAL_ROOT") or tempfile.gettempdir()
-    return SandboxRegistry(Path(root) / REGISTRY)
-
-
-def reap_orphans(engine: Any = None, held: SandboxRegistry | None = None) -> int:
-    """Delete the data sandboxes an earlier start of this process left open (its turns' memory
-    is gone with it), by the ids the list kept, and return how many went. Without Docker,
-    nothing to do."""
-    held = held or registry()
-    orphans = held.orphans()
-    if not orphans:
-        return 0
-    try:
-        import docker
-
-        engine = engine or docker.from_env()
-    except Exception:  # no docker package or no daemon: nothing can be removed now
-        return 0
-    reaped = 0
-    for container_id in orphans:
-        try:
-            engine.containers.get(container_id).remove(force=True)
-            reaped += 1
-        except Exception as exc:  # noqa: BLE001 - gone already, or it will not go
-            logger.warning("sandbox reap failed: %s", type(exc).__name__)
-        held.closed(container_id)
-    return reaped
-
-
-@asynccontextmanager
-async def opened(found: tuple[Any, Any], files: dict[str, bytes]):
-    """One session of the sandbox ``found`` (``client_and_options``) with ``files``, its container
-    on the registry's list while it lives, deleted after."""
-    client, options = found
-    session = await client.create(
-        manifest=Manifest(entries={n: File(content=d) for n, d in files.items()}), options=options
-    )
-    container = getattr(getattr(session, "state", None), "container_id", None)
-    if container:
-        registry().opened(str(container))
-    try:
-        async with session:
-            yield session
-    finally:
-        try:
-            await client.delete(session)
-            if container:
-                registry().closed(str(container))
-        except Exception:  # noqa: BLE001 - left behind, the next start reaps it from the list
-            pass
-
-
-async def run_code(
-    found: tuple[Any, Any], files: dict[str, bytes], script: str, timeout: int
-) -> str:
-    """What running ``script`` (one of ``files``) printed, in the words of the shell tool
-    (``logos_agent.sandbox.judge`` reads them); with no exit code when it did not end in time."""
-    async with opened(found, files) as session:
-        try:
-            done = await session.exec(f"python3 {script}", timeout=timeout)
-        except ExecTimeoutError:
-            return ""
-    printed = "\n".join(
-        part.decode("utf-8", "replace") if isinstance(part, bytes) else str(part or "")
-        for part in (done.stderr, done.stdout)
-    )
-    return f"Process exited with code {done.exit_code}\nOutput:\n{printed}"
-
-
 def _csv(frame) -> bytes:
     buffer = io.BytesIO()
     frame.to_csv(buffer, index=False)
@@ -301,11 +142,11 @@ def levels(frame, min_cell: int) -> list[str]:
     return sorted(out)
 
 
-def _features(frame: pd.DataFrame, protected: list[str]) -> tuple[bytes, list[str]]:
+def _features(frame: pd.DataFrame, protected: list[str], min_cell: int) -> tuple[bytes, list[str]]:
     """The table without any column declared an outcome as parquet, and its levels a result may
     name: written once per layer 1 and set of outcomes (``FACTS``)."""
     frame = frame.drop(columns=protected)
-    return table_bytes(frame), levels(frame, Params().min_cell)
+    return table_bytes(frame), levels(frame, min_cell)
 
 
 def _clean(cleaning) -> tuple[bytes, list[str]] | None:
@@ -326,11 +167,11 @@ def _clean(cleaning) -> tuple[bytes, list[str]] | None:
         frame = frame.drop(columns=[c for c in protected if c in frame.columns])
         return table_bytes(frame), [
             *(str(c) for c in frame.columns),
-            *levels(frame, Params().min_cell),
+            *levels(frame, cleaning.p.min_cell),
         ]
 
     key = (cleaning.version.tier1_sha256, recipe_sha256(recipe), tuple(sorted(protected)))
-    return FACTS.of("sandbox_clean", (*key, Params().min_cell), made)
+    return FACTS.of("sandbox_clean", (*key, cleaning.p.min_cell), made)
 
 
 def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
@@ -339,12 +180,18 @@ def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
     any. The words a result may hold: the column names and the levels at least
     ``Params.min_cell`` rows hold."""
     if not list(record.items(DatasetVersion)):
-        return {"version": None, "files": {}, "columns": [], "declared": True}
+        return {
+            "version": None,
+            "files": {},
+            "columns": [],
+            "declared": True,
+            "min_cell": params_of(record).min_cell,
+        }
     cleaning = service.cleaning(record)
     table, words = FACTS.of(
         "sandbox_features",
-        (cleaning.version.tier1_sha256, tuple(sorted(cleaning.protected)), Params().min_cell),
-        lambda: _features(cleaning.frame, list(cleaning.protected)),
+        (cleaning.version.tier1_sha256, tuple(sorted(cleaning.protected)), cleaning.p.min_cell),
+        lambda: _features(cleaning.frame, list(cleaning.protected), cleaning.p.min_cell),
     )
     files = {FEATURES: table}
     after = _clean(cleaning) if clean else None
@@ -366,6 +213,7 @@ def features(record: WorkspaceRecord, clean: bool = True) -> dict[str, Any]:
         "columns": [*(str(c) for c in cleaning.frame.columns), *words],
         "outcome": cleaning.outcome,
         "declared": cleaning.declared(),
+        "min_cell": cleaning.p.min_cell,
     }
 
 
@@ -376,6 +224,7 @@ class DataSandbox:
     version: str | None
     files: dict[str, bytes]
     columns: list[str]
+    min_cell: int
     outcome: str | None = None
     declared: bool = True
     session: Any = field(default=None, repr=False)
@@ -448,7 +297,7 @@ class DataSandbox:
     def sandbox(self) -> Sandbox:
         assert self.found is not None
         client, options = self.found
-        policy = disclosure(getattr(self.context, "scope", None) == OPEN)
+        policy = disclosure(self.min_cell, open_=getattr(self.context, "scope", None) == OPEN)
         guard = shell_guardrail(
             policy,
             self.on_run,
@@ -516,8 +365,8 @@ class DataSandbox:
             self.tables[EXPLORATION] = _sha(data)
             loaded = {"loaded": {"n": data.count(b"\n") - 1}}
             if clean is not None:
-                await self.session.write(Path(CLEAN), io.BytesIO(clean))
-                self.tables[CLEAN] = _sha(clean)
+                await self.session.write(Path(CLEAN_EXPLORATION), io.BytesIO(clean))
+                self.tables[CLEAN_EXPLORATION] = _sha(clean)
                 loaded["clean"] = {"n": clean.count(b"\n") - 1}
             return Result(loaded)
 
@@ -575,6 +424,7 @@ async def data_sandbox(context, clean: bool = True) -> DataSandbox:
         version=loaded["version"],
         files=loaded["files"],
         columns=loaded["columns"],
+        min_cell=loaded["min_cell"],
         outcome=loaded.get("outcome"),
     )
     # a run of this call on these tables is not made twice, in this turn or after an interrupted

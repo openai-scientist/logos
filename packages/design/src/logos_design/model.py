@@ -773,6 +773,9 @@ class FigurePlan(_Strict):
 
 class Protocol(_Strict):
     standard: str
+    #: The level of each primary test, when the study set its own (``design.alpha``); None: the
+    #: standard's. Left out when None, so a Protocol locked before it keeps its hash.
+    alpha: float | None = Field(default=None, gt=0, lt=1, exclude_if=_none)
     question_type: QuestionType
     question: QuestionFacts
     data: DataFacts

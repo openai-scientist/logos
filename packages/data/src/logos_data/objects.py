@@ -314,7 +314,15 @@ class Step(Stored):
     stores a step: it computes a proposal or a review and the platform commits it to the next
     revision. ``derived_from``: the columns the parameters were computed from. ``locality``: the
     result of the row-locality test. ``learns``: set on a step handed on to the fold because it
-    learns from other rows of the data (or of the outcome, for a step on the outcome)."""
+    learns from other rows of the data (or of the outcome, for a step on the outcome).
+
+    Three things a step keeps apart: its ``evidence`` (the objects of the record that say the
+    treatment is right: a meaning quoted from a document, a run of code, an answer of fact from
+    whoever knows the source), its decision (``kind``, ``params``, ``reason``, by
+    ``proposed_by``) and its approval (``approved_by``: the researcher, or the agent where the
+    Workspace's mode lets it decide). ``basis`` is ``evidence`` when it cites any, else
+    ``assumption``; an approval never changes it, and a step applied on an assumption carries
+    the assumption to the handoff as a limitation."""
 
     kind: str
     step_class: StepClass
@@ -334,6 +342,9 @@ class Step(Stored):
     label: str | None = None
     learns: Literal["data", "outcome"] | None = None
     learned_from: str | None = None
+    evidence: list[str] = []
+    basis: Literal["evidence", "assumption"] = "assumption"
+    approved_by: Literal["researcher", "agent"] | None = None
 
 
 class CleanVersion(Stored):
@@ -395,7 +406,15 @@ class DataContext(Stored):
     ``uncertain``) and the ``datasheet`` (who made the data, why, how the rows were sampled, the
     unit of observation; ``unknown`` where nobody knows). No person has to confirm it; a person
     corrects it at any time. A new version is based on the one before; ``reason`` says why it
-    changed."""
+    changed.
+
+    ``domain_source``: ``documented`` when a document, the researcher's answer or their message
+    is among the evidence, else ``inferred`` (the agent read it from the columns and findings).
+    ``unknowns``: what stays open after the search, each with what it implies; an ``uncertain``
+    context names at least one. ``history``: what was done to the data before it came, an axis
+    apart from its quality: ``raw`` only on evidence that says the file is the source as
+    collected, never from the absence of traces; ``cleaned`` when ``prior_processing`` names at
+    least one operation with its evidence; else ``unknown``."""
 
     domain: str
     evidence: list[dict[str, Any]]
@@ -404,6 +423,14 @@ class DataContext(Stored):
     datasheet: dict[str, str] = {}
     by: str
     reason: str | None = None
+    domain_source: Literal["documented", "inferred"] = "inferred"
+    unknowns: list[dict[str, str]] = []
+    history: Literal["raw", "cleaned", "unknown"] = "unknown"
+    history_evidence: list[dict[str, Any]] = []
+    prior_processing: list[dict[str, Any]] = []
+    #: the understanding of the data, one item per topic of ``UNDERSTANDING`` (``logos_dataset
+    #: .context``), each {topic, conclusion, evidence, confidence, unknowns, implication}
+    understanding: list[dict[str, Any]] = []
 
 
 class ParamsChange(Stored):
@@ -472,12 +499,24 @@ class Feature(Stored):
 Standing = Literal["holds", "weaker", "falls", "cannot_tell"]
 
 
+PatternStatus = Literal[
+    "pending", "relevant", "not_relevant", "unstable", "duplicate", "rejected", "opportunity"
+]
+
+
 class Pattern(Stored):
     """A pattern the exploration found: what it is, the ``run`` that computed it, its columns and
     its size (rows), with the open question it raises (generated after looking). ``runs`` and
     ``looks`` as for a feature; ``claim`` as for a feature. ``challenge``: the other explanation
     of it the agent tried to break it with, and what came out; ``challenge_run``: its run;
-    ``stands``: what is left of the pattern after it."""
+    ``stands``: what is left of the pattern after it.
+
+    ``status``: where the pattern stands in the registry of candidates, set by the agent with
+    its ``status_reason`` and ``status_evidence`` (runs, findings, documents of the record):
+    ``pending`` until assessed; ``relevant``, ``not_relevant``, ``unstable`` (it does not hold
+    when the rows are drawn again), ``duplicate`` (of ``duplicate_of``), ``rejected``, or
+    ``opportunity`` (worth a research question; never one by itself). The run and the first
+    version stay in the record whatever the status."""
 
     description: str
     run: str
@@ -494,6 +533,10 @@ class Pattern(Stored):
     claim: Claim = "exploratory_uncorrected"
     correction: dict[str, Any] = {}
     proposed_by: str
+    status: PatternStatus = "pending"
+    status_reason: str | None = None
+    status_evidence: list[str] = []
+    duplicate_of: str | None = None
 
 
 class Multiverse(Stored):

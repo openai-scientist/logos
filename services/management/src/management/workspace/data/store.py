@@ -36,12 +36,16 @@ from logos_data.objects import (
     Seal,
     Stored,
 )
+from logos_data.params import SETTABLE
 from logos_data.record import MemoryRecord
 from logos_dataset.explore import CLAIMS
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.errors import APIError
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.datasets.models import DatasetVersionResource
 from management.workspace import objects
 from management.workspace.data.tables import ParentUnreadable, workspace_table
 from management.workspace.models import StudyRecord, Workspace
@@ -57,7 +61,6 @@ from management.workspace.record import (
 )
 
 KIND_PREFIX = "data."
-SOURCE_PREFIX = "platform:"
 SEAL_DECIDED = "seal.decided"
 #: The Study Record's own records of a change of phase, beside the core objects that hold it.
 PHASE_ENTERED = "phase.entered"
@@ -96,6 +99,8 @@ class WorkspaceRecord(MemoryRecord):
         self.purpose: str | None = None  # the Workspace's purpose, from its opening
         self.parent_table: bytes | None = None  # read when the core holds no layer 1 of it yet
         self.change: str | None = None
+        #: the thresholds it starts from, before its own changes (``defaults_of``)
+        self.defaults: dict[str, Any] = {}
         self._derived: dict[Hashable, tuple[Hashable, Any]] = {}
 
     def begin(self) -> None:
@@ -135,7 +140,8 @@ class WorkspaceRecord(MemoryRecord):
     def state_key(self) -> Hashable:
         """What every derived value rests on: the lines held and the revision's fields."""
         steps = None if self.steps is None else json.dumps(self.steps, sort_keys=True, default=str)
-        return (len(self.lines), steps, self.opened_from, self.outcome, self.purpose)
+        defaults = json.dumps(self.defaults, sort_keys=True, default=str)
+        return (len(self.lines), steps, self.opened_from, self.outcome, self.purpose, defaults)
 
     def derived(
         self,
@@ -196,7 +202,14 @@ def projections_of(app_state) -> Projections:
 
 
 async def _bytes(file_store, key: str) -> bytes:
-    chunks = [chunk async for chunk in file_store.open(key)]
+    try:
+        chunks = [chunk async for chunk in file_store.open(key)]
+    except FileNotFoundError as error:
+        raise APIError(
+            409,
+            "DATASET_FILE_MISSING",
+            "The file of this dataset version is no longer in storage; upload it again.",
+        ) from error
     return b"".join(chunks)
 
 
@@ -227,8 +240,23 @@ async def _raws(
         source = str(item.get("source") or "")
         if item["raw_sha256"] in raws or not source.startswith(SOURCE_PREFIX):
             continue
-        platform = await db.get(PlatformVersion, UUID(source.removeprefix(SOURCE_PREFIX)))
-        if platform is not None and platform.kind != "raw":
+        version_ref, _, resource_name = source.removeprefix(SOURCE_PREFIX).partition("#")
+        platform = await db.get(PlatformVersion, UUID(version_ref))
+        if platform is not None and platform.layout == "package":
+            resource = await db.scalar(
+                select(DatasetVersionResource)
+                .where(
+                    DatasetVersionResource.version_id == platform.id,
+                    DatasetVersionResource.sha256 == item["raw_sha256"],
+                    DatasetVersionResource.name == resource_name,
+                )
+                .limit(1)
+            )
+            if resource is not None:
+                from management.datasets.package import resource_bytes
+
+                raws[item["raw_sha256"]] = await resource_bytes(app_state.file_store, resource)
+        elif platform is not None and platform.kind != "original":
             # an intake or a published version: its table, read as the checks read it
             try:
                 raws[item["raw_sha256"]] = await workspace_table(
@@ -272,9 +300,26 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
         raws: dict[str, bytes] = {}
         await _raws(db, app_state, workspace.id, lines, raws)
         held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
+        # the defaults hold for the Run: read once, and again when a Run opens (``forget``)
+        held.record.defaults = await defaults_of(db, workspace)
         projections.built += 1
     held.record.begin()
     return held.record
+
+
+def forget(app_state, workspace_id: UUID) -> None:
+    """The kept record of ``workspace_id`` is read again at the next operation: a Run opened, and
+    its defaults may differ."""
+    projections_of(app_state).held.pop(workspace_id, None)
+
+
+async def defaults_of(db: AsyncSession, workspace: Workspace) -> dict[str, Any]:
+    """The thresholds the data Workspace starts from: what the Platform and the project set,
+    as its open Run was opened with them."""
+    from management.workspace.configuration import in_use
+
+    used = await in_use(db, workspace)
+    return {field: used[f"data.{field}"] for field in SETTABLE}
 
 
 async def written(db: AsyncSession, app_state, workspace_id: UUID, record: WorkspaceRecord) -> None:
@@ -360,7 +405,8 @@ def _place(item: Stored, lives: dict[str, _Life]) -> tuple[str, _Life, _Life | N
         first = "committed" if isinstance(item, Pattern) else status
         return "create", _Life(kind, item.id, 1, first, claim), None
     before = lives[earlier[-1]]
-    if claim != before.claim:
+    # a pattern has no life of approval: a new claim or a place in the registry is a new version
+    if claim != before.claim or isinstance(item, Pattern):
         return "version", _Life(kind, before.root, before.version + 1, "committed", claim), before
     return "transition", _Life(kind, before.root, before.version, status, claim), before
 

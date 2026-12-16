@@ -142,6 +142,18 @@ class Standard:
     def steps(self) -> dict[str, dict[str, Any]]:
         return {k: dict(v) for k, v in self.data["steps"].items()}
 
+    @property
+    def alpha(self) -> float:
+        """The level each primary test is held to before a family shares it out."""
+        return float(self.data.get("diagnosis", {}).get("alpha", 0.05))
+
+    def at_level(self, alpha: float | None) -> Standard:
+        """This standard with the study's own level, when the study set one."""
+        if alpha is None or alpha == self.alpha:
+            return self
+        diagnosis = {**self.data.get("diagnosis", {}), "alpha": float(alpha)}
+        return Standard(id=self.id, data={**self.data, "diagnosis": diagnosis})
+
 
 @cache
 def load(standard_id: str = CURRENT) -> Standard:
@@ -155,3 +167,9 @@ def load(standard_id: str = CURRENT) -> Standard:
     if data.get("id") != standard_id:
         raise ValueError(f"the file of {standard_id} names {data.get('id')}")
     return Standard(id=standard_id, data=data)
+
+
+def standard_of(protocol: Any) -> Standard:
+    """The standard a Protocol was made under, at the level it holds: a Protocol made before a
+    study could set its level reads the standard's."""
+    return load(protocol.standard).at_level(getattr(protocol, "alpha", None))

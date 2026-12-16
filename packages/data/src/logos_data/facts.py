@@ -27,8 +27,12 @@ from logos_data.record import StudyRecord
 
 #: The version of this section of the package: a reader refuses a version it does not know.
 #: 2: one shape for the candidates (``source``), and the seal says whether it came late. Keys
-#: added since (``patterns``, ``analyses``, a finding's ``statistics``) are read when present.
+#: added since (``patterns`` with their registry ``status``, ``analyses``, a finding's
+#: ``statistics``, the context's ``history`` and ``unknowns``) are read when present.
 FACTS_VERSION = 2
+#: The statuses of the registry of candidates that set a pattern aside: its question is not
+#: handed on, though the pattern and its run stay in ``patterns``.
+SET_ASIDE = frozenset({"not_relevant", "duplicate", "rejected"})
 
 
 def _current[T](items: list[T]) -> list[T]:
@@ -89,6 +93,12 @@ def facts(record: StudyRecord) -> dict[str, Any]:
             "domain": context.domain,
             "certainty": context.certainty,
             "by_person": not context.by.startswith(AGENT),
+            "domain_source": context.domain_source,
+            "datasheet": dict(context.datasheet),
+            "unknowns": list(context.unknowns),
+            "history": context.history,
+            "prior_processing": list(context.prior_processing),
+            "understanding": list(context.understanding),
         },
         "looks": [look.model_dump(mode="json") for look in record.items(Look)],
         # one shape for both: ``source`` is the pattern or the look that raised the question
@@ -106,7 +116,8 @@ def facts(record: StudyRecord) -> dict[str, Any]:
                     "correction": p.correction,
                 }  # type: ignore[attr-defined]
                 for p in patterns
-                if p.question  # type: ignore[attr-defined]
+                # a pattern the registry set aside raises no question downstream
+                if p.question and p.status not in SET_ASIDE  # type: ignore[attr-defined]
             ),
             *(
                 {"text": q.text, "source": q.look, "columns": list(q.columns), "looks": 1}  # type: ignore[attr-defined]
@@ -129,6 +140,10 @@ def facts(record: StudyRecord) -> dict[str, Any]:
                     "looks",
                     "claim",
                     "correction",
+                    "status",
+                    "status_reason",
+                    "status_evidence",
+                    "duplicate_of",
                 },
             )  # fmt: skip
             for p in patterns

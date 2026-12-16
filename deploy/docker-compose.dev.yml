@@ -4,11 +4,11 @@
 # Own-code nodes of the experiment tree need the runner and sandboxd below, and the sandbox image
 # they start, which only a docker build makes (docker compose ... --profile images build sandbox-image).
 # The data agent runs its code in containers of logos-data-sandbox (task sandbox:data-image), which
-# management starts through docker-proxy. Its model is LOGOS_AGENT_BASE_URL, _API_KEY, _MODEL and
-# _CRITIC_MODEL of the --env-file (or .env.local); a 9Router on this machine is
+# management starts through docker-proxy. A first start saves the LOGOS_AGENT_BASE_URL, _API_KEY, _MODEL and
+# _CRITIC_MODEL of the --env-file (or .env.local) as the models of its agents; a 9Router on this machine is
 # http://host.docker.internal:<port>/v1 from inside the container.
 # The --env-file is what fills the ${VAR} settings below (CONNECTION_SECRET_KEY, DEFAULT_ADMIN_EMAIL,
-# STORAGE_BACKEND). Without it they fall back to their defaults and the connection routes answer 503.
+# STORAGE_BACKEND). Without it they fall back to their defaults.
 name: logos-dev
 
 x-keys: &keys
@@ -20,7 +20,9 @@ x-keys: &keys
 services:
   db:
     restart: unless-stopped
-    image: postgres:16-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    build:
+      context: ..
+      dockerfile: deploy/postgres/Dockerfile
     environment:
       POSTGRES_DB: platform
       POSTGRES_USER: platform
@@ -54,7 +56,8 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       STORAGE_LOCAL_ROOT: /app/var/storage
       DOCKER_HOST: tcp://docker-proxy:2375
-      # The data agent's model, from the --env-file; unset leaves the agent unavailable.
+      # The agents' models on a first start, saved with CONNECTION_SECRET_KEY as the Platform's
+      # model profiles; after that an admin changes them there and these are not read.
       LOGOS_AGENT_BASE_URL: ${LOGOS_AGENT_BASE_URL:-}
       LOGOS_AGENT_API_KEY: ${LOGOS_AGENT_API_KEY:-}
       LOGOS_AGENT_MODEL: ${LOGOS_AGENT_MODEL:-}
@@ -64,6 +67,8 @@ services:
       LOGOS_AGENT_REASONING_EFFORT: ${LOGOS_AGENT_REASONING_EFFORT:-}
       LOGOS_CRITIC_REASONING_EFFORT: ${LOGOS_CRITIC_REASONING_EFFORT:-medium}
       LOGOS_AGENT_API: ${LOGOS_AGENT_API:-}
+      # Project Explore data questions are rolled out per project id; "*" opens them everywhere.
+      EXPLORE_DATA_PROJECT_IDS: ${EXPLORE_DATA_PROJECT_IDS:-*}
       # Keys of the literature sources that need one; unset, OpenAlex shares a small keyless
       # budget and Semantic Scholar is not asked.
       LOGOS_OPENALEX_API_KEY: ${LOGOS_OPENALEX_API_KEY:-}
@@ -71,8 +76,12 @@ services:
       PUBLIC_BASE_URL: http://management:8080
       APP_URL: http://localhost:3000
       DEFAULT_ADMIN_EMAIL: ${DEFAULT_ADMIN_EMAIL:-admin@example.com}
-      CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-}
+      # Seals every saved key, the agents' model key among them. The default is local-only.
+      CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:-bG9jYWwtb25seS1jb25uZWN0aW9uLXNlY3JldC1rZXk=}
       EXPLORER_URL: ${EXPLORER_URL:-http://explorer:8004}
+      DATASET_PACKAGE_MAX_UPLOAD_BYTES: ${DATASET_PACKAGE_MAX_UPLOAD_BYTES:-268435456}
+      PAPERS_SERVICE_URL: http://papers:8006
+      PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:-local-only-papers-service-key-0123456789}
       # Mailed codes: the defaults are production's. Drivers that share one address over long
       # runs raise them from the shell.
       OTP_MAX_SENDS_PER_HOUR: ${OTP_MAX_SENDS_PER_HOUR:-5}
@@ -180,6 +189,23 @@ services:
       interval: 10s
       timeout: 3s
       retries: 20
+
+  papers:
+    restart: unless-stopped
+    build:
+      context: ..
+      dockerfile: services/papers/Dockerfile
+    environment:
+      PAPERS_DATABASE_URL: postgresql://platform:platform-local-only@db:5432/platform
+      PAPERS_SERVICE_TOKEN: ${PAPERS_SERVICE_TOKEN:-local-only-papers-service-key-0123456789}
+      PAPERS_MANAGEMENT_URL: ${PAPERS_MANAGEMENT_URL:-http://management:8080/api/v1}
+    volumes:
+      - papers_models:/models
+    depends_on:
+      management:
+        condition: service_healthy
+    expose:
+      - "8006"
 
   explorer:
     restart: unless-stopped
@@ -293,6 +319,7 @@ networks:
     internal: true
 
 volumes:
+  papers_models:
   logos_db_data:
   logos_storage:
   logos_hypothesis_runs:

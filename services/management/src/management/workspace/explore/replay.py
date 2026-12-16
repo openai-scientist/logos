@@ -16,13 +16,14 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.data.lifecycle import HANDOFF
-from management.workspace.data.sandbox import client_and_options
 from management.workspace.explore import rules, service
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import study_writes
+from management.workspace.sandbox import client_and_options
 
 #: The most cells one move runs again, the newest questions first; the others are listed skipped.
 MAX_REPLAYED = 50
@@ -117,8 +118,9 @@ async def advance(
         )
         if before.get("code") and str(before.get("output_variable") or "").isidentifier():
             failed = await service.rerun_into(
-                cell, sandbox, table, str(before.get("question") or ""), len(frame), units
-            )
+                cell, sandbox, table, str(before.get("question") or ""), len(frame), units,
+                (await effective(db, workspace.project_id, workspace.id)).values["data.min_cell"],
+            )  # fmt: skip
         else:
             failed = ("error.no_code", {})
         if failed is not None:

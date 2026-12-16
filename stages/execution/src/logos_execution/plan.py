@@ -17,7 +17,7 @@ from typing import Literal
 
 from logos_design.check import plan as sandbox_plan
 from logos_design.model import Config, Protocol
-from logos_design.standard import Standard, load
+from logos_design.standard import Standard, standard_of
 
 Part = Literal["development", "sealed"]
 #: the standard's default when it names no number of draws
@@ -62,7 +62,7 @@ def run_plan(
 ) -> dict:
     """The plan.json of one run: every split of the development rows, or the single scoring of
     the sealed rows after them (``train_rows``: how many development rows come first)."""
-    s = standard or load(protocol.standard)
+    s = standard or standard_of(protocol)
     found = sandbox_plan(protocol, s, dry=False)
     found["mode"] = "full"
     if part == "development":

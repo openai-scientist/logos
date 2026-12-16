@@ -93,17 +93,16 @@ async def check(
     evidence checked by code); or, with none, ``refused`` (why each conclusion it tried was
     refused), ``said`` (its last words) and ``status`` of its run: the answer was not checked.
     None with no independent critic: the record says the answer was not checked."""
+    from management.workspace.configuration import critic_of
     from management.workspace.turns import (
         OPEN,
         StudyRecordPort,
         WorkspaceContext,
-        critic_for,
-        model_name,
-        settings_for,
+        budget_of,
     )
 
-    model = critic_for(context.app_state)
-    name = None if model is None else model_name(model)
+    critic = await critic_of(context.app_state, context.workspace_id)
+    model, name = critic.model, critic.name
     if model is None or name == context.model:
         async with study_writes(context.app_state, context.workspace_id) as db:
             await append_record(
@@ -170,7 +169,8 @@ async def check(
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="critic",
-        model_settings=settings_for(context.app_state, Role.CRITIC),
+        model_settings=critic.settings,
+        budget=budget_of(context),
     )
     outcome = await runtime.run(
         f"The question asked to the researcher: {question}\n"
@@ -206,16 +206,16 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
     (``critic.answer_checked``, ``critic.answer_contradiction``, ``critic.answer_unsettled`` or
     ``critic.answer_check_failed``);
     ``unchecked`` when no independent critic can check it (the record says so at once)."""
-    from management.workspace.turns import critic_for, model_name
+    from management.workspace.configuration import critic_of
 
-    model = critic_for(context.app_state)
-    if model is None or model_name(model) == context.model:
+    critic = await critic_of(context.app_state, context.workspace_id)
+    if critic.model is None or critic.name == context.model:
         await check(context, checker, question=question, answer=answer, seen=seen)
         return "unchecked"
     check_id = str(uuid4())
     await _note(
         context, ANSWER_CHECKING, f"The critic is checking your answer: {question}",
-        question=question, answer=answer, check_id=check_id, critic=model_name(model),
+        question=question, answer=answer, check_id=check_id, critic=critic.name,
     )  # fmt: skip
 
     async def work() -> None:

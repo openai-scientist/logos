@@ -42,6 +42,7 @@ dependencies = [
     "pydantic-settings>=2.5,<3",
     # 1.2.1 to 1.2.3 fail the first sign-in of a MySQL 8 account made without TLS.
     "pymysql>=1.1.1,<1.2.1",
+    "pypdf==7.0.0",
     # Row count and variable names of an uploaded SPSS (.sav, .zsav) or Stata (.dta) file.
     "pyreadstat>=1.2.8,<2",
     "python-multipart>=0.0.18,<1",
@@ -118,7 +119,7 @@ layers = [
     "management.research | management.monitoring | management.workspace",
     # The Skill Registry: the Workspaces' agents read it.
     "management.skills",
-    "management.datasets | management.runners",
+    "management.datasets | management.runners | management.papers",
     "management.connections",
     "management.projects",
     "management.authority",
@@ -152,6 +153,7 @@ source_modules = [
     "management.infra",
     "management.monitoring",
     "management.notifications",
+    "management.papers",
     "management.projects",
     "management.research",
     "management.runners",

@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -29,7 +30,7 @@ from logos_data.objects import (
     Step,
     Stored,
 )
-from logos_data.params import INTEGRITY, ParamsRefused, change_params, params_of
+from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
 from logos_dataset import charts, structured_text, worklist
 from logos_dataset import eda as eda_core
 from logos_dataset import handoff as handoff_core
@@ -69,6 +70,7 @@ from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
 from management.workspace import objects
+from management.workspace.data import store
 from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
@@ -153,8 +155,10 @@ def _check(
     positive: str | None,
     seal_text: str | None,
     allow_unsealed: bool = False,
+    dataset_name: str | None = None,
     unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
+    had_prior_version = any(True for _ in record.items(DatasetVersion))
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / Path(file_name).name
         path.write_bytes(data)
@@ -171,12 +175,23 @@ def _check(
             header=True,
             unreadable=unreadable,
         )
+    version = latest(record)
     rec = checked.profile.recommendation
     found = [f for f in checked.findings if f.kind not in ("clear", "skipped")]
+    by_check = dict(Counter(f.check for f in found).most_common())
+    affected_columns = len({col for f in found for col in f.columns})
     return {
-        "dataset_version": latest(record).id,
+        "dataset_version": version.id,
+        "dataset_name": (dataset_name or Path(file_name).stem or "").strip() or None,
+        "rows": version.rows,
+        "columns": version.columns,
+        "outcome": outcome,
+        "rerun": had_prior_version,
         "findings": len(found),
+        "clear": sum(1 for f in checked.findings if f.kind == "clear"),
         "skipped": sum(1 for f in checked.findings if f.kind == "skipped"),
+        "affected_columns": affected_columns,
+        "by_check": by_check,
         "looks": checked.looks,
         "recommendation": {
             "method": rec.method,
@@ -197,6 +212,7 @@ def run_checks(
     outcome: str | None,
     positive: str | None,
     allow_unsealed: bool = False,
+    dataset_name: str | None = None,
     unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
@@ -216,8 +232,32 @@ def run_checks(
         positive=positive,
         seal_text=None,
         allow_unsealed=allow_unsealed,
+        dataset_name=dataset_name,
         unreadable=unreadable,
     )
+
+
+def declared_outcome(record: WorkspaceRecord) -> str | None:
+    """The outcome declared for the latest data version (a constraint of its checks), else the
+    one a Workspace opened with a purpose was opened with."""
+    version = _opened_version(record) if record.opened_from else None
+    if version is None:
+        versions = list(record.items(DatasetVersion))
+        version = versions[-1] if versions else None
+    if version is None:
+        return record.outcome
+    for c in record.items(Constraint):
+        if version.id in c.based_on and c.kind == "outcome":  # type: ignore[attr-defined]
+            return c.columns[0]  # type: ignore[attr-defined,no-any-return]
+    return record.outcome
+
+
+def declare_outcome(record: WorkspaceRecord, column: str) -> dict[str, Any]:
+    """Declare ``column`` the outcome of the latest data version, before the seal."""
+    version = latest(record)
+    work = Cleaning(record, version, p=params_of(record))
+    work.declare_outcome(column)
+    return {"dataset_version": version.id, "outcome": column}
 
 
 def _prepare_seal(record: WorkspaceRecord) -> Cleaning:
@@ -249,6 +289,8 @@ def seal(
         if version.id in c.based_on and c.kind == "positive_class":  # type: ignore[attr-defined]
             positive = c.value  # type: ignore[attr-defined]
     text = method
+    if fraction is None and method != "none":
+        fraction = params_of(record).seal_fraction
     if fraction is not None or columns:
         text += f":{'' if fraction is None else fraction}"
     if columns:
@@ -535,6 +577,7 @@ def steps(record: WorkspaceRecord) -> list[dict[str, Any]]:
 
 def propose(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any]:
     asked["findings"] = [core_id(f) for f in asked.get("findings") or []]
+    asked["evidence"] = [core_id(e) for e in asked.get("evidence") or []]
     work = _revising(record)
     made = work.propose(by=by, changes_something=True, **asked)
     _revised(record, work, f"added step {made.kind}")
@@ -565,12 +608,39 @@ def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     return cleaning(record).preview(step_id)
 
 
+#: The tiers of change the agent approves by itself where the mode lets it decide (``together``
+#: and ``auto``): a change of format, and a change of values that cites evidence. A change of
+#: values on an assumption, dropping or merging rows and touching the outcome are the
+#: researcher's, in every mode.
+AGENT_DECIDES = ("format", "value")
+
+
+def researcher_approves(record: WorkspaceRecord, step_id: str, mode: str) -> bool:
+    """Whether the step waits for the researcher: always in guided mode; otherwise a step that
+    drops or merges rows, touches the outcome, is written as code, or changes values on an
+    assumption."""
+    if mode == "guided":
+        return True
+    step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
+    if step is None:
+        return True  # refused when it runs: nothing to decide
+    if step.kind == "code" or step.step_class not in AGENT_DECIDES:
+        return True
+    return step.step_class == "value" and step.basis == "assumption"
+
+
 def approve(
-    record: WorkspaceRecord, step_id: str, reviewer: str, reason: str | None
+    record: WorkspaceRecord,
+    step_id: str,
+    reviewer: str,
+    reason: str | None,
+    *,
+    by_agent: bool = False,
 ) -> dict[str, Any]:
-    """Approve a step; the next revision's table is its parent's plus the approved steps."""
+    """Approve a step; the next revision's table is its parent's plus the approved steps.
+    ``by_agent``: the agent decided it, where the mode lets it (``researcher_approves``)."""
     work = _revising(record)
-    review = work.approve(step_id, reviewer, reason)
+    review = work.approve(step_id, reviewer, reason, by_agent=by_agent)
     _revised(record, work, f"approved step {review.step.kind}")
     version = work.head() if review.step.state == "approved" else None
     return {
@@ -742,43 +812,83 @@ async def mark_stale_after_role(
     return await _mark_stale(app_state, workspace_id, cause, computed, why)
 
 
+async def stale_after_defaults(
+    db,
+    app_state,
+    workspace: Workspace,
+    before: dict[str, Any] | None,
+    after: dict[str, Any],
+    run_id: str,
+) -> int:
+    """A Run opened with other default thresholds than the Run before (the Platform's or the
+    project's configuration changed): what the old ones made is marked stale, as for a change in
+    the Workspace, unless the Workspace had set that threshold itself. Nothing reruns by itself.
+    A Run opened before Runs kept their configuration ran on the suite's own defaults; the first
+    Run (``before`` None) marks nothing."""
+    store.forget(app_state, workspace.id)
+    if before is None:
+        return 0
+    record = await store.load(db, app_state, workspace)
+    own = {c.field for c in record.items(ParamsChange)}  # type: ignore[attr-defined]
+    suite = Params().model_dump()
+    moved = sorted(
+        key.removeprefix("data.")
+        for key, value in after.items()
+        if key.startswith("data.")
+        and key.removeprefix("data.") not in own
+        and before.get(key, suite.get(key.removeprefix("data."))) != value
+    )
+    if not moved:
+        return 0
+    cause = objects.ref("workspace.run", run_id, 1)
+    why = f"the default of {', '.join(moved)} changed. Nothing reruns by itself"
+    return await _stale_in(db, workspace, cause, computed_under_params(record), why)
+
+
 async def _mark_stale(
     app_state, workspace_id: UUID, cause: dict[str, Any], computed: list[str], why: str
 ) -> int:
-    marks = {object_id(c, workspace_id) for c in computed}
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
-        rows = await db.scalars(
-            select(StudyRecord)
-            .where(
-                StudyRecord.workspace_id == workspace_id,
-                StudyRecord.object_id.in_(marks),
-                StudyRecord.kind.like("object.%"),
-            )
-            .order_by(StudyRecord.seq.asc())
+        return await _stale_in(db, workspace, cause, computed, why)
+
+
+async def _stale_in(
+    db, workspace: Workspace, cause: dict[str, Any], computed: list[str], why: str
+) -> int:
+    workspace_id = workspace.id
+    marks = {object_id(c, workspace_id) for c in computed}
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_id.in_(marks),
+            StudyRecord.kind.like("object.%"),
         )
-        upstream: list[tuple[str, int]] = []
-        for row in rows:
-            key = (row.object_id, row.version)
-            if row.kind == "object.stale" or key in upstream:
-                continue
-            upstream.append(key)
-            await append_record(
-                db,
-                workspace_id,
-                kind="object.stale",
-                payload={
-                    "summary": f"{row.object_kind} version {row.version} is stale: {why}.",
-                    "by": cause,
-                },
-                actor_kind="user",
-                actor_user_id=None,
-                refs=[objects.ref(row.object_kind, row.object_id, row.version), cause],
-                object_id=row.object_id,
-                object_kind=row.object_kind,
-                version=row.version,
-            )
-        await objects._mark_stale(db, workspace.project_id, upstream, cause)
+        .order_by(StudyRecord.seq.asc())
+    )
+    upstream: list[tuple[str, int]] = []
+    for row in rows:
+        key = (row.object_id, row.version)
+        if row.kind == "object.stale" or key in upstream:
+            continue
+        upstream.append(key)
+        await append_record(
+            db,
+            workspace_id,
+            kind="object.stale",
+            payload={
+                "summary": f"{row.object_kind} version {row.version} is stale: {why}.",
+                "by": cause,
+            },
+            actor_kind="user",
+            actor_user_id=None,
+            refs=[objects.ref(row.object_kind, row.object_id, row.version), cause],
+            object_id=row.object_id,
+            object_kind=row.object_kind,
+            version=row.version,
+        )
+    await objects._mark_stale(db, workspace.project_id, upstream, cause)
     return len(upstream)
 
 
@@ -798,6 +908,17 @@ def settle_data_context(record: WorkspaceRecord, by: str, **asked: Any) -> dict[
         {**e, "ref": core_id(str(e.get("ref") or ""))} for e in asked.pop("evidence", []) or []
     ]
     sheet = asked.pop("datasheet", None) or {}
+
+    def ids(items):
+        return [{**e, "ref": core_id(str(e.get("ref") or ""))} for e in items or []]
+
+    asked["history_evidence"] = ids(asked.get("history_evidence"))
+    asked["prior_processing"] = [
+        {**p, "evidence": ids(p.get("evidence"))} for p in asked.get("prior_processing") or []
+    ]
+    asked["understanding"] = [
+        {**t, "evidence": ids(t.get("evidence"))} for t in asked.get("understanding") or []
+    ]
     if evidence:  # a context without evidence of its own is still refused
         sheet, evidence = _from_documents(record, sheet, evidence)
     made = settle_context(record, evidence=evidence, datasheet=sheet, by=by, **asked)
@@ -841,7 +962,7 @@ def _profiled(record: WorkspaceRecord) -> tuple[Cleaning, Profile]:
 def eda(record: WorkspaceRecord) -> dict[str, Any]:
     """The charts in layer order, each a Vega-Lite spec of summaries with its explanation."""
     work, prof = _profiled(record)
-    return eda_core.story(prof, work.findings()).as_dict()
+    return eda_core.story(prof, work.findings(), p=work.p).as_dict()
 
 
 def outcome(
@@ -1116,6 +1237,21 @@ def add_pattern(record: WorkspaceRecord, by: str, **asked: Any) -> dict[str, Any
     return shown(exploration(record).add_pattern(by=by, **asked))
 
 
+def assess_pattern(
+    record: WorkspaceRecord,
+    pattern_id: str,
+    status: str,
+    reason: str,
+    evidence: list[str],
+    duplicate_of: str | None = None,
+) -> dict[str, Any]:
+    made = exploration(record).assess_pattern(
+        core_id(pattern_id), status, reason, [core_id(e) for e in evidence],
+        core_id(duplicate_of) if duplicate_of else None,
+    )  # fmt: skip
+    return shown(made)
+
+
 def correct(record: WorkspaceRecord, object_id: str, run: str) -> dict[str, Any]:
     return shown(exploration(record).correct(core_id(object_id), core_id(run)))
 
@@ -1201,7 +1337,7 @@ def mine(
                 table.loc[table.index.isin(rows.index), columns], columns,
                 target.loc[target.index.isin(table.index)],
                 positive=_positive(record, work.version.id), min_cell=p.min_cell,
-                q=p.leakage_q, p=settings,
+                q=p.leakage_q, p=settings, seed=seed,
             )  # fmt: skip
         elif method == "rules":
             found = mining.rules(
@@ -1256,9 +1392,11 @@ def check_pattern(
     table = work.exploration(work.tier2(work.head())).drop(columns=work.protected)
     settings = mining.MiningParams()
     seed = work.seal.seed if work.seal is not None else seed_of(work.version.raw_sha256)
-    wrapped = mining.harness_code(code, seed=seed, null=null, rows=settings.sample, p=settings)
+    wrapped = mining.harness_code(
+        code, seed=seed, null=null, rows=settings.sample, p=settings, larger=larger
+    )
     (numbers,) = run_code(table, wrapped)
-    judged = mining.judged(numbers.reset_index(drop=True), larger)
+    judged = mining.judged(numbers.reset_index(drop=True), larger, settings.exceed)
     if not judged:
         raise CleaningError("mine(df) gave no finite number")
     run = add_run(
@@ -1291,7 +1429,7 @@ def seal_knowing(
             f"{len(drift)} columns change along the file ({', '.join(drift[:6])}): its rows may "
             "follow time. Read the documents for the order of the rows; then seal by "
             "tail_by_order (no column: the file's order) or by_time, or give why this seal is "
-            "right. A seal is decided once"
+            "right. A seal is kept once the outcome was read on its rows"
         )
     done = seal(record, method, fraction, columns)
     if out_of_order:

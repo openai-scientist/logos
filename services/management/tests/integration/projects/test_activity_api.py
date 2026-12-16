@@ -29,10 +29,10 @@ async def test_manager_researcher_and_admin_read_a_safe_feed_and_others_cannot(
         )
         headers = mutation_headers(manager["csrf_token"])
         saved = await manager_client.patch(
-            f"{PROJECTS}/{project['id']}/settings/spending",
+            f"{PROJECTS}/{project['id']}/settings/access",
             json={
                 "version": 0,
-                "values": {"token_limit": 250_000, "billing_email": "fin@example.com"},
+                "values": {"expiry_days": "14", "domains": ["partner.example.com"]},
             },
             headers=headers,
         )
@@ -60,12 +60,12 @@ async def test_manager_researcher_and_admin_read_a_safe_feed_and_others_cannot(
             "display_name": project["name"],
             "available": True,
         }
-        # The private contact is named as changed; its value never leaves the audit log.
+        # The private list is named as changed; its value never leaves the audit log.
         assert sorted(settings_item["changes"], key=lambda c: c["field"]) == [
-            {"field": "spending.billing_email", "before": None, "after": None},
-            {"field": "spending.token_limit", "before": 120_000_000, "after": 250_000},
+            {"field": "access.domains", "before": None, "after": None},
+            {"field": "access.expiry_days", "before": "7", "after": "14"},
         ]
-        assert "fin@example.com" not in response.text
+        assert "partner.example.com" not in response.text
         assert "details" not in settings_item and "request_id" not in settings_item
         joined = items[1]
         assert joined["category"] == "members"

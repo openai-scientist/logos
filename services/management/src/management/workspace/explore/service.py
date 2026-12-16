@@ -30,13 +30,13 @@ from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
 from management.projects.settings_service import effective_section
 from management.workspace import objects
 from management.workspace.data.lifecycle import HANDOFF
-from management.workspace.data.sandbox import client_and_options
 from management.workspace.data.tables import ParentUnreadable, cached_parent
 from management.workspace.explore import catalog, issues, rules
 from management.workspace.explore.sandbox_run import Rerun, SandboxFailed, rerun
@@ -48,6 +48,7 @@ from management.workspace.model_lease import (
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
+from management.workspace.sandbox import client_and_options
 
 logger = logging.getLogger("management.workspace.explore")
 
@@ -240,12 +241,17 @@ async def _call_explorer(app_state, request: dict[str, Any], token: str):
 
 
 def _read(
-    rerun_: Rerun, cell: Mapping[str, Any], question: str, rows_read: int, units: list[str]
+    rerun_: Rerun,
+    cell: Mapping[str, Any],
+    question: str,
+    rows_read: int,
+    units: list[str],
+    min_cell: int | None = None,
 ) -> dict[str, Any]:
     """What the cell shows of a re-run that gave a result."""
     result = rerun_.result
     intent = cell.get("chart_intent") or None
-    reading = read_answer(result, intent, rows_read, rerun_.effects, units)
+    reading = read_answer(result, intent, rows_read, rerun_.effects, units, min_cell)
     support = rerun_.effects.get("support") or {}
     if support.get("agrees") is False:
         reading["flags"].append("n_disagrees")
@@ -276,15 +282,16 @@ async def ask(
 ) -> StudyRecord:
     """Answer ``question`` and keep the answer as a cell of the Workspace. ``missing_values`` and
     ``keep_values``: values of a column the code must treat as missing, or keep."""
-    from logos_agent.config import AgentConfig, ConfigError
+    from management.workspace.data import formulator
 
     ensure_explore(workspace)
     settings = app_state.settings
     if not settings.explorer_url or not settings.model_gateway_enabled:
         raise APIError(503, "EXPLORER_OFF", "Exploration is not available on this server.")
+    values = (await effective(db, workspace.project_id, workspace.id)).values
     try:
-        model = AgentConfig.from_env().model
-    except ConfigError:
+        model = (await formulator.model(db, app_state)).model
+    except APIError:
         raise APIError(503, "EXPLORER_OFF", "No model is configured for the Workspaces.") from None
     sandbox = client_and_options(app_state)
     if sandbox is None:
@@ -361,7 +368,9 @@ async def ask(
         if not cell["code"] or not output_variable.isidentifier():
             failed = ("error.no_code", {})
         else:
-            failed = await rerun_into(cell, sandbox, table, question, len(frame), units)
+            failed = await rerun_into(
+                cell, sandbox, table, question, len(frame), units, values["data.min_cell"]
+            )
     if failed is not None:
         cell.update(status="error", error_key=failed[0], error_params=failed[1])
 
@@ -389,6 +398,7 @@ async def rerun_into(
     question: str,
     rows_read: int,
     units: list[str],
+    min_cell: int | None = None,
 ) -> tuple[str, dict[str, Any]] | None:
     """Run the code again and fill ``cell`` from that run; the error key when it fails."""
     try:
@@ -402,7 +412,7 @@ async def rerun_into(
     if ran.effects.get("status") != "ok" or ran.result is None:
         return "error.code_failed", {"error": str(ran.effects.get("error") or "error")[:300]}
     try:
-        shown = await run_in_threadpool(_read, ran, cell, question, rows_read, units)
+        shown = await run_in_threadpool(_read, ran, cell, question, rows_read, units, min_cell)
     except Exception as exc:  # noqa: BLE001 - a result the reading cannot take is said so
         logger.warning("explore reading failed: %s", type(exc).__name__)
         return "error.result_unreadable", {"error": type(exc).__name__}

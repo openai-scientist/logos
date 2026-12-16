@@ -221,9 +221,11 @@ def from_twin(
     )
 
 
-def pending() -> Diagnosis:
+def pending(alpha: float) -> Diagnosis:
+    """Not run yet, at the level it will be read at."""
     return Diagnosis(
         method="pending",
+        alpha=alpha,
         note="Run the diagnosis: the platform runs one repeat of the folds on a twin of the data "
         "(the outcome shuffled) and reads the noise of the comparison.",
     )

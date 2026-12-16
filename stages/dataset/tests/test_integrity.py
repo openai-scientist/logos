@@ -157,6 +157,30 @@ def test_the_correction_counts_every_look_whatever_m_the_run_prints(tmp_path):
     assert corrected.correction["adjusted"] == [pytest.approx(min(1.0, 0.01 * counted))]
 
 
+def test_a_test_of_structure_is_corrected_in_its_own_family_not_against_the_outcome_looks(tmp_path):
+    record, cleaning = _checked(tmp_path, _table())
+    SealGate(cleaning.frame, cleaning.seal, record).exploration("eda_outcome", ["y"], 40)
+    structure = [
+        add_run(
+            record,
+            command=f"clusters {i}",
+            image="img",
+            status="ok",
+            version_id=cleaning.version.id,
+            output={"tests": [{"p_value": 0.004}]},
+        )  # fmt: skip
+        for i in range(3)
+    ]
+    explore = Exploration(cleaning)
+    pattern = explore.add_pattern(
+        description="groups", run=structure[-1].id, columns=["age"], size=3, by="agent:x"
+    )
+    corrected = explore.correct(pattern.id, structure[-1].id).correction
+    # three tests of structure, not the forty comparisons of the outcome's look
+    assert corrected["family"] == "structure" and corrected["m"] == 3
+    assert corrected["adjusted"] == [pytest.approx(0.012)]
+
+
 def test_a_run_with_no_p_value_corrects_nothing(tmp_path):
     record, cleaning = _checked(tmp_path, _table())
     run = add_run(
@@ -172,6 +196,25 @@ def test_a_run_with_no_p_value_corrects_nothing(tmp_path):
 
 
 # ---- one seal per set of rows -------------------------------------------------------------------
+
+
+def test_a_seal_changes_while_nothing_read_the_outcome_and_is_kept_after(tmp_path):
+    from logos_dataset.seal import seal_of
+
+    frame = _table()
+    path = tmp_path / "table.csv"
+    frame.to_csv(path, index=False)
+    record = MemoryRecord()
+    first = check(path, record, seal_text="random:0.2", p=FAST).seal
+    assert record.count(Look) == 0  # no outcome yet: nothing read it
+    changed = check(path, record, seal_text="tail_by_order:0.2", p=FAST).seal
+    assert changed.method == "tail_by_order" and first.id in changed.based_on
+    version = list(record.items(DatasetVersion))[-1]
+    assert seal_of(record, version, Cleaning(record, version, p=FAST).frame).id == changed.id
+    cleaning = Cleaning(record, version, p=FAST)
+    SealGate(cleaning.frame, changed, record).exploration("x", ["y"])  # the first look
+    with pytest.raises(SealError, match="already sealed"):
+        check(path, record, seal_text="random:0.3", p=FAST)
 
 
 def test_reading_the_rows_again_shuffled_draws_no_new_seal(tmp_path):
@@ -535,3 +578,25 @@ def test_a_corrected_pattern_leaves_no_older_version_unchecked(tmp_path):
     assert before["state"] == "unknown" and pattern.id in before["why"]
     explore.correct(pattern.id, run.id)
     assert state()["state"] == "pass"
+
+    # nor is it left while a pattern waits in the candidate registry
+    def assessed() -> dict:
+        (explored,) = [p for p in progress(cleaning) if p["key"] == "explore"]
+        return next(c for c in explored["exit"] if c["key"] == "patterns_assessed")
+
+    assert assessed()["state"] == "unknown" and "1 patterns still pending" in assessed()["why"]
+    # the id the pattern was first recorded under still names it
+    explore.assess_pattern(pattern.id, "not_relevant", "off the aim", evidence=[run.id])
+    assert assessed()["state"] == "pass"
+
+
+def test_a_seal_by_order_that_leaves_a_unit_on_both_sides_is_a_limitation(tmp_path):
+    """Not only a random seal splits a unit: a seal of the last rows does when a unit's rows sit
+    before and after its cut, and the confirmation level says so."""
+    frame = _visits()
+    frame = frame.sample(frac=1, random_state=4).reset_index(drop=True)  # visits interleave
+    record, cleaning = _checked(tmp_path, frame, seal="tail_by_order:0.2")
+    (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    assert "patient" in limited.columns
+    state = handoff.readiness(cleaning, _clean_verdict(cleaning))
+    assert _condition(state, "confirmation", "units_kept_together")["holds"] is False

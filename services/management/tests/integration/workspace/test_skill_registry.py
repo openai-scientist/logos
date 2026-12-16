@@ -322,7 +322,9 @@ async def test_the_critic_sees_no_project_skill_and_a_project_skill_is_labelled(
         assert await platform.read("our-codebook", turn_id=None) is None
         context = SimpleNamespace(app_state=harness.app.state, workspace_id=ws_row.id)
         box = SimpleNamespace(available=False)
-        judge = critic._runtime(s.model, context, [], "Review.", box, blind=True, skills=platform)
+        judge = critic._runtime(
+            s.model, context, [], "Review.", box, blind=True, settings=None, skills=platform
+        )
         assert "our-codebook" not in judge.instructions and PROJECT_LABEL not in judge.instructions
         assert "- codes-and-zeros:" in judge.instructions
 

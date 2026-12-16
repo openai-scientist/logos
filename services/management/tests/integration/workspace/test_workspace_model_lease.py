@@ -14,7 +14,9 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import delete, select, update
 
+from management.configuration.agent_models import seed_profiles
 from management.datasets.models import DatasetClassification
+from management.identity.bootstrap_admin import bootstrap_admin
 from management.research.models import ModelLease
 from management.workspace import objects
 from management.workspace.model_lease import (
@@ -27,6 +29,7 @@ from management.workspace.models import Workspace, WorkspaceInput
 from management.workspace.record import study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
+from tests.helpers.identity import login, mutation_headers
 from tests.integration.workspace.helpers import study, workspace
 
 GATEWAY = "/api/v1/model-gateway"
@@ -34,12 +37,14 @@ MIGRATION = Path(__file__).parents[3] / "alembic/versions/20261209_0131_workspac
 
 
 @pytest.fixture
-def agent_env(monkeypatch):
+async def agent_env(harness: Harness, monkeypatch):
     monkeypatch.setenv("LOGOS_AGENT_BASE_URL", "https://agent.test/v1")
     monkeypatch.setenv("LOGOS_AGENT_API_KEY", "agent-test-secret")
     monkeypatch.setenv("LOGOS_AGENT_MODEL", "agent-model")
     for name in ("LOGOS_AGENT_API", "LOGOS_AGENT_REASONING_EFFORT", "LOGOS_AGENT_CRITIC_MODEL"):
         monkeypatch.delenv(name, raising=False)
+    # the environment of a first start fills the Platform's model profiles
+    await seed_profiles(harness.factory, harness.app.state.secret_box)
 
 
 def provider_into(harness: Harness, seen: list) -> None:
@@ -133,6 +138,40 @@ async def test_a_workspace_calls_its_model_through_the_gateway_and_its_tokens_ar
         }
 
 
+async def test_a_workspace_calls_the_admins_explore_model_before_the_agents(
+    harness: Harness, agent_env
+):
+    seen: list[httpx.Request] = []
+    provider_into(harness, seen)
+    async with harness.client() as client:
+        s = await study(harness, client)
+        reader, _ = await pinned_workspace(harness, client, s)
+    async with harness.client() as admin:
+        session = await login(harness, admin, uid="admin", email="admin@example.com")
+        await bootstrap_admin(
+            "admin@example.com", settings=harness.settings, session_factory=harness.factory
+        )
+        saved = await admin.put(
+            "/api/v1/admin/models/explore",
+            json={
+                "provider": "openai_compatible",
+                "base_url": "https://explore.test/v1",
+                "model": "explore-model",
+                "api_key": "explore-test-secret",
+            },
+            headers=mutation_headers(session["csrf_token"]),
+        )
+        assert saved.status_code == 200, saved.text
+    async with harness.client() as client:
+        token = await lease_of(harness, reader["id"])
+        assert (await call(client, token)).status_code == 200
+
+    (sent,) = seen
+    assert str(sent.url) == "https://explore.test/v1/chat/completions"
+    assert sent.headers["authorization"] == "Bearer explore-test-secret"
+    assert json.loads(sent.content)["model"] == "explore-model"
+
+
 async def test_a_workspace_lease_is_refused_once_ended_on_another_role_or_without_its_data(
     harness: Harness, agent_env
 ):
@@ -189,10 +228,7 @@ async def test_a_workspace_lease_is_refused_once_ended_on_another_role_or_withou
     assert len(seen) == 1
 
 
-async def test_a_workspace_lease_goes_with_its_workspace_or_without_its_model(
-    harness: Harness, monkeypatch
-):
-    monkeypatch.delenv("LOGOS_AGENT_BASE_URL", raising=False)
+async def test_a_workspace_lease_goes_with_its_workspace_or_without_its_model(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         async with harness.factory() as db:

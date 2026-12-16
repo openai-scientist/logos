@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from logos_design.model import FigurePlan, Protocol, TablePlan
-from logos_design.standard import load
+from logos_design.standard import standard_of
 
 from logos_execution.family import Reading
 from logos_execution.forks import ForkReading, variants
@@ -380,7 +380,7 @@ def data_section(protocol: Protocol, sources: Sources, r: Reader) -> dict[str, A
 
 
 def _configs(p: Protocol) -> list[dict[str, Any]]:
-    s = load(p.standard)
+    s = standard_of(p)
     out = []
     for c in p.matrix:
         arm = s.arm(c.arm) if c.arm else None
@@ -949,9 +949,7 @@ TABLES = {
 def table_key(p: Protocol, plan: TablePlan) -> str | None:
     """The standard's key of a table the plan named by its title."""
     found = [
-        k
-        for k, t in load(p.standard).data.get("tables", {}).items()
-        if t.get("title") == plan.title
+        k for k, t in standard_of(p).data.get("tables", {}).items() if t.get("title") == plan.title
     ]
     if len(found) > 1:  # "The main result" of a comparison of groups or of models
         found = [k for k in found if k.endswith("_groups") == (p.question_type == "compare_groups")]

@@ -24,6 +24,7 @@ from sqlalchemy import update
 from management.datasets.models import DatasetVersion
 from management.workspace import context as source_context
 from management.workspace import objects
+from management.workspace.data import critic as data_critic
 from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_writes
@@ -590,6 +591,16 @@ async def test_only_the_requester_answers_and_a_manager_closes_with_a_reason(har
             late = await _post(ana, f"{projects}/links/{link['id']}/response", {"accept": True},
                                ana_headers)  # fmt: skip
             assert late.status_code == 409
+
+
+async def test_a_direct_publication_is_refused_over_an_open_blocker(harness: Harness, monkeypatch):
+    async with harness.client() as client:
+        s, _ws, base, _ = await _two_outcome_workspace(harness, client, "explore")
+        await verify(harness, client, s, base)
+        blocker = {"index": 0, "text": "the unit is wrong", "rechecked": True}
+        monkeypatch.setattr(data_critic, "open_blockers", lambda *a, **k: [blocker])
+        refused = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+        assert refused.status_code == 409 and "REVIEW_BLOCKED" in refused.text, refused.text
 
 
 async def test_a_publication_with_no_run_open_has_its_own_run_and_can_be_linked_at_once(

@@ -5,10 +5,13 @@ rules between levels (association) and groups of rows where an outcome differs (
 Each method answers with the evidence that says whether the pattern is more than noise, measured
 against data that has none: clusters against one Gaussian cloud of the same covariance
 (SigClust) and by their stability under resampling (Hennig 2007); components against shuffled
-tables (Horn's parallel analysis); rules and subgroups with an exact or a Welch test each and
-the Benjamini-Hochberg procedure over every one tested, the
-count of tests given back so the record can count them. Groups of fewer than ``min_cell`` rows are
-never reported, and no row is ever shown: only counts, shares, means and the levels a group holds.
+tables (Horn's parallel analysis), each with its own p value; rules and subgroups with an exact
+or a Welch test each and the Benjamini-Hochberg procedure over every one tested, the
+count of tests given back so the record can count them. A p value from tables with no structure
+is drawn sequentially (``sequential_p``): it stops early on noise and goes on far enough on a
+strong pattern for its p value to survive the correction over every test the record counts.
+Groups of fewer than ``min_cell`` rows are never reported, and no row is ever shown: only counts,
+shares, means and the levels a group holds.
 
 Nothing here chooses whether a method suits a question; the agent does, and the result is a
 hypothesis. A method that finds nothing says so, with the evidence: no structure is a result.
@@ -16,6 +19,7 @@ hypothesis. A method that finds nothing says so, with the evidence: no structure
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Literal
 
 import numpy as np
@@ -41,7 +45,12 @@ class MiningParams(BaseModel):
 
     k_max: int = Field(6, ge=2)  # the most clusters tried
     sample: int = Field(2000, ge=200)  # rows the clustering fits on (seeded), for its cost
-    nulls: int = Field(19, ge=5)  # shuffled tables per null comparison: p >= 1/(nulls+1)
+    # the most tables with no structure a null comparison draws: p >= 1/(nulls+1). Drawing stops
+    # once ``exceed`` of them are as extreme as the table (Besag and Clifford 1991): a pattern
+    # that is noise costs about ``exceed`` draws, and only a strong one reaches the resolution a
+    # family of many tests needs
+    nulls: int = Field(199, ge=5)
+    exceed: int = Field(10, ge=1)
     # tables for the 95th percentile of parallel analysis: a percentile read from 19 draws sat
     # too low and kept a noise component in 13 of 100 tables; an eigenvalue costs little
     component_nulls: int = Field(199, ge=19)
@@ -118,6 +127,19 @@ def _jaccard(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.logical_and(a, b).sum() / union) if union else 0.0
 
 
+def sequential_p(extreme: Iterable[bool], exceed: int) -> tuple[float, int]:
+    """The Monte Carlo p value of a statistic over draws with no structure, read in the order they
+    were drawn, and how many were read: stopped at the ``exceed``-th draw as extreme as the
+    observed, ``exceed / drawn`` (Besag and Clifford 1991); otherwise ``(1 + k) / (1 + drawn)``."""
+    k = drawn = 0
+    for hit in extreme:
+        drawn += 1
+        k += bool(hit)
+        if k >= exceed:
+            return exceed / drawn, drawn
+    return (1 + k) / (1 + drawn), drawn
+
+
 def clusters(
     frame: pd.DataFrame, columns: list[str], *, seed: int, min_cell: int, p: MiningParams
 ) -> dict[str, Any]:
@@ -141,9 +163,15 @@ def clusters(
     # the null is fitted exactly as the table is: fewer starts would lower its silhouettes and
     # call noise a structure
     cov = np.cov(x, rowvar=False)
-    clouds = (rng.multivariate_normal(np.zeros(x.shape[1]), cov, len(x)) for _ in range(p.nulls))
-    null = [_best_k(cloud, p.k_max, min_cell, seed)[1] for cloud in clouds]
-    null_p = (1 + sum(s >= score for s in null)) / (1 + len(null))
+    null: list[float] = []
+
+    def drawn():
+        for _ in range(p.nulls):
+            cloud = rng.multivariate_normal(np.zeros(x.shape[1]), cov, len(x))
+            null.append(_best_k(cloud, p.k_max, min_cell, seed)[1])
+            yield null[-1] >= score
+
+    null_p, _ = sequential_p(drawn(), p.exceed)
     stability = np.zeros(k)
     for _ in range(p.resamples):
         drawn = rng.choice(len(x), len(x), replace=True)
@@ -175,6 +203,7 @@ def clusters(
         "k": k,
         "silhouette": _round(score, 3),
         "null_silhouette_max": _round(max(null), 3),
+        "nulls_drawn": len(null),
         "null_p": _round(null_p, 4),
         "structure": bool(null_p <= 0.05),
         "clusters": groups,
@@ -207,6 +236,9 @@ def components(
          for _ in range(p.component_nulls)]
     )  # fmt: skip
     bar = np.percentile(null, 95, axis=0)
+    # each component's own p value: the share of shuffled tables whose component of the same rank
+    # is as large, counting the table (a fixed number of draws: the bar needs them all anyway)
+    p_values = (1 + (null >= values).sum(axis=0)) / (1 + len(null))
     retained = 0
     while retained < len(values) and values[retained] > bar[retained]:
         retained += 1
@@ -220,6 +252,7 @@ def components(
                 "variance_share": _round(share[i], 3),
                 "eigenvalue": _round(values[i], 3),
                 "null_95": _round(bar[i], 3),
+                "null_p": _round(p_values[i], 4),
                 "loadings": {names[j]: _round(vectors[j, i], 2) for j in top},
             }
         )
@@ -231,6 +264,8 @@ def components(
         "retained": retained,
         "components": kept,
         "variance_share_retained": _round(share[:retained].sum(), 3) if retained else 0.0,
+        # every component tested, retained or not, so the record counts them all
+        "p_value": [_round(v, 6) for v in p_values],
     }
 
 
@@ -258,13 +293,31 @@ def _items(frame: pd.DataFrame, columns: list[str], min_cell: int, p: MiningPara
     return out
 
 
+def _bootstrap(
+    effect, n: int, resamples: int, rng: np.random.Generator
+) -> tuple[float, list[float]]:
+    """``effect(rows)`` on ``resamples`` bootstrap draws of the ``n`` rows: the share of draws whose
+    effect keeps the sign of the effect on every row, and its 2.5% and 97.5% percentiles.
+    Stability tells whether a pattern holds on other draws of the same rows; it does not replace
+    its test, and a test does not replace it."""
+    whole = effect(np.arange(n))
+    drawn = np.array([effect(rng.integers(0, n, n)) for _ in range(resamples)], dtype=float)
+    drawn = drawn[np.isfinite(drawn)]
+    if not len(drawn):
+        return 0.0, []
+    kept = float(np.mean(np.sign(drawn) == np.sign(whole)))
+    return _round(kept, 3), [_round(np.percentile(drawn, 2.5)), _round(np.percentile(drawn, 97.5))]
+
+
 def rules(
     frame: pd.DataFrame, columns: list[str], *, seed: int, min_cell: int, q: float, p: MiningParams
 ) -> dict[str, Any]:
     """Rules ``A -> B`` between conditions of two different columns: support, confidence and
     lift, each with the one-sided Fisher exact test that B is more frequent where A holds, and
     the Benjamini-Hochberg procedure over every rule tested at ``q``. A rule of a level with
-    itself or of two levels of one column is not tested."""
+    itself or of two levels of one column is not tested. Each rule shown carries its bootstrap
+    ``stability`` (the share of draws where its lift stays above 1) and the interval of its log
+    lift."""
     items = _items(frame, columns, min_cell, p)
     n = len(frame)
     tested: list[dict[str, Any]] = []
@@ -287,6 +340,7 @@ def rules(
                     "confidence": _round(both / na),
                     "lift": _round((both / na) / (nb / n), 3),
                     "p_value": float(pv),
+                    "_masks": (a, b),
                 }
             )
     adjusted = benjamini_hochberg([r["p_value"] for r in tested])
@@ -297,6 +351,17 @@ def rules(
         (r for r in tested if r["p_adjusted"] <= q and r["lift"] > 1),
         key=lambda r: (-r["lift"], r["p_adjusted"]),
     )
+    rng = np.random.default_rng(seed)
+    for r in kept[: p.shown]:
+        a, b = r["_masks"]
+
+        def log_lift(rows: np.ndarray, a=a, b=b) -> float:
+            na, nb, both = a[rows].sum(), b[rows].sum(), (a[rows] & b[rows]).sum()
+            return float(np.log((both * len(rows)) / (na * nb))) if both and na and nb else np.nan
+
+        r["stability"], r["log_lift_interval"] = _bootstrap(log_lift, n, p.resamples, rng)
+    for r in tested:
+        r.pop("_masks")
     return {
         "method": "rules",
         "algorithm": "pairwise rules; one-sided Fisher exact test; Benjamini-Hochberg",
@@ -334,11 +399,14 @@ def subgroups(
     min_cell: int,
     q: float,
     p: MiningParams,
+    seed: int = 0,
 ) -> dict[str, Any]:
     """Groups of rows, one condition or two on different columns, where the outcome differs from
     the rest: the weighted relative accuracy (the group's share of rows times its difference from
     the whole; Lavrač et al. 2004) and a test against the rest (Fisher exact for a two-class
-    outcome, Welch otherwise), with Benjamini-Hochberg over every group tested at ``q``."""
+    outcome, Welch otherwise), with Benjamini-Hochberg over every group tested at ``q``. Each
+    group shown carries its bootstrap ``stability`` (the share of draws where it differs from the
+    rest in the same direction) and the interval of its difference."""
     held = target.notna().to_numpy()
     frame, target = frame.loc[held], target[held]
     numeric = pd.api.types.is_numeric_dtype(target) and target.nunique() > 2
@@ -371,6 +439,7 @@ def subgroups(
                 "mean" if numeric else "rate": _round(inside.mean()),
                 "wracc": _round(size / n * (inside.mean() - whole)),
                 "p_value": float(pv),
+                "_mask": m,
             }
         )
     adjusted = benjamini_hochberg([t["p_value"] for t in tested])
@@ -378,6 +447,17 @@ def subgroups(
         t["p_adjusted"] = _round(a, 6)
         t["p_value"] = _round(t["p_value"], 6)
     kept = sorted((t for t in tested if t["p_adjusted"] <= q), key=lambda t: -abs(t["wracc"]))
+    rng = np.random.default_rng(seed)
+    for t in kept[: p.shown]:
+        m = t["_mask"]
+
+        def gap(rows: np.ndarray, m=m) -> float:
+            inside, rest = y[rows][m[rows]], y[rows][~m[rows]]
+            return float(inside.mean() - rest.mean()) if len(inside) and len(rest) else np.nan
+
+        t["stability"], t["difference_interval"] = _bootstrap(gap, n, p.resamples, rng)
+    for t in tested:
+        t.pop("_mask")
     return {
         "method": "subgroups",
         "algorithm": "exhaustive depth 2; weighted relative accuracy; Benjamini-Hochberg",
@@ -396,7 +476,8 @@ def subgroups(
 Null = Literal["shuffle_columns", "gaussian"]
 
 #: The code that runs in the sandbox around the agent's ``mine(df)``: the observed numbers, then
-#: the same numbers on ``nulls`` tables with no structure and on ``resamples`` bootstrap tables,
+#: the same numbers on at most ``nulls`` tables with no structure (stopped once every number met
+#: ``exceed`` as extreme: ``sequential_p``) and on ``resamples`` bootstrap tables,
 #: written as a table of numbers only (no row leaves the sandbox).
 HARNESS = """
 def step(df):
@@ -431,8 +512,17 @@ def step(df):
         rows.append({{"kind": kind, "i": i, **{{str(k): float(v) for k, v in found.items()}}}})
 
     add("observed", 0, df)
+    observed = {{k: v for k, v in rows[0].items() if k not in ("kind", "i")}}
+    hits = {{k: 0 for k in observed}}
     for i in range({nulls}):
         add("null", i, null_of(df))
+        for k, v in observed.items():
+            drawn = rows[-1].get(k)
+            if drawn is not None and (drawn >= v if {larger} else drawn <= v):
+                hits[k] += 1
+        # sequential: no more tables once every number met {exceed} as extreme (its p is known)
+        if all(h >= {exceed} for h in hits.values()):
+            break
     for i in range({resamples}):
         seed_i = int(rng.integers(1 << 30))
         add("resample", i, df.sample(len(df), replace=True, random_state=seed_i))
@@ -443,25 +533,35 @@ def step(df):
 """
 
 
-def harness_code(code: str, *, seed: int, null: Null, rows: int, p: MiningParams) -> str:
+def harness_code(
+    code: str, *, seed: int, null: Null, rows: int, p: MiningParams, larger: bool = True
+) -> str:
     """The agent's code (it defines ``mine(df)`` returning a dict of numbers) with the harness
-    that runs it on the table, on tables with no structure and on bootstrap resamples."""
+    that runs it on the table, on tables with no structure and on bootstrap resamples.
+    ``larger``: the claim is that the numbers are larger than with no structure (else smaller)."""
     return (
         code
         + "\n"
         + HARNESS.format(
-            seed=int(seed), rows=int(rows), null=null, nulls=p.nulls, resamples=p.resamples
+            seed=int(seed),
+            rows=int(rows),
+            null=null,
+            nulls=p.nulls,
+            resamples=p.resamples,
+            larger=bool(larger),
+            exceed=p.exceed,
         )
     )
 
 
-def judged(numbers: pd.DataFrame, larger: bool = True) -> dict[str, Any]:
+def judged(numbers: pd.DataFrame, larger: bool = True, exceed: int = 10) -> dict[str, Any]:
     """Each number ``mine`` gave, judged: observed, its value in the tables with no structure
-    (mean and 95th percentile; 5th when smaller is the claim), ``null_p`` (the share of those
-    as extreme, counting the observed: ``(1 + k) / (1 + nulls)``), and the bootstrap 2.5% and
-    97.5% with ``stable``, the share of resamples beyond the null bar."""
+    (mean and 95th percentile; 5th when smaller is the claim), ``null_p`` (``sequential_p`` over
+    those tables in the order drawn), and the bootstrap 2.5% and 97.5% with ``stable``, the share
+    of resamples beyond the null bar. ``stable`` does not replace ``null_p``: a pattern can be
+    reproducible and still no more than chance."""
     observed = numbers[numbers["kind"] == "observed"].iloc[0]
-    null = numbers[numbers["kind"] == "null"]
+    null = numbers[numbers["kind"] == "null"].sort_values("i")
     boot = numbers[numbers["kind"] == "resample"]
     out: dict[str, Any] = {}
     for name in [c for c in numbers.columns if c not in ("kind", "i")]:
@@ -477,7 +577,8 @@ def judged(numbers: pd.DataFrame, larger: bool = True) -> dict[str, Any]:
             "observed": _round(value),
             "null_mean": _round(nv.mean()),
             "null_bar": _round(bar),
-            "null_p": _round((1 + int(extreme.sum())) / (1 + len(nv)), 4),
+            "null_p": _round(sequential_p(extreme, exceed)[0], 4),
+            "nulls_drawn": int(len(nv)),
             "ci_low": _round(np.percentile(bv, 2.5)) if len(bv) else None,
             "ci_high": _round(np.percentile(bv, 97.5)) if len(bv) else None,
             "stable": _round(beyond.mean(), 3) if len(bv) else None,

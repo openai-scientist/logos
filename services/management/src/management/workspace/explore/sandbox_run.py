@@ -21,7 +21,7 @@ from typing import Any
 import logos_data.effects
 import pandas as pd
 
-from management.workspace.data.sandbox import opened
+from management.workspace.sandbox import opened
 
 TIMEOUT_SECONDS = 300
 TABLE, CODE, SCRIPT = "table.parquet", "code.py", "effects.py"

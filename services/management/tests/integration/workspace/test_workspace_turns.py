@@ -14,6 +14,7 @@ from sqlalchemy import select
 
 from management.audit.chain import verify_chain
 from management.audit.models import AuditEvent
+from management.workspace import turns
 from management.workspace.record import AUDIT_ACTION, _sha256, record_content
 from management.workspace.turns import turns_of
 from tests.helpers.harness import Harness
@@ -98,6 +99,25 @@ async def test_a_turn_with_a_tool_fills_the_workspace_record_in_order(harness: H
         if r.kind != "exposure"
     ]
     assert shown == [e for e in s.tee.sent if e["type"] != DELTA]
+
+
+async def test_the_agent_of_the_first_turn_works_in_the_run_that_turn_opens(
+    harness: Harness, monkeypatch
+):
+    built = []
+    real = turns.build_runtime
+
+    def build(*args, **kwargs):
+        built.append(kwargs["in_run"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(turns, "build_runtime", build)
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("Hello.")]])
+        ws = await workspace(client, s, kind="question")
+        sess = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], sess["id"])
+    assert built == [True]
 
 
 async def test_two_workspaces_keep_their_events_and_numbers_apart(harness: Harness):
@@ -376,11 +396,17 @@ async def seal(harness: Harness, workspace_id: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("sealed", "external", "claim"),
-    [(False, False, "exploratory"), (True, False, "confirmatory"), (True, True, "exploratory")],
+    ("sealed", "external", "early", "claim"),
+    [
+        (False, False, False, "exploratory"),
+        (True, False, False, "confirmatory"),
+        (True, True, False, "exploratory"),
+        # the outcome read before the seal: its rows confirm nothing any more
+        (True, False, True, "exploratory"),
+    ],
 )
 async def test_the_claim_of_an_answer_is_read_from_the_graph(
-    harness: Harness, sealed, external, claim
+    harness: Harness, sealed, external, early, claim
 ):
     async with harness.client() as client:
         s = await study(
@@ -398,6 +424,19 @@ async def test_the_claim_of_an_answer_is_read_from_the_graph(
                 json={"external": {"source": "https://example.org/x.csv"}},
                 headers=s.headers,
             )
+        if early:
+            from uuid import UUID
+
+            from management.workspace import objects
+            from management.workspace.models import Workspace
+            from management.workspace.record import study_writes
+
+            async with study_writes(harness.app.state) as db:
+                row = await db.get(Workspace, UUID(ws["id"]))
+                await objects.create_object(
+                    db, row, object_kind="data.look", data={"seal": "unsealed", "columns": ["y"]},
+                    status="committed", actor_kind="user", actor_user_id=None,
+                )  # fmt: skip
         if sealed:
             await seal(harness, ws["id"])
         sess = await agent_session(client, s, ws["id"])

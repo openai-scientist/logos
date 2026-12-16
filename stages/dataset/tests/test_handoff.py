@@ -9,7 +9,7 @@ import pytest
 
 from logos_data.objects import Coverage, Finding
 from logos_dataset import handoff
-from logos_dataset.cleaning import Cleaning
+from logos_dataset.cleaning import Cleaning, CleaningError
 from logos_dataset.layers import frame_sha256
 from logos_dataset.verify import verify
 from tests.bank_like import checked_bank
@@ -169,6 +169,43 @@ def test_a_code_taken_out_for_a_reason_not_known_is_handed_on_as_a_limitation(tm
         x for x in handoff.handoff(cleaning)["limitations"]
         if x["kind"] == handoff.CODE_MEANING_UNKNOWN
     ]  # fmt: skip
+
+
+def test_a_step_on_an_assumption_carries_it_to_the_handoff_and_one_on_evidence_does_not(
+    tmp_path,
+):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    nines = next(f for f in cleaning.findings() if f.columns == ["pdays"] and not f.reads_outcome)
+    params = {"values": [999], "reason": "not_applicable"}
+    assumed = cleaning.propose(
+        "to_missing", ["pdays"], params, reason="looks like a code", by="ana"
+    )
+    assert assumed.basis == "assumption" and assumed.evidence == []
+    cleaning.approve(assumed.id, "ana", by_agent=True)
+    assert cleaning.step(assumed.id).approved_by == "agent"
+    assert cleaning.step(assumed.id).basis == "assumption"  # an approval is no evidence
+    document = handoff.handoff(cleaning)
+    assert handoff.schema_errors(document) == []
+    limited = [x for x in document["limitations"] if x["kind"] == handoff.TREATED_ON_ASSUMPTION]
+    assert [x["columns"] for x in limited] == [["pdays"]]
+    assert "looks like a code" in limited[0]["text"]
+    # the same step on evidence carries no such limitation
+    cleaning = Cleaning(record, version, steps=[])
+    evidenced = cleaning.propose(
+        "to_missing", ["pdays"], params, reason="999 marks a client never contacted", by="ana",
+        evidence=[nines.id],
+    )  # fmt: skip
+    assert evidenced.basis == "evidence"
+    cleaning.approve(evidenced.id, "ana")
+    assert cleaning.step(evidenced.id).approved_by == "researcher"
+    document = handoff.handoff(cleaning)
+    assert not [
+        x for x in document["limitations"] if x["kind"] == handoff.TREATED_ON_ASSUMPTION
+    ]  # fmt: skip
+    assert document["understanding"] is None and document["candidates"] == []
+    with pytest.raises(CleaningError, match="no object of the record"):
+        cleaning.propose("clip", ["age"], {"lower": 20}, reason="r", by="ana", evidence=["nope"])
 
 
 def test_readiness_rises_with_its_conditions_and_progress_names_nine_phases(tmp_path):
@@ -366,8 +403,6 @@ def test_a_workspace_without_a_seal_opens_the_chart_with_a_prediction_too(tmp_pa
     with pytest.raises(eda.NotSealed):  # a Workspace not opened to go without a seal
         eda.outcome_view(prof, SealGate(cleaning.frame, None, record), expected=["age"], p=fast)
     gate = SealGate(cleaning.frame, None, record, allow_unsealed=True)
-    with pytest.raises(eda.PredictionRequired):
-        eda.outcome_view(prof, gate, p=fast)
     view = eda.outcome_view(prof, gate, expected=["duration"], p=fast)
     assert view.item.part == "all" and view.item.spec is not None
     # each question the chart raised is kept, traced to its look and the prediction before it

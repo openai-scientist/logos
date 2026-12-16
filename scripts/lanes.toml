@@ -33,6 +33,7 @@ ignore = [
     "**/.gitignore",
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
     "services/explorer/**",  # outside the uv workspace; its smoke script is its check
+    "services/papers/**",    # standalone uv project; task test:papers runs its checks
     "plans/**",            # local, gitignored working notes
     "**/.test_durations",  # stored test times that pytest-split reads to balance CI shards
 ]

@@ -62,6 +62,7 @@ from logos_data.objects import (
     Constraint,
     DatasetVersion,
     Document,
+    DocumentExtract,
     Finding,
     Limitation,
     Look,
@@ -70,12 +71,15 @@ from logos_data.objects import (
 )
 from logos_data.review import ReviewFinding, Severity
 from logos_data.review import open_blockers as unmet_findings
+from logos_dataset.cleaning import CleaningError
 from logos_dataset.numbers import unknown
 from logos_dataset.seal import SealGate
 from sqlalchemy import func, select
 
 from management.core.errors import APIError
 from management.workspace import answer_check, objects
+from management.workspace import sandbox as shared_sandbox
+from management.workspace.configuration import critic_of
 from management.workspace.data import sandbox as data_sandbox_module
 from management.workspace.data import service
 from management.workspace.data.brief import brief, brief_text
@@ -95,9 +99,7 @@ from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
-    independent_critic,
-    settings_for,
+    budget_of,
 )
 
 logger = logging.getLogger("management.workspace.data")
@@ -402,8 +404,8 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
-    await check_api(app_state, Role.CRITIC)
-    critic, name, reason = independent_critic(app_state)
+    reviewer = await critic_of(app_state, workspace_id)
+    critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     context = WorkspaceContext(
         app_state=app_state,
         workspace_id=workspace_id,
@@ -444,6 +446,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         BLIND_INSTRUCTIONS,
         blind_box,
         blind=True,
+        settings=reviewer.settings,
         skills=skills,
     )
     blind_out = await runtime.run(brief_text(given))
@@ -472,6 +475,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         COMPARE_INSTRUCTIONS,
         box,
         blind=False,
+        settings=reviewer.settings,
         skills=skills,
     )
     locked = json.dumps(
@@ -496,7 +500,9 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     return data
 
 
-def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=None) -> Runtime:
+def _runtime(
+    model, context, tools, instructions, box, *, blind: bool, settings, skills=None
+) -> Runtime:
     """The critic's run. ``skills``: the platform's Skills only (``_platform_skills``)."""
     if box.available:
         instructions = f"{instructions}\n\n{data_sandbox_module.INSTRUCTIONS}"
@@ -512,7 +518,8 @@ def _runtime(model, context, tools, instructions, box, *, blind: bool, skills=No
         blind=blind,
         skills=skills,
         name="critic",
-        model_settings=settings_for(context.app_state, Role.CRITIC),
+        model_settings=settings,
+        budget=budget_of(context),
     )
 
 
@@ -699,12 +706,33 @@ def _read_tool(context, actor) -> ToolSpec:
 def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, ...]):
     """The cited objects of ``sides`` (critic, assistant, library) with their numbers; None
     when one is no such object. A step of the recipe is the assistant's: the step is what it
-    did, the evidence of the side a difference about that step disputes."""
+    did, the evidence of the side a difference about that step disputes. A source document
+    (by id or sha256) or a passage of one is what both sides read; a limitation or a constraint
+    is the assistant's decision, as a step is."""
     work = service.cleaning(record)
     findings = {f.id: f for f in work.findings()}
     steps = {s.id: s for s in work.steps()}
+    sources = {
+        key: x
+        for x in [*record.items(Document), *record.items(DocumentExtract)]
+        for key in (x.id, getattr(x, "sha256", None))
+        if key
+    }
+    decided = {x.id: x for x in [*record.items(Limitation), *record.items(Constraint)]}
     found = []
     for given in ids:
+        source = sources.get(core_id(given))
+        if source is not None:
+            found.append({"id": given, "kind": "document", "side": "source",
+                          "data": {"source": source.id}})  # fmt: skip
+            continue
+        made = decided.get(core_id(given))
+        if made is not None:
+            if "assistant" not in sides:
+                return None
+            found.append({"id": given, "kind": "decision", "side": "assistant",
+                          "data": {"kind": made.kind, "columns": made.columns}})  # fmt: skip
+            continue
         step = steps.get(core_id(given))
         if step is not None:
             if "assistant" not in sides:
@@ -725,7 +753,7 @@ def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, .
                 return None
             found.append({"id": row.object_id, "kind": "run", "side": side, "data": data})
             continue
-        finding = findings.get(core_id(given))
+        finding = findings.get(core_id(given)) or _finding_of(work, core_id(given))
         if finding is None:
             return None
         side = "library" if finding.source == "library" else "assistant"
@@ -736,6 +764,14 @@ def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, .
              "data": {"counts": finding.counts, "statistics": finding.statistics}}
         )  # fmt: skip
     return found
+
+
+def _finding_of(work, given: str) -> Finding | None:
+    """The latest version of the finding ``given`` names, an earlier version's id included."""
+    try:
+        return work.finding(given)
+    except CleaningError:
+        return None
 
 
 def _numbers(found: list[dict[str, Any]]) -> list[Any]:
@@ -993,7 +1029,7 @@ async def replay(app_state, context, actor, run: dict[str, Any]) -> str:
 async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> Any:
     """The SDK's sandbox, started with the tables the run held (by their sha256): the outcome's
     rows are read through the seal's gate again, a new ``Look``."""
-    found = data_sandbox_module.client_and_options(app_state)
+    found = shared_sandbox.client_and_options(app_state)
     if found is None:
         return "unavailable"
     tables = run.get("tables") or {}
@@ -1008,12 +1044,12 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
             rows = gate.exploration("critic_replay", work.protected)
             rows.to_csv(buffer, index=False)
             files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
-            wanted = tables.get(data_sandbox_module.CLEAN)
+            wanted = tables.get(data_sandbox_module.CLEAN_EXPLORATION)
             # the clean version the run read: the recipe may have moved on since
             for version in reversed(list(record.items(CleanVersion)) if wanted else []):
                 made = data_sandbox_module.clean_rows(work, version, rows)
                 if digest_bytes(made) == wanted:
-                    files[data_sandbox_module.CLEAN] = made
+                    files[data_sandbox_module.CLEAN_EXPLORATION] = made
                     break
         return files
 
@@ -1032,8 +1068,9 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
     text = f"Process exited with code {done.exit_code}\nOutput:\n" + done.stdout.decode(
         "utf-8", "replace"
     )
-    columns = await _work_on(context, actor, lambda r: data_sandbox_module.features(r)["columns"])
-    shown = judge(text, run["command"], data_sandbox_module.disclosure(), frozenset(columns))
+    now = await _work_on(context, actor, data_sandbox_module.features)
+    policy = shared_sandbox.disclosure(now["min_cell"])
+    shown = judge(text, run["command"], policy, frozenset(now["columns"]))
     usable = shown.execution_status == "succeeded" and shown.output_status != "withheld"
     return shown.output if usable else None
 

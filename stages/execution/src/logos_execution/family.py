@@ -11,7 +11,7 @@ the development rows and of explorations are adjusted within their design, at th
 from __future__ import annotations
 
 from logos_design.model import MODEL_COMPARISONS, Protocol
-from logos_design.standard import load
+from logos_design.standard import standard_of
 from pydantic import BaseModel, ConfigDict
 
 from logos_execution.decide import Adjustment, Claimed, Decision, decide
@@ -178,7 +178,8 @@ def _sensitivity(protocol: Protocol, item: Item, alpha: float) -> Sensitivity | 
 
 
 def _alpha(protocol: Protocol) -> float:
-    return float(load(protocol.standard).data.get("diagnosis", {}).get("alpha", 0.05))
+    """The level the plan was locked with, never the standard's or the configuration's now."""
+    return standard_of(protocol).alpha
 
 
 def _primary(protocol: Protocol, member: str) -> tuple[bool, bool]:

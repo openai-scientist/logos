@@ -25,6 +25,7 @@ from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
 from management.workspace import final_review, kinds, runs
 from management.workspace import intake as question_intake
+from management.workspace.configuration import choose_mode
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
@@ -193,7 +194,7 @@ async def start_run(
                     app_state, db, principal, workspace, revision.opened_from_version_id
                 )
         if body.until:
-            session = await _session_for(db, workspace, principal, body.mode)
+            session = await _session_for(db, app_state, workspace, principal, body.mode)
             runtime = await make_runtime(app_state, workspace, session, principal.user.id)
             session = await set_running(app_state, workspace.id, session.id, waiting=False)
             turns_of(app_state).start(
@@ -353,21 +354,22 @@ async def _checked(db: AsyncSession, workspace_id: UUID) -> bool:
 
 
 async def _session_for(
-    db: AsyncSession, workspace: Workspace, principal: Principal, mode: str | None
+    db: AsyncSession, app_state, workspace: Workspace, principal: Principal, mode: str | None
 ) -> AgentSession:
-    """The Workspace's latest assistant session, when it is idle and of ``mode``; else a new
-    one (of ``mode``, or the latest session's, or `together`)."""
+    """The Workspace's latest assistant session, when it is idle; else a new one. ``mode``:
+    made the Workspace's mode first (``agent.mode``), which every session works in."""
+    if mode is not None:
+        await choose_mode(db, app_state, workspace, mode, principal.user.id)
     latest = await db.scalar(
         select(AgentSession)
         .where(AgentSession.workspace_id == workspace.id, AgentSession.role == "assistant")
         .order_by(AgentSession.created_at.desc())
         .limit(1)
     )
-    if latest is not None and latest.status == "idle" and mode in (None, latest.mode):
+    if latest is not None and latest.status == "idle":
         return latest
     row = AgentSession(
         workspace_id=workspace.id,
-        mode=mode or (latest.mode if latest is not None else "together"),
         role="assistant",
         status="idle",
         created_by=principal.user.id,

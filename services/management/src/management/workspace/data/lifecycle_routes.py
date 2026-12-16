@@ -18,7 +18,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import Finding
-from logos_data.params import Params
 from logos_dataset import compare as compare_core
 from logos_dataset import notebook, review_pack
 from logos_dataset.handoff import BROKEN, DECISION_EXITS, NOT_VERIFIED
@@ -36,10 +35,11 @@ from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
 from management.workspace import final_review, objects, runs
 from management.workspace import phases as phase_service
+from management.workspace.configuration import mode_of
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
-from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, refusal
+from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
-from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -89,6 +89,21 @@ class StepItem(BaseModel):
     label: str | None = Field(
         default=None, description="Set when it was proposed after seeing the outcome."
     )
+    evidence: list[str] = Field(
+        default_factory=list,
+        description="The record's objects that say the treatment is right (a column meaning, a "
+        "document or its extract, a run, a finding): never one that read the outcome.",
+    )
+    basis: Literal["evidence", "assumption"] = Field(
+        default="assumption",
+        description="`assumption` when it cites no evidence: applied, it carries the assumption "
+        "to the handoff as a limitation. An approval never changes it.",
+    )
+    approved_by: Literal["researcher", "agent"] | None = Field(
+        default=None,
+        description="Who approved it: the agent decides a change of format or values where the "
+        "Workspace's mode lets it; the researcher decides the rest.",
+    )
 
 
 class RevisionItem(BaseModel):
@@ -134,6 +149,10 @@ class StepAdd(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     findings: list[str] = Field(default_factory=list)
     derived_from: list[str] = Field(default_factory=list)
+    evidence: list[str] = Field(
+        default_factory=list,
+        description="The record's objects that say the treatment is right; none: an assumption.",
+    )
     reason: str = Field(min_length=1, max_length=4000)
 
 
@@ -460,15 +479,9 @@ async def undo_step(
 
 
 async def guided(app_state, workspace_id: UUID) -> bool:
-    """Whether the Workspace works in guided mode: the mode of its latest agent session."""
+    """Whether the Workspace works in guided mode (``agent.mode``)."""
     async with study_reads(app_state, workspace_id) as db:
-        mode = await db.scalar(
-            select(AgentSession.mode)
-            .where(AgentSession.workspace_id == workspace_id)
-            .order_by(AgentSession.created_at.desc())
-            .limit(1)
-        )
-    return mode == "guided"
+        return await mode_of(db, await db.get(Workspace, workspace_id)) == "guided"
 
 
 @router.post(
@@ -729,20 +742,7 @@ async def prepare_completion(
         latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), revision)
         record = await store.load(writes, app_state, held)
         await at_revision(app_state, writes, record, latest)
-        review = await critic.latest(writes, held)
-        if review is None or review["critique"]["state"] != "done":
-            raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
-        changed = review["state"] == "stale"
-        findings = review["critique"].get("disagreements", [])
-        verified_repairs = any(
-            (decision := finding.get("resolved") or {}).get("choice") == "fixed"
-            and decision.get("evidence")
-            for finding in findings
-        )
-        final_review.require_repairs(changed, restatement, verified_repairs)
-        final_review.require_clear(
-            critic.open_blockers(review, service.purpose_of(record), include_stale=True)
-        )
+        reviewed = await reviewed_terms(writes, held, record, restatement)
         if await lifecycle.published_from_recipe(writes, held, revision):
             rows = await writes.scalars(
                 select(StudyRecord).where(
@@ -768,22 +768,7 @@ async def prepare_completion(
         contract = service.research_contract(record)
         if not contract:
             raise APIError(409, "NO_DATA_HANDOFF", "Run the dataset checks before finishing")
-        contract["critic_findings"] = findings
-        contract["critic_review"] = {
-            "object_id": review["object_id"],
-            "version": review["version"],
-            "state": "repaired" if changed else "done",
-            "repair_note": restatement if changed else None,
-        }
-        contract["limitations"].extend(
-            {
-                "id": f"{review['object_id']}:{index}",
-                "kind": "critique",
-                "text": limit,
-                "columns": [],
-            }
-            for index, limit in enumerate(review["limitations"])
-        )
+        reviewed(contract)
         await _publish_assessed(
             app_state,
             writes,
@@ -845,7 +830,11 @@ async def publish_revision_as(
                 raise APIError(409, "ALREADY_PUBLISHED", f"Revision {number} is already published")
             record = await store.load(writes, app_state, held)
             await at_revision(app_state, writes, record, latest)
+            # the same rule as the completion of a Run
+            reviewed = await reviewed_terms(writes, held, record, restatement)
             contract = service.research_contract(record)
+            if contract:
+                reviewed(contract)
             own_run = None
             if await runs.open_run(writes, workspace.id) is None:
                 dataset = await writes.get(Dataset, parent.dataset_id)
@@ -873,6 +862,47 @@ async def publish_revision_as(
                 )  # fmt: skip
         cleanup.pop_all()
     return version
+
+
+async def reviewed_terms(writes, held, record, restatement: str | None):
+    """The one rule every path that publishes a revision follows: an independent final review is
+    complete, work changed after it is restated with a repair shown, and no open blocker stands.
+    Returns what puts the review into the contract: its findings, its state, and its
+    limitations, a review by the agent's own model among them."""
+    review = await critic.latest(writes, held)
+    if review is None or review["critique"]["state"] not in final_review.REVIEWED:
+        raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
+    changed = review["state"] == "stale"
+    findings = review["critique"].get("disagreements", [])
+    verified_repairs = any(
+        (decision := finding.get("resolved") or {}).get("choice") == "fixed"
+        and decision.get("evidence")
+        for finding in findings
+    )
+    final_review.require_repairs(changed, restatement, verified_repairs)
+    final_review.require_clear(
+        critic.open_blockers(review, service.purpose_of(record), include_stale=True)
+    )
+    state = review["critique"]["state"]
+    limits = list(review["limitations"])
+    if state == "not_independent":
+        limits.append("The final review ran on the agent's own model, so it is not independent.")
+
+    def into(contract: dict[str, Any]) -> None:
+        contract["critic_findings"] = findings
+        contract["critic_review"] = {
+            "object_id": review["object_id"],
+            "version": review["version"],
+            "state": "repaired" if changed else state,
+            "repair_note": restatement if changed else None,
+        }
+        contract["limitations"].extend(
+            {"id": f"{review['object_id']}:{index}", "kind": "critique", "text": limit,
+             "columns": []}
+            for index, limit in enumerate(limits)
+        )  # fmt: skip
+
+    return into
 
 
 @router.post(
@@ -1101,7 +1131,7 @@ async def compare_revisions(
         await _outcomes(db, second),
         steps_a,
         steps_b,
-        min_cell=Params().min_cell,
+        min_cell=await min_cell_of(request.app.state, db, workspace.id),
     )
     return ok(RevisionComparison(a=a, b=b, **made))
 

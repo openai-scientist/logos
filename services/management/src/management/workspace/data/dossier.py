@@ -32,6 +32,7 @@ from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
 from management.workspace.data import lifecycle, service
+from management.workspace.data.jobs import min_cell_of
 from management.workspace.data.store import object_kind
 from management.workspace.data.tables import (
     ParentUnreadable,
@@ -74,14 +75,16 @@ async def _rows(db: AsyncSession, workspace_id: UUID) -> list[StudyRecord]:
 
 
 async def _names(db: AsyncSession, ids: Iterable[str | None]) -> dict[str, str]:
-    """The display name of each user id; an id with none keeps itself."""
+    """The display name of each user id; an agent (``agent:<role>``) or an id with none keeps
+    itself."""
     out: dict[str, str] = {}
     for raw in {i for i in ids if i}:
         try:
             user = await db.get(User, UUID(raw))
         except ValueError:
             user = None
-        out[raw] = (user.display_name if user else None) or f"user {raw}"
+        name = user.display_name if user else None
+        out[raw] = name or (raw if raw.startswith("agent:") else f"user {raw}")
     return out
 
 
@@ -218,7 +221,7 @@ async def removed_steps(db: AsyncSession, workspace: Workspace) -> list[dict[str
 
 
 async def _lineage(db: AsyncSession, version_id: UUID) -> list[PlatformVersion]:
-    """The version and its ancestors, the raw file first."""
+    """The version and its ancestors, the original file first."""
     chain = []
     version = await db.get(PlatformVersion, version_id)
     while version is not None:
@@ -233,12 +236,12 @@ def _version_ref(version: PlatformVersion) -> dict[str, Any]:
 
 
 async def _origin(
-    db: AsyncSession, raw: PlatformVersion, rows: list[StudyRecord]
+    db: AsyncSession, original: PlatformVersion, rows: list[StudyRecord]
 ) -> notebook.Origin:
-    details = raw.source_details or {}
-    how = HOW[raw.source_type]
-    refs = [_version_ref(raw)]
-    creator = str(raw.created_by_user_id)
+    details = original.source_details or {}
+    how = HOW[original.source_type]
+    refs = [_version_ref(original)]
+    creator = str(original.created_by_user_id)
     key = f"{details.get('source')}:{details.get('record_id')}"
     choices = [
         r
@@ -257,11 +260,11 @@ async def _origin(
         refs.append({"kind": "data.choice", "id": choices[-1].object_id, "version": 1})
     return notebook.Origin(
         how=how,
-        file_name=raw.original_filename,
-        stored_name=raw.storage_key.rsplit("/", 1)[-1],
-        version=f"raw v{raw.version_number}",
+        file_name=original.original_filename,
+        stored_name=original.storage_key.rsplit("/", 1)[-1],
+        version=f"original v{original.version_number}",
         chosen_by=chosen_by,
-        raw_sha256=raw.sha256,
+        raw_sha256=original.sha256,
         details=shown,
         refs=refs,
     )
@@ -317,7 +320,7 @@ def _folds(
 
 
 async def _file_parts(db: AsyncSession, inputs: list[dict[str, Any]]) -> list[notebook.FilePart]:
-    """The line's other files as the notebook reads them: an intake from its raw file, a
+    """The line's other files as the notebook reads them: an intake from its original file, a
     published version from its stored table."""
     parts = []
     for spec in inputs:
@@ -345,11 +348,11 @@ async def study(
     app_state, db: AsyncSession, workspace: Workspace, revision: lifecycle.Revision
 ) -> tuple[notebook.Study, review_pack.Records]:
     chain = await _lineage(db, revision.opened_from_version_id)
-    raw = chain[0]
+    original = chain[0]
     store = app_state.file_store
-    if raw.storage_key is None or not await store.exists(raw.storage_key):
-        raise _unreadable(ParentUnreadable("parent_unreadable", "the raw file cannot be read"))
-    data = b"".join([chunk async for chunk in store.open(raw.storage_key)])
+    if original.storage_key is None or not await store.exists(original.storage_key):
+        raise _unreadable(ParentUnreadable("parent_unreadable", "the original file cannot be read"))
+    data = b"".join([chunk async for chunk in store.open(original.storage_key)])
     rows = await _rows(db, workspace.id)
     items = await lifecycle.core_items(db, workspace.id)
     recipe_ref = {"kind": "recipe", "id": revision.object_id, "version": revision.number}
@@ -390,8 +393,8 @@ async def study(
         and v.source_details.get("revision") == revision.number
     ]
     made = notebook.Study(
-        title=f"{raw.original_filename}: revision {revision.number}",
-        origin=await _origin(db, raw, rows),
+        title=f"{original.original_filename}: revision {revision.number}",
+        origin=await _origin(db, original, rows),
         row=_row_meaning(items, workspace.id),
         outcome=revision.outcome,
         outcomes=outcomes,
@@ -408,9 +411,8 @@ async def study(
             tables = [p.frame for p in await line_parts(app_state, db, revision.inputs)]
         except ParentUnreadable as error:
             raise _unreadable(error) from error
-    await run_in_threadpool(
-        lambda: notebook.replay(data, made, min_cell=Params().min_cell, parts=tables)
-    )
+    min_cell = await min_cell_of(app_state, db, workspace.id)
+    await run_in_threadpool(lambda: notebook.replay(data, made, min_cell=min_cell, parts=tables))
 
     assessment = await lifecycle.assess(db, app_state, workspace, revision, rebuild=False)
     limits = [

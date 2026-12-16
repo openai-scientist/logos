@@ -289,8 +289,11 @@ def test_the_agent_settles_without_an_answer_and_a_correction_is_a_new_version(w
         by="agent:assistant",
         alternatives=[{"reading": "a survey", "why_not": "calls counts contacts, not answers"}],
         datasheet={"unit_of_observation": "one client"},
+        unknowns=[{"what": "who collected the calls", "implication": "the sampling is unknown"}],
     )
     assert first.certainty == "uncertain" and first.by == "agent:assistant"
+    # read from the columns alone: inferred, and its history unknown without evidence
+    assert first.domain_source == "inferred" and first.history == "unknown"
     assert first.datasheet["unit_of_observation"] == "one client"
     assert first.datasheet["creator"] == UNKNOWN
     with pytest.raises(ContextRefused, match="settles the context again"):
@@ -357,3 +360,66 @@ def test_a_valid_range_the_agent_writes_is_a_finding_with_its_source(worked):
             cleaning, column="nope", low=0, high=1, source={"kind": "reasoning", "said": "x"},
             evidence=[run.id], reason="x",
         )  # fmt: skip
+
+
+def test_raw_rests_on_what_a_document_says_and_never_on_the_absence_of_traces(worked):
+    record, _ = worked
+    base = {
+        "domain": "clients of a bank called by phone", "certainty": "settled",
+        "evidence": [{"ref": "column:age"}], "by": "agent:assistant",
+    }  # fmt: skip
+    with pytest.raises(ContextRefused, match="uncertain context names"):
+        settle_context(record, **{**base, "certainty": "uncertain"})
+    # no trace of processing in the columns says nothing of what was done before
+    with pytest.raises(ContextRefused, match="not what was done to it"):
+        settle_context(record, **base, history="raw", history_evidence=[{"ref": "column:age"}])
+    with pytest.raises(ContextRefused, match="raw needs evidence"):
+        settle_context(record, **base, history="raw")
+    with pytest.raises(ContextRefused, match="at least one operation"):
+        settle_context(record, **base, history="cleaned")
+    said = "The file is the export of the call centre as recorded, nothing removed."
+    doc = add_document(record, "readme", said, "upload")
+    item = {"ref": doc.sha256, "quote": "as recorded, nothing removed"}
+    raw = settle_context(record, **{**base, "evidence": [item]}, history="raw",
+                         history_evidence=[item])  # fmt: skip
+    assert raw.history == "raw" and raw.domain_source == "documented"
+    cleaned = settle_context(
+        record, **base, history="cleaned",
+        prior_processing=[{"operation": "rows with a missing age were removed",
+                           "evidence": [{"ref": "column:age"}]}],
+    )  # fmt: skip
+    assert cleaned.history == "cleaned" and cleaned.prior_processing[0]["evidence"]
+
+
+def test_the_context_is_settled_once_every_topic_is_understood_with_evidence(worked):
+    from logos_dataset.context import UNDERSTANDING, understood
+
+    record, version = worked
+    base = {
+        "domain": "clients of a bank called by phone", "certainty": "settled",
+        "evidence": [{"ref": "column:age"}], "by": "agent:assistant",
+    }  # fmt: skip
+
+    def item(topic, **over):
+        return {"topic": topic, "conclusion": f"{topic} read from the columns",
+                "evidence": [{"ref": "column:age"}], "confidence": "high",
+                "implication": "the analysis reads it so", **over}  # fmt: skip
+
+    with pytest.raises(ContextRefused, match="names what is unknown"):
+        settle_context(record, **base, understanding=[item("entity", confidence="low")])
+    with pytest.raises(ContextRefused, match="rests on evidence"):
+        settle_context(record, **base, understanding=[item("entity", evidence=[])])
+    partial = settle_context(record, **base, understanding=[item("entity")])
+    assert "provenance" in understood(partial)
+    full = settle_context(
+        record, **base,
+        understanding=[
+            item(t) if t != "provenance"
+            else item(t, conclusion="not known", confidence="low",
+                      unknowns=["who exported the file"],
+                      implication="the sampling cannot be judged")
+            for t in UNDERSTANDING
+        ],
+    )  # fmt: skip
+    assert understood(full) == []
+    assert {x["topic"] for x in full.understanding} == set(UNDERSTANDING)

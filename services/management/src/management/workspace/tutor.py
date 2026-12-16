@@ -15,7 +15,7 @@ import json
 from typing import Any
 from uuid import UUID
 
-from logos_agent import Mode, Result, Role, ToolSpec, tool
+from logos_agent import Result, Role, ToolSpec, tool
 from logos_agent.events import APPROVAL_DECIDED, APPROVAL_REQUESTED
 from sqlalchemy import select
 
@@ -23,6 +23,7 @@ from management.core.errors import APIError
 from management.workspace import final_review, kinds
 from management.workspace import phases as phase_service
 from management.workspace.ask import open_questions
+from management.workspace.configuration import in_use
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.screen import READ_AS_CONTEXT, Screen, block, researcher_lines, short
@@ -43,36 +44,19 @@ INSTRUCTIONS = (
     "findings exploratory."
 )
 
-#: How much the tutor explains, by the mode the researcher works in; it runs in ``together``.
+#: How much the tutor explains, by what the researcher set (``agent.explanation``).
 DEPTH = {
-    Mode.GUIDED: (
-        "The researcher works in guided mode: explain step by step, and ask them to predict "
+    "teaching": (
+        "The researcher wants to be taught: explain step by step, and ask them to predict "
         "before you show a result."
     ),
-    Mode.TOGETHER: "The researcher works in together mode: answer, then explain briefly.",
-    Mode.AUTO: "The researcher works in auto mode: answer in a few lines, without teaching.",
+    "standard": "Answer, then explain briefly.",
+    "brief": "The researcher wants short answers: a few lines, without teaching.",
 }
 
 
 def offered(kind: str) -> bool:
     return bool(kinds.kind_of(kind).tutor_tools)
-
-
-async def _working_mode(db, workspace_id: UUID, user_id: UUID) -> Mode:
-    """The mode of the researcher's latest working session, the depth they asked for."""
-    mode = await db.scalar(
-        select(AgentSession.mode)
-        .where(
-            AgentSession.workspace_id == workspace_id,
-            AgentSession.created_by == user_id,
-            AgentSession.design_id.is_(None),
-            AgentSession.role != Role.TUTOR.value,
-            AgentSession.role != Role.CRITIC.value,
-        )
-        .order_by(AgentSession.created_at.desc())
-        .limit(1)
-    )
-    return Mode(mode) if mode else Mode.TOGETHER
 
 
 async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSession:
@@ -92,7 +76,6 @@ async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSe
         if row is None:
             row = AgentSession(
                 workspace_id=workspace.id,
-                mode=Mode.TOGETHER.value,
                 role=Role.TUTOR.value,
                 status="idle",
                 created_by=user_id,
@@ -123,7 +106,7 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
             )
         ).all()
         waiting = await _waiting_calls(db, workspace.id, working)
-        mode = await _working_mode(db, workspace.id, user_id)
+        explanation = (await in_use(db, workspace))["agent.explanation"]
         review = await final_review.review_report(db, workspace)
     if any(w.status == "running" for w in working):
         lines.append("The agent at work is running a turn now: the record may change as you read.")
@@ -144,7 +127,7 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
             "Questions the researcher left for later: "
             + "; ".join(short(q.get("question") or "", 160) for q in left[:5])
         )
-    lines.append(DEPTH[mode])
+    lines.append(DEPTH[explanation])
     lines.append(READ_AS_CONTEXT + " Read the record with your tools for anything more.")
     return block(lines)
 

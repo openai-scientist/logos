@@ -64,16 +64,13 @@ SMALL_CELL: int = Params.model_fields["min_cell"].default
 LINEUP_PANELS: int = Params.model_fields["lineup_panels"].default
 EXPLORATORY = "exploratory, not tested"
 AFTER_LOOKING = "generated after looking"
+NO_PREDICTION = "no prediction stated before looking"
 OUTCOME_LOOK = "eda_outcome_relation"  # the check of the look that opens the chart of the outcome
 OTHER = "other"
 EMPTY = "(empty)"
 
 
 log = logging.getLogger(__name__)
-
-
-class PredictionRequired(PermissionError):
-    """A chart of the outcome was asked for with no prediction stated first."""
 
 
 class LineupError(ValueError):
@@ -1132,8 +1129,8 @@ def outcome_view(
 ) -> OutcomeView:
     """The chart of each column's relation with the outcome, against the noise bar. Refused before
     the seal decision (``NotSealed``), unless the gate may go without one (``allow_unsealed``: it
-    then reads every row), and when no prediction is given (``PredictionRequired``); otherwise the
-    prediction is recorded, then the look, based on it, then the chart is built."""
+    then reads every row). The prediction is recorded (an empty one when none was stated, and the
+    chart then says ``NO_PREDICTION``), then the look, based on it, then the chart is built."""
     p = p or Params()
     view = profile.view
     if view.outcome is None:
@@ -1144,8 +1141,9 @@ def outcome_view(
     seed = 0 if gate.seal is None else gate.seal.seed  # the suite's seed when there is no seal
     expected = list(expected or [])
     note = (note or "").strip()
-    if not expected and not note:
-        raise PredictionRequired("state a prediction before the chart of the outcome is shown")
+    # a prediction stated first keeps the look honest; without one the chart is made all the
+    # same and says so, so no claim forgets it
+    unpredicted = not expected and not note
     candidates = outcome_columns(view, p)
     unknown = [c for c in expected if c not in candidates]
     if unknown:
@@ -1205,6 +1203,8 @@ def outcome_view(
     part = _part(gate)
     n = len(rows)
     notes = [EXPLORATORY]
+    if unpredicted:
+        notes.append(NO_PREDICTION)
     if any(r["capped"] == "yes" for r in records):
         notes.append(f"bars longer than {p.strength_cap:g} are drawn at {p.strength_cap:g}")
     if answer["skipped"]:

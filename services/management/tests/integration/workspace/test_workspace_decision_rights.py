@@ -21,7 +21,6 @@ from tests.integration.workspace.helpers import (
 )
 from tests.integration.workspace.test_workspace_data import _job, table
 from tests.integration.workspace.test_workspace_prepare import (
-    _approve,
     _finished,
     _prepared,
     _received,
@@ -151,7 +150,7 @@ async def test_a_workspace_opened_with_no_outcome_checks_explores_and_asks_for_t
                 "data_seal", {"method": "tail_by_order", "fraction": 0.2}, call_id="seal"
             ),
         )
-        await _approve(harness, client, s, ws, sess, "seal", "auto")
+        # auto mode: the agent decides the seal itself, code checks it
         await at_phase(harness, ws["id"], "treat")
         await _say(
             harness, client, s, ws, sess,

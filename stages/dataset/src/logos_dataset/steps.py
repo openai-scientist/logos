@@ -43,6 +43,7 @@ import pandas as pd
 from logos_data.objects import StepClass
 from logos_dataset import structured_text
 from logos_dataset.layers import frame_sha256
+from logos_dataset.structured_text import map_once
 
 LOCALITY_TRIALS = 5
 LOCALITY_SAMPLE = 4000
@@ -149,7 +150,7 @@ def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
     codes = {cell_key(v) for v in params["values"]}
     out = frame.copy()
     for name in columns:
-        hit = frame[name].map(cell_key).isin(codes).to_numpy()
+        hit = map_once(frame[name], cell_key).isin(codes).to_numpy()
         out[name] = frame[name].mask(hit)
         out[missing_flag(name, params["reason"])] = pd.Series(
             hit, index=frame.index, dtype="boolean"
@@ -163,7 +164,7 @@ def _flag_value(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
     same and states the reason: one or the other, never both."""
     (name,) = columns
     code = cell_key(params["value"])
-    hit = frame[name].map(cell_key).eq(code).to_numpy()
+    hit = map_once(frame[name], cell_key).eq(code).to_numpy()
     out = frame.copy()
     out[params["flag"]] = pd.Series(hit, index=frame.index, dtype="boolean")
     out[name] = frame[name].mask(hit)
@@ -344,7 +345,7 @@ def _frequency_encode(
     """Each level replaced by its share of the rows: it learns from the other rows."""
     out = frame.copy()
     for name in columns:
-        keys = frame[name].map(cell_key)
+        keys = map_once(frame[name], cell_key)
         out[name] = keys.map(keys.value_counts(normalize=True)).astype("float64")
     return out
 

@@ -19,6 +19,7 @@ from uuid import UUID
 from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, tool
 from logos_execution.contents import literature, papers_of, review_rounds
 
+from management.workspace.configuration import critic_of
 from management.workspace.execution import service
 from management.workspace.execution.initiative import stage_of
 from management.workspace.models import Workspace
@@ -28,9 +29,7 @@ from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
-    check_api,
-    independent_critic,
-    settings_for,
+    budget_of,
 )
 
 #: times a review cut off by the model provider goes on, keeping what it noted
@@ -73,8 +72,8 @@ HELPERS = {
 
 async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str, Any]:
     """Run the review of the work as it is now and record it; returns it."""
-    await check_api(app_state, Role.CRITIC)
-    model, name, why = independent_critic(app_state)
+    reviewer = await critic_of(app_state, workspace.id)
+    model, name, why = reviewer.model, reviewer.name, reviewer.why
     actor = Actor("agent", user_id, f"{Role.CRITIC}:{name or 'none'}")
     async with study_reads(app_state, workspace.id) as db:
         state = await service.state_of(db, workspace)
@@ -157,7 +156,8 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="reviewer",
-        model_settings=settings_for(app_state, Role.CRITIC),
+        model_settings=reviewer.settings,
+        budget=budget_of(context),
         skills=await skill_source(app_state, workspace, actor, platform_only=True),
     )
     status, output = await _ran(runtime, "Review the results before they are packaged.")

@@ -19,13 +19,14 @@ import logging
 from typing import Any
 from uuid import UUID
 
-from logos_agent import PhaseNow
+from logos_agent import PhaseNow, Role
 from logos_design.explain import nine
-from logos_design.standard import load
+from logos_design.standard import load, standard_of
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.workspace import runs
+from management.workspace.configuration import agent_model
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import study_reads, study_writes
 from management.workspace.screen import (  # noqa: F401 - the design's routes take them from here
@@ -137,7 +138,6 @@ async def session_for(
         if row is None:
             row = AgentSession(
                 workspace_id=workspace.id,
-                mode="together",
                 role="assistant",
                 status="idle",
                 created_by=user_id,
@@ -188,7 +188,7 @@ async def start(
         design_base_seq=base_seq,
     )
     try:
-        runtime = await make_runtime(app_state, workspace, session, user_id)
+        await agent_model(app_state, workspace.id, Role(session.role))
         async with study_writes(app_state, workspace.id) as writes:
             await runs.ensure_open(
                 writes,
@@ -197,6 +197,7 @@ async def start(
                 actor_user_id=user_id,
                 title=title,
             )
+        runtime = await make_runtime(app_state, workspace, session, user_id)
     except BaseException:
         async with study_writes(app_state, workspace.id) as writes:
             row = await writes.get(AgentSession, session.id)
@@ -267,7 +268,7 @@ async def fix_dry_run(app_state, workspace_id: UUID, design_id: str, user_id: UU
     if dry["status"] == "passed":
         return None
     failed = len(run.failures(design, made.protocol))
-    standard = load(made.protocol.standard)
+    standard = standard_of(made.protocol)
     allowed = 1 + int(standard.budgets["dry_run_fixes"])
     if failed >= allowed:
         return None

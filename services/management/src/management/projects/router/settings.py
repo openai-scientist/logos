@@ -96,8 +96,8 @@ async def read_access_context(
     response_model=ApiResponse[ProjectSettingsData],
     summary="Read project settings",
     description=(
-        "Every section with defaults filled in. `capabilities` says which fields the "
-        "Platform applies today; the rest are stored for the web app only."
+        "Every section with defaults filled in; the Platform applies every field. How an agent "
+        "works (model, literature, mode) is in the project's configuration."
     ),
     responses=SETTINGS_ERRORS,
 )

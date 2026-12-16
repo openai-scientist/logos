@@ -50,10 +50,14 @@ class Sealing:
 
 def sealing(items: list[Stored]) -> Sealing:
     """The seal of ``items`` (the record in order) and the looks taken before any seal was
-    decided that came before it. It is the first seal: the one whose part the gate keeps and a
-    publication hands on, so every reader of the seal (facts, gate, publication) reads the same."""
+    decided that came before it. It is the first seal not replaced (a seal is changed only before
+    any look, ``logos_dataset.study.check``): the one whose part the gate keeps and a publication
+    hands on, so every reader of the seal (facts, gate, publication) reads the same."""
     seals = [i for i in items if isinstance(i, Seal)]
     looks = [i for i in items if isinstance(i, Look)]
+    # a seal changed before any look replaces the one it is based on
+    replaced = {b for s in seals for b in s.based_on}
+    seals = [s for s in seals if s.id not in replaced]
     seal = seals[0] if seals else None
     before: list[Look] = []
     if seal is not None:

@@ -45,10 +45,14 @@ def known(*sources: Any) -> list[float]:
 
 
 def _readings(token: str) -> list[float]:
-    """The values a written number may mean: a comma is a decimal mark or a thousands mark."""
+    """The values a written number may mean: a comma is a decimal mark or a thousands mark, and
+    so is a dot followed by three digits (``32.950`` in Vietnamese is 32950)."""
     body = token.rstrip("%")
     readings = []
-    for text in {body.replace(",", "."), body.replace(",", "")}:
+    texts = {body.replace(",", "."), body.replace(",", "")}
+    if re.fullmatch(r"[-+]?\d{1,3}\.\d{3}", body):
+        texts.add(body.replace(".", ""))
+    for text in texts:
         try:
             readings.append(float(text))
         except ValueError:

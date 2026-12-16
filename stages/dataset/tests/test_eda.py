@@ -3,6 +3,8 @@ levels, none carrying a row of the table or telling anything of the outcome; the
 outcome opens only after the seal and a prediction, as a recorded look based on the prediction;
 the lineup hides the real chart among shuffled copies and records the pick."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -112,13 +114,13 @@ def test_the_chart_of_the_outcome_is_refused_before_the_seal(tmp_path):
     assert record.count(Look) == 0 and record.count(Prediction) == 0
 
 
-def test_the_chart_of_the_outcome_needs_a_prediction_first(tmp_path):
+def test_a_chart_of_the_outcome_without_a_prediction_says_so(tmp_path):
     checked, record, gate = _checked(tmp_path, "random:0.2")
     looks = record.count(Look)
-    for kw in ({}, {"expected": []}, {"note": "  "}):
-        with pytest.raises(eda.PredictionRequired):
-            eda.outcome_view(checked.profile, gate, p=FAST, **kw)
-    assert record.count(Look) == looks and record.count(Prediction) == 0
+    view = eda.outcome_view(checked.profile, gate, p=FAST, note="  ")
+    assert eda.NO_PREDICTION in json.dumps(view.as_dict(), default=str)
+    # the look is recorded all the same, based on the empty prediction
+    assert record.count(Look) == looks + 1 and record.count(Prediction) == 1
 
 
 def test_a_predicted_look_gives_the_chart_with_its_noise_bar(tmp_path):

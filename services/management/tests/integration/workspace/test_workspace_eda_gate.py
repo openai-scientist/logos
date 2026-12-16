@@ -129,8 +129,10 @@ async def test_a_workspace_opened_without_a_seal_opens_the_chart_with_a_predicti
         waiting = (await client.get(f"{base}/handoff/questions")).json()["data"]
         assert waiting and all(q["withheld"] for q in waiting)
 
+        # with no prediction the chart opens, labelled so
         bare = await client.post(f"{base}/eda/outcome", json={}, headers=s.headers)
-        assert bare.status_code == 422, bare.text
+        assert bare.status_code == 200, bare.text
+        assert "no prediction stated before looking" in bare.text
         opened = await client.post(
             f"{base}/eda/outcome", json={"expected": ["duration"]}, headers=s.headers
         )

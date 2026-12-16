@@ -27,7 +27,8 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.ask import OWN_WORDS_NEXT
 from management.workspace.data import fetch
 from management.workspace.data.jobs import jobs_of
-from management.workspace.data.sandbox import NO_CODE_TEXT, image
+from management.workspace.data.sandbox import NO_CODE_TEXT
+from management.workspace.sandbox import image
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
@@ -792,7 +793,7 @@ async def _datasets(harness, project_id: str) -> list[PlatformVersion]:
 async def _raw_with_intake(harness, project_id: str) -> PlatformVersion:
     """The one raw file taken in, and its Intake made by the Platform after it."""
     found = await _datasets(harness, project_id)
-    (raw,) = [v for v in found if v.kind == "raw"]
+    (raw,) = [v for v in found if v.kind == "original"]
     (intake,) = [v for v in found if v.kind == "intake"]
     assert intake.parent_version_id == raw.id
     return raw

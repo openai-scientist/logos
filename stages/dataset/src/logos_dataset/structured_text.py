@@ -16,7 +16,7 @@ the clean layer, and only once a person approved it."""
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 import numpy as np
@@ -247,6 +247,20 @@ def _key(value: Any) -> str | None:
     return text or None
 
 
+def map_once(series: pd.Series, fn: Callable[[Any], Any]) -> pd.Series:
+    """``series.map(fn)``, with ``fn`` called once per distinct value (``None`` for a missing
+    cell). Only a column of one kind of value is read so: in a mixed one 1, 1.0 and True are one
+    value to a hash but not to ``fn``, so each cell is read on its own."""
+    if series.dtype == object and pd.api.types.infer_dtype(series, skipna=True) not in (
+        "string",
+        "empty",
+    ):
+        return series.map(fn)
+    codes, distinct = pd.factorize(series, use_na_sentinel=True)
+    values = np.array([fn(v) for v in distinct] + [fn(None)], dtype=object)
+    return pd.Series(values[codes], index=series.index, dtype=object)
+
+
 # ---- the mechanical check -----------------------------------------------------------------------
 
 
@@ -255,7 +269,7 @@ def check(series: pd.Series, kind: str, spec: Mapping[str, Any], min_cell: int) 
     level out (neither placed nor named outside), or when no cell can be read. Otherwise the
     counts: cells filled, read and not read; the unreadable levels that at least ``min_cell`` rows
     hold by name, the rarer ones as counts only."""
-    keys = series.map(_key)
+    keys = map_once(series, _key)
     counts = keys.dropna().value_counts()
     unread = {
         str(level): int(n) for level, n in counts.items() if read(kind, spec, str(level)) is None
@@ -292,7 +306,7 @@ def list_items(series: pd.Series, separator: str, min_cell: int) -> list[str]:
     becomes a column; the rest are counted under ``other``."""
     spec = {"separator": separator}
     tally: dict[str, int] = {}
-    for key in series.map(_key).dropna():
+    for key in map_once(series, _key).dropna():
         for item in dict.fromkeys(_items(str(key), spec)):
             tally[item] = tally.get(item, 0) + 1
     kept = [i for i, n in tally.items() if n >= min_cell]
@@ -361,7 +375,7 @@ def apply(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) ->
     missing and is not flagged."""
     (column,) = columns
     kind, spec = str(params["kind"]), params["spec"]
-    keys = frame[column].map(_key)
+    keys = map_once(frame[column], _key)
     cache = {k: read(kind, spec, k) for k in keys.dropna().unique()}
     values = [None if k is None else cache[k] for k in keys]
     flag = pd.Series(
@@ -450,7 +464,7 @@ def candidates(raw: pd.DataFrame, columns: list[str], p: Params, based_on: list[
         cells = raw[column]
         if not (pd.api.types.is_string_dtype(cells) or cells.dtype == object):
             continue
-        levels = cells.map(_key).dropna().value_counts()
+        levels = map_once(cells, _key).dropna().value_counts()
         if levels.empty or (len(levels) > p.max_levels and not _many_structured(levels)):
             continue  # nothing filled, or free text and names
         found_signals = signals(levels, p.max_levels, p.min_cell)

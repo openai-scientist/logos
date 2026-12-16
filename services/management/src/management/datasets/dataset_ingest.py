@@ -46,14 +46,16 @@ class StoredCsv:
     # The kind of file uploaded, as `data.types` names it; None for rows read from a connection.
     file_type: str | None = None
     source_details: dict[str, Any] | None = None
+    # The columns whose first rows hold a value that reads as personal (``preview``).
+    personal_values: list[str] = field(default_factory=list)
     # What the audit event says about the source, beyond its type.
     audit_details: dict[str, Any] = field(default_factory=dict)
     # The normalised content hash of a delimited text file (`logos_contract.data_content`); None
     # for any other format.
     content_sha256: str | None = None
-    # The Intake built from the stored file before the version is recorded; None when there is
-    # none (a zip file, or one the data core cannot give back cell by cell).
-    intake: IntakeResult | None = None
+    # The Intakes built from the stored file before the version is recorded (one per sheet of a
+    # workbook); none for a zip file, or one the data core cannot give back cell by cell.
+    intakes: list[IntakeResult] = field(default_factory=list)
 
 
 async def with_intake(
@@ -61,7 +63,7 @@ async def with_intake(
 ) -> StoredCsv:
     """The stored file with its Intake, built before any lock is taken."""
     found = await prepare_intake(db, store, project_id, csv.storage_key, csv.stored.sha256)
-    return replace(csv, intake=found)
+    return replace(csv, intakes=found)
 
 
 def storage_key(
@@ -246,6 +248,9 @@ def _version(dataset_id: UUID, number: int, csv: StoredCsv, user_id: UUID) -> Da
         version_number=number,
         storage_key=csv.storage_key,
         original_filename=csv.filename,
+        name_suggestion={"status": "pending", "attempts": 0}
+        if csv.source_type == "upload"
+        else None,
         size_bytes=csv.stored.size_bytes,
         sha256=csv.stored.sha256,
         content_sha256=csv.content_sha256,
@@ -253,6 +258,8 @@ def _version(dataset_id: UUID, number: int, csv: StoredCsv, user_id: UUID) -> Da
         column_names=csv.summary.column_names,
         source_type=csv.source_type,
         source_details=csv.source_details,
+        exceptions=csv.summary.exceptions or None,
+        personal_values=csv.personal_values or None,
         created_by_user_id=user_id,
     )
 
@@ -404,12 +411,15 @@ async def append_version(
     return version
 
 
-async def _add_intake(db: AsyncSession, raw: DatasetVersion, csv: StoredCsv, user_id: UUID) -> None:
-    """The raw file's Intake, recorded after it (its parent) when the core built one."""
-    if csv.intake is None:
+async def _add_intake(
+    db: AsyncSession, original: DatasetVersion, csv: StoredCsv, user_id: UUID
+) -> None:
+    """The original file's Intakes, recorded after it (their parent) when the core built them."""
+    if not csv.intakes:
         return
     await db.flush()
-    db.add(intake_version(raw, csv.intake, user_id))
+    for intake in csv.intakes:
+        db.add(intake_version(original, intake, user_id))
 
 
 async def _add_version(
@@ -424,7 +434,7 @@ async def _add_version(
     """The next version number is given out under the project lock the caller holds."""
     newest = await db.scalar(
         select(func.max(DatasetVersion.version_number)).where(
-            DatasetVersion.dataset_id == dataset_id, DatasetVersion.kind == "raw"
+            DatasetVersion.dataset_id == dataset_id, DatasetVersion.kind == "original"
         )
     )
     version = _version(dataset_id, int(newest or 0) + 1, csv, user_id)

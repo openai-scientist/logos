@@ -86,7 +86,12 @@ async def load_integrations(db, box) -> dict[str, SecretStr]:
                 "An admin needs to enter it again.",
             )["value"]
         )
-        for row in await db.scalars(select(IntegrationSecret))
+        for row in await db.scalars(
+            # Embedding providers' keys are for the Papers service only.
+            select(IntegrationSecret).where(
+                ~IntegrationSecret.name.startswith("embedding_", autoescape=True)
+            )
+        )
     }
 
 

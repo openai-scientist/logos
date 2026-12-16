@@ -142,7 +142,12 @@ class MultiSourceSearch:
         order, so the result is the same as asking one after another.
         A source that is not asked (``skipped``) is stated once, not once for each string."""
         before = published_before or self._published_before
-        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
+        asked = [
+            p
+            for p in self._providers
+            if sources is None or any(p.name in sources.get(q, ()) for q in queries)
+        ]
+        report = SearchReport(per_source={p.name: SourceStats() for p in asked})
         answers: dict[tuple[str, str], list[Paper]] = {}
 
         async def ask(provider: Provider) -> None:
@@ -198,11 +203,11 @@ class MultiSourceSearch:
                 except Exception:  # noqa: BLE001 - early work never breaks the search
                     logger.warning("on_source failed for %s", provider.name, exc_info=True)
 
-        await asyncio.gather(*(ask(p) for p in self._providers))
+        await asyncio.gather(*(ask(p) for p in asked))
         collected: list[Paper] = []
         for query in queries:
             counts = report.per_query.setdefault(query, {})
-            for provider in self._providers:
+            for provider in asked:
                 if (papers := answers.get((query, provider.name))) is None:
                     continue
                 counts[provider.name] = len(papers)
@@ -265,17 +270,24 @@ class MultiSourceSearch:
         return papers
 
     async def chase(
-        self, seeds: Sequence[tuple[str, str]], directions: Sequence[str], *, limit: int
+        self,
+        seeds: Sequence[tuple[str, str]],
+        directions: Sequence[str],
+        *,
+        limit: int,
+        only: Collection[str] | None = None,
     ) -> SearchReport:
         """The citations of the seeds, a (record id, DOI) each: for every direction
         (``references`` or ``cited_by``) the papers a source that can follow citations returns.
         Each request is a query named ``<direction>:<record id>`` in the report, like a search
-        string, so the log and the screening treat the papers as any found by a search."""
+        string, so the log and the screening treat the papers as any found by a search. ``only``
+        names the sources that may be asked; None: all."""
         before = self._published_before
-        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        finders = [p for p in self._providers if hasattr(p, "related")]
-        if not finders:
-            report.per_source[self._providers[0].name].errors.append(
+        asked = [p for p in self._providers if only is None or p.name in only]
+        report = SearchReport(per_source={p.name: SourceStats() for p in asked})
+        finders = [p for p in asked if hasattr(p, "related")]
+        if not finders and asked:
+            report.per_source[asked[0].name].errors.append(
                 "no source of this review can follow citations"
             )
         for provider in finders:
@@ -309,17 +321,21 @@ class MultiSourceSearch:
         report.papers = deduplicate([p for p in report.papers if p.title.strip()])
         return report
 
-    async def lookup(self, dois: Sequence[str]) -> SearchReport:
+    async def lookup(
+        self, dois: Sequence[str], *, only: Collection[str] | None = None
+    ) -> SearchReport:
         """The papers with these DOIs. Each DOI is asked of the providers in order until one has
         a record. A DOI no provider could give has no paper; why is in ``per_source`` errors (a
         404 is such an error), so the caller can state the gap. A provider whose circuit breaker
         is open is not asked, and the wait between requests comes only before a request sent:
         a quota that ran out would otherwise cost one wait per DOI and give nothing. A provider
         that can look up many DOIs in one request (``lookup_many``) is asked once per batch: a
-        screening round asks for up to a few hundred DOIs, and one request each cost minutes."""
+        screening round asks for up to a few hundred DOIs, and one request each cost minutes.
+        ``only`` names the sources that may be asked; None: all."""
         before = self._published_before
-        report = SearchReport(per_source={p.name: SourceStats() for p in self._providers})
-        finders = [p for p in self._providers if hasattr(p, "lookup")]
+        asked = [p for p in self._providers if only is None or p.name in only]
+        report = SearchReport(per_source={p.name: SourceStats() for p in asked})
+        finders = [p for p in asked if hasattr(p, "lookup")]
         found: dict[str, Paper] = {}
         calls = 0
 

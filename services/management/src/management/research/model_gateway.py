@@ -14,12 +14,12 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import httpx
-from logos_agent import AgentConfig, ConfigError
 from logos_contract import ModelConfig, Models
 from pydantic import SecretStr
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.configuration.agent_models import explore_config
 from management.datasets.governance import versions_allowed
 
 # GATEWAY_PATH and revoke_lease are imported from here by the router and the explorations.
@@ -197,18 +197,20 @@ async def _pinned_versions(db: AsyncSession, workspace: Workspace) -> list:
     return found
 
 
-def _workspace_model() -> ModelConfig:
-    """The model a Workspace's turns use (``AgentConfig.from_env``), as a provider config."""
-    agent = AgentConfig.from_env()
+async def _workspace_model(db: AsyncSession, app_state) -> ModelConfig | None:
+    """The model Explore's turns use, as a provider config (``explore_config``)."""
+    config = await explore_config(db, getattr(app_state, "secret_box", None))
+    if config is None:
+        return None
     return ModelConfig(
         provider="openai_compatible",
-        base_url=agent.base_url,
-        model=agent.model,
-        api_key=SecretStr(agent.api_key),
+        base_url=config.base_url,
+        model=config.model,
+        api_key=SecretStr(config.api_key),
     )
 
 
-async def _admit_workspace(db: AsyncSession, lease: ModelLease) -> ModelConfig:
+async def _admit_workspace(db: AsyncSession, app_state, lease: ModelLease) -> ModelConfig:
     if lease.role != EXPLORE_ROLE:
         raise LeaseRefused(401, "invalid_api_key", "This model lease is not known")
     workspace = await db.get(Workspace, lease.workspace_id)
@@ -220,10 +222,10 @@ async def _admit_workspace(db: AsyncSession, lease: ModelLease) -> ModelConfig:
         raise LeaseRefused(
             403, "data_use_denied", "The Workspace's data has no data-use grant in force"
         )
-    try:
-        return _workspace_model()
-    except ConfigError as exc:
-        raise LeaseRefused(403, "credential_unavailable", "The model key is not available") from exc
+    config = await _workspace_model(db, app_state)
+    if config is None:
+        raise LeaseRefused(403, "credential_unavailable", "The model key is not available")
+    return config
 
 
 async def admit_call(db: AsyncSession, app_state, token: str, role: str):
@@ -239,7 +241,7 @@ async def admit_call(db: AsyncSession, app_state, token: str, role: str):
         raise LeaseRefused(401, "invalid_api_key", "This model lease has ended")
     ttl = timedelta(seconds=app_state.settings.model_gateway_lease_ttl_seconds)
     if lease.workspace_id is not None:
-        config = await _admit_workspace(db, lease)
+        config = await _admit_workspace(db, app_state, lease)
         lease.expires_at, lease.last_used_at = now + ttl, now
         return lease, config, f"workspace:{lease.id}"
     run = await db.get(ResearchRun, lease.research_run_id)

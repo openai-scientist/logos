@@ -18,6 +18,7 @@
 - **The label** counts the unknown findings that touch the views as they are now
   (``coverage.columns_in_use``), also those made after the verification.
 - **Constraints from the roles**: a column of role ``unit`` hands on ``split_by_group``, one of role
+  ``unit`` or ``identifier`` a ``forbidden_column`` (a name is no predictor), one of role
   ``time`` ``keep_row_order`` and ``time_index``, one of role ``weight`` ``weights`` and those of
   roles ``stratum`` and ``cluster`` ``survey_design``, whatever the seal; they follow the roles as
   they stand now, so a role changed hands on the new one only.
@@ -87,6 +88,7 @@ SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
 #: Why another column declared an outcome is handed on as a forbidden predictor.
 OTHER_OUTCOME = "another outcome of the study"
+NAMES_A_UNIT = "names the case a row belongs to, measures nothing of it"
 WITHHELD = "withheld until a prediction opens the chart of the outcome (eda/outcome)"
 
 #: What each kind of constraint asks of the stages after this one.
@@ -182,6 +184,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
     "treat": (
         ("decided", "every error, every code among the values and repeated rows have a decision"),
         ("none_pending", "no step waits for the researcher"),
+        ("rebuilt", "the recipe rebuilds from the original file and its steps hold"),
     ),
     "explore": (
         ("explored", "the data was explored with methods checked against chance"),
@@ -192,6 +195,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
             "what carries the outcome is handed on, each pattern tested against another "
             "explanation",
         ),
+        ("patterns_assessed", "every pattern is assessed in the candidate registry"),
         ("metric_settled", "how a class outcome is scored, and against what, is settled"),
     ),
     "verify": (
@@ -382,6 +386,42 @@ class HandedDecision(_Strict):
     reason: str
 
 
+class HandedUnderstanding(_Strict):
+    """The data context as settled (``DataContext``): the domain and whether a document or the
+    researcher gave it or the agent inferred it, how certain, the datasheet, what stays unknown
+    and what it implies, and what was done to the data before it came (``raw`` only on
+    evidence, ``unknown`` without)."""
+
+    context: str
+    domain: str
+    domain_source: Literal["documented", "inferred"]
+    certainty: str
+    datasheet: dict[str, str]
+    unknowns: list[dict[str, str]]
+    history: Literal["raw", "cleaned", "unknown"]
+    prior_processing: list[dict[str, Any]]
+    items: list[dict[str, Any]] = []
+
+
+class HandedCandidate(_Strict):
+    """A pattern in the registry of candidates, traced to the run that found it: its status, why
+    and on what evidence, its claim against chance. ``opportunity`` marks one worth a research
+    question; none is a research question by itself."""
+
+    id: str
+    description: str
+    columns: list[str]
+    run: str
+    size: int = Field(ge=0)
+    reads_outcome: bool
+    claim: str
+    status: str
+    reason: str | None = None
+    evidence: list[str] = []
+    duplicate_of: str | None = None
+    question: str | None = None
+
+
 class Handoff(_Strict):
     """The handoff document, version ``HANDOFF_VERSION``."""
 
@@ -404,6 +444,11 @@ class Handoff(_Strict):
     candidate_questions: list[CandidateQuestion]
     limitations: list[HandedLimitation]
     decisions: list[HandedDecision] = []
+    understanding: HandedUnderstanding | None = None
+    candidates: list[HandedCandidate] = []
+    #: the candidates marked ``opportunity``, by id: the map of research directions the data
+    #: opens, each traced to its pattern and run in ``candidates``. Leads, not questions.
+    opportunities: list[str] = []
 
 
 #: The JSON Schema of the handoff document, generated from ``Handoff``.
@@ -683,6 +728,30 @@ def _verification(cleaning: Cleaning, version: CleanVersion) -> Verification | N
 #: A code the recipe takes out as missing for a reason not known: what it stood for is a limit of
 #: its columns that the next stage reads.
 CODE_MEANING_UNKNOWN = "code_meaning_unknown"
+
+
+#: A step applied on an assumption (it cites no evidence): what it assumed is a limit of its
+#: columns, however it was approved.
+TREATED_ON_ASSUMPTION = "treated_on_assumption"
+
+
+def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
+    """The limitations the steps of ``version``'s recipe carry, worked out from the steps so they
+    hold exactly while the steps do: a code taken out for a reason not known
+    (``unknown_codes``), and every step applied on an assumption."""
+    steps = {s.id: s for s in cleaning.steps()}
+    assumed = [
+        {
+            "id": f"{TREATED_ON_ASSUMPTION}-{entry['step']}",
+            "kind": TREATED_ON_ASSUMPTION,
+            "text": f"{entry['kind']} on {', '.join(entry['columns'])} rests on an assumption, "
+            f"not on evidence: {steps[entry['step']].reason}",
+            "columns": list(entry["columns"]),
+        }
+        for entry in version.recipe
+        if entry["step"] in steps and steps[entry["step"]].basis == "assumption"
+    ]
+    return unknown_codes(version) + assumed
 
 
 def unknown_codes(version: CleanVersion) -> list[dict[str, Any]]:
@@ -968,7 +1037,7 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
             "limitation": x["id"],
             "why": x["text"],
         }
-        for x in unknown_codes(version)
+        for x in recipe_limitations(cleaning, version)
     ]
     return {"level": reached, "levels": levels, "scoped": scoped}
 
@@ -1042,7 +1111,9 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
                 "columns": columns,
                 "value": value,
                 "binding": kind in BINDING,
-                "rule": RULES[kind],
+                "rule": "never use as a predictor: " + NAMES_A_UNIT
+                if kind == "forbidden_column"
+                else RULES[kind],
                 "based_on": based_on,
                 **_settled(
                     unconfirmed[0] if unconfirmed else (roles[0].confirmed_by if roles else None)
@@ -1082,6 +1153,8 @@ def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]
     strata, clusters = having("stratum"), having("cluster")
     if units:
         out.append(("split_by_group", units, None, based(units)))
+    for column in having("unit", "identifier"):  # a name is no predictor, whatever the seal
+        out.append(("forbidden_column", [column], {"why": NAMES_A_UNIT}, based([column])))
     if times:
         out.append(("keep_row_order", times[:1], None, based(times[:1])))
         out.append(("time_index", times, None, based(times)))
@@ -1143,7 +1216,7 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
             {"id": x.id, "kind": x.kind, "text": x.text, "columns": list(x.columns)}
             for x in cleaning.limitations()
         ]
-        + unknown_codes(version),
+        + recipe_limitations(cleaning, version),
         "decisions": decisions(cleaning),
         "verification": None
         if checked is None
@@ -1158,11 +1231,73 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
             if q["answer"] is None and not q["withheld"]
         ],
         "candidate_questions": [*Exploration(cleaning).questions(), *_raised(cleaning)],
+        "understanding": understanding(cleaning),
+        "candidates": [
+            {
+                "id": p.id,
+                "description": p.description,
+                "columns": list(p.columns),
+                "run": p.run,
+                "size": p.size,
+                "reads_outcome": p.reads_outcome,
+                "claim": p.claim,
+                "status": p.status,
+                "reason": p.status_reason,
+                "evidence": list(p.status_evidence),
+                "duplicate_of": p.duplicate_of,
+                "question": p.question,
+            }
+            for p in Exploration(cleaning).patterns()
+        ],  # fmt: skip
+        "opportunities": [
+            p.id for p in Exploration(cleaning).patterns() if p.status == "opportunity"
+        ],
     }
     errors = schema_errors(document)
     if errors:  # a document of the core that breaks its own schema is a bug, not a refusal
         raise AssertionError("; ".join(errors))
     return document
+
+
+def _rebuilt(
+    cleaning: Cleaning, steps: list[Step], verifications: list[Verification]
+) -> dict[str, Any]:
+    """Whether the recipe the treatment left was built again from the original file and its
+    steps hold (the ``rebuild`` and ``steps`` conditions of ``verify``), on the latest clean
+    version; nothing to rebuild while no step is applied."""
+    if not any(s.state == "approved" for s in steps):
+        return _criterion("pass", "no step applied: nothing to rebuild")
+    head = cleaning.head()
+    checked = [v for v in verifications if v.clean_version == head.id]  # type: ignore[attr-defined]
+    if not checked:
+        return _criterion("unknown", "the latest recipe was not verified", clean_version=head.id)
+    last = checked[-1]
+    held = {c["name"]: c["holds"] for c in last.conditions}  # type: ignore[attr-defined]
+    if held.get("rebuild") and held.get("steps"):
+        return _criterion("pass", "the recipe rebuilds and its steps hold", verification=last.id)
+    return _criterion(
+        "fail", "the recipe does not rebuild or a step does not hold", verification=last.id
+    )
+
+
+def understanding(cleaning: Cleaning) -> dict[str, Any] | None:
+    """The settled data context as the handoff carries it; None before one is settled."""
+    from logos_dataset.context import context_of
+
+    made = context_of(cleaning.record)
+    if made is None:
+        return None
+    return {
+        "context": made.id,
+        "domain": made.domain,
+        "domain_source": made.domain_source,
+        "certainty": made.certainty,
+        "datasheet": dict(made.datasheet),
+        "unknowns": list(made.unknowns),
+        "history": made.history,
+        "prior_processing": list(made.prior_processing),
+        "items": list(made.understanding),
+    }
 
 
 # ---- progress -----------------------------------------------------------------------------------
@@ -1186,7 +1321,7 @@ def _rows(
     """Each phase's criteria (key -> state, reason, evidence), whether it started, and its
     counts. Every state is read from the record."""
     from logos_data.objects import Run
-    from logos_dataset.context import context_of
+    from logos_dataset.context import context_of, understood
     from logos_dataset.coverage import unchecked
     from logos_dataset.dictionary import meanings, roles_of
 
@@ -1272,6 +1407,7 @@ def _rows(
         if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
     ]  # fmt: skip
     unchallenged = [p for p in patterns if p.reads_outcome and p.challenge_run is None]
+    unassessed = [p for p in patterns if p.status == "pending"]
     outcome_read = bool(outcome_looks) or any(r.reads_outcome for r in runs.values())
     # the verification of the recipe now (an older pass says nothing of later steps); its
     # integrity is what blocks, the rest of it is carried to the handoff as limitations: no
@@ -1361,9 +1497,15 @@ def _rows(
                     else _criterion("unknown", "what one row is, is not settled")
                 ),
                 "context_settled": (
-                    _criterion("pass", "the data context is settled", context=context.id)
-                    if context is not None
-                    else _criterion("unknown", "no data context yet")
+                    _criterion("unknown", "no data context yet")
+                    if context is None
+                    else _criterion(
+                        "pass", "the data is understood on every topic", context=context.id
+                    )
+                    if not (open_topics := understood(context))
+                    else _criterion(
+                        "unknown", f"not concluded on: {', '.join(open_topics)}", context=context.id
+                    )
                 ),
                 "outcome_decided": (
                     _criterion("pass", f"the outcome is {cleaning.outcome}")
@@ -1449,6 +1591,7 @@ def _rows(
                         ][:20],
                     )
                 ),  # fmt: skip
+                "rebuilt": _rebuilt(cleaning, steps, verifications),
                 "none_pending": (
                     _criterion("pass", "no step waits")
                     if not pending
@@ -1512,6 +1655,17 @@ def _rows(
                         f"{len(unchallenged)} patterns about the outcome with no other "
                         "explanation tried",
                         patterns=[p.id for p in unchallenged],
+                    )
+                ),  # fmt: skip
+                "patterns_assessed": (
+                    _criterion("na", "no pattern recorded")
+                    if not patterns
+                    else _criterion("pass", f"{len(patterns)} patterns assessed")
+                    if not unassessed
+                    else _criterion(
+                        "unknown",
+                        f"{len(unassessed)} patterns still pending in the candidate registry",
+                        patterns=[p.id for p in unassessed],
                     )
                 ),  # fmt: skip
                 "metric_settled": settled(

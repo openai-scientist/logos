@@ -5,10 +5,8 @@ factory of tools) and ``read_input``, which reads the Workspace's own objects an
 versions of its inputs, and nothing else of the Study. Each event of the turn goes into the Study
 Record before it is sent (``StudyRecordPort``); the live text goes to the open streams only.
 
-The model comes from ``app.state.workspace_models`` (role → model) when set, else from the
-LOGOS_AGENT_* settings through 9Router. The critic's model is the same function's for the critic
-role, else LOGOS_AGENT_CRITIC_MODEL; with none (or the assistant's own) the critic does not run and
-the record says so.
+The models come from the Workspace's configuration (``configuration.model_of``); with no critic
+model, or the assistant's own, the critic does not run and the record says so.
 
 A turn spends the project's model budget through ``app.state.workspace_spending`` (``Spending``,
 wired by the app: this layer may not import research, which keeps the budget). Before a turn,
@@ -26,9 +24,7 @@ from uuid import UUID, uuid4
 
 from agents.extensions.memory import SQLAlchemySession
 from logos_agent import (
-    AgentConfig,
     CellDisclosure,
-    ConfigError,
     Mode,
     OpenDisclosure,
     Refused,
@@ -37,14 +33,13 @@ from logos_agent import (
     Runtime,
     SkillSource,
     ToolSpec,
-    build_model,
-    ensure_api,
     tool,
 )
 from logos_agent.events import FINISHED, PLAN_UPDATED, TOOL_STARTED, TURN_FINISHED, USAGE
 from logos_agent.events import VERSION as EVENTS_VERSION
 from logos_agent.framing import RULE as OUTSIDE_TEXT
 from logos_contract.language import DEFAULT_LANGUAGE, language_rule
+from logos_dataset.seal import UNSEALED
 from sqlalchemy import or_, select
 
 from management.core.errors import APIError
@@ -54,6 +49,7 @@ from management.workspace import context as context_engine
 from management.workspace import evidence, intake, kinds, objects, products, tutor
 from management.workspace import phases as phase_service
 from management.workspace.ask import blocked_of, with_asked_back
+from management.workspace.configuration import EXPLAIN, agent_model, in_use
 from management.workspace.data.agent import STUDY_RECORD, agent_toolkit, hanging_of
 from management.workspace.data.sandbox import INSTRUCTIONS as SANDBOX_INSTRUCTIONS
 from management.workspace.data.sandbox import OPEN_INSTRUCTIONS as OPEN_SANDBOX_INSTRUCTIONS
@@ -278,6 +274,8 @@ class WorkspaceContext:
     model: str
     #: what the model may see (``exposure.scope_of``): ``open`` or ``strict``
     scope: str = STRICT
+    #: how far the agent goes by itself, the Workspace's ``agent.mode``
+    mode: str = "together"
     design_id: str | None = None
     design_base_seq: int | None = None
     session_id: UUID | None = None
@@ -374,15 +372,28 @@ async def study_sealed(db, study_id: UUID) -> bool:
     return found is not None
 
 
+async def looked_before_seal(db, workspace_id: UUID) -> bool:
+    """Whether the outcome was read before the seal: those rows confirm nothing any more."""
+    payloads = await db.scalars(
+        select(StudyRecord.payload).where(
+            StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == "data.look"
+        )
+    )
+    return any(((p or {}).get("data") or {}).get("seal") == UNSEALED for p in payloads)
+
+
 def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
     """The most a message may claim, read from the graph: confirmatory only after the seal, when
-    no claim lowered on everything holds it back (its own or one of an input it pins) and when no
-    object of the Workspace and no input it pins carries the external label (an input unpinned
-    leaves the objects built on it); the agent never sets it."""
+    no look at the outcome came before it, when no claim lowered on everything holds it back (its
+    own or one of an input it pins) and when no object of the Workspace and no input it pins
+    carries the external label (an input unpinned leaves the objects built on it); the agent
+    never sets it."""
 
     async def claim() -> str:
         async with study_reads(context.app_state, context.workspace_id) as db:
             if not await study_sealed(db, context.study_id):
+                return "exploratory"
+            if await looked_before_seal(db, context.workspace_id):
                 return "exploratory"
             # the researcher left to the system something the whole Workspace rests on, here or
             # in a Workspace it pins an input of (as it stood at the pin)
@@ -629,17 +640,15 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         in_run = active_run is not None
         scope = await scope_of(db, workspace)
         general = await effective_section(db, workspace.project_id, "general")
+        used = await in_use(db, workspace)
+        explanation, mode = used["agent.explanation"], used["agent.mode"]
     # the researcher reads the project's language; the model is told it, never guesses it
     language = str(general.get("language") or DEFAULT_LANGUAGE)
     role = Role(session.role)
     kind = kinds.kind_of(workspace.kind)
-    model, settings = (None, None)
-    if kind.runtime_model is not None:
-        model, settings = await kind.runtime_model(app_state, role)
-    if model is None:
-        await check_api(app_state, role)
-        model = model_for(app_state, role)
-    context = _context(app_state, workspace, session, user_id, model, scope)
+    chosen = await agent_model(app_state, workspace.id, role)
+    model, settings = chosen.model, chosen.settings
+    context = _context(app_state, workspace, session, user_id, model, scope, mode)
     # every kind's agent reads the Skills of its stage, the platform's shared ones among them
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     skills = await skill_source(app_state, workspace, actor)
@@ -653,7 +662,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown, language=language,
-            in_run=in_run, model_settings=settings,
+            in_run=in_run, model_settings=settings, explanation=explanation, mode=mode,
         )  # fmt: skip
     sandbox = await data_sandbox(context)
     return build_runtime(
@@ -670,86 +679,19 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         language=language,
         in_run=in_run,
         model_settings=settings,
+        explanation=explanation,
+        mode=mode,
     )
 
 
-def model_for(app_state, role: Role):
-    factory = getattr(app_state, "workspace_models", None)
-    if factory is not None:
-        return factory(role)
-    try:
-        return build_model(AgentConfig.from_env())
-    except ConfigError as exc:
-        raise APIError(503, "AGENT_UNAVAILABLE", "The agent model is not configured") from exc
-
-
-def _config(role: Role) -> AgentConfig | None:
-    """The settings of ``role``'s model from the environment (None: no critic model)."""
-    config = AgentConfig.from_env()
-    return config if role != Role.CRITIC else config.critic()
-
-
-def settings_for(app_state, role: Role):
-    """What every call of ``role``'s model sends besides its input (``AgentConfig.
-    model_settings``: the reasoning effort, the Responses API's settings); None with the models
-    of ``app.state.workspace_models`` or nothing set."""
-    if getattr(app_state, "workspace_models", None) is not None:
-        return None
-    try:
-        config = _config(role)
-    except ConfigError:
-        return None
-    return None if config is None else config.model_settings()
-
-
-async def check_api(app_state, role: Role) -> None:
-    """Refuse at once an endpoint that does not serve the API ``LOGOS_AGENT_API`` asks for
-    (``ensure_api``), never falling back to another."""
-    if getattr(app_state, "workspace_models", None) is not None:
-        return
-    try:
-        config = _config(role)
-        if config is not None:
-            await ensure_api(config)
-    except ConfigError as exc:
-        raise APIError(503, "AGENT_UNAVAILABLE", str(exc)) from exc
-
-
-def critic_for(app_state):
-    """The critic's model, or None when no critic model is set."""
-    factory = getattr(app_state, "workspace_models", None)
-    if factory is not None:
-        return factory(Role.CRITIC)
-    try:
-        critic = AgentConfig.from_env().critic()
-    except ConfigError:
-        return None
-    return None if critic is None else build_model(critic)
-
-
-def model_name(model: Any) -> str:
-    """The name a model is known by: its ``model`` id, or its type."""
-    name = getattr(model, "model", None)
-    return name if isinstance(name, str) else type(model).__name__
-
-
-def independent_critic(app_state) -> tuple[Any, str | None, str | None]:
-    """The critic of every kind of Workspace: its model, the model's name and why the critique
-    would not be independent: ``missing`` (no critic model is set) or ``same_model`` (the
-    assistant's own); None when it is independent."""
-    critic = critic_for(app_state)
-    if critic is None:
-        return None, None, "missing"
-    try:
-        assistant = model_for(app_state, Role.ASSISTANT)
-    except APIError:
-        assistant = None
-    same = assistant is not None and model_name(assistant) == model_name(critic)
-    return critic, model_name(critic), "same_model" if same else None
-
-
 def _context(
-    app_state, workspace: Workspace, session: AgentSession, user_id: UUID, model, scope=STRICT
+    app_state,
+    workspace: Workspace,
+    session: AgentSession,
+    user_id: UUID,
+    model,
+    scope=STRICT,
+    mode: str = "together",
 ):
     return WorkspaceContext(
         app_state=app_state,
@@ -760,6 +702,7 @@ def _context(
         role=str(Role(session.role)),
         model=getattr(model, "model", None) or type(model).__name__,
         scope=scope,
+        mode=mode,
         design_id=getattr(session, "design_id", None),
         design_base_seq=getattr(session, "design_base_seq", None),
         session_id=session.id,
@@ -777,7 +720,7 @@ def build_runtime(
     session: AgentSession,
     user_id: UUID,
     *,
-    model=None,
+    model,
     sandbox: DataSandbox | None = None,
     skills: SkillSource | None = None,
     plan: list[dict[str, Any]] | None = None,
@@ -787,14 +730,17 @@ def build_runtime(
     language: str = DEFAULT_LANGUAGE,
     in_run: bool = False,
     model_settings=None,
+    explanation: str = "standard",
+    mode: str = "together",
 ):
     """The agent of a session. ``language``: what the researcher reads, the project's
     ``general.language`` (``language_rule``; none for the default, English). ``skills``: the
     Workspace's Skills from the Registry (``make_runtime`` reads them; none when not given).
-    ``run_note``: what it is told of the Run it works in (``runs.instructions_for``)."""
+    ``run_note``: what it is told of the Run it works in (``runs.instructions_for``).
+    ``explanation``: how much it explains to the researcher (``configuration.EXPLAIN``);
+    ``mode``: how far it goes by itself, the Workspace's ``agent.mode``."""
     role = Role(session.role)
-    model = model if model is not None else model_for(app_state, role)
-    context = _context(app_state, workspace, session, user_id, model, scope)
+    context = _context(app_state, workspace, session, user_id, model, scope, mode)
     kit = _kit(app_state, workspace)
     tools = [read_input_tool(context), *(kit(context) if kit else [])]
     if role == Role.TUTOR:
@@ -848,8 +794,30 @@ def build_runtime(
                 else "Open blockers stop the handoff. Other findings travel as limitations."
             )
         )
+    if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"] and role != Role.CRITIC:
+        # the handoff refuses a blocker of the independent critique nobody rechecked: the agent
+        # holds the tools that read and recheck them (its critique is started by verification)
+        from management.workspace import final_review
+
+        tools += [
+            t
+            for t in final_review.toolkit(context)
+            if t.name in ("read_review_feedback", "record_finding_recheck")
+        ]
+        instructions += (
+            "\nBefore the handoff, recheck each finding of the independent critique against the "
+            "data or a fresh check and record what you found (record_finding_recheck): fixed, "
+            "with the check that shows it; confirmed, with what the repair needs; or dismissed, "
+            "with the contrary evidence. The critique may be wrong, and so may you."
+        )
+    if in_run and role != Role.CRITIC and workspace.kind != "explore":
+        from management.workspace import configuration_proposal
+
+        tools += configuration_proposal.toolkit(context)
     if (rule := language_rule(language)) is not None:
         instructions = f"{instructions}\n\n{rule}"
+    if role != Role.CRITIC and (depth := EXPLAIN.get(explanation)) is not None:
+        instructions = f"{instructions}\n\n{depth}"
     # a tool waits while a question it depends on is put off, whatever the Workspace's kind
     workspace_questions = kit is not None and context.design_id is None
     blocked = blocked_of(app_state, workspace.id) if workspace_questions else None
@@ -863,7 +831,7 @@ def build_runtime(
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_service.reader(app_state, workspace.id, actor)
             tools += phase_service.toolkit(context)
-            settle = hanging_of(app_state, workspace.id, actor, session.mode, phase)
+            settle = hanging_of(app_state, workspace.id, actor, mode, phase)
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
@@ -872,7 +840,7 @@ def build_runtime(
         if not by_code:
             tools += phase_service.toolkit(context)
         if phased is not None and workspace.kind != "question" and not by_code:
-            settle = phase_service.going_on(session.mode, phase, phased.keys[-1])
+            settle = phase_service.going_on(mode, phase, phased.keys[-1])
 
     if workspace_questions and role != Role.CRITIC:
         # a question the researcher asked back about is asked again before the turn ends
@@ -898,7 +866,7 @@ def build_runtime(
         sandbox=sandbox.sandbox() if sandbox is not None and sandbox.available else None,
         record=StudyRecordPort(context),
         disclosure=OpenDisclosure() if scope == OPEN else CellDisclosure(),
-        mode=Mode(session.mode),
+        mode=Mode(mode),
         role=role,
         skills=skills,
         claim=claim_of(context),
@@ -909,9 +877,7 @@ def build_runtime(
         plan=plan,
         blocked=blocked,
         settle=settle,
-        model_settings=model_settings
-        if model_settings is not None
-        else settings_for(app_state, role),
+        model_settings=model_settings,
         phase=phase,
     )
     holder.append(runtime)
@@ -953,9 +919,7 @@ def _tutor_runtime(
         # budget is checked before each question (``ensure_turn_allowed``)
         budget=None,
         session=memory_of(app_state, session.id),
-        model_settings=model_settings
-        if model_settings is not None
-        else settings_for(app_state, Role.TUTOR),
+        model_settings=model_settings,
         phase=phase,
     )
 

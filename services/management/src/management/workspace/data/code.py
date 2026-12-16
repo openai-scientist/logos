@@ -21,6 +21,8 @@ from agents.sandbox import Manifest
 from agents.sandbox.entries import File
 from logos_dataset.steps import UNAVAILABLE, CodeRunner, StepRefused
 
+from management.workspace.sandbox import client_and_options, registry
+
 TIMEOUT_SECONDS = 300
 TABLE, CODE, PARTS, SCRIPT = "table.parquet", "step.py", "parts.json", "run_step.py"
 RUN = """\
@@ -69,8 +71,6 @@ async def _run(found, table: pd.DataFrame, code: str, parts: list[list[int]]) ->
         SCRIPT: File(content=RUN.encode()),
     }
     session = await client.create(manifest=Manifest(entries=entries), options=options)
-    from management.workspace.data.sandbox import registry  # it imports this module
-
     held = registry()
     container = getattr(getattr(session, "state", None), "container_id", None)
     if container:
@@ -101,7 +101,6 @@ def runner(app_state, loop: asyncio.AbstractEventLoop) -> CodeRunner:
     """The runner the core calls from a worker thread, bound to ``loop``."""
 
     def run(table: pd.DataFrame, code: str, parts: list[list[int]]) -> list[pd.DataFrame]:
-        from management.workspace.data.sandbox import client_and_options
 
         found = client_and_options(app_state)
         if found is None:

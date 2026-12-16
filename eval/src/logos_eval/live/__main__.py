@@ -138,21 +138,26 @@ def options(words: list[str]) -> tuple[list[str], bool, int]:
 
 
 def require_fake_stack() -> None:
-    """Refuse to start unless the stack's model is the fake one: no run meant to be free may
-    reach a model that costs money."""
-    seen = {
-        name: compose("exec", "-T", "management", "printenv", name).strip()
-        for name in ("LOGOS_AGENT_BASE_URL", "LOGOS_AGENT_MODEL", "LOGOS_AGENT_CRITIC_MODEL")
-    }
+    """Refuse to start unless the stack's models are the fake ones: no run meant to be free may
+    reach a model that costs money. What its agents run on is the Platform's saved profiles; the
+    environment only fills them on a first start."""
+    rows = compose(
+        "exec", "-T", "db", "psql", "-U", "platform", "-d", "platform", "-tAF", "|",
+        "-c", "select role, base_url, model from model_profiles",
+    )  # fmt: skip
+    seen = {tuple(line.strip().split("|")) for line in rows.splitlines() if line.strip()}
     expected = {
-        "LOGOS_AGENT_BASE_URL": fake_model.BASE_URL,
-        "LOGOS_AGENT_MODEL": fake_model.MODEL,
-        "LOGOS_AGENT_CRITIC_MODEL": fake_model.CRITIC_MODEL,
+        ("stage", fake_model.BASE_URL, fake_model.MODEL),
+        ("review", fake_model.BASE_URL, fake_model.CRITIC_MODEL),
     }
-    wrong = [name for name in expected if seen[name] != expected[name]]
-    if wrong:
-        asked = " ".join(f"{name}={value}" for name, value in expected.items())
-        raise BenchError(f"the stack is not on the fake model: start it with {asked}")
+    if seen != expected:
+        asked = (
+            f"LOGOS_AGENT_BASE_URL={fake_model.BASE_URL} LOGOS_AGENT_MODEL={fake_model.MODEL} "
+            f"LOGOS_AGENT_CRITIC_MODEL={fake_model.CRITIC_MODEL}"
+        )
+        raise BenchError(
+            f"the stack is not on the fake model: start it on an empty database with {asked}"
+        )
 
 
 def server_faults(since: str) -> list[str]:

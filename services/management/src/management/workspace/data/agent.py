@@ -37,9 +37,12 @@ import dataclasses
 import inspect
 import io
 import json
+import logging
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
+from fastapi.concurrency import run_in_threadpool
 from logos_agent import (
     Option,
     Refused,
@@ -60,11 +63,13 @@ from logos_dataset.dictionary import (
     roles_of,
 )
 from logos_dataset.explain import SENTENCES
+from logos_dataset.rebuild import readable_from_bytes
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from management.core.sessions import Principal
 from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
+from management.datasets.intake import raw_bytes
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
@@ -259,6 +264,33 @@ DOCUMENT_SOURCE = "catalogue"
 ANSWER_SOURCE = "researcher"  # the researcher's answer to a question, kept to be quoted
 MESSAGE = "message"  # evidence that quotes what the researcher wrote in a message
 MESSAGE_SOURCE = "researcher_message"  # that message, kept as a document to be quoted
+
+
+logger = logging.getLogger(__name__)
+
+#: The first lines of each other sheet ``data_sheets`` gives: enough to tell notes from a table.
+SHEET_DOCUMENT_LINES = 60
+
+
+async def _sheet_documents(store, original, sheet: str) -> list[dict[str, Any]]:
+    """The text of every sheet of a workbook but ``sheet``, its first lines and how many it has;
+    none for any other file or an original that cannot be read."""
+    if not sheet or original is None or original.storage_key is None:
+        return []
+    try:
+        data = await raw_bytes(store, original.storage_key)
+        read = await run_in_threadpool(
+            readable_from_bytes, data, PurePosixPath(original.storage_key).name, None, sheet
+        )
+    except Exception as error:  # the message may quote a cell: only its kind is logged
+        logger.info("sheets not read as documents: %s", type(error).__name__)
+        return []
+    documents = []
+    for name, text in read.documents:
+        lines = text.splitlines()
+        shown = "\n".join(lines[:SHEET_DOCUMENT_LINES])
+        documents.append({"sheet": name, "lines": len(lines), "text": shown})
+    return documents
 
 
 def _text(value: Any) -> str:
@@ -1210,24 +1242,25 @@ def agent_toolkit(context) -> list[ToolSpec]:
         words=["above_noise", "columns"],
         title="Chart the relation with the outcome (after the prediction)",
     )
-    async def data_outcome_chart(prediction: str, expected: list[str] | None = None) -> Result:
-        """The chart of each column's relation with the outcome against the noise bar. First ask
-        the researcher what they expect (ask_researcher): two or three specific predictions, each
-        a list of the columns expected to relate, as options (the card adds Other); ``prediction``
-        is the label they chose, word for word, and ``expected`` the columns of that prediction.
-        Without that answer it is refused and no chart is made."""
+    async def data_outcome_chart(prediction: str = "", expected: list[str] | None = None) -> Result:
+        """The chart of each column's relation with the outcome against the noise bar. Better
+        first ask the researcher what they expect (ask_researcher): two or three specific
+        predictions, each a list of the columns expected to relate, as options (the card adds
+        Other); ``prediction`` is the label they chose, word for word, and ``expected`` the
+        columns of that prediction. Without a prediction the chart is made all the same and
+        labelled "no prediction stated before looking"."""
         if await run(lambda r: service.cleaning(r).outcome) is None:
             raise Refused(
                 "no outcome is declared: ask the researcher which column it is (options: the "
                 "candidate columns, 'no outcome yet, keep exploring'; the card adds Other), then "
                 "settle it with data_confirm_role"
             )
-        if not prediction.strip() or not await answered(
+        if prediction.strip() and not await answered(
             context.app_state, context.workspace_id, prediction
         ):
             raise Refused(
-                "no prediction: ask the researcher what they expect of the outcome "
-                "(ask_researcher) and pass their answer"
+                "a prediction is the researcher's answer word for word: ask them "
+                "(ask_researcher) and pass it, or leave it out"
             )
         view = await run(
             lambda r: service.outcome(r, list(expected or []), prediction, allow_unsealed=True)
@@ -1359,6 +1392,48 @@ def agent_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["sheets"],
+        title="List the sheets of the workbook",
+    )
+    async def data_sheets() -> Result:
+        """The tables of the original this Workspace was opened from: for a workbook, one per
+        sheet that reads as a table (its name, rows, columns, version id), and which one is open.
+        No sheet is joined to another. ``documents`` holds the text of every other sheet, its
+        first lines: read a codebook or notes sheet there as a document of the original, not as a
+        table. When another sheet looks like the study's main table, say why to the researcher,
+        who opens a Workspace on it."""
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            latest = await latest_revision(db, workspace)
+            opened = (
+                await db.get(PlatformVersion, latest.opened_from_version_id)
+                if latest is not None and latest.opened_from_version_id
+                else None
+            )
+            if opened is None or opened.kind != "intake":
+                return Result({"sheets": []})
+            siblings = await db.scalars(
+                select(PlatformVersion)
+                .where(
+                    PlatformVersion.parent_version_id == opened.parent_version_id,
+                    PlatformVersion.kind == "intake",
+                )
+                .order_by(PlatformVersion.created_at)
+            )
+            sheets = [
+                {"sheet": v.sheet, "rows": v.row_count, "columns": v.column_names,
+                 "version": str(v.id), "open": v.id == opened.id}
+                for v in siblings
+            ]  # fmt: skip
+            original = await db.get(PlatformVersion, opened.parent_version_id)
+        documents = await _sheet_documents(context.app_state.file_store, original, opened.sheet)
+        found = {"sheets": sheets, "documents": documents}
+        return Result(found, words=["sheets", json.dumps(found)])
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["taken_in", "rows", "findings"],
         title="Download dataset {key}",
     )
@@ -1477,6 +1552,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         alternatives_json: str = "[]",
         datasheet_json: str = "{}",
         reason: str = "",
+        unknowns_json: str = "[]",
+        history: str = "unknown",
+        history_evidence_json: str = "[]",
+        prior_processing_json: str = "[]",
+        understanding_json: str = "[]",
     ) -> Result:
         """Settle the context of the data yourself (no one has to confirm it): the domain, the
         evidence (a JSON list of items, each {"ref": ...}: "column:<name>", a finding id, a
@@ -1486,41 +1566,77 @@ def agent_toolkit(context) -> list[ToolSpec]:
         (JSON list of {"reading", "why_not"}), certainty "settled" or "uncertain" (the evidence
         leaves it open, the researcher could not say), and the datasheet (JSON object of
         creator, purpose, funding, unit_of_observation, sampling, collection, time_and_place,
-        intended_uses; leave out what nobody knows). Read the Skill dataset-context first."""
+        intended_uses; leave out what nobody knows). unknowns_json: what stays open after you
+        searched, each {"what", "implication"}; an uncertain context names one at least.
+        history: what was done to the data before it came, apart from how clean it is: "raw"
+        only when a document or the researcher says the file is the source as collected
+        (history_evidence_json: those items; no trace of processing is not evidence),
+        "cleaned" when prior_processing_json names an operation done before it came, each
+        {"operation", "evidence": [items]}, else "unknown". understanding_json: your
+        understanding of the data, one item per topic (domain, environment, entity,
+        observation_unit, data_generation, attribute_semantics, provenance,
+        potential_problems), each {"topic", "conclusion", "evidence": [items], "confidence":
+        high|medium|low, "unknowns": [...], "implication"}: what you concluded, on what, how
+        sure, what stays open, what it means for the analysis. Short of high confidence, name
+        the unknowns; a topic nobody can answer is concluded so, on the search you made. Each
+        version replaces the last: give every topic you concluded. Read the Skill
+        dataset-context first."""
         try:
             evidence = json.loads(evidence_json or "[]")
             alternatives = json.loads(alternatives_json or "[]")
             datasheet = json.loads(datasheet_json or "{}")
+            unknowns = json.loads(unknowns_json or "[]")
+            said = json.loads(history_evidence_json or "[]")
+            prior = json.loads(prior_processing_json or "[]")
+            topics = json.loads(understanding_json or "[]")
         except ValueError as error:
-            raise Refused("evidence_json, alternatives_json and datasheet_json are JSON") from error
-        if not isinstance(evidence, list) or not all(isinstance(e, dict) for e in evidence):
-            raise Refused("evidence_json is a list of objects with a ref")
-        kept: list[dict[str, Any]] = []
-        answers: list[tuple[str, str]] = []
-        for item in evidence:
-            target = str(item.get("ref") or "")
-            if target.startswith("answer:"):
-                call_id = target.removeprefix("answer:")
-                answers.append((call_id, await answer_text(call_id)))
-            if target == MESSAGE:
-                item = await quoted(item)
-            kept.append(item)
+            raise Refused(
+                "evidence_json, alternatives_json, datasheet_json, unknowns_json, "
+                "history_evidence_json, prior_processing_json and understanding_json are JSON"
+            ) from error
+        lists = (evidence, said, prior, unknowns, topics)
+        if not all(isinstance(x, list) and all(isinstance(e, dict) for e in x) for x in lists):
+            raise Refused("each JSON list holds objects")
+        answers: dict[str, str] = {}
 
-        def settle(r):
-            items = []
-            for item in kept:
+        async def kept_of(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            out = []
+            for item in items:
                 target = str(item.get("ref") or "")
                 if target.startswith("answer:"):
                     call_id = target.removeprefix("answer:")
-                    text = dict(answers)[call_id]
-                    doc = add_document(r, f"researcher answer {call_id}", text, ANSWER_SOURCE)
-                    item = {**item, "ref": doc.sha256}
-                items.append(item)
+                    answers[call_id] = await answer_text(call_id)
+                if target == MESSAGE:
+                    item = await quoted(item)
+                out.append(item)
+            return out
+
+        kept = await kept_of(evidence)
+        said = await kept_of(said)
+        prior = [{**p, "evidence": await kept_of(list(p.get("evidence") or []))} for p in prior]
+        topics = [{**t, "evidence": await kept_of(list(t.get("evidence") or []))} for t in topics]
+
+        def settle(r):
+            def stored(items):
+                out = []
+                for item in items:
+                    target = str(item.get("ref") or "")
+                    if target.startswith("answer:"):
+                        call_id = target.removeprefix("answer:")
+                        text = answers[call_id]
+                        doc = add_document(r, f"researcher answer {call_id}", text, ANSWER_SOURCE)
+                        item = {**item, "ref": doc.sha256}
+                    out.append(item)
+                return out
+
             return service.settle_data_context(
-                r, by, domain=domain, certainty=certainty, evidence=items,
+                r, by, domain=domain, certainty=certainty, evidence=stored(kept),
                 alternatives=alternatives if isinstance(alternatives, list) else [],
                 datasheet=datasheet if isinstance(datasheet, dict) else {},
-                reason=reason or None,
+                reason=reason or None, unknowns=unknowns, history=history,
+                history_evidence=stored(said),
+                prior_processing=[{**p, "evidence": stored(p["evidence"])} for p in prior],
+                understanding=[{**t, "evidence": stored(t["evidence"])} for t in topics],
             )  # fmt: skip
 
         made = await run(settle)
@@ -1784,7 +1900,10 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
     async def hanging() -> str | None:
         jobs = jobs_of(app_state)
         steps = await jobs.run(app_state, workspace_id, service.steps, actor)
-        features = await jobs.run(app_state, workspace_id, service.features, actor)
+        try:
+            features = await jobs.run(app_state, workspace_id, service.features, actor)
+        except CleaningError:
+            features = []  # no table is loaded yet: nothing can have been proposed
         asks = [
             f"data_approve_step(step_id={x['id']})" for x in steps if x.get("state") == "proposed"
         ] + [
@@ -1799,9 +1918,10 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
             now = await now if inspect.isawaitable(now) else now
             return None if now is None or now.key == "handoff" else GO_ON.format(phase=now.key)
         return (
-            "You proposed these and did not ask the researcher to decide them: "
+            "You proposed these and did not decide them: "
             + "; ".join(asks)
-            + ". Call each now, so the researcher chooses on a card; do not end the turn before."
+            + ". Call each now (what the Workspace's mode leaves to the researcher waits for them "
+            "on a card); do not end the turn before."
         )
 
     return hanging
@@ -1874,10 +1994,14 @@ async def _take_in(
             csv=csv,
             request_id=None,
         )
+        # a workbook has an Intake per sheet: the first is opened, the others stay listed
         intake = await db.scalar(
-            select(PlatformVersion).where(
+            select(PlatformVersion)
+            .where(
                 PlatformVersion.parent_version_id == version.id, PlatformVersion.kind == "intake"
             )
+            .order_by(PlatformVersion.created_at)
+            .limit(1)
         )
         if intake is None:
             return version.id, data, filename

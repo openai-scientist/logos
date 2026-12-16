@@ -11,8 +11,9 @@ SCHEMA = "logos.workspace-product/1"
 
 
 def sha256(value: Any) -> str:
-    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
-                      allow_nan=False)
+    text = json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -32,7 +33,10 @@ class ProductDraft:
 
 
 def seal_product(
-    draft: ProductDraft, *, product: dict[str, Any], producer: dict[str, Any],
+    draft: ProductDraft,
+    *,
+    product: dict[str, Any],
+    producer: dict[str, Any],
 ) -> dict[str, Any]:
     body = {"schema_version": SCHEMA, "product": product, "producer": producer, **asdict(draft)}
     # Detach caller-owned settings so later edits cannot change a published manifest in memory.

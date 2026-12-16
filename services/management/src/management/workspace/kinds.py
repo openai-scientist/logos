@@ -55,6 +55,9 @@ class WorkspaceKind:
     #: the same rows, for code a Workspace downstream writes: ``rows(app_state, workspace_id,
     #: version, columns, comparisons, actor)`` gives the table, its outcome and the looks to keep
     rows: Callable[..., Any] | None = None
+    #: the fewest rows a figure made from those rows may rest on: ``min_cell(app_state, db,
+    #: workspace_id)``, the rule of the Workspace that holds them
+    min_cell: Callable[..., Any] | None = None
     handoff_current: Callable[..., Any] | None = None
     prepare_completion: Callable[..., Any] | None = None
     #: a completed Run hands on only through the kind's completion, after its independent review
@@ -69,8 +72,14 @@ class WorkspaceKind:
     received: Callable[..., Any] | None = None
     #: what goes on once a turn of its agent ends: the same call as ``received``
     turn_ended: Callable[..., Any] | None = None
+    #: what a new Run of it changes in what came before: ``run_opened(db, app_state, workspace,
+    #: before, after, run_id)``, ``before`` and ``after`` the configuration of the Run before and
+    #: of this one, in the transaction that opens it
+    run_opened: Callable[..., Any] | None = None
     instructions: str = ""
-    runtime_model: Callable[..., Any] | None = None
+    #: what code counted in the open Run of the work a researcher may say they expect:
+    #: ``counted(db, workspace)``, by setting of the catalogue
+    counted: Callable[..., Any] | None = None
     #: the tools the researcher's tutor may use (``tutor``): only tools that write nothing; any
     #: other tool of the kind is withheld from it. Empty: the kind offers no tutor
     tutor_tools: frozenset[str] = frozenset()
@@ -96,14 +105,15 @@ def registry() -> dict[str, WorkspaceKind]:
     from logos_question.phases import PLAN as QUESTION_PLAN
 
     from management.workspace.data.agent import phase_access as data_phases
+    from management.workspace.data.jobs import min_cell_of as data_min_cell
     from management.workspace.data.jobs import mine_at as data_mine
     from management.workspace.data.jobs import readiness_level as data_readiness
     from management.workspace.data.jobs import rows_at as data_rows
     from management.workspace.data.phase_hooks import entered as data_entered
+    from management.workspace.data.service import stale_after_defaults as data_stale_after_defaults
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
     from management.workspace.design.assistant import phase_reader as design_phase
-    from management.workspace.design.models import runtime_model as design_model
     from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
     from management.workspace.execution.agent import EXECUTION_INSTRUCTIONS
     from management.workspace.execution.agent import phase_access as execution_phases
@@ -111,6 +121,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.execution.tools import execution_toolkit
     from management.workspace.question.agent import phase_access as question_phases
     from management.workspace.question.agent import question_toolkit
+    from management.workspace.question.expectations import counted as question_counted
     from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.store import handoff_current as question_handoff_current
     from management.workspace.question.store import read_pinned as question_read_pinned
@@ -121,12 +132,14 @@ def registry() -> dict[str, WorkspaceKind]:
             data_toolkit,
             {"question": "data.handoff"},
             reads_datasets=True,
+            run_opened=data_stale_after_defaults,
             plan=DATA_PLAN,
             phases=data_phases,
             facts=data_facts,
             readiness=data_readiness,
             mine=data_mine,
             rows=data_rows,
+            min_cell=data_min_cell,
             entered=data_entered,
             prepare_completion=_data_completion,
             tutor_tools=frozenset(
@@ -153,6 +166,7 @@ def registry() -> dict[str, WorkspaceKind]:
             phases=question_phases,
             plan=QUESTION_PLAN,
             handoff_current=question_handoff_current,
+            counted=question_counted,
             read_pinned=question_read_pinned,
             entered=question_entered,
             prepare_completion=_question_completion,
@@ -175,7 +189,6 @@ def registry() -> dict[str, WorkspaceKind]:
             {"execution": "design.handed"},
             session_phase=design_phase,
             instructions=DESIGN_INSTRUCTIONS,
-            runtime_model=design_model,
         ),
         WorkspaceKind(
             "execution",

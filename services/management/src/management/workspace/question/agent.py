@@ -16,7 +16,6 @@ import hashlib
 import json
 import time
 from collections import Counter
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from logos_agent import Option, Refused, Result, ToolSpec, tool
@@ -44,9 +43,8 @@ from logos_question.handoff import REQUEST_BACK
 from logos_question.literature import fulltext, screening, trace
 from logos_question.literature import note as paper_note
 from logos_question.literature import work as review_work
-from logos_question.literature.models import LiteraturePort, make_paper_id, utc_now_iso
+from logos_question.literature.models import make_paper_id, utc_now_iso
 from logos_question.literature.note import PaperAppraisal, PaperFinding
-from logos_question.literature.search import build_literature
 from logos_question.objects import (
     Bearing,
     Decision,
@@ -63,14 +61,14 @@ from logos_question.objects import (
 )
 from pydantic import BaseModel
 
-from management.core.config import get_settings
 from management.workspace import answer_check, intake, objects, runs
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
 from management.workspace.ask import Answered, Asked, AskPlan
 from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
-from management.workspace.question import store
+from management.workspace.question import expectations, store
+from management.workspace.question.literature import literature_of
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
 #: the stances a card may take
@@ -116,39 +114,6 @@ SOURCES = (
     "question_read_fulltext, and your source cards: what the studies say, quoted",
     "this Workspace's record: the purpose, the decisions at the stops, the questions",
 )
-
-
-@dataclass(frozen=True)
-class SearchSettings:
-    """The literature search of the question agent: every source it can reach. A source that
-    needs a key and has none is built but not asked: the search records it as skipped."""
-
-    literature_timeout_sec: float = 20.0
-    literature_max_retries: int = 2
-    literature_sources: tuple[str, ...] = ("openalex", "crossref", "arxiv", "semantic_scholar")
-    #: a source's whole share of one search call: longer than one request may take, or every
-    #: answer is cut before it arrives
-    literature_source_wait_sec: float = 30.0
-    openalex_email: str = ""
-    literature_cache: bool = False
-    literature_inter_query_delay_sec: float = 0.0
-    literature_published_before: Any = None
-
-
-def literature_of(app_state) -> LiteraturePort:
-    """``app.state.question_literature`` when set (tests), else the open sources."""
-    port = getattr(app_state, "question_literature", None)
-    if port is None:
-        settings = get_settings()
-        keys = {
-            "openalex": settings.logos_openalex_api_key,
-            "semantic_scholar": settings.logos_semantic_scholar_api_key,
-        }
-        port = app_state.question_literature = build_literature(
-            SearchSettings(),
-            api_keys={name: key.get_secret_value() for name, key in keys.items() if key},
-        )
-    return port
 
 
 #: How many papers a search shows at once; the rest are read page by page (question_read_papers).
@@ -730,8 +695,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         from logos_data.objects import Look
         from logos_dataset.runs import add_run
 
-        from management.workspace import kinds
-        from management.workspace.data import sandbox
+        from management.workspace import kinds, sandbox
         from management.workspace.exposure import OPEN, scope_of
         from management.workspace.record import parse
 
@@ -745,7 +709,13 @@ def question_toolkit(context) -> list[ToolSpec]:
             if source is None or not held.pinned or version is None:
                 raise Refused("No data handoff is pinned: there are no rows to analyse.")
             # the output answers to the data's own exposure, not to this Workspace's
-            policy = sandbox.disclosure(await scope_of(db, source) == OPEN)
+            min_cell = kinds.kind_of(source.kind).min_cell
+            if min_cell is None:
+                raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
+            policy = sandbox.disclosure(
+                await min_cell(context.app_state, db, source.id),
+                open_=await scope_of(db, source) == OPEN,
+            )
         rows = kinds.kind_of(source.kind).rows
         if rows is None:
             raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
@@ -962,6 +932,27 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "confirmed": data.confirmed,
                 "domain": data.domain,
                 "domain_known": data.domain_known,
+                # the data stage's understanding: where the domain came from, what stays
+                # unknown and what was done to the data before it came
+                "understanding": (record.facts or {}).get("context"),
+                # the patterns its registry marked worth a research question: leads, not
+                # questions; each traced to the run that found it
+                "opportunities": [
+                    {
+                        k: p.get(k)
+                        for k in (
+                            "id",
+                            "description",
+                            "columns",
+                            "run",
+                            "claim",
+                            "status_reason",
+                            "question",
+                        )
+                    }
+                    for p in (record.facts or {}).get("patterns") or []
+                    if p.get("status") == "opportunity"
+                ],  # fmt: skip
                 "looks": len(data.looks),
                 "candidates": [
                     {"text": c.text, "source": c.source, "columns": list(c.columns)}
@@ -1222,8 +1213,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         if purpose == "counterevidence" and not target.strip():
             raise Refused("Name the claim to test against contrary evidence.")
         policy = await public_policy()
-        filters = {"limit": max(1, limit), "year_min": max(0, year_min)}
-        report = await literature_of(context.app_state).search(list(queries), **filters)
+        literature = await literature_of(context.app_state, context.workspace_id)
+        report, filters = await literature.search(
+            queries, limit=max(1, limit), year_min=max(0, year_min)
+        )
         out = await logged(
             report, list(queries), policy, purpose=purpose, target=target, filters=filters
         )
@@ -1255,10 +1248,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         seeds = [(i, found[i].doi) for i in paper_ids if found[i].doi]
         if not seeds:
             raise Refused("none of these papers has a DOI to follow")
-        chase = getattr(literature_of(context.app_state), "chase", None)
-        if chase is None:
+        literature = await literature_of(context.app_state, context.workspace_id)
+        if not literature.follows_citations:
             raise Refused("no source of this review can follow citations")
-        report = await chase(seeds, list(directions), limit=max(1, limit))
+        report = await literature.chase(seeds, directions, limit=max(1, limit))
         out = await logged(
             report,
             [f"{d}:{i}" for i, _ in seeds for d in directions],
@@ -1383,7 +1376,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         if not wanted:
             raise Refused("name at least one DOI")
         policy = await public_policy()
-        report = await literature_of(context.app_state).lookup(wanted)
+        literature = await literature_of(context.app_state, context.workspace_id)
+        report = await literature.lookup(wanted)
         out = await logged(report, [f"doi:{d}" for d in wanted], policy, purpose="lookup")
         return Result(out)
 
@@ -2398,4 +2392,5 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_withdraw_hypothesis,
         question_request_challenge,
         question_answer_challenge,
+        *expectations.toolkit(context),
     ]

@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.configuration import store
+from management.configuration.resolve import CHOSEN
 from management.core.errors import APIError
 
 logger = logging.getLogger(__name__)
@@ -129,13 +130,16 @@ async def rate_card_version(db: AsyncSession) -> int:
 
 async def save_platform_settings(db: AsyncSession, values: PlatformSettings, user_id) -> None:
     """Publish the next version. The admin's save is the whole object, so it builds on the
-    version in force; the admin route takes the Platform lock first."""
+    version in force, and keeps what was chosen for the catalogue's settings; the admin
+    route takes the Platform lock first."""
+    row = await store.head(db, "platform", "platform")
+    kept = {CHOSEN: row.values[CHOSEN]} if row and CHOSEN in row.values else {}
     await store.publish(
         db,
         "platform",
         "platform",
-        values.model_dump(mode="json"),
-        parent_version=await platform_version(db),
+        {**values.model_dump(mode="json"), **kept},
+        parent_version=row.version if row else 0,
         user_id=user_id,
     )
     await db.flush()

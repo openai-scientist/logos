@@ -15,7 +15,7 @@ from logos_contract.artifacts import ExperimentIndex, IndexedExperiment
 from logos_contract.artifacts.experiment_design import AnalysisFamily, RowFilter, Transform
 from logos_contract.erp import DESIGN, PROTOCOL, ErpSection
 from logos_design.model import Protocol
-from logos_design.standard import load
+from logos_design.standard import standard_of
 from logos_tables.masks import number_text
 
 HYPOTHESIS = "H1"
@@ -32,7 +32,7 @@ def _alpha(protocol: Protocol) -> float:
     family's first Holm step (``family.alpha``) only plans the power; handing it on would adjust
     twice."""
 
-    return float(load(protocol.standard).data.get("diagnosis", {}).get("alpha", 0.05))
+    return standard_of(protocol).alpha
 
 
 _TYPES = {
@@ -79,7 +79,7 @@ def experiment(protocol: Protocol, design_id: str) -> IndexedExperiment:
     d = protocol.decisions
     a = protocol.analysis
     v = protocol.validation
-    s = load(protocol.standard)
+    s = standard_of(protocol)
     exposure = sorted({f.column for f in d.groups.a + d.groups.b}) if d.groups is not None else []
     alpha = _alpha(protocol)
     family = _family(protocol)

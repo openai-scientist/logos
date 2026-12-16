@@ -65,6 +65,12 @@ def data_toolkit(context) -> list[ToolSpec]:
     by = f"agent:{context.role}"
     # a decision runs once a person said yes: that person reviewed it, not the agent
     reviewer = str(context.user_id)
+    mode = getattr(context, "mode", "together")
+
+    async def researcher_waits(params: dict[str, Any]) -> bool:
+        """Whether this approval waits for the researcher (``service.researcher_approves``)."""
+        step_id = str((params or {}).get("step_id") or "")
+        return bool(await run(lambda r: service.researcher_approves(r, step_id, mode)))
 
     async def run(work) -> Any:
         try:
@@ -187,14 +193,21 @@ def data_toolkit(context) -> list[ToolSpec]:
         why_not: str,
         params_json: str = "{}",
         findings: list[str] | None = None,
+        evidence: list[str] | None = None,
     ) -> Result:
         """Propose a cleaning step of the catalogue answering some findings, with why, one other
-        reasonable step and why not that one. The findings are the evidence: never one that read
-        the outcome. kind and params_json: to_missing {"values":[999],"reason":"not_applicable"}
-        (empties the code and writes its flag itself; reason not_applicable, no_answer,
-        not_measured, invalid or unknown), map_values {"mapping":{"Male":"male"}}, normalize_text
-        {"case":"lower"}, cast {"to":"int"}, convert_units {"factor":0.001,"above":1000}
-        (above/below: only the numbers beyond that bound), clip {"lower":0}, parse_date
+        reasonable step and why not that one. findings: what the step answers. evidence: the ids
+        of what says the treatment is right (a column meaning quoted from a document, a document
+        or its extract, the researcher's answer of fact, a run of your code such as the code_rows
+        of a preview); none read the outcome. A step with no evidence rests on an assumption: it
+        may still be applied, and the assumption goes to the handoff as a limitation. An approval
+        is never evidence.
+
+        kind and params_json: to_missing {"values":[999],"reason":"not_applicable"} (empties the
+        code and writes its flag itself; reason not_applicable, no_answer, not_measured, invalid
+        or unknown), map_values {"mapping":{"Male":"male"}}, normalize_text {"case":"lower"},
+        cast {"to":"int"}, convert_units {"factor":0.001,"above":1000} (above/below: only the
+        numbers beyond that bound), clip {"lower":0}, parse_date
         {"formats":["%Y-%m-%d","%d/%m/%Y"]} (dates written several ways, as one day YYYY-MM-DD),
         drop_duplicates {}. The answer holds the step's id and what it changes on the exploration
         rows; a step that changes nothing is refused."""
@@ -210,6 +223,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             lambda r: service.propose(
                 r, who, kind=kind, columns=columns, params=params, reason=why,
                 findings=findings or [], outcome_free_evidence=True,
+                evidence=evidence or [],
             )
         )  # fmt: skip
         codes, named = {}, []
@@ -360,13 +374,22 @@ def data_toolkit(context) -> list[ToolSpec]:
         ],
         title="Approve step {step_id}",
         preview=impact_of,
+        waits=researcher_waits,
     )
     async def data_approve_step(step_id: str, reason: str = "") -> Result:
-        """Approve a proposed step once the researcher agrees: the next Working Revision and a new
-        clean version. A step proposed after seeing the outcome needs the researcher's reason. A
-        step that learns from the data never enters the clean version: it is handed on to be
-        fitted in each fold."""
-        done = await run(lambda r: service.approve(r, step_id, reviewer, reason or None))
+        """Approve a proposed step: the next Working Revision and a new clean version. In guided
+        mode the researcher approves every step; otherwise you approve a change of format, or of
+        values on the evidence it cites, yourself; a change of values on an assumption, and a
+        step that drops or merges rows, touches the outcome or is written as code, waits for the
+        researcher. A step proposed after seeing the outcome needs a reason. A step that learns
+        from the data never enters the clean version: it is handed on to be fitted in each
+        fold."""
+        by_agent = not await run(lambda r: service.researcher_approves(r, step_id, mode))
+        done = await run(
+            lambda r: service.approve(
+                r, step_id, by if by_agent else reviewer, reason or None, by_agent=by_agent
+            )
+        )
         learns = int(done["step"]["locality"].get("local") is False)
         refs = []
         if done["version"]:
@@ -379,6 +402,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         decision=True,
         words=["rejected"],
         title="Reject step {step_id}",
+        waits=lambda _params: mode == "guided",
     )
     async def data_reject_step(step_id: str, reason: str) -> Result:
         """Reject a proposed step, or withdraw an approved one (it can no longer be applied, or
@@ -392,6 +416,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         decision=True,
         words=["kept"],
         title="Keep {finding_id} as it is",
+        waits=lambda _params: mode == "guided",
     )
     async def data_keep_as_is(finding_id: str, reason: str) -> Result:
         """Leave what a finding names as it is, once the researcher agrees, with why (a code
@@ -406,17 +431,25 @@ def data_toolkit(context) -> list[ToolSpec]:
         decision=True,
         words=["sealed", "exploration_rows", "confirmation_rows"],
         title="Seal by {method}",
+        # the agent decides the seal outside guided mode: code checks it all the same (a unit
+        # kept whole, the order of time, no look at the outcome before it)
+        waits=lambda _params: mode == "guided",
     )
     async def data_seal(
-        method: str, fraction: float = 0.2, columns: list[str] | None = None, reason: str = ""
+        method: str,
+        fraction: float | None = None,
+        columns: list[str] | None = None,
+        reason: str = "",
     ) -> Result:
         """Decide which rows stay aside for confirmation, before any look at the outcome.
-        ``columns``: the group column(s) for by_group (rows of one unit stay together), the time
+        ``fraction``: the share kept aside; left out, the Workspace's own share. ``columns``: the
+        group column(s) for by_group (rows of one unit stay together), the time
         column for by_time, the order column for tail_by_order. Read the sources first: rows in
         time order (a time column, or a document that says the rows are ordered by date) take
         tail_by_order or by_time, since a random seal mixes the periods; rows that repeat a unit
         take by_group. ``reason``: needed for another method when columns change along the file; it
-        is carried to the handoff. A seal is decided once."""
+        is carried to the handoff. A seal can be changed while nothing has read the outcome on its
+        rows; after the first look it is kept."""
         done = await run(
             lambda r: service.seal_knowing(r, method, fraction, list(columns or []), reason)
         )
@@ -640,6 +673,42 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
+        words=["assessed", "status"],
+        title="Assess pattern {pattern_id}: {status}",
+    )
+    async def data_assess_pattern(
+        pattern_id: str,
+        status: Literal[
+            "pending",
+            "relevant",
+            "not_relevant",
+            "unstable",
+            "duplicate",
+            "rejected",
+            "opportunity",
+        ],
+        reason: str,
+        evidence: list[str],
+        duplicate_of: str | None = None,
+    ) -> Result:
+        """Place a pattern in the registry of candidates, with why and the ids of what shows it
+        (runs, findings, documents): relevant, not_relevant, unstable (it does not hold when the
+        rows are drawn again: a bootstrap run), duplicate (duplicate_of: the pattern it repeats),
+        rejected, or opportunity (worth a research question; the question stays a candidate,
+        never one by itself). relevant and opportunity need the pattern checked against chance
+        first; the reason says what it means in practice, which no p value says. Every pattern
+        stays in the record with its run whatever its status."""
+        made = await run(
+            lambda r: service.assess_pattern(r, pattern_id, status, reason, evidence, duplicate_of)
+        )
+        return Result(
+            {"assessed": {"n": 1}}, refs=[ref("pattern", made["id"])], words=[made["status"]]
+        )
+
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
         words=["options", "change", "columns", "step", "keep"],
         title="Compare treatments of {finding_ids}",
     )
@@ -725,6 +794,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_approve_feature,
         data_reject_feature,
         data_add_pattern,
+        data_assess_pattern,
         data_correct,
         data_multiverse,
         data_treatment_options,

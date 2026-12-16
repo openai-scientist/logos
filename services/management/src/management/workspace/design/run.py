@@ -30,7 +30,7 @@ import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_design import check
 from logos_design.model import DryRun, Finding, Protocol
-from logos_design.standard import load
+from logos_design.standard import load, standard_of
 
 from management.core.errors import APIError
 from management.workspace.data import service as data_service
@@ -65,7 +65,7 @@ def _twin(
         raise KeyError(missing[0])
     table = table[wanted].reset_index(drop=True)
     outcome = protocol.decisions.outcome or protocol.data.outcome
-    seed = int(load(protocol.standard).execution["twin_seed"])
+    seed = int(standard_of(protocol).execution["twin_seed"])
     if outcome:
         shuffled = np.random.default_rng(seed).permutation(len(table))
         table[outcome] = table[outcome].to_numpy()[shuffled]
@@ -100,7 +100,7 @@ async def _sandbox(
     from agents.sandbox import Manifest
     from agents.sandbox.entries import File
 
-    from management.workspace.data.sandbox import client_and_options
+    from management.workspace.sandbox import client_and_options
 
     found = client_and_options(app_state)
     if found is None:
@@ -233,7 +233,7 @@ async def dry_run(
     step=None,
     design_id: str | None = None,
 ) -> DryRun:
-    s = load(protocol.standard)
+    s = standard_of(protocol)
     sent = check.sandbox_files()
     try:
         if protocol.data.publication_id is not None:
@@ -411,14 +411,17 @@ class DesignJobs:
             # assistant started, it waits for itself (design_dry_run_wait)
             fixing = getattr(app_state, "design_auto_fix", True)
             if fixing and actor.kind == "user" and result.status != "passed" and result.rows > 0:
-                from management.workspace.design import assistant
+                from management.workspace import ready
 
-                try:
-                    await assistant.fix_dry_run(
-                        app_state, design_workspace_id, design_id, actor.user_id
+                if await ready.guided(app_state, design_workspace_id):
+                    await ready.hold(
+                        app_state, design_workspace_id, f"design.fix_dry_run:{design_id}",
+                        f"ask the assistant to repair the dry run of {design_id}.",
+                    )  # fmt: skip
+                else:
+                    await start_dry_run_fix(
+                        app_state, design_workspace_id, actor.user_id, design_id
                     )
-                except Exception as error:  # noqa: BLE001 - the screen offers it by hand
-                    logger.warning("dry run fix not started: %s", type(error).__name__)
 
         task = asyncio.create_task(job())
         self.tasks[job_id] = task
@@ -497,7 +500,7 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
             409, "DRY_RUN_PASSED", "The dry run already passed on this version", reason="BR-ED-19"
         )
     failed = failures(design, protocol)
-    allowed = 1 + int(load(protocol.standard).budgets["dry_run_fixes"])
+    allowed = 1 + int(standard_of(protocol).budgets["dry_run_fixes"])
     if len(failed) >= allowed:
         raise APIError(
             409,
@@ -534,3 +537,13 @@ def counted(dry: dict[str, Any]) -> bool:
     """Whether a failed dry run counts against the budget of fixes: one that ran in the sandbox
     and failed or did not match (not one the sandbox was missing for)."""
     return dry["status"] != "passed" and dry.get("rows", 0) > 0
+
+
+async def start_dry_run_fix(app_state, workspace_id: UUID, user_id: UUID, design_id: str) -> None:
+    """The assistant is asked to repair a failed dry run of ``design_id``."""
+    from management.workspace.design import assistant
+
+    try:
+        await assistant.fix_dry_run(app_state, workspace_id, design_id, user_id)
+    except Exception as error:  # noqa: BLE001 - the screen offers it by hand
+        logger.warning("dry run fix not started: %s", type(error).__name__)

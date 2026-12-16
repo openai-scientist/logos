@@ -20,8 +20,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from logos_data.objects import DatasetVersion as CoreVersion
+from logos_data.params import params_of
 from logos_dataset.cleaning import CleaningError
-from logos_dataset.eda import PredictionRequired
 from logos_dataset.layers import ReadError
 from logos_dataset.rebuild import RebuildError
 from logos_dataset.seal import NotSealed, SealBroken, SealError
@@ -56,7 +56,6 @@ KNOWN = (
     SealBroken,
     ReadError,
     RebuildError,
-    PredictionRequired,
     KeyError,
 )
 
@@ -73,8 +72,6 @@ def refusal(error: BaseException) -> APIError:
     """The API's answer to a refusal of the core."""
     if isinstance(error, NotSealed):
         return APIError(409, "NOT_SEALED", _message(error))
-    if isinstance(error, PredictionRequired):
-        return APIError(422, "PREDICTION_REQUIRED", _message(error))
     if isinstance(error, StepRefused):
         return APIError(422, "STEP_REFUSED", _message(error), reason=error.reason)
     return APIError(409, "DATA_REFUSED", _message(error))
@@ -158,7 +155,10 @@ class DataJobs:
                 made = lifecycle.Revision(
                     **{**vars(latest), "steps": record.steps, "output_sha256": output}
                 )
-                await lifecycle.commit_revision(db, workspace, latest, made, actor, record.change)
+                committed = await lifecycle.commit_revision(
+                    db, workspace, latest, made, actor, record.change
+                )
+                await _stale_on_columns(db, workspace, latest, committed, record)
             await written(db, app_state, workspace_id, record)
         return result
 
@@ -187,6 +187,8 @@ class DataJobs:
             state, extra = FINISHED, {"result": result}
         except KNOWN as error:
             state, extra = FAILED, {"error": _message(error)}
+        except APIError as error:
+            state, extra = FAILED, {"error": error.message}
         except Exception as error:  # the message may quote data: only its type is kept
             logger.warning("data job failed: %s", type(error).__name__)
             state, extra = FAILED, {"error": type(error).__name__}
@@ -208,13 +210,81 @@ def _within(run_code, work: Work, record: WorkspaceRecord) -> Any:
 SUMMARIES = {QUEUED: "queued", FINISHED: "finished", FAILED: "failed"}
 
 
+def _job_summary(kind: str, state: str, extra: dict[str, Any]) -> str:
+    """Human-readable summary for Study Record job events: counts and names only, never cell
+    values."""
+    if state == FAILED:
+        err = extra.get("error")
+        return f"Job {kind} failed: {err}." if err else f"Job {kind}: failed."
+    if state != FINISHED:
+        return f"Job {kind}: {SUMMARIES[state]}."
+    result = extra.get("result")
+    if not isinstance(result, dict):
+        return f"Job {kind}: finished."
+
+    if kind == "checks":
+        name = result.get("dataset_name")
+        findings = result.get("findings")
+        affected = result.get("affected_columns")
+        by_check = result.get("by_check")
+        outcome = result.get("outcome")
+        rerun = bool(result.get("rerun"))
+        verb = "Re-ran checks" if rerun else "Checked"
+        subject = f"{verb} {name}" if name else (f"{verb}" if rerun else "Checks finished")
+        if outcome:
+            subject += f" (outcome: {outcome})"
+        if isinstance(findings, int):
+            if findings == 0:
+                return f"{subject}: all clear."
+            noun = "finding" if findings == 1 else "findings"
+            col_part = (
+                f" across {affected} {'column' if affected == 1 else 'columns'}"
+                if isinstance(affected, int) and affected > 0
+                else ""
+            )
+            top = ""
+            if isinstance(by_check, dict) and by_check:
+                parts = [
+                    f"{str(k).replace('_', ' ')} ({v})"
+                    for k, v in list(by_check.items())[:3]
+                    if isinstance(v, int) and v > 0
+                ]
+                if parts:
+                    top = f" — {', '.join(parts)}"
+            return f"{subject}: {findings} {noun}{col_part}{top}."
+
+    if kind == "seal":
+        seal_obj = result.get("seal")
+        findings = result.get("findings")
+        if isinstance(seal_obj, dict):
+            method = seal_obj.get("method")
+            frac = seal_obj.get("fraction")
+            if method == "none":
+                base = "No holdout sealed (exploratory study)"
+            elif isinstance(frac, (int, float)) and frac > 0:
+                base = f"Sealed {round(frac * 100)}% holdout ({str(method).replace('_', ' ')})"
+            else:
+                base = f"Seal applied ({str(method or 'holdout').replace('_', ' ')})"
+            if isinstance(findings, int):
+                noun = "finding" if findings == 1 else "findings"
+                return f"{base} · {findings} {noun}."
+            return f"{base}."
+
+    if kind == "verify":
+        label = result.get("label")
+        if isinstance(label, str) and label.strip():
+            return f"Verification finished: {label.strip()}."
+
+    return f"Job {kind}: finished."
+
+
 async def _job_record(db, workspace_id, state, job_id, kind, actor: Actor, extra) -> None:
     await append_record(
         db,
         workspace_id,
         kind=state,
         payload={
-            "summary": f"Job {kind}: {SUMMARIES[state]}.",
+            "summary": _job_summary(kind, state, extra),
             "job_id": job_id,
             "job": kind,
             **extra,
@@ -316,6 +386,15 @@ async def rows_at(
         raise Refused(str(error)) from error
 
 
+async def min_cell_of(app_state, db: AsyncSession, workspace_id: UUID) -> int:
+    """The fewest rows a figure of this data Workspace may rest on: its record's own rule, which
+    binds every table, chart and run made from its rows, in this Workspace and downstream."""
+    workspace = await db.get(Workspace, workspace_id)
+    if workspace is None:
+        raise APIError(404, "NOT_FOUND", "The data Workspace was not found")
+    return params_of(await load(db, app_state, workspace)).min_cell
+
+
 async def readiness_level(app_state, workspace, actor: Actor) -> str | None:
     """The level the Workspace's clean version reaches, as its handoff says; None while it has
     no data version or its handoff cannot be made yet: what a Workspace downstream reads."""
@@ -344,7 +423,7 @@ async def at_revision(app_state, db: AsyncSession, record, latest) -> None:
     record.outcome = latest.outcome
     record.purpose = latest.purpose
     source = f"{SOURCE_PREFIX}{record.opened_from}"
-    if not any(v.source == source for v in record.items(CoreVersion)):
+    if not any(v.source.partition("#")[0] == source for v in record.items(CoreVersion)):
         try:
             record.parent_table = await line_table(
                 app_state,
@@ -354,3 +433,29 @@ async def at_revision(app_state, db: AsyncSession, record, latest) -> None:
             )
         except ParentUnreadable:
             record.parent_table = None
+
+
+async def _stale_on_columns(db, workspace, latest, committed, record: WorkspaceRecord) -> None:
+    """A change of the steps makes stale only the patterns and features on the columns those
+    steps touch, or all of them when a step changes the rows or the outcome; what rests on other
+    columns stands."""
+    from logos_dataset.explore import EVERY_COLUMN, changed_columns, resting_on
+
+    from management.workspace import objects
+    from management.workspace.data import service
+
+    touched = changed_columns(latest.steps, record.steps or [])
+    if not touched:
+        return
+    try:
+        ids = resting_on(service.exploration(record), touched)
+    except CleaningError:
+        return  # no table loaded: nothing explored on it
+    if ids:
+        cause = objects.ref(lifecycle.RECIPE, committed.object_id, committed.number)
+        why = (
+            "a cleaning step that changes the rows or the outcome changed"
+            if EVERY_COLUMN in touched
+            else f"a cleaning step on {', '.join(sorted(touched))} changed"
+        )
+        await service._stale_in(db, workspace, cause, ids, why)

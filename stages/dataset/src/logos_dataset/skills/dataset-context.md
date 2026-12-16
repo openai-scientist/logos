@@ -47,6 +47,27 @@ intended_uses.
   settled: work goes on, and the uncertainty is written where it matters.
 - The researcher may correct it at any time; a correction is a new version and what rested on the
   old one goes stale.
+- What stays open after you searched (`unknowns_json`), each with what it implies: an
+  `uncertain` context names one at least.
+
+## Understanding, topic by topic
+
+The context is settled once you concluded on every topic (`understanding_json`): `domain`,
+`environment` (the setting the rows come from: the institution, the market, the system),
+`entity` (what the rows describe), `observation_unit` (what one row is), `data_generation` (how
+the values came to be: a survey, a log, a sensor, a form), `attribute_semantics` (what the columns
+mean, quoting the codebook), `provenance` (who holds it, from where, through what hands) and
+`potential_problems` (the questions the data could answer, and those it could not). Each item
+gives its conclusion, its evidence, a confidence (`high`, `medium`, `low`), what stays unknown
+and what it implies for the analysis. A topic nobody can answer is concluded so, on the search you
+made; say what the gap changes.
+
+## What was done before the data came
+
+`history` is apart from how clean the data looks. `raw` needs a document or the researcher saying
+the file is the source as collected: a column with no trace of processing proves nothing.
+`cleaned` names each operation done before it came (`prior_processing_json`), with its evidence.
+Otherwise it is `unknown`, and the next stage reads it so.
 
 ## Valid ranges from the context
 

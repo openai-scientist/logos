@@ -1,11 +1,14 @@
 """Check that a dataset is a CSV file engines can read."""
 
+import codecs
 import csv
 import io
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import chain
-from typing import IO
+from typing import IO, Any
+
+from logos_dataset.layers import SHORT_ROWS_KEPT, column_names, encoding_of
 
 # The column names are stored and returned with every dataset, so their size is bounded.
 MAX_COLUMNS = 2000
@@ -32,6 +35,10 @@ class DuplicateColumns(InvalidCsv):
 class CsvSummary:
     row_count: int
     column_names: list[str]
+    #: what the file holds that a plain UTF-8 CSV would not, kept as found: ``encoding`` (when not
+    #: UTF-8) and ``renamed_columns`` (each positional name given to a missing or repeated one,
+    #: with the name the header gave)
+    exceptions: dict[str, Any] = field(default_factory=dict)
 
 
 def check_header(header: list[str]) -> list[str]:
@@ -65,30 +72,71 @@ def _records(lines: Iterable[str], delimiter: str) -> Iterator[tuple[int, list[s
         start = reader.line_num + 1
 
 
-def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
-    """Read the whole file once and return its shape. Leaves the file at position 0."""
+def named_header(header: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The column names of an uploaded file's header row as the dataset engine reads them: a
+    missing or repeated name gets a positional one (``column_names``), listed with the name
+    the header gave. InvalidCsv only when the header is too large to keep."""
+    given = [name.strip() for name in header]
+    if len(given) > MAX_COLUMNS:
+        raise InvalidCsv(f"The file has more than {MAX_COLUMNS} columns")
+    if any(len(name) > MAX_COLUMN_NAME_LENGTH for name in given):
+        raise InvalidCsv(f"Column names must be at most {MAX_COLUMN_NAME_LENGTH} characters long")
+    return column_names(given, len(given))
+
+
+def _encoding(handle: IO[bytes]) -> str:
+    """UTF-8 when the whole file decodes as it, else the encoding the engine detects."""
     handle.seek(0)
-    text = io.TextIOWrapper(handle, encoding="utf-8-sig", newline="")
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    try:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            decoder.decode(chunk)
+        decoder.decode(b"", final=True)
+        return "utf-8-sig"
+    except UnicodeDecodeError:
+        handle.seek(0)
+        return encoding_of(handle.read())
+    finally:
+        handle.seek(0)
+
+
+def inspect_csv(handle: IO[bytes], delimiter: str = ",") -> CsvSummary:
+    """Read the whole file once and return its shape, with what it holds that a plain UTF-8 CSV
+    would not (``CsvSummary.exceptions``): a file in another encoding, a header with a
+    missing or repeated name, or rows short of cells, is taken and its exceptions kept. Leaves
+    the file at position 0."""
+    encoding = _encoding(handle)
+    text = io.TextIOWrapper(handle, encoding=encoding, newline="")
     try:
         records = _records(text, delimiter)
         first = next(records, None)
         if first is None:
             raise InvalidCsv("The file is empty")
-        columns = check_header(first[1])
-        rows = 0
-        for line, row in records:
+        header = first[1]
+        named_header(header)  # a header too large to keep is refused before reading on
+        rows, widths = 0, []
+        for _line, row in records:
             if not row:
                 continue
-            if len(row) != len(columns):
-                raise InvalidCsv(
-                    f"Line {line} has {len(row)} values but the header has {len(columns)} columns"
-                )
+            widths.append(len(row))
             rows += 1
         if rows == 0:
             raise InvalidCsv("The file has a header row but no data rows")
-        return CsvSummary(row_count=rows, column_names=columns)
+        # a row of another number of cells is read as the engine reads it (``read_text``): to
+        # the widest row, its missing cells empty; kept as an exception, never refused
+        width = max(len(header), *widths)
+        short = [i for i, w in enumerate(widths) if w != width]
+        columns, renamed = named_header(header + [""] * (width - len(header)))
+        exceptions: dict[str, Any] = {}
+        if short:
+            exceptions["short_rows"] = {"rows": len(short), "first": short[:SHORT_ROWS_KEPT]}
+        if encoding != "utf-8-sig":
+            exceptions["encoding"] = encoding
+        if renamed:
+            exceptions["renamed_columns"] = renamed
+        return CsvSummary(row_count=rows, column_names=columns, exceptions=exceptions)
     except UnicodeDecodeError as exc:
-        raise InvalidCsv("The file must be UTF-8 encoded text") from exc
+        raise InvalidCsv(f"The file cannot be read as {encoding} text") from exc
     except csv.Error as exc:
         raise InvalidCsv(f"The file is not valid CSV: {exc}") from exc
     finally:
