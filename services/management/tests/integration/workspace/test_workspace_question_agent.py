@@ -617,6 +617,48 @@ async def test_the_independent_review_is_blind_first_and_code_adjudicates_it(har
     assert [e["paper"]["id"] for e in blind["expected"]] == ["p1"]
 
 
+async def test_the_blind_analysis_runs_ahead_and_the_review_only_compares(harness: Harness):
+    """Entering the hypothesis phase starts the reviewer's blind analysis in the background: it
+    reads the brief alone, so the review at the end reuses it and only compares."""
+    from management.workspace.question import critic as question_critic
+    from management.workspace.question import phase_hooks
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.question_literature = Literature()
+        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        base = f"{s.base}/{ws['id']}/question"
+        await client.post(
+            f"{base}/questions",
+            json={"text": "How many clients subscribe?", "kind": "describe", "family": "describe"},
+            headers=s.headers,
+        )
+        critic = ScriptedModel(
+            [
+                [call("critic_read_brief", "b1")],
+                [assistant_message("locked")],
+                [call("question_critic_read", "k1")],
+                [assistant_message("compared")],
+            ]
+        )
+        critic.model = "critic-model"
+        assistant = s.model
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else assistant
+        )
+        state = harness.app.state
+        phase_hooks.entered(state, UUID(ws["id"]), UUID(s.session["user"]["id"]), "hypothesis")
+        ahead = question_critic._ahead_tasks(state).get(UUID(ws["id"]))
+        assert ahead is not None
+        await ahead
+        done = await client.post(f"{base}/critique", headers=s.headers)
+        assert done.status_code == 201, done.text
+        assert done.json()["data"]["state"] == "done", done.json()["data"]
+    kinds = [r.object_kind for r in await records(harness, ws["id"]) if r.object_kind]
+    assert kinds.count("question.blindreview") == 1
+    assert kinds.index("question.blindreview") < kinds.index("question.critique")
+
+
 async def test_entering_the_last_phase_starts_the_review_in_the_background(harness: Harness):
     from management.workspace import final_review
     from management.workspace.question import phase_hooks as question_critic

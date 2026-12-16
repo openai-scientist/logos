@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -778,6 +779,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         if before is not None:
             return Result({"run_id": before.id, "output": before.output,
                            "note": "already ran: this is the result of the same code"})  # fmt: skip
+        started = time.monotonic()
         printed = await sandbox.run_code(
             found,
             {
@@ -816,6 +818,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             # a code the data stage cleared is no longer in the rows: look for its flag instead
             "already_applied": [data_view.cleaned(step) for step in given["cleaning"]],
             "columns_it_added": given["added_columns"],
+            # what the step took of its time, the steps it continues replayed with it: size the
+            # next one to what is left, or start afresh
+            "seconds": round(time.monotonic() - started),
+            "limit_seconds": CODE_SECONDS,
         }
         return Result(out, refs=refs, words=_strings(out))
 

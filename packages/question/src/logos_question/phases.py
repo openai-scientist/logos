@@ -2030,7 +2030,8 @@ def _critique_row(
         critiqued = check(
             fixed and not unread,
             "the critique ran, and what changed since repairs what it found",
-            "new since the critique: " + ", ".join(new) + " (run_final_review reads it)"
+            "new since the critique: " + ", ".join(new) + " (left open on the move card with "
+            "why; the researcher decides whether another round reads it)"
             if new
             else "changed since the critique and not cited as the repair of an objection: "
             + ", ".join(unread)
