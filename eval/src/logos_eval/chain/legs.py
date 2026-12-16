@@ -496,19 +496,70 @@ async def _view(live: journey.Researcher, url: str) -> Json:
     return await live.call("GET", url)
 
 
+#: how many times the person starts a dry run the sandbox stopped (the platform's budget is 3)
+DRY_RUN_TRIES = 2
+
+
 async def _dry_run(live: journey.Researcher, url: str, notes: list[str]) -> Json:
-    """Started by the person, waited for; the view once it ended."""
-    try:
-        await live.call("POST", f"{url}/dry-run")
-    except Refusal as refused:
-        if "DRY_RUN_PASSED" not in refused.text:
-            raise Stopped("dry_run", refused.text[:300]) from None
-    view = await wait(
-        "dry_run", lambda: _view(live, url), lambda v: not (v.get("dry_run") or {}).get("running")
-    )
-    status = ((view.get("protocol") or {}).get("dry_run") or {}).get("status")
-    notes.append(f"dry run: {status}")
+    """Started by the person, waited for; started once more when the sandbox, not the plan,
+    stopped it (a timeout on a busy host). The view once it ended."""
+    for _ in range(DRY_RUN_TRIES):
+        try:
+            await live.call("POST", f"{url}/dry-run")
+        except Refusal as refused:
+            if "DRY_RUN_PASSED" not in refused.text:
+                raise Stopped("dry_run", refused.text[:300]) from None
+        view = await wait(
+            "dry_run",
+            lambda: _view(live, url),
+            lambda v: not (v.get("dry_run") or {}).get("running"),
+        )
+        found = (view.get("protocol") or {}).get("dry_run") or {}
+        notes.append(f"dry run: {found.get('status')} {found.get('note') or ''}".strip())
+        if "sandbox failed" not in (found.get("note") or ""):
+            break
     return view
+
+
+async def _repair_blockers(live: journey.Researcher, url: str, view: Json, notes: list[str]):
+    """The critic's blocking items, answered the way the platform asks: the person changes the
+    plan where it points (the population says when each prediction is made and what it
+    predicts), marks each item fixed with what changed, and asks the critic to check. An item
+    the critic still finds open keeps blocking: nothing is waived."""
+    items = [
+        i
+        for i in ((view.get("protocol") or {}).get("critique") or {}).get("items") or []
+        if i.get("source") == "critic" and i.get("blocking") and not i.get("resolution")
+    ]
+    if not items:
+        return view
+    decided = dict(view.get("decisions") or {})
+    decided["population"] = person.population(view)
+    view = await live.call(
+        "PUT", f"{url}/decisions", json={"decisions": decided, "base_seq": view["base_seq"]}
+    )
+    for item in items:
+        try:
+            view = await live.call(
+                "PUT",
+                f"{url}/critique/{item['id']}",
+                json={
+                    "resolution": "fixed",
+                    "reason": person.fix_reason(item),
+                    "base_seq": view["base_seq"],
+                },
+            )
+        except Refusal as refused:
+            if refused.status >= 500:
+                raise
+            notes.append(f"{item['id']} not marked fixed: {refused.text[:160]}")
+    try:
+        await live.call("POST", f"{url}/critique/verify")
+    except Refusal as refused:
+        if refused.status >= 500:
+            raise
+        notes.append(f"critique verify refused: {refused.text[:160]}")
+    return await _view(live, url)
 
 
 def _blockers(view: Json) -> list[Json]:
@@ -596,6 +647,7 @@ async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
             raise
         notes.append(f"critique refused: {refused.text[:200]}")
     view = await _answer_critique(live, url, view)
+    view = await _repair_blockers(live, url, view, notes)
     view = await live.call(
         "PUT",
         f"{url}/statement",

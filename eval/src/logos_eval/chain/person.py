@@ -301,6 +301,26 @@ def decisions(view: Json, standard: Json) -> Json:
     return made
 
 
+def population(view: Json) -> str:
+    """The population as the person states it when the critic asks when a prediction is made:
+    the moment, what is known then, and what the outcome is."""
+    outcome = (view.get("data") or {}).get("outcome") or "the outcome"
+    return (
+        "Each record later than the rows a model is trained on, predicted just before its "
+        "contact is made, from what is known at that moment only; the outcome is "
+        f"{outcome} of that record, known when its contact ends."
+    )[:400]
+
+
+def fix_reason(item: Json) -> str:
+    """What the person changed for a blocking item of the critic."""
+    return (
+        "The population now states the prediction time (just before each contact), what is "
+        "known then and when the outcome is known; the split states its order and that tuning "
+        f"reads only the rows before each origin. Item: {str(item.get('text') or '')[:200]}"
+    )
+
+
 #: words of a documentation line that say a column is measured after the outcome
 AFTER = re.compile(
     r"not known before|after the (call|outcome|end)|is known after|post[- ]event", re.IGNORECASE
