@@ -35,7 +35,9 @@ TEXT_SUFFIXES = {".csv", ".tsv", ".txt", ".data", ".dat", ".tab"}
 EXCEL_SUFFIXES = {".xlsx", ".xlsm", ".xls"}
 STAT_SUFFIXES = {".sav", ".zsav", ".dta"}
 #: Every file ending ``read_file`` reads: the one list of the data files a package may hold.
-DATA_SUFFIXES = tuple(sorted(TEXT_SUFFIXES | EXCEL_SUFFIXES | STAT_SUFFIXES | {".parquet"}))
+DATA_SUFFIXES = tuple(
+    sorted(TEXT_SUFFIXES | EXCEL_SUFFIXES | STAT_SUFFIXES | {".parquet", ".arff"})
+)
 _DELIMITERS = ",;\t|"
 _SAMPLE_BYTES = 64_000
 _INTEGER = re.compile(r"-?(0|[1-9]\d*)")
@@ -379,6 +381,23 @@ def read_stat(path: Path) -> Readable:
     )
 
 
+def read_arff(data: bytes) -> Readable:
+    """An OpenML ARFF table; its original bytes remain in layer 0."""
+    from scipy.io.arff import ArffError, loadarff
+
+    try:
+        rows, _ = loadarff(io.StringIO(data.decode(encoding_of(data))))
+        frame = pd.DataFrame(rows)
+        for name in frame:
+            if rows.dtype[name].kind == "S":
+                frame[name] = frame[name].map(
+                    lambda value: None if value == b"?" else value.decode("utf-8")
+                )
+    except (ArffError, ValueError, NotImplementedError, UnicodeError, StopIteration) as error:
+        raise ReadError(f"the ARFF table cannot be read: {error}") from error
+    return Readable(frame, "arff")
+
+
 def read_file(path: Path, header: bool | None = None, sheet: str | None = None) -> Readable:
     """``header`` is read by a text file only (``read_text``), ``sheet`` by a workbook only."""
     suffix = path.suffix.lower()
@@ -390,6 +409,8 @@ def read_file(path: Path, header: bool | None = None, sheet: str | None = None) 
         return read_stat(path)
     if suffix == ".parquet":
         return Readable(pd.read_parquet(path), "parquet")
+    if suffix == ".arff":
+        return read_arff(path.read_bytes())
     raise ReadError(f"no reader for files ending in {suffix}")
 
 

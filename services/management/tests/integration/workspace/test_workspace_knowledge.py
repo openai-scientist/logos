@@ -216,7 +216,8 @@ def test_an_openml_description_becomes_text_to_keep_as_a_document(monkeypatch):
     def get_dataset(dataset_id, **kwargs):
         return SimpleNamespace(
             dataset_id=int(dataset_id), name="bank", version=1, licence="CC0",
-            default_target_attribute="y", file_id=7, creator="A bank",
+            default_target_attribute="y", url="https://www.openml.org/data/v1/download/7/bank.arff",
+            creator="A bank",
             description="Phone calls of a bank to its clients.", citation=None,
         )  # fmt: skip
 

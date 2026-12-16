@@ -752,7 +752,8 @@ def _openml(monkeypatch, versions: list[tuple[int, int]], target="y"):
         version = dict(versions)[int(dataset_id)]
         return SimpleNamespace(
             dataset_id=int(dataset_id), name="bank", version=version, licence="CC0",
-            default_target_attribute=target, file_id=1000 + int(dataset_id),
+            default_target_attribute=target,
+            url=f"https://www.openml.org/data/get_csv/{1000 + int(dataset_id)}",
         )  # fmt: skip
 
     monkeypatch.setattr(openml.datasets, "list_datasets", list_datasets)
@@ -866,6 +867,38 @@ async def test_two_versions_of_a_name_are_asked_before_one_is_taken_in(
         assert details["sha256"] == __import__("hashlib").sha256(data).hexdigest()
 
 
+async def test_openml_intake_uses_the_sdk_url_and_keeps_the_original_arff(harness, monkeypatch):
+    import openml
+    from openml.datasets import OpenMLDataset
+
+    _openml(monkeypatch, [(43978, 1)])
+    dataset = OpenMLDataset(
+        name="bank", description="Credit outcome", dataset_id=43978, version=1,
+        licence="CC0", default_target_attribute="y",
+        url="https://openml.org/data/v1/download/22103066/credit.arff",
+    )
+    assert not hasattr(dataset, "file_id")
+    monkeypatch.setattr(openml.datasets, "get_dataset", lambda *a, **kw: dataset)
+    raw = (b"@relation credit\n@attribute income numeric\n@attribute y {yes,no}\n@data\n"
+           + b"100,yes\n200,no\n" * 150)
+    steps = [
+        [function_call("data_intake", {"key": "openml:43978"}, call_id="taken")],
+        [assistant_message("taken in")],
+    ]
+    async with harness.client() as client:
+        w = await ready(harness, client, steps, data=False)
+        url = "https://www.openml.org/data/v1/download/22103066/credit.arff"
+        _network(harness, {url: httpx.Response(200, content=raw)})
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await jobs_of(harness.app.state).settle()
+        taken = json.loads(sent(w.s.model, "taken"))
+        assert taken["taken_in"] == {"n": 1} and taken["rows"] == {"n": 300}
+        version = await _raw_with_intake(harness, w.s.project["id"])
+        assert version.original_filename == "bank.arff"
+        assert version.source_details["file_url"] == url
+        assert version.sha256 == __import__("hashlib").sha256(raw).hexdigest()
+
+
 async def test_a_package_of_two_tables_is_asked_before_one_is_taken_in(harness: Harness):
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, "w") as z:
@@ -958,9 +991,9 @@ async def test_an_http_download_through_the_tool_keeps_no_dataset(harness: Harne
     real = openml.datasets.get_dataset
 
     def plain(dataset_id, **kwargs):
-        return SimpleNamespace(**{**vars(real(dataset_id)), "file_id": 1061})
+        return SimpleNamespace(**{**vars(real(dataset_id)),
+                                  "url": "http://www.openml.org/data/get_csv/1061"})
 
-    monkeypatch.setattr(fetch, "OPENML_CSV", "http://www.openml.org/data/get_csv/{file_id}")
     monkeypatch.setattr(openml.datasets, "get_dataset", plain)
     steps = [
         [function_call("data_intake", {"key": "openml:61"}, call_id="plain")],

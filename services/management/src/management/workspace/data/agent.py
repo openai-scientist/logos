@@ -38,6 +38,7 @@ import inspect
 import io
 import json
 from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 from logos_agent import (
@@ -1423,6 +1424,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         except fetch.FetchRefused as error:
             raise Refused(error.reason) from error
         data, filename = got.data, f"{found.name}.csv"
+        if found.source == "openml" and urlsplit(got.url).path.lower().endswith(".arff"):
+            filename = f"{found.name}.arff"
         tables = fetch.tables_in(data)
         if len(tables) > 1:
             if not table or not await answered(context.app_state, context.workspace_id, table):

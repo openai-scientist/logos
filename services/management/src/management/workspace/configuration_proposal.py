@@ -31,14 +31,17 @@ APPLIES = {
     "now": "from the next step that reads it",
 }
 WHEN = {"run": "next_run", "design": "new_designs", "now": "next_step"}
+SettingValue = str | int | float | bool | list[str] | None
 
 
 class ProposedValue(BaseModel):
     """One value the researcher may choose."""
 
     label: str = Field(description="What the researcher reads on the option.")
-    value: Any = Field(description="The value, as the setting holds it; null gives the setting "
-                       "back to the project's choice.")  # fmt: skip
+    value: SettingValue = Field(
+        description="The value, as the setting holds it; null gives the setting "
+        "back to the project's choice."
+    )
     consequence: str = Field(description="What this value changes in the work, and its cost.")
     recommended: bool
 

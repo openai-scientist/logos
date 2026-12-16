@@ -35,7 +35,6 @@ from management.connections.connectors.network_guard import Resolver, resolve_pu
 #: The hosts a download may reach unless ``app.state.workspace_data_hosts`` names others: the
 #: Platform's OpenML import hosts and UCI's.
 DEFAULT_HOSTS = (*sorted(IMPORT_HOSTS["openml"]), "archive.ics.uci.edu")
-OPENML_CSV = "https://www.openml.org/data/get_csv/{file_id}"
 #: The page of a UCI dataset (it redirects to its name). OpenML's page is drawn by a script and
 #: holds no text; its whole description comes with the metadata (``openml_described``).
 UCI_PAGE = "https://archive.ics.uci.edu/dataset/{id}"
@@ -221,6 +220,11 @@ def openml_described(dataset_id: str) -> tuple[Candidate, str]:
         download_qualities=False,
         download_features_meta_data=False,
     )
+    url = d.url
+    if url and urlsplit(url).netloc == "openml.org":
+        # OpenML redirects its bare host to www; use the canonical host so downloads
+        # retain the Fetcher's same-host redirect rule.
+        url = urlsplit(url)._replace(netloc="www.openml.org").geturl()
     candidate = Candidate(
         source="openml",
         id=str(d.dataset_id),
@@ -230,7 +234,7 @@ def openml_described(dataset_id: str) -> tuple[Candidate, str]:
         columns=None,
         license=d.licence,
         target=d.default_target_attribute,
-        url=OPENML_CSV.format(file_id=d.file_id),
+        url=url,
         description_url=f"https://www.openml.org/api/v1/json/data/{d.dataset_id}",
     )
     parts = [

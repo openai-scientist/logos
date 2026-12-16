@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pyreadstat
 from logos_contract.delimited import delimiter_of
-from logos_dataset.layers import column_names, encoding_of
+from logos_dataset.layers import column_names, encoding_of, read_arff
 
 from management.core.errors import APIError
 from management.datasets.table_inspection import (
@@ -176,6 +176,10 @@ def _statistical_rows(path: Path, extension: str, limit: int) -> tuple[list[str]
 
 
 def _file_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[list[str]]]:
+    if extension == ".arff":
+        frame = read_arff(path.read_bytes()).frame.head(limit)
+        rows = [[_cell(v) for v in row] for row in frame.itertuples(index=False)]
+        return list(frame.columns), rows
     if extension == ".xlsx":
         from management.datasets.package import workbook_rows
 
@@ -199,7 +203,7 @@ def _file_rows(path: Path, extension: str, limit: int) -> tuple[list[str], list[
             with target.open("wb") as out:
                 # The size in the header can lie: stop at the cap while copying.
                 shutil.copyfileobj(_Capped(member, MAX_ZIP_MEMBER_BYTES), out)
-    return _statistical_rows(target, inner, limit)
+    return _file_rows(target, inner, limit)
 
 
 def _too_large() -> APIError:

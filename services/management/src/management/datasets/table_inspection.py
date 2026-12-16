@@ -9,6 +9,7 @@ from typing import IO
 import pyreadstat
 from logos_contract.delimited import delimiter_of
 from logos_contract.jobs import MAX_UNPACKED_BYTES
+from logos_dataset.layers import ReadError, read_arff
 
 from management.datasets.csv_inspection import CsvSummary, InvalidCsv, check_header, inspect_csv
 
@@ -19,6 +20,7 @@ _HEADER_BYTES = 1024 * 1024
 DATA_TYPES = {
     ".csv": "CSV",
     ".tsv": "CSV",
+    ".arff": "CSV",  # OpenML's text tables follow the project's CSV intake policy.
     ".xlsx": "Excel",
     ".sav": "SPSS",
     ".zsav": "SPSS",
@@ -76,6 +78,16 @@ def text_delimiter(handle: IO[bytes], extension: str) -> str:
 
 
 def inspect_by_extension(handle: IO[bytes], extension: str) -> CsvSummary:
+    if extension == ".arff":
+        handle.seek(0)
+        try:
+            frame = read_arff(handle.read()).frame
+        except ReadError as error:
+            raise InvalidCsv(str(error)) from error
+        names = check_header(list(frame.columns))
+        if frame.empty:
+            raise InvalidCsv("The file has variables but no data rows")
+        return CsvSummary(row_count=len(frame), column_names=names)
     if extension in (".csv", ".tsv"):
         return inspect_csv(handle, delimiter=text_delimiter(handle, extension))
     return inspect_statistical(handle, extension)
@@ -138,7 +150,7 @@ def inspect_zip(handle: IO[bytes], max_upload_bytes: int) -> tuple[CsvSummary, s
                 )
             extension = extension_of(data.filename)
             with archive.open(data) as member:
-                if extension in (".csv", ".tsv"):
+                if extension in (".csv", ".tsv", ".arff"):
                     return inspect_by_extension(member, extension), extension
                 return inspect_statistical(member, extension), extension
     except zipfile.BadZipFile as exc:

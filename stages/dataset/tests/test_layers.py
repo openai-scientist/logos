@@ -11,11 +11,32 @@ import pytest
 
 from logos_data.objects import Document
 from logos_data.record import JsonlRecord
-from logos_dataset.layers import ReadError, ingest
+from logos_dataset.layers import ReadError, ingest, read_arff
 
 
 def _tier1(folder, version_id):
     return pd.read_parquet(folder / "tier1" / f"{version_id}.parquet")
+
+
+def test_an_arff_table_keeps_numbers_categories_and_missing_cells(tmp_path):
+    path = tmp_path / "credit.arff"
+    raw = (b"@relation credit\n@attribute income numeric\n"
+           b"@attribute outcome {yes,no}\n@data\n12.5,yes\n?,no\n3,?\n")
+    path.write_bytes(raw)
+    folder = tmp_path / "record"
+    version = ingest(path, JsonlRecord(folder)).version
+    frame = _tier1(folder, version.id)
+    assert list(frame.columns) == ["income", "outcome"]
+    assert frame["income"].iloc[0] == 12.5
+    assert pd.isna(frame["income"].iloc[1])
+    assert frame["outcome"].iloc[:2].tolist() == ["yes", "no"]
+    assert pd.isna(frame["outcome"].iloc[2])
+    assert path.read_bytes() == raw
+
+
+def test_an_invalid_arff_file_is_a_read_error():
+    with pytest.raises(ReadError, match="ARFF"):
+        read_arff(b"not an ARFF table")
 
 
 def _same(value, cell) -> bool:
