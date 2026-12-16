@@ -200,7 +200,7 @@ def _checked(
             if limited is not None:
                 _append_new(record, [limited])
     if seal is not None:
-        limited = unit_limitation(seal, prof.findings, version, roles)
+        limited = unit_limitation(seal, prof.findings, version, roles, ingested.frame)
         if limited is not None:
             _append_new(record, [limited])
     looks_before = record.count(Look)
@@ -234,7 +234,7 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     _append_new(record, findings)
     if cleaning.seal is not None:
         limited = unit_limitation(
-            cleaning.seal, prof.findings, version, roles_of(record, version.id)
+            cleaning.seal, prof.findings, version, roles_of(record, version.id), cleaning.frame
         )
         if limited is not None:
             _append_new(record, [limited])

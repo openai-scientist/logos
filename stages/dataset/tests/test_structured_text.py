@@ -217,3 +217,21 @@ def test_no_model_ban_remains_in_the_packages():
     found = [p for d in ("packages", "stages") for p in (root / d).rglob("*.py")
              if ".venv" not in p.parts and ban in p.read_text("utf-8")]  # fmt: skip
     assert found == []
+
+
+def test_map_once_reads_each_value_as_series_map_does():
+    from logos_dataset.steps import cell_key
+    from logos_dataset.structured_text import map_once
+
+    columns = [
+        pd.Series([" a", "b", None, " a", pd.NA], dtype=object),
+        pd.Series([1, True, 1.0, "1", None], dtype=object),  # 1, True and 1.0: one hash
+        pd.Series([999.0, 1.5, float("nan"), 999.0]),
+        pd.Series(["x", None, "x"], dtype="string"),
+    ]
+
+    def read(keys):  # a missing key is None or nan: both read as missing
+        return [None if pd.isna(k) else k for k in keys]
+
+    for column in columns:
+        assert read(map_once(column, cell_key)) == read(column.map(cell_key))

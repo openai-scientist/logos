@@ -80,6 +80,10 @@ def _personal_value(value: str) -> bool:
     return False
 
 
+#: The first rows read for values that look personal, as the preview reads them.
+PERSONAL_SCAN_ROWS = 500
+
+
 def personal_values(columns: list[str], rows: list[list[str]]) -> list[str]:
     """The columns where some cell reads as personal (an email, a phone number)."""
     return [

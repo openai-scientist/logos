@@ -578,3 +578,25 @@ def test_a_corrected_pattern_leaves_no_older_version_unchecked(tmp_path):
     assert before["state"] == "unknown" and pattern.id in before["why"]
     explore.correct(pattern.id, run.id)
     assert state()["state"] == "pass"
+
+    # nor is it left while a pattern waits in the candidate registry
+    def assessed() -> dict:
+        (explored,) = [p for p in progress(cleaning) if p["key"] == "explore"]
+        return next(c for c in explored["exit"] if c["key"] == "patterns_assessed")
+
+    assert assessed()["state"] == "unknown" and "1 patterns still pending" in assessed()["why"]
+    # the id the pattern was first recorded under still names it
+    explore.assess_pattern(pattern.id, "not_relevant", "off the aim", evidence=[run.id])
+    assert assessed()["state"] == "pass"
+
+
+def test_a_seal_by_order_that_leaves_a_unit_on_both_sides_is_a_limitation(tmp_path):
+    """Not only a random seal splits a unit: a seal of the last rows does when a unit's rows sit
+    before and after its cut, and the confirmation level says so."""
+    frame = _visits()
+    frame = frame.sample(frac=1, random_state=4).reset_index(drop=True)  # visits interleave
+    record, cleaning = _checked(tmp_path, frame, seal="tail_by_order:0.2")
+    (limited,) = [x for x in cleaning.limitations() if x.kind == UNITS_SPLIT]
+    assert "patient" in limited.columns
+    state = handoff.readiness(cleaning, _clean_verdict(cleaning))
+    assert _condition(state, "confirmation", "units_kept_together")["holds"] is False

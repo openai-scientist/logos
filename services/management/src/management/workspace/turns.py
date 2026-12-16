@@ -39,6 +39,7 @@ from logos_agent.events import FINISHED, PLAN_UPDATED, TOOL_STARTED, TURN_FINISH
 from logos_agent.events import VERSION as EVENTS_VERSION
 from logos_agent.framing import RULE as OUTSIDE_TEXT
 from logos_contract.language import DEFAULT_LANGUAGE, language_rule
+from logos_dataset.seal import UNSEALED
 from sqlalchemy import or_, select
 
 from management.core.errors import APIError
@@ -371,15 +372,28 @@ async def study_sealed(db, study_id: UUID) -> bool:
     return found is not None
 
 
+async def looked_before_seal(db, workspace_id: UUID) -> bool:
+    """Whether the outcome was read before the seal: those rows confirm nothing any more."""
+    payloads = await db.scalars(
+        select(StudyRecord.payload).where(
+            StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == "data.look"
+        )
+    )
+    return any(((p or {}).get("data") or {}).get("seal") == UNSEALED for p in payloads)
+
+
 def claim_of(context: WorkspaceContext) -> Callable[[], Any]:
     """The most a message may claim, read from the graph: confirmatory only after the seal, when
-    no claim lowered on everything holds it back (its own or one of an input it pins) and when no
-    object of the Workspace and no input it pins carries the external label (an input unpinned
-    leaves the objects built on it); the agent never sets it."""
+    no look at the outcome came before it, when no claim lowered on everything holds it back (its
+    own or one of an input it pins) and when no object of the Workspace and no input it pins
+    carries the external label (an input unpinned leaves the objects built on it); the agent
+    never sets it."""
 
     async def claim() -> str:
         async with study_reads(context.app_state, context.workspace_id) as db:
             if not await study_sealed(db, context.study_id):
+                return "exploratory"
+            if await looked_before_seal(db, context.workspace_id):
                 return "exploratory"
             # the researcher left to the system something the whole Workspace rests on, here or
             # in a Workspace it pins an input of (as it stood at the pin)
@@ -777,6 +791,22 @@ def build_runtime(
                 if workspace.kind == "question"
                 else "Open blockers stop the handoff. Other findings travel as limitations."
             )
+        )
+    if workspace.kind == "data" and kit is DEFAULT_TOOLKITS["data"] and role != Role.CRITIC:
+        # the handoff refuses a blocker of the independent critique nobody rechecked: the agent
+        # holds the tools that read and recheck them (its critique is started by verification)
+        from management.workspace import final_review
+
+        tools += [
+            t
+            for t in final_review.toolkit(context)
+            if t.name in ("read_review_feedback", "record_finding_recheck")
+        ]
+        instructions += (
+            "\nBefore the handoff, recheck each finding of the independent critique against the "
+            "data or a fresh check and record what you found (record_finding_recheck): fixed, "
+            "with the check that shows it; confirmed, with what the repair needs; or dismissed, "
+            "with the contrary evidence. The critique may be wrong, and so may you."
         )
     if in_run and role != Role.CRITIC and workspace.kind != "explore":
         from management.workspace import configuration_proposal

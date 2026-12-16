@@ -48,7 +48,7 @@ from management.datasets.dataset_ingest import (
     store_file,
 )
 from management.datasets.models import Dataset, DatasetVersion
-from management.datasets.preview import personal_values, read_rows
+from management.datasets.preview import PERSONAL_SCAN_ROWS, personal_values, read_rows
 from management.datasets.schemas import (
     ApprovalPerson,
     DatasetApproval,
@@ -276,10 +276,6 @@ async def receive_csv(
         return stored  # a file the preview cannot read is not scanned
     found = personal_values(columns, rows)
     return dataclasses.replace(stored, personal_values=found) if found else stored
-
-
-#: The first rows read for values that look personal, as the preview reads them.
-PERSONAL_SCAN_ROWS = 500
 
 
 async def _receive(

@@ -262,7 +262,8 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
         await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
             "kind": "to_missing", "columns": ["pdays"],
             "params_json": '{"values": [999], "reason": "not_applicable"}',
-            "findings": [nines["id"]], "reason": "999 là mã chưa liên lạc",
+            "findings": [nines["id"]], "evidence": [nines["id"]],
+            "reason": "999 là mã chưa liên lạc",
             "alternative": "flag_value", "why_not": "không cần cờ"}, call_id="p1"))  # fmt: skip
         step = next(x for x in (await client.get(f"{base}/steps")).json()["data"]
                     if x["kind"] == "to_missing")  # fmt: skip
@@ -316,6 +317,7 @@ async def test_the_nine_phases_reach_the_handoff_in_every_mode(harness: Harness,
     assert criteria == {
         "explored": "pass", "outcome_looked": "pass", "patterns_checked": "unknown",
         "patterns_challenged": "unknown",
+        "patterns_assessed": "unknown",  # the pattern still waits in the candidate registry
         "metric_settled": "unknown",  # y is a class: how it is scored is not settled
     }, explore["exit"]  # fmt: skip
     assert explore["decision"] == "open"

@@ -81,10 +81,13 @@ async def holds_personal(db: AsyncSession, project_id: UUID, version: DatasetVer
     if not (data.get("pii") and data.get("mask")):
         return False
     decided = await stored_overrides(db, version.dataset_id)
-    scanned = set(version.personal_values or [])
-    if version.parent_version_id is not None:  # an intake: its original was the one scanned
-        original = await db.get(DatasetVersion, version.parent_version_id)
-        scanned |= set((original.personal_values if original else None) or [])
+    # what was scanned on the version and on each it comes from, up to the original
+    scanned: set[str] = set()
+    seen: DatasetVersion | None = version
+    while seen is not None:
+        scanned |= set(seen.personal_values or [])
+        parent = seen.parent_version_id
+        seen = await db.get(DatasetVersion, parent) if parent is not None else None
     return any(
         decided.get(name, guess_personal_column(name) or name in scanned)
         for name in version.column_names or []

@@ -378,15 +378,17 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_approve_step(step_id: str, reason: str = "") -> Result:
         """Approve a proposed step: the next Working Revision and a new clean version. In guided
-        mode the researcher approves every step; otherwise you approve a change of format or of
-        values yourself (on its evidence, or on an assumption it carries as a limitation), and a
-        step that drops or merges rows, touches the outcome or is written as code waits for the
+        mode the researcher approves every step; otherwise you approve a change of format, or of
+        values on the evidence it cites, yourself; a change of values on an assumption, and a
+        step that drops or merges rows, touches the outcome or is written as code, waits for the
         researcher. A step proposed after seeing the outcome needs a reason. A step that learns
         from the data never enters the clean version: it is handed on to be fitted in each
         fold."""
         by_agent = not await run(lambda r: service.researcher_approves(r, step_id, mode))
         done = await run(
-            lambda r: service.approve(r, step_id, reviewer, reason or None, by_agent=by_agent)
+            lambda r: service.approve(
+                r, step_id, by if by_agent else reviewer, reason or None, by_agent=by_agent
+            )
         )
         learns = int(done["step"]["locality"].get("local") is False)
         refs = []
@@ -792,6 +794,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_approve_feature,
         data_reject_feature,
         data_add_pattern,
+        data_assess_pattern,
         data_correct,
         data_multiverse,
         data_treatment_options,

@@ -145,19 +145,40 @@ def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
 
 def _units_text(units: list[str]) -> str:
     return (
-        f"a random seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are "
-        "on both sides; seal by_group on the unit to confirm"
+        f"a seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are on both "
+        "sides; seal by_group on the unit to confirm"
     )
 
 
+def _split_units(frame: pd.DataFrame, seal: Seal, units: list[str]) -> list[str]:
+    """The columns of ``units`` one value of which is on both sides of ``seal``."""
+    aside = seal_mask(frame, seal)
+    return [
+        c
+        for c in units
+        if c in frame.columns
+        and set(frame.loc[aside, c].dropna()) & set(frame.loc[~aside, c].dropna())
+    ]
+
+
 def unit_limitation(
-    seal: Seal, findings: list[Finding], version: DatasetVersion, roles: dict[str, str]
+    seal: Seal,
+    findings: list[Finding],
+    version: DatasetVersion,
+    roles: dict[str, str],
+    frame: pd.DataFrame | None = None,
 ) -> Limitation | None:
-    """The limitation of a random seal over rows that repeat a unit: rows of one unit end on both
-    sides, so the confirmation part is not independent of the exploration part."""
-    units = unit_columns(findings, roles)
-    if seal.method != "random" or not units:
+    """The limitation of a seal that leaves rows of one unit on both sides, so the confirmation
+    part is not independent of the exploration part: a random seal over rows that repeat a unit
+    always may; any other seal does when one unit's rows straddle it, on ``frame``. A seal by
+    group on the unit keeps them together."""
+    units = [c for c in unit_columns(findings, roles) if c not in seal.columns]
+    if seal.method == "none" or not units:
         return None
+    if seal.method != "random":
+        units = _split_units(frame, seal, units) if frame is not None else []
+        if not units:
+            return None
     return Limitation(
         kind=UNITS_SPLIT, text=_units_text(units), columns=units, based_on=[version.id, seal.id]
     )

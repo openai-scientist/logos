@@ -405,7 +405,8 @@ def _place(item: Stored, lives: dict[str, _Life]) -> tuple[str, _Life, _Life | N
         first = "committed" if isinstance(item, Pattern) else status
         return "create", _Life(kind, item.id, 1, first, claim), None
     before = lives[earlier[-1]]
-    if claim != before.claim:
+    # a pattern has no life of approval: a new claim or a place in the registry is a new version
+    if claim != before.claim or isinstance(item, Pattern):
         return "version", _Life(kind, before.root, before.version + 1, "committed", claim), before
     return "transition", _Life(kind, before.root, before.version, status, claim), before
 

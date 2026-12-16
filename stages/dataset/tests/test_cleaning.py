@@ -483,3 +483,26 @@ def test_a_finding_cited_as_evidence_stays_a_finding_of_its_own(tmp_path):
     assert classified.id in shown and added.id in shown and sentinel not in shown
     assert cleaning.finding(sentinel).id == classified.id
     assert cleaning.finding(added.id).id == added.id
+
+
+def test_a_step_on_a_text_column_does_not_fit_the_outlier_detectors_again(tmp_path):
+    """MCD and the isolation forest read the numeric columns only: a preview of a step on a text
+    column reads them for the table before and after from one fit."""
+    from logos_dataset.facts import FACTS
+
+    n = 400
+    rng = np.random.default_rng(3)
+    city = rng.choice(["hanoi", "hue", "unknown"], n).astype(object)
+    frame = pd.DataFrame({"city": city, "a": rng.normal(size=n), "b": rng.normal(size=n),
+                          "c": rng.normal(size=n), "y": rng.choice(["no", "yes"], n)})  # fmt: skip
+    path = tmp_path / "t.csv"
+    frame.to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="y", seal_text="tail_by_order:0.2")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    step = cleaning.propose(
+        "to_missing", ["city"], {"values": ["unknown"], "reason": "unknown"}, reason="r", by="a"
+    )
+    FACTS.clear()
+    cleaning.preview(step.id)
+    assert FACTS.computed.get("mcd") == 1 and FACTS.computed.get("isolation_forest") == 1

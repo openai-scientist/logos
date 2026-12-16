@@ -62,6 +62,7 @@ from logos_data.objects import (
     Constraint,
     DatasetVersion,
     Document,
+    DocumentExtract,
     Finding,
     Limitation,
     Look,
@@ -70,6 +71,7 @@ from logos_data.objects import (
 )
 from logos_data.review import ReviewFinding, Severity
 from logos_data.review import open_blockers as unmet_findings
+from logos_dataset.cleaning import CleaningError
 from logos_dataset.numbers import unknown
 from logos_dataset.seal import SealGate
 from sqlalchemy import func, select
@@ -704,12 +706,33 @@ def _read_tool(context, actor) -> ToolSpec:
 def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, ...]):
     """The cited objects of ``sides`` (critic, assistant, library) with their numbers; None
     when one is no such object. A step of the recipe is the assistant's: the step is what it
-    did, the evidence of the side a difference about that step disputes."""
+    did, the evidence of the side a difference about that step disputes. A source document
+    (by id or sha256) or a passage of one is what both sides read; a limitation or a constraint
+    is the assistant's decision, as a step is."""
     work = service.cleaning(record)
     findings = {f.id: f for f in work.findings()}
     steps = {s.id: s for s in work.steps()}
+    sources = {
+        key: x
+        for x in [*record.items(Document), *record.items(DocumentExtract)]
+        for key in (x.id, getattr(x, "sha256", None))
+        if key
+    }
+    decided = {x.id: x for x in [*record.items(Limitation), *record.items(Constraint)]}
     found = []
     for given in ids:
+        source = sources.get(core_id(given))
+        if source is not None:
+            found.append({"id": given, "kind": "document", "side": "source",
+                          "data": {"source": source.id}})  # fmt: skip
+            continue
+        made = decided.get(core_id(given))
+        if made is not None:
+            if "assistant" not in sides:
+                return None
+            found.append({"id": given, "kind": "decision", "side": "assistant",
+                          "data": {"kind": made.kind, "columns": made.columns}})  # fmt: skip
+            continue
         step = steps.get(core_id(given))
         if step is not None:
             if "assistant" not in sides:
@@ -730,7 +753,7 @@ def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, .
                 return None
             found.append({"id": row.object_id, "kind": "run", "side": side, "data": data})
             continue
-        finding = findings.get(core_id(given))
+        finding = findings.get(core_id(given)) or _finding_of(work, core_id(given))
         if finding is None:
             return None
         side = "library" if finding.source == "library" else "assistant"
@@ -741,6 +764,14 @@ def _evidence(record: WorkspaceRecord, runs, ids: list[str], sides: tuple[str, .
              "data": {"counts": finding.counts, "statistics": finding.statistics}}
         )  # fmt: skip
     return found
+
+
+def _finding_of(work, given: str) -> Finding | None:
+    """The latest version of the finding ``given`` names, an earlier version's id included."""
+    try:
+        return work.finding(given)
+    except CleaningError:
+        return None
 
 
 def _numbers(found: list[dict[str, Any]]) -> list[Any]:
@@ -1013,12 +1044,12 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
             rows = gate.exploration("critic_replay", work.protected)
             rows.to_csv(buffer, index=False)
             files[data_sandbox_module.EXPLORATION] = buffer.getvalue()
-            wanted = tables.get(data_sandbox_module.CLEAN)
+            wanted = tables.get(data_sandbox_module.CLEAN_EXPLORATION)
             # the clean version the run read: the recipe may have moved on since
             for version in reversed(list(record.items(CleanVersion)) if wanted else []):
                 made = data_sandbox_module.clean_rows(work, version, rows)
                 if digest_bytes(made) == wanted:
-                    files[data_sandbox_module.CLEAN] = made
+                    files[data_sandbox_module.CLEAN_EXPLORATION] = made
                     break
         return files
 

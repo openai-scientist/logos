@@ -437,8 +437,9 @@ async def at_revision(app_state, db: AsyncSession, record, latest) -> None:
 
 async def _stale_on_columns(db, workspace, latest, committed, record: WorkspaceRecord) -> None:
     """A change of the steps makes stale only the patterns and features on the columns those
-    steps touch; what rests on other columns stands."""
-    from logos_dataset.explore import changed_columns, resting_on
+    steps touch, or all of them when a step changes the rows or the outcome; what rests on other
+    columns stands."""
+    from logos_dataset.explore import EVERY_COLUMN, changed_columns, resting_on
 
     from management.workspace import objects
     from management.workspace.data import service
@@ -452,5 +453,9 @@ async def _stale_on_columns(db, workspace, latest, committed, record: WorkspaceR
         return  # no table loaded: nothing explored on it
     if ids:
         cause = objects.ref(lifecycle.RECIPE, committed.object_id, committed.number)
-        why = f"a cleaning step on {', '.join(sorted(touched))} changed"
+        why = (
+            "a cleaning step that changes the rows or the outcome changed"
+            if EVERY_COLUMN in touched
+            else f"a cleaning step on {', '.join(sorted(touched))} changed"
+        )
         await service._stale_in(db, workspace, cause, ids, why)

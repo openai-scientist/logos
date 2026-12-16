@@ -24,6 +24,8 @@ def test_the_agent_can_classify_evidence_where_it_is_found_without_approving_a_r
     assert "data_reject_finding" not in in_survey
     assert "data_approve_step" in in_survey
     assert "data_request_handoff" in in_survey
+    # an answer of timing changes no data: it is recorded in Explore, with no way back
+    assert "data_settle_timing" not in PLAN.tools_refused("explore")
 
 
 def _study(tmp_path, frame, outcome=None, seal="random:0.2") -> Cleaning:

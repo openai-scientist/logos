@@ -295,7 +295,11 @@ async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
                 "review_id": found["object_id"],
                 "version": found["version"],
                 "state": found["state"],
-                "findings": found["critique"].get("disagreements", []),
+                # each with the number record_finding_recheck takes
+                "findings": [
+                    {"index": index, **item}
+                    for index, item in enumerate(found["critique"].get("disagreements", []))
+                ],
             }
         )
     else:
@@ -403,6 +407,7 @@ def toolkit(context) -> list[ToolSpec]:
         needs: str = "",
     ) -> Result:
         """Record an independent recheck, citing source, check or analysis IDs actually inspected.
+        ``index`` is the finding's ``index`` as read_review_feedback gives it.
 
         After a repair, cite the checked result and record the finding as fixed. Dismiss incorrect
         feedback with contrary evidence. A finding that is right and that this work can repair (a

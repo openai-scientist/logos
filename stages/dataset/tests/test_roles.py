@@ -100,6 +100,10 @@ def test_the_handoff_carries_the_constraints_of_the_roles(tmp_path):
     assert kinds["time_index"]["columns"] == ["wave"]
     assert kinds["keep_row_order"]["columns"] == ["wave"]
     assert kinds["split_by_group"]["columns"] == ["resp"]
+    # the column naming the unit is no predictor of it
+    banned = [c for c in document["constraints"] if c["kind"] == "forbidden_column"]
+    assert [c["columns"] for c in banned] == [["resp"]]
+    assert banned[0]["value"] == {"why": handoff.NAMES_A_UNIT}
     # a role changed hands on the new one only
     confirm_role(cleaning, "weight", "measure", "ana")
     assert "weights" not in _kinds(handoff.handoff(cleaning))

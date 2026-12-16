@@ -37,8 +37,11 @@ class ProposedValue(BaseModel):
     """One value the researcher may choose."""
 
     label: str = Field(description="What the researcher reads on the option.")
-    value: Any = Field(description="The value, as the setting holds it; null gives the setting "
-                       "back to the project's choice.")  # fmt: skip
+    # a JSON type each model's tool schema accepts: a setting holds a count, a word or a list
+    value: str | int | float | bool | list[str] | None = Field(
+        description="The value, as the setting holds it; null gives the setting back to the "
+        "project's choice."
+    )
     consequence: str = Field(description="What this value changes in the work, and its cost.")
     recommended: bool
 

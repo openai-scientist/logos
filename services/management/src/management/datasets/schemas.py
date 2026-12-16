@@ -65,13 +65,13 @@ class DatasetVersionItem(BaseModel):
             "Platform built from its parent and a recipe and froze."
         )
     )
-    parent_version_id: str | None = Field(description="The direct parent; null for `raw`.")
+    parent_version_id: str | None = Field(description="The direct parent; null for `original`.")
     status: Literal["active", "superseded", "withdrawn"]
     status_reason: str | None = Field(
         description="Why it was withdrawn, or which version superseded it."
     )
     recipe_sha256: str | None
-    output_sha256: str | None = Field(description="Hash of the table; null for `raw`.")
+    output_sha256: str | None = Field(description="Hash of the table; null for `original`.")
     checks_version: str | None
     quality_label: dict[str, Any] | None = Field(
         description=(
