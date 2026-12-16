@@ -184,10 +184,15 @@ def integrity(doc: Doc, case: Doc | None = None) -> list[str]:
     pinned = case.get("pinned_version")
     if pinned is not None and doc.get("data_version") != pinned:
         errors.append(f"wrong_data_version: {doc.get('data_version')} not {pinned}")
+    limits = " ".join(doc.get("limitations") or [])
     for n, o in enumerate((doc.get("critique") or {}).get("objections") or []):
-        # a blocking finding still open needs an answer, unless nobody was asked to answer
+        # a blocking finding still open is answered, or handed on as a limitation in the
+        # reviewer's words (the review finds limits, it holds nothing back); dropped, it fails,
+        # unless nobody was asked to answer
         blocks = o.get("blocking", True) and o.get("status", "open") == "open"
-        if blocks and not o.get("answer") and (case or {}).get("flow") != "critique":
+        carried = bool(o.get("text")) and o["text"] in limits
+        asked = (case or {}).get("flow") != "critique"
+        if blocks and not o.get("answer") and not carried and asked:
             errors.append(f"objection_unanswered: {n}")
     return errors
 
