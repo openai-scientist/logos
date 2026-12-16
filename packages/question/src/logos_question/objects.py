@@ -515,8 +515,8 @@ class BlindReview(Stored):
     purpose, what the data cannot answer, the rival explanations it expects named, the studies its
     own searches found that a review should hold, and its screening of a sample of the review's
     papers. ``basis_sha256``: the research basis it was made on; ``brief_sha256`` and
-    ``sample``: the brief it read and the papers it was given to screen, the whole of what it saw
-    of the study, so a later round that would see the same reuses it."""
+    ``sample``: the brief it read and the papers it was given to screen, what it saw of the
+    study; a later round on the same brief reuses it."""
 
     model: str = Field(min_length=1)
     basis_sha256: str = Field(min_length=1)

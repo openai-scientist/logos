@@ -334,8 +334,10 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         )
 
     # 1. blind: the brief, the documents and its own searches; committed before the comparison.
-    # What it sees of the study is the brief and its sample alone: a later round that would see
-    # the same reuses the analysis already committed, so no new search reshuffles what it expects
+    # What it knows of the study is the brief: a later round on the same brief reuses the
+    # analysis already committed, so no new search reshuffles what it expects. Its screening
+    # stays a sample of the review's papers, compared with their current decisions; the papers
+    # the review added since are the ones a review asked for, so screening them blind adds nothing
     notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"), _brief_digest(record))
     blind = _same_blind(record, name or "none", notes)
     if blind is None:
@@ -431,13 +433,12 @@ def _brief_digest(record) -> str:
 
 
 def _same_blind(record, model: str, notes: _BlindNotes) -> BlindReview | None:
-    """The latest blind analysis of ``model`` made on the same brief and the same sample, if any."""
+    """The latest blind analysis of ``model`` made on the same brief, if any."""
     found = [b for b in record.items(BlindReview) if b.model == model]
     last = found[-1] if found else None
     if last is None or not last.brief_sha256:
         return None
-    same = last.brief_sha256 == notes.brief and last.sample == [p.id for p in notes.sample]
-    return last if same else None
+    return last if last.brief_sha256 == notes.brief else None
 
 
 class _BlindNotes:
