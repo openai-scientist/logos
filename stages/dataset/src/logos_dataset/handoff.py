@@ -1664,7 +1664,8 @@ def _rows(
                     if not unassessed
                     else _criterion(
                         "unknown",
-                        f"{len(unassessed)} patterns still pending in the candidate registry",
+                        f"{len(unassessed)} patterns still pending in the candidate registry: "
+                        + ", ".join(p.id for p in unassessed[:12]),
                         patterns=[p.id for p in unassessed],
                     )
                 ),  # fmt: skip
