@@ -254,15 +254,33 @@ def render(
             ),
         )  # fmt: skip
     )
+
+    # only the methods behind a result above: a sealed bootstrap is named once the sealed rows ran
+    def _ran(part: str, ordered: bool | None = None) -> bool:
+        return any(
+            r.part == part
+            and (p := protocols.get(r.design)) is not None
+            and _models(p)
+            and (ordered is None or p.validation.scheme.startswith("rolling_origin") == ordered)
+            for r in readings
+        )
+
     intervals = "; ".join(
         text
         for asked, text in (
             (
-                any(_models(p) for p in protocols.values()),
+                _ran("development", ordered=False),
                 "a t interval over the folds, corrected for their overlapping training sets "
-                "(Nadeau & Bengio 2003), on the development rows; where the rows are read in "
-                "order, the lowest and highest of the few origins, which is no test; a paired "
-                "bootstrap over the independent units on the sealed rows",
+                "(Nadeau & Bengio 2003), on the development rows",
+            ),
+            (
+                _ran("development", ordered=True),
+                "where the development rows are read in order, the lowest and highest of the "
+                "few origins, which is no test",
+            ),
+            (
+                _ran("sealed"),
+                "a paired bootstrap over the independent units on the sealed rows",
             ),
             (
                 any(not _models(p) for p in protocols.values()),
@@ -275,8 +293,9 @@ def render(
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        f"study. The interval is the 95% interval before the family's adjustment ({intervals}). "
-        "The conclusion is read from the tests after the adjustment, not from the interval: in "
+        "study. The interval is the 95% interval before the family's adjustment"
+        + (f" ({intervals}). " if intervals else ". ")
+        + "The conclusion is read from the tests after the adjustment, not from the interval: in "
         "the rule's order, the first whose adjusted p-value is under the level (beyond the "
         "margin: the difference exceeds it; within the margin: both one-sided tests against "
         "-margin and +margin, each on the two-sided scale, Schuirmann 1987; better or worse than "

@@ -153,3 +153,15 @@ def test_a_data_limit_on_predictors_is_run_by_code_without_them():
     assert dropped not in ran["features"] and kept in ran["features"]
     assert ran["configs"][0]["columns"] == [kept]
 
+
+@pytest.mark.parametrize("part", ["development", "sealed"])
+def test_the_interval_is_said_by_the_methods_of_the_rows_that_ran(part):
+    p, _, (one,) = _read(8)
+    one = one.model_copy(update={"part": part})
+    text = render(
+        title="T", products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
+        conclusions={}, limitations=[], not_computed=[],
+    )  # fmt: skip
+    said = text.split("The interval is the 95% interval")[1].split("The conclusion")[0]
+    assert ("bootstrap over the independent units on the sealed rows" in said) == (part == "sealed")
+    assert ("development rows" in said) == (part == "development")
