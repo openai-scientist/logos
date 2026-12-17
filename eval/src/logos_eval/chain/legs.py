@@ -781,7 +781,15 @@ async def lock(leg: journey.Leg, baton: Json, submitted: Json, made: Json) -> st
     target = submitted["workspace"]
     live.workspaces = {target: target.rsplit("/", 1)[-1]}
     live._workspace = target
-    view = await live.call("POST", f"{submitted['url']}/approve")
+    try:
+        view = await live.call("POST", f"{submitted['url']}/approve")
+    except Refusal as refused:
+        # a lock tried again: the design approved the first time stays approved
+        if "NOT_SUBMITTED" not in refused.text:
+            raise
+        view = await live.call("GET", submitted["url"])
+        if view.get("status") != "committed":
+            raise
     leg.keep("design", view)
     hand_on = f"{submitted['base']}/families/{view['id']}/hand-on"
     try:
