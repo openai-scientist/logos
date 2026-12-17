@@ -213,8 +213,17 @@ def check(
 
     if decisions.feature_sets:
         problems += _feature_set_problems(data, decisions, qtype)
-    elif qtype == "compare_methods":
+    elif qtype == "compare_methods" or (qtype == "predict" and decisions.arms):
         problems += _arm_problems(data, decisions, standard)
+        resolved = [own.arm(decisions, standard, a) for a in decisions.arms]
+        if qtype == "predict" and any(a and a.factor != "model" for a in resolved):
+            problems.append(
+                Problem(
+                    code="BR-ED-03",
+                    field="arms",
+                    message="A prediction compares models: name the models as arms.",
+                )
+            )
 
     if qtype == "ablation":
         problems += _ablation_problems(data, decisions, standard)

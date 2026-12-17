@@ -199,6 +199,8 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
         return _ablation_matrix(d, s)
     if d.feature_sets and qtype in FEATURE_SET_TYPES:
         return _feature_set_matrix(d, baseline)
+    if qtype == "predict" and d.arms:
+        return _model_arms(d, s, baseline)
     if qtype == "predict":
         configs = [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
         for model in [
@@ -268,6 +270,25 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
                 )
             )
     return configs
+
+
+def _model_arms(d: Decisions, s: Standard, baseline: str) -> list[Config]:
+    """A prediction that names the models it compares runs those models only: the constant
+    first when named (each model is read against it), else the first one named."""
+    arms = [a for a in (own.arm(d, s, x) for x in d.arms) if a is not None and a.factor == "model"]
+    models = list(dict.fromkeys(a.id.removeprefix("model:") for a in arms)) or [baseline]
+    if "constant" in models:
+        models = ["constant", *(m for m in models if m != "constant")]
+    return [
+        Config(
+            id=f"C{i}",
+            model=m,
+            steps=[] if m == "constant" else _steps(m),
+            arm=f"model:{m}",
+            role="baseline" if i == 1 else "compared",
+        )
+        for i, m in enumerate(models, 1)
+    ]
 
 
 #: The questions a comparison of nested sets of columns answers.

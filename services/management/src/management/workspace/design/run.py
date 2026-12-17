@@ -42,6 +42,13 @@ from management.workspace.record import Actor, append_record, study_reads, study
 logger = logging.getLogger("management.workspace.design")
 
 UNAVAILABLE = "sandbox_unavailable"
+#: A dry run cut at the sandbox's time limit ran the plan: it counts against the budget of fixes,
+#: and the same plan would time out again.
+TIMED_OUT_MARK = "past the sandbox's time limit"
+TIMED_OUT = (
+    TIMED_OUT_MARK + " of {seconds} s. The same plan will time out again: run fewer or lighter "
+    "models, fewer origins or folds, or ask the Project Manager"
+)
 STARTED, DONE = "design.dry_run_started", "design.dry_run"
 STEP = "design.dry_run_step"
 
@@ -281,6 +288,8 @@ async def dry_run(
     except Exception as error:  # noqa: BLE001 - the backend failed: its type is enough
         logger.warning("design dry run: sandbox failed: %s", type(error).__name__)
         got = f"the sandbox failed ({type(error).__name__})"
+        if type(error).__name__ == "ExecTimeoutError":
+            got = TIMED_OUT.format(seconds=int(s.execution["timeout_seconds"]))
     if isinstance(got, str):
         failure = (
             "No sandbox is available: code runs only in the sandbox. Start Docker with the data "
@@ -535,8 +544,9 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
 
 def counted(dry: dict[str, Any]) -> bool:
     """Whether a failed dry run counts against the budget of fixes: one that ran in the sandbox
-    and failed or did not match (not one the sandbox was missing for)."""
-    return dry["status"] != "passed" and dry.get("rows", 0) > 0
+    and failed, did not match or ran past its time limit (not one the sandbox was missing for)."""
+    timed_out = any(TIMED_OUT_MARK in p.get("message", "") for p in dry.get("problems", []))
+    return dry["status"] != "passed" and (dry.get("rows", 0) > 0 or timed_out)
 
 
 async def start_dry_run_fix(app_state, workspace_id: UUID, user_id: UUID, design_id: str) -> None:

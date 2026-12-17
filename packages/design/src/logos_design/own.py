@@ -21,7 +21,10 @@ def arm(arms: Decisions, standard: Standard, name: str) -> Arm | None:
             factor = "model" if method.kind == "model" else "own_step"
             return Arm(name, factor, method.label, None, method.learns)
         return None
-    return standard.arm(name)
+    if ident == "constant":
+        return Arm("model:constant", "model", "Constant (the share of positives or the mean)", None, False)
+    # Question names a model arm by the model alone
+    return standard.arm(name) or (None if ":" in name else standard.arm(f"model:{name}"))
 
 
 def config_methods(config: Config) -> tuple[str, ...]:
