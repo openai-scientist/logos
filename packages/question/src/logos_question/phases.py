@@ -514,6 +514,9 @@ PLAN = PhasePlan(
                     "number its type allows",
                     "Each question needs the number of hypotheses its kind allows: one main "
                     "hypothesis, maybe rivals.",
+                    # the handoff refuses a question short of its number, and a hypothesis added
+                    # after the final review cannot be reviewed again: no reason waives it here
+                    integrity=True,
                 ),
                 Exit(
                     "grounded",
