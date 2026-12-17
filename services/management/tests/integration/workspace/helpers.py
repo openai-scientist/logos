@@ -138,6 +138,8 @@ async def settle(harness: Harness) -> None:
     turns = turns_of(harness.app.state)
     for _ in range(200):
         tasks = [r.task for r in turns.running.values()] + list(checks_of(harness.app.state))
+        # a Design turn the platform starts by itself, when a package arrives or a turn ends
+        tasks += list(getattr(harness.app.state, "design_initiative_tasks", {}).values())
         if not tasks:
             return
         await asyncio.gather(*tasks, return_exceptions=True)

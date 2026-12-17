@@ -1260,13 +1260,8 @@ async def test_the_assistant_explains_proposes_and_dry_runs_but_never_decides(ha
         design_id = url.rsplit("/", 1)[1]
         _local_sandbox(harness)
         harness.app.state.workspace_toolkits = {"design": design_toolkit}
-        sess = await agent_session(client, s, design_ws["id"])
-        await _say(
-            harness,
-            client,
-            s,
-            design_ws,
-            sess,
+        # the tutor of one design answers through /ask, in a session bound to that design
+        s.model.extend([[step] for step in (
             function_call("design_explain", {"design_id": design_id, "field": "validation.scheme"},
                           call_id="w1"),
             function_call("design_suggest", {"design_id": design_id, "field": "sesoi",
@@ -1275,7 +1270,11 @@ async def test_the_assistant_explains_proposes_and_dry_runs_but_never_decides(ha
                           "value_json": "\"roc_auc\"", "why_text": "Ranks every threshold."},
                           call_id="w3"),
             function_call("design_dry_run", {"design_id": design_id}, call_id="w4"),
-        )  # fmt: skip
+        )] + [[assistant_message("done")]])  # fmt: skip
+        asked = await client.post(f"{url}/ask", json={"text": "Check this design."},
+                                  headers=s.headers)  # fmt: skip
+        assert asked.status_code == 202, asked.text
+        await settle(harness)
         await design_jobs(harness.app.state).settle()
         done = _finished(await records(harness, design_ws["id"]))
         assert done["w1"]["status"] == "ran", done["w1"]
