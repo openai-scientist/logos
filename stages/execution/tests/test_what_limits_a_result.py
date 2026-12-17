@@ -165,3 +165,30 @@ def test_the_interval_is_said_by_the_methods_of_the_rows_that_ran(part):
     said = text.split("The interval is the 95% interval")[1].split("The conclusion")[0]
     assert ("bootstrap over the independent units on the sealed rows" in said) == (part == "sealed")
     assert ("development rows" in said) == (part == "development")
+
+
+def test_a_run_fork_of_a_design_read_over_origins_is_read_beside_the_main_one():
+    from logos_design.model import Fork
+
+    from logos_execution.evidence import spread
+    from logos_execution.forks import read_forks
+
+    p = _protocols()["D-H1"]
+    p = p.model_copy(update={
+        "validation": p.validation.model_copy(update={"scheme": "rolling_origin"}),
+        "forks": [Fork(id="other_seeds", name="other seeds", change="x", why="x",
+                       source="standard")],
+    })  # fmt: skip
+
+    def result(diffs):
+        item = Item(key="C2-C1", kind="comparison", metric="average_precision", compared="C2",
+                    reference="C1", label="forest minus line", evidence=spread(diffs))  # fmt: skip
+        return Result(design="D-H1", member="H1", part="development", question_type="predict",
+                      items=[item], rows=1000, environment=None, hashes={})  # fmt: skip
+
+    main, fork = result([-0.01, 0.0, 0.01]), result([-0.02, 0.01, 0.02])
+    (one,) = read_forks(
+        p, design="D-H1", member="H1", part="development", main=main,
+        main_conclusions={"C2-C1": None}, runs={"other_seeds": fork}, alpha=0.05,
+    )  # fmt: skip
+    assert one.fork == "other_seeds" and one.decision is not None and one.item
