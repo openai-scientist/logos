@@ -242,6 +242,16 @@ def render(
             "",
         ]
     out += ["## 3. Results, read by the rules", ""]
+
+    # the development rows read in order give the range over a few origins, not a 95% interval
+    def _spread(r) -> bool:
+        p = protocols.get(r.design)
+        return (
+            r.part == "development"
+            and p is not None
+            and p.validation.scheme.startswith("rolling_origin")
+        )
+
     out.append(
         _table(
             [
@@ -251,7 +261,7 @@ def render(
                 "Independent units",
                 "Level",
                 "Estimate",
-                "95% interval",
+                "Interval",
                 "Conclusion",
                 "p (adjusted)",
                 "Adjusted",
@@ -265,6 +275,7 @@ def render(
                     LEVEL_TEXT.get(r.level, r.level),
                     _number(r.decision.estimate) if r.decision else "—",
                     f"[{_number(r.decision.interval[0])}, {_number(r.decision.interval[1])}]"
+                    + (" lowest–highest origin, no test" if _spread(r) else " 95%")
                     if r.decision
                     else "—",
                     _concluded(r),
