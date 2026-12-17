@@ -213,7 +213,9 @@ def fields(document: Json, chosen: Json, dictionary: Json, data: Json, table: by
             if (chosen.get("chain") or {}).get("theory_grounds")
             else "theory"
         },
-        "contrast": _contrast(kind, others, shape),
+        "contrast": _sets(document, chosen, names, forbidden, outcome)
+        if kind == "predict"
+        else None or _contrast(kind, others, shape),
     }
     outcome_shape = shape.get(outcome) or {}
     if outcome_shape.get("kind") == "binary":
@@ -248,6 +250,35 @@ def _positive(data: Json, shape: Json) -> str:
     return levels[-1] if levels else "1"
 
 
+def _sets(
+    document: Json, chosen: Json, names: list[str], forbidden: dict[str, str], outcome: str
+) -> Json | None:
+    """The comparison of nested sets of columns the question's hypotheses make: a main one and
+    its rivals reading sets of predictors that hold one another, smallest first; None when they
+    read one set, or sets that do not nest."""
+    usable = set(names) - set(forbidden) - {outcome}
+    found: list[list[str]] = []
+    for h in document.get("hypotheses") or []:
+        if h.get("question") not in (None, chosen.get("question")):
+            continue
+        read = [c for c in (h.get("columns") or {}).get("predictors") or [] if c in usable]
+        if read and set(read) not in [set(f) for f in found]:
+            found.append(read)
+    found.sort(key=len)
+    nested = all(set(a) < set(b) for a, b in zip(found, found[1:], strict=False))
+    if len(found) < 2 or not nested:
+        return None
+    sets = [
+        {"id": f"set_{i}", "label": f"{len(cols)} columns", "columns": cols}
+        for i, cols in enumerate(found, 1)
+    ]
+    return {
+        "kind": "feature_sets",
+        "text": "the hypotheses' sets of predictors, each against the smaller one",
+        "sets": sets,
+    }
+
+
 def _contrast(kind: str, others: list[str], shape: dict[str, Json]) -> Json:
     if kind == "compare_groups" and others:
         column = others[0]
@@ -266,7 +297,7 @@ def _contrast(kind: str, others: list[str], shape: dict[str, Json]) -> Json:
             }
     if kind == "predict":
         # the design stage compares the models of its menu with its baseline model on the same
-        # predictors; a comparison of two sets of predictors has no form there yet
+        # predictors (a comparison of sets of predictors is made by ``_sets``)
         return {"kind": "models", "text": "the models of the menu against the baseline model"}
     return {"kind": "none", "text": "the model against its baseline"}
 
