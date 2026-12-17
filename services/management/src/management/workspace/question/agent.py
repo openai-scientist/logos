@@ -123,16 +123,6 @@ READ_CHARS = 30_000
 #: How many places of a word in a full text one read shows.
 PLACES = 25
 #: How long one run of the agent's code on the exploration rows may take.
-CODE_SECONDS = 300
-#: Runs a step of the notebook after the steps it continues, in one namespace: the earlier ones are
-#: run again (what is kept is the whole code, so any step is made anew from the rows alone) and
-#: only what the new step prints comes back.
-STEPS = """import contextlib, io
-space = {"__name__": "__main__"}
-with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-    exec(compile(open("earlier.py", encoding="utf-8").read(), "earlier.py", "exec"), space)
-exec(compile(open("step.py", encoding="utf-8").read(), "step.py", "exec"), space)
-"""
 
 
 async def _pdf_text(data: bytes) -> str:
@@ -691,11 +681,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         which question, candidate or challenge point it informs. Each run is a look: a hypothesis
         on these columns is stated after looking, stays exploratory and is confirmed only on the
         rows held out, which no code here reads. The run's id grounds a candidate or hypothesis."""
-        from logos_agent.sandbox import feedback, judge
+        from logos_agent.sandbox import feedback
         from logos_data.objects import Look
         from logos_dataset.runs import add_run
 
-        from management.workspace import kinds, sandbox
+        from management.workspace import kinds, notebook, sandbox
         from management.workspace.exposure import OPEN, scope_of
         from management.workspace.record import parse
 
@@ -750,18 +740,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return Result({"run_id": before.id, "output": before.output,
                            "note": "already ran: this is the result of the same code"})  # fmt: skip
         started = time.monotonic()
-        printed = await sandbox.run_code(
-            found,
-            {
-                "exploration.parquet": given["table"],
-                "earlier.py": earlier.encode("utf-8"),
-                "step.py": code.encode("utf-8"),
-                "run.py": STEPS.encode("utf-8"),
-            },
-            "run.py",
-            CODE_SECONDS,
-        )
-        done = judge(printed, whole, policy, frozenset(given["words"]))
+        done = await notebook.run_step(sandbox, found, given, earlier, code, policy)
 
         def keep(record, _data):
             made = add_run(
@@ -791,7 +770,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             # what the step took of its time, the steps it continues replayed with it: size the
             # next one to what is left, or start afresh
             "seconds": round(time.monotonic() - started),
-            "limit_seconds": CODE_SECONDS,
+            "limit_seconds": notebook.CODE_SECONDS,
         }
         return Result(out, refs=refs, words=_strings(out))
 

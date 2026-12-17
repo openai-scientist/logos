@@ -757,8 +757,13 @@ def build_runtime(
             tools.append(replace(handoff, name="data_request_publish"))
     instructions = INSTRUCTIONS
     kind = kinds.kind_of(workspace.kind)
-    if kind.instructions and kit is kind.toolkit:
-        instructions = f"{instructions}\n\n{kind.instructions}"
+    kind_instructions = (
+        kind.session_instructions
+        if context.design_id is not None and kind.session_instructions is not None
+        else kind.instructions
+    )
+    if kind_instructions and kit is kind.toolkit:
+        instructions = f"{instructions}\n\n{kind_instructions}"
     if workspace.kind == "question" and role != Role.CRITIC:
         instructions += (
             "\nFollow the scope of this turn. For a focused request, deliver the requested "
@@ -1034,7 +1039,12 @@ class Turns:
                 mine = self.running.get(session_id)
                 if mine is not None and mine.task is asyncio.current_task():
                     del self.running[session_id]
-                if ended is not None and session is not None and session.created_by is not None:
+                if (
+                    ended is not None
+                    and session is not None
+                    and session.created_by is not None
+                    and (workspace.kind != "design" or not scoped(session))
+                ):
                     ended(app_state, workspace_id, session.created_by)
 
     def set_mode(self, session_id: UUID, mode: Mode) -> bool:

@@ -16,16 +16,29 @@ from uuid import UUID
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_design import check as dry_check
+from logos_design import own
 from logos_design.explain import why
+from logos_design.model import OwnMethod
+from logos_design.phases import PLAN
 from logos_design.problems import DesignError
+from pydantic import ValidationError
 from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.projects.models import ProjectMembership
-from management.workspace.design import run, service
-from management.workspace.models import AgentSession, Workspace
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.design import compute, decision, prepare, researcher, run, service
+from management.workspace.design.agent import DECIDED, PHASE
+from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.record import (
+    CAUSATION,
+    CORE,
+    Actor,
+    append_record,
+    parse,
+    study_reads,
+    study_writes,
+)
 
 DESIGN_INSTRUCTIONS = (
     "In this design Workspace you help a researcher, often a new one, design an experiment on "
@@ -184,6 +197,16 @@ def design_toolkit(context) -> list[ToolSpec]:
                 "outcome": outcome,
                 "decisions": p.decisions.model_dump(mode="json"),
                 "level": p.level,
+                **(
+                    {
+                        "ceiling": p.ceiling.model_dump(mode="json"),
+                        "base_seq": design.revision,
+                        "evidence": p.question.model_dump(mode="json"),
+                        "columns": [c.model_dump(mode="json") for c in data.columns],
+                    }
+                    if context.design_id is None
+                    else {}
+                ),
                 "matrix": [c.model_dump(mode="json") for c in p.matrix],
                 "validation": p.validation.scheme,
                 "rule": p.analysis.rule.said(),
@@ -464,11 +487,178 @@ def design_toolkit(context) -> list[ToolSpec]:
             }
         )
 
+    field_phases = {
+        "outcome": "estimand", "groups": "estimand", "variables": "estimand",
+        "features": "estimand", "horizon": "estimand", "population": "estimand",
+        "intercurrent": "estimand", "primary_metric": "analysis", "arms": "analysis",
+        "feature_sets": "analysis", "missing_mechanism": "analysis", "target": "decision",
+        "sesoi_basis": "decision", "subgroups": "robustness",
+    }  # fmt: skip
+
+    def _values(field, value_json, why_text):
+        if field not in field_phases or field not in SUGGESTIBLE:
+            raise Refused("The researcher owns SESOI and level. Choose a suggestible design field.")
+        if not why_text.strip():
+            raise Refused("Give the reason for this decision.")
+        try:
+            return {field: json.loads(value_json)}
+        except json.JSONDecodeError as error:
+            raise Refused("value_json is not JSON.") from error
+
+    async def _phase_for(db, expected):
+        from logos_data.objects import PhaseEntered
+
+        found = await db.scalars(
+            select(StudyRecord.payload)
+            .where(
+                StudyRecord.workspace_id == context.workspace_id,
+                StudyRecord.kind == PHASE,
+            )
+            .order_by(StudyRecord.seq.desc())
+        )
+        entry = next(
+            (item for body in found if isinstance(item := parse(body[CORE]), PhaseEntered)), None
+        )
+        current = entry.phase if entry is not None else PLAN.first
+        if expected != current:
+            raise Refused(f"This decision belongs to {expected}. The Workspace is in {current}.")
+
+    async def _preview(design_id: str, field: str, value_json: str, why_text: str, refs: list[str]):
+        values = _values(field, value_json, why_text)
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace, design = await _load(db, design_id)
+            await _may_change(db, workspace, design)
+            await _phase_for(db, field_phases[field])
+            after = decision.changed(design, values)
+            result = await decision.compare(db, workspace, design, after)
+            result.data["base_seq"] = design.revision
+            return result
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=True,
+        title="Design decision for {field}", preview=_preview,
+        refuses=lambda arguments: "The researcher owns SESOI and level."
+        if arguments.get("field") in ("sesoi", "level") else None,
+    )  # fmt: skip
+    async def design_decide(
+        design_id: str, field: str, value_json: str, why_text: str, refs: list[str]
+    ) -> Result:
+        """Record a proposed design field after the researcher sees and approves its impact."""
+        values = _values(field, value_json, why_text)
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            workspace, design = await _load(db, design_id, for_update=True)
+            await _may_change(db, workspace, design)
+            await _phase_for(db, field_phases[field])
+            started = await db.get(StudyRecord, CAUSATION.get()) if CAUSATION.get() else None
+            card = None
+            if started is not None:
+                card = await db.scalar(
+                    select(StudyRecord.payload)
+                    .where(
+                        StudyRecord.workspace_id == context.workspace_id,
+                        StudyRecord.kind == "approval.requested",
+                        StudyRecord.payload["session_id"].as_string() == str(context.session_id),
+                        StudyRecord.payload["turn_id"].as_string() == started.payload["turn_id"],
+                        StudyRecord.payload["call_id"].as_string() == started.payload["call_id"],
+                    )
+                    .order_by(StudyRecord.seq.desc())
+                    .limit(1)
+                )
+            shown = ((card or {}).get("preview") or {}).get("base_seq")
+            if shown != design.revision:
+                raise Refused("The design changed since the impact preview. Propose it again.")
+            after = decision.changed(design, values)
+            await decision.compare(db, workspace, design, after)
+            row = await append_record(
+                db, context.workspace_id, kind=DECIDED,
+                payload={
+                    "decisions": after.decisions.model_dump(mode="json"),
+                    "accepted": list(dict.fromkeys([*design.accepted, field])),
+                    "summary": f"Approved design decision: {field}",
+                    "field": field, "value": values[field], "why": why_text.strip()[:2000],
+                    "refs": list(dict.fromkeys(refs)), "set_by": "agent",
+                    "approved_by": str(context.user_id),
+                },
+                actor_kind="agent", actor_user_id=context.user_id, actor_label=actor.label,
+                object_id=design_id, object_kind=service.KIND,
+            )  # fmt: skip
+        return _result({"decided": field, "seq": row.seq})
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Critique the protocol")
+    async def design_critique(design_id: str) -> Result:
+        """Ask the independent critic to review the current protocol."""
+        from management.workspace.design.routes import _filled_or_refused, critique_design
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace, design = await _load(db, design_id)
+            await _may_change(db, workspace, design)
+            await _phase_for(db, "lock")
+            made = await _filled_or_refused(db, workspace.project_id, design)
+        try:
+            await critique_design(context.app_state, workspace, design, made, context.user_id)
+        except APIError as error:
+            raise Refused(error.message) from error
+        return _result(
+            {"critiqued": design_id, "next": "Read the current critique with design_read."}
+        )
+
+    @tool(
+        reads_outcome=False, changes_data=False, decision=True,
+        title="Declare own {kind} {id}",
+    )  # fmt: skip
+    async def design_own_method(
+        design_id: str, kind: str, id: str, label: str, learns: bool, why_text: str, refs: list[str]
+    ) -> Result:
+        """Declare a method outside the menu. Its implementation belongs in the run function."""
+        try:
+            method = OwnMethod(id=id, kind=kind, label=label, learns=learns, why=why_text.strip())
+        except ValidationError as error:
+            raise Refused(str(error.errors()[0]["msg"])) from error
+        async with study_writes(context.app_state, context.workspace_id) as db:
+            workspace, design = await _load(db, design_id, for_update=True)
+            await _may_change(db, workspace, design)
+            await _phase_for(db, "analysis")
+            methods = list(design.decisions.own_methods) if design.decisions else []
+            if any(m.id == method.id for m in methods):
+                raise Refused("This own-method ID is already declared.")
+            proposed = decision.changed(design, {"own_methods": [*methods, method]})
+            if problems := own.plan_problems(proposed.decisions, design.question.question_type):
+                raise Refused(problems[0].message)
+            await append_record(
+                db, workspace.id, kind=DECIDED,
+                payload={
+                    "decisions": proposed.decisions.model_dump(mode="json"),
+                    "accepted": design.accepted, "field": "own_methods",
+                    "summary": f"Declared own {kind}: {label}", "set_by": "agent",
+                    "why": method.why, "refs": list(dict.fromkeys(refs)),
+                    "approved_by": str(context.user_id),
+                },
+                actor_kind="agent", actor_user_id=context.user_id, actor_label=actor.label,
+                object_id=design_id, object_kind=service.KIND,
+            )  # fmt: skip
+        return _result({"declared": f"own:{id}"})
+
     return [
         design_list,
         design_read,
         design_explain,
-        design_suggest,
+        *(
+            [design_suggest]
+            if context.design_id is not None
+            else [
+                design_decide,
+                design_own_method,
+                design_critique,
+                *compute.toolkit(context),
+                *prepare.toolkit(context),
+                *researcher.toolkit(
+                    context,
+                    _load,
+                    _may_change,
+                    _phase_for,
+                ),
+            ]
+        ),
         design_draft_answer,
         design_read_run_function,
         design_write_run_function,

@@ -384,7 +384,9 @@ def filled(design: Design, *, held_by: str | None = None) -> Filled | None:
     protocol = protocol.model_copy(update={"run_function_sha256": run_sha})
     problems = list(made.problems)
     if design.run_source is not None:
-        problems += dry_check.static(text)
+        from logos_design.own import names
+
+        problems += dry_check.static(text, declared_methods=bool(names(protocol)))
     if dry_check.needs_dry_run(protocol):
         mine = dry_runs_for(design, plan_hash)
         if mine:

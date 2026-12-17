@@ -29,9 +29,7 @@ def test_every_parameter_of_the_workspace_tools_names_its_type():
         role="assistant", model="m", mode="together", kind="data",
     )  # fmt: skip
     specs = [*configuration_proposal.toolkit(context), *data_toolkit(context)]
-    untyped = {
-        spec.name: _untyped(function_schema(spec.fn).params_json_schema) for spec in specs
-    }
+    untyped = {spec.name: _untyped(function_schema(spec.fn).params_json_schema) for spec in specs}
     assert {name: paths for name, paths in untyped.items() if paths} == {}
 
 

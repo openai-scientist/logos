@@ -60,6 +60,7 @@ class LinkWithdrawal(BaseModel):
 
 class LinkResponse(BaseModel):
     accept: bool
+    start_assistant: bool = True
     note: str | None = Field(default=None, max_length=4000)
 
 
@@ -275,6 +276,6 @@ async def respond_link(
         made = links.item(row)
         target = await writes.get(Workspace, target_id)
     received = kinds.kind_of(target.kind).received
-    if body.accept and received is not None:
+    if body.accept and received is not None and (target.kind != "design" or body.start_assistant):
         received(request.app.state, target_id, principal.user.id)
     return ok(made, "Link answered")

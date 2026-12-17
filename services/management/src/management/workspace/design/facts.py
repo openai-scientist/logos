@@ -50,6 +50,8 @@ from management.workspace.data.tables import ParentUnreadable, parent_table
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor
 
+COMPUTE_LOOK = "design.look"
+
 SPENT_UNKNOWN = (
     "Whether the sealed rows were opened elsewhere is not read yet (the part ledger is not wired "
     "to the platform): treat a confirmation on them as unchecked on that point."
@@ -462,9 +464,27 @@ async def publication_rows(app_state, db, data: DataFacts):
 
 
 async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFacts) -> DataFacts:
-    """A seal opened in Explore may no longer be assumed unseen in a new ED plan."""
+    """Read downstream exploration looks and the current seal state for the pinned data."""
     if data.sealed is None or data.sealed.id is None:
         return data
+    seen = await db.scalars(
+        select(StudyRecord.payload)
+        .where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.kind == COMPUTE_LOOK,
+            StudyRecord.payload["pin"].as_string() == data.clean_version_id,
+            StudyRecord.payload["data_sha256"].as_string() == data.clean_sha256,
+            StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
+        )
+        .order_by(StudyRecord.seq)
+    )
+    looks = list(data.looks)
+    for payload in seen:
+        look = LookFact(columns=payload["columns"], part="exploration")
+        if look not in looks:
+            looks.append(look)
+    if looks != data.looks:
+        data = data.model_copy(update={"looks": looks})
     opened = await db.scalar(
         select(StudyRecord.id)
         .where(
