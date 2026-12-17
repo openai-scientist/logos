@@ -35,6 +35,7 @@ DESIGN_REASONS = {
     "answered": "Answer each critique point.",
     "no_blocker": "Resolve all blocking critique points.",
     "package": "Draft the Design package and have the critic read it.",
+    "requests": "Have each request to Data or Question answered, or limited with the researcher.",
     "locked": "Have the researcher lock the protocol with a verified hash.",
 }
 
@@ -125,9 +126,9 @@ PLAN = PhasePlan(
             "lock",
             "Critique and lock",
             (),
-            "critiqued answered no_blocker locked",
+            "critiqued answered no_blocker requests locked",
             "package",
-            "no_blocker locked",
+            "no_blocker requests locked",
         ),
     ),  # fmt: skip
     open_with_reasons=True,
@@ -161,6 +162,8 @@ class Progress:
     members: tuple[Member, ...] = ()
     package: bool | None = None
     package_id: str | None = None
+    #: Design's requests to Data or Question with neither an answer nor a limitation
+    open_requests: tuple[str, ...] = ()
 
 
 def _conditions(member: Member) -> dict[str, bool | None]:
@@ -242,6 +245,16 @@ def rows(progress: Progress) -> dict[str, Row]:
             counts[key] = values.count(True)
             if not applicable:
                 criterion = na("Exploration designs do not need a dry run.")
+            elif key == "requests" and not progress.members:
+                criterion = unknown(DESIGN_REASONS[key])
+            elif key == "requests":
+                criterion = check(
+                    not progress.open_requests,
+                    "Every request is answered or limited.",
+                    DESIGN_REASONS[key],
+                )
+                if progress.open_requests:
+                    criterion = replace(criterion, evidence={"open": list(progress.open_requests)})
             elif key == "package":
                 criterion = _criterion(key, [progress.package])
                 if progress.package_id:

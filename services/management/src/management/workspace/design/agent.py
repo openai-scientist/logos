@@ -166,7 +166,10 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
                     record.append(Limitation(id=str(event.id), kind=event.kind, text=""))
             loaded = len(record.lines)
             members = tuple([await _member(db, workspace, design, events) for design in designs])
-            result = work(record, rows(Progress(members)))
+            from management.workspace.design.researcher import pending_requests
+
+            open_requests = tuple(await pending_requests(db, workspace.id))
+            result = work(record, rows(Progress(members, open_requests=open_requests)))
             if write:
                 for line in record.lines[loaded:]:
                     await append_record(

@@ -125,10 +125,11 @@ def test_failure_is_read_from_the_condition_evidence(key):
             blocking=True,
         )
         protocol["critique"] = p.critique.model_copy(update={"items": [item]})
-    elif key != "package":
+    elif key not in ("package", "requests"):
         attributes[key] = False
     member = replace(member, protocol=p.model_copy(update=protocol), **attributes)
-    outcomes = rows(Progress((member,), package=key != "package"))
+    open_requests = ("request-1",) if key == "requests" else ()
+    outcomes = rows(Progress((member,), package=key != "package", open_requests=open_requests))
     (criterion,) = [row.criteria[key] for row in outcomes.values() if key in row.criteria]
     assert criterion.state == "fail"
 

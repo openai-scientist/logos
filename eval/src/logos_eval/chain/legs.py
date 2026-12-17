@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import io
 import json
+import re
 import time
 import zipfile
 from collections.abc import Awaitable, Callable
@@ -752,6 +753,27 @@ async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
     return "package"
 
 
+UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+async def _decline(live: journey.Researcher, baton: Json, ids: list[str]) -> list[str]:
+    """Decline each open request where it was sent: the Data or the Question Workspace."""
+    declined = []
+    for ident in dict.fromkeys(ids):
+        for source in (baton["data"]["workspace"], baton["workspace"]):
+            try:
+                await live.call(
+                    "POST", f"{source}/requests/{ident}/decision", json={"approve": False}
+                )
+            except Refusal as refused:
+                if refused.status == 404:
+                    continue
+                raise
+            declined.append(ident)
+            break
+    return declined
+
+
 async def lock(leg: journey.Leg, baton: Json, submitted: Json, made: Json) -> str:
     """The project manager approves the last submitted design, which locks it; the researcher
     hands it on and completes the Run that holds it. The hand-off of the stage."""
@@ -761,7 +783,16 @@ async def lock(leg: journey.Leg, baton: Json, submitted: Json, made: Json) -> st
     live._workspace = target
     view = await live.call("POST", f"{submitted['url']}/approve")
     leg.keep("design", view)
-    handed = await live.call("POST", f"{submitted['base']}/families/{view['id']}/hand-on")
+    hand_on = f"{submitted['base']}/families/{view['id']}/hand-on"
+    try:
+        handed = await live.call("POST", hand_on)
+    except Refusal as refused:
+        if "DESIGN_REQUEST_OPEN" not in refused.text:
+            raise
+        # Data and Question are closed: the project manager declines what Design still asks of
+        # them, and the design goes on with what it has
+        made["requests_declined"] = await _decline(live, baton, UUID_RE.findall(refused.text))
+        handed = await live.call("POST", hand_on)
     leg.keep("handed", handed)
     run_id = await finish_run(live, target)
     made["handed"] = handed
