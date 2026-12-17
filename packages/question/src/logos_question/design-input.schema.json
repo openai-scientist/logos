@@ -1,5 +1,37 @@
 {
   "$defs": {
+    "ColumnSet": {
+      "additionalProperties": false,
+      "description": "One set of columns of a comparison of nested sets (``Decisions.feature_sets``).",
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9_]{1,40}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Columns",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "columns"
+      ],
+      "title": "ColumnSet",
+      "type": "object"
+    },
     "ColumnSpec": {
       "additionalProperties": false,
       "properties": {
@@ -204,6 +236,7 @@
             "models",
             "arms",
             "components",
+            "feature_sets",
             "none"
           ],
           "title": "Kind",
@@ -227,6 +260,15 @@
             "type": "string"
           },
           "title": "Arms",
+          "type": "array"
+        },
+        "sets": {
+          "default": [],
+          "description": "Nested sets of columns one model reads, smallest first",
+          "items": {
+            "$ref": "#/$defs/ColumnSet"
+          },
+          "title": "Sets",
           "type": "array"
         },
         "text": {

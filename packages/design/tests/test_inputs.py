@@ -308,3 +308,19 @@ def test_the_question_stage_validates_against_this_schema():
 
     copy_path = Path(__file__).parents[2] / "question/src/logos_question/design-input.schema.json"
     assert json.loads(copy_path.read_text(encoding="utf-8")) == schema()
+
+
+def test_a_contrast_of_nested_sets_of_columns_starts_the_design_with_them():
+    sets = [
+        {"id": "set_1", "label": "Work", "columns": ["gio_lam"]},
+        {"id": "set_2", "label": "Work and income", "columns": ["gio_lam", "thu_nhap_gd"]},
+    ]
+    contrast = {"kind": "feature_sets", "text": "each set against the smaller", "sets": sets}
+    parsed = DesignInput.model_validate(gpa_input(contrast=contrast))
+    decisions, _ = prefilled(parsed, "H1", ["mean_difference"])
+    assert [(f.id, f.columns) for f in decisions.feature_sets] == [
+        ("set_1", ["gio_lam"]),
+        ("set_2", ["gio_lam", "thu_nhap_gd"]),
+    ]
+    plain, _ = prefilled(DesignInput.model_validate(gpa_input()), "H1", ["mean_difference"])
+    assert plain.feature_sets == []
