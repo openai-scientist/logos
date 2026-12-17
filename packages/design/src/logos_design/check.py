@@ -86,36 +86,21 @@ def content_hash(protocol: Protocol) -> str:
 
 
 def plan_hash(protocol: Protocol, run_sha: str) -> str:
-    """What a dry run is valid for: the Protocol without the researcher's statement and the
-    results of B5 and B6, and the run function. What only says how a result is read (the
-    diagnosis, the margins read with it, the readings, the figures, the family, the parts of the
-    analysis plan derived from the decisions) changes no line the dry run runs."""
-    body = protocol.model_dump(
-        mode="json",
-        exclude={
-            "statement",
-            "dry_run",
-            "critique",
-            "run_function_sha256",
-            "limits",
-            "choices",
-            "diagnosis",
-            "margins",
-            "readings",
-            "figures",
-            "family",
-            "missing",
-            "balance",
-            "e_value",
-            "sample_size",
-            "subgroups",
-            "tables",
-            "estimator",
-        },  # fmt: skip
-    )
-    rule = body.get("analysis", {}).get("rule", {})
-    rule.pop("family", None)  # how the rule is read with the family, as the family itself
-    text = json.dumps(body, sort_keys=True, separators=(",", ":")) + run_sha
+    """What a dry run is valid for: what the sandbox is sent (the plan, the columns of the data
+    version, the run function) and the few parts its report reads beside them. A decision that
+    only says how a result is read or why (the margin, the level, the rule, the reasons, the
+    rivals, the forks, the diagnosis) changes no line the dry run runs, so it keeps its dry run;
+    the critic still reads every change (``content_hash``)."""
+    body = {
+        "plan": plan(protocol),
+        "columns": columns(protocol),
+        "data": protocol.data.model_dump(mode="json"),
+        "standard": protocol.standard,
+        "outcome": protocol.decisions.outcome,
+        "sensitivity": protocol.analysis.sensitivity,
+        "external": protocol.question.external,
+    }
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str) + run_sha
     return sha256(text)
 
 

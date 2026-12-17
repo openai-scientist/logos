@@ -164,3 +164,14 @@ def test_the_readings_of_a_comparison_never_overlap():
     first): the 'better, size unclear' reading says it is not wholly within the margin."""
     by = {r.id: r.when for r in _filled(gpa_input()).protocol.readings}
     assert "not wholly within ±0.15" in by["better_size_unclear"]
+
+
+def test_a_reason_or_a_margin_keeps_the_dry_run_and_a_model_does_not():
+    base = _filled(_two()).protocol
+    reason = base.model_copy(update={"decisions": base.decisions.model_copy(
+        update={"sesoi": (base.decisions.sesoi or 0.01) * 2, "sesoi_source": "another paper"})})
+    assert plan_hash(base, "x") == plan_hash(reason, "x")
+    assert plan_hash(base, "x") != plan_hash(base, "y")  # the run function changed
+    split = base.model_copy(update={"validation": base.validation.model_copy(
+        update={"group_by": ["nganh"]})})  # what the sandbox splits by changed
+    assert plan_hash(base, "x") != plan_hash(split, "x")
