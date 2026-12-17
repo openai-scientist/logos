@@ -90,7 +90,14 @@ async def finish_run(live: journey.Researcher, workspace: str) -> str:
     return max(done, key=lambda r: r.get("number") or 0)["id"]
 
 
-async def link(live: journey.Researcher, baton: Json, target: str, message: str) -> Json:
+async def link(
+    live: journey.Researcher,
+    baton: Json,
+    target: str,
+    message: str,
+    *,
+    start_assistant: bool = True,
+) -> Json:
     """Asked by the researcher, approved by the project manager on the version asked, accepted by
     the researcher: the link as each step left it and the seconds it took."""
     began = live.now()
@@ -107,7 +114,10 @@ async def link(live: journey.Researcher, baton: Json, target: str, message: str)
         f"{links}/{asked['id']}/decision",
         json={"version": asked["version"], "decision": "approve"},
     )
-    answered = await live.call("POST", f"{links}/{asked['id']}/response", json={"accept": True})
+    response = {"accept": True}
+    if not start_assistant:
+        response["start_assistant"] = False
+    answered = await live.call("POST", f"{links}/{asked['id']}/response", json=response)
     final = await live.call("GET", f"{links}/{asked['id']}")
     return {
         "asked": asked,
@@ -586,6 +596,66 @@ async def _answer_critique(live: journey.Researcher, url: str, view: Json) -> Js
     return view
 
 
+def _agent_design_counts(journal: list[Json], view: Json) -> Json:
+    decisions = [
+        r["payload"]
+        for r in journal
+        if r["kind"] == "design.decided" and r["payload"].get("set_by") == "agent"
+    ]
+    moves = []
+    for row in journal:
+        if row["kind"] != "design.phase":
+            continue
+        core = json.loads(row["payload"]["core"])
+        if core["type"].replace("_", "").lower() == "phaseentered":
+            moves.append(core["object"]["phase"])
+    return {
+        "turns": len({r["payload"]["turn_id"] for r in journal
+                      if r["kind"] == "turn.finished" and r["payload"].get("turn_id")}),
+        "decisions": len(decisions),
+        "approved": sum(bool(d.get("approved_by")) for d in decisions),
+        "own_methods": len((view.get("decisions") or {}).get("own_methods") or []),
+        "phases": moves,
+    }  # fmt: skip
+
+
+async def _agent_design(
+    live: journey.Researcher,
+    target: str,
+    url: str,
+    view: Json,
+    standard: Json,
+    dataset: str,
+    made: Json,
+) -> Json:
+    """Drive the Design Workspace through researcher decisions and phase changes."""
+    session = await live.session(target, mode="auto")
+    state = dict(view)
+    live.decider = person.design_decider(state, standard)
+    prompt = (
+        f"Design the experiment for {view['id']} from the approved Question and Data inputs. "
+        "Work through the Design phases, ask me for SESOI and level, run the twin and get "
+        "independent critique. When the protocol is ready, ask me to submit and lock it."
+    )
+    current = None
+    try:
+        for _ in range(12):
+            await live.say(target, session, dataset, prompt)
+            phases = (await live.call("GET", f"{target}/phases"))["phases"]
+            current = next(p for p in phases if p["current"])
+            state.update(await _view(live, url))
+            critique = (state.get("protocol") or {}).get("critique") or {}
+            if current["key"] == "lock" and critique.get("independent"):
+                return state
+            prompt = (
+                f"Continue Design for {view['id']}. The current phase is {current['key']}. "
+                "Use its open criteria and the evidence in the record."
+            )
+        raise Stopped("design_agent", f"Phase {current and current['key']} remains open.")
+    finally:
+        made["agent"] = _agent_design_counts(await live.records(target), state)
+
+
 async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
     """The design Workspace from the accepted question handoff to a locked protocol handed on.
     A repeat ends once its design is submitted; only the last one is locked (``lock``): a locked
@@ -593,7 +663,10 @@ async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
     live = await _join(leg, baton)
     target = await _workspace(live, "design", "Thiết kế")
     made["workspace"] = target
-    made["link"] = await link(live, baton, target, MESSAGES["design"])
+    mode = ctx.get("design_mode", "agent")
+    made["mode"] = mode
+    # The measured turn starts after the harness supplied its intake fields.
+    made["link"] = await link(live, baton, target, MESSAGES["design"], start_assistant=False)
     made["received"] = _item(made["link"])
     base = f"{target}/design"
     lid = made["link"]["asked"]["id"]
@@ -630,24 +703,30 @@ async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
     made["design_id"] = view["id"]
     notes: list[str] = []
     standard = await live.call("GET", f"{base}/standard")
-    decided = person.decisions(view, standard)
-    view = await live.call(
-        "PUT", f"{url}/decisions", json={"decisions": decided, "base_seq": view["base_seq"]}
-    )
-    if fast := person.deviations(view):
-        view = await live.call(
-            "PUT", f"{url}/deviations", json={"deviations": fast, "base_seq": view["base_seq"]}
+    if mode == "agent":
+        view = await _agent_design(
+            live, target, url, view, standard, ctx.get("data_name", "bank"), made
         )
-    if person.needs_dry_run(view):
-        view = await _dry_run(live, url, notes)
-    try:
-        view = await live.call("POST", f"{url}/critique")
-    except Refusal as refused:
-        if refused.status >= 500:
-            raise
-        notes.append(f"critique refused: {refused.text[:200]}")
+    else:
+        decided = person.decisions(view, standard)
+        view = await live.call(
+            "PUT", f"{url}/decisions", json={"decisions": decided, "base_seq": view["base_seq"]}
+        )
+        if fast := person.deviations(view):
+            view = await live.call(
+                "PUT", f"{url}/deviations", json={"deviations": fast, "base_seq": view["base_seq"]}
+            )
+        if person.needs_dry_run(view):
+            view = await _dry_run(live, url, notes)
+        try:
+            view = await live.call("POST", f"{url}/critique")
+        except Refusal as refused:
+            if refused.status >= 500:
+                raise
+            notes.append(f"critique refused: {refused.text[:200]}")
     view = await _answer_critique(live, url, view)
-    view = await _repair_blockers(live, url, view, notes)
+    if mode == "prefilled":
+        view = await _repair_blockers(live, url, view, notes)
     view = await live.call(
         "PUT",
         f"{url}/statement",

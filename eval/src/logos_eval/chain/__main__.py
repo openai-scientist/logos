@@ -2,7 +2,7 @@
 
     run     --stack NAME | --url URL --token T   [--fake-model] [--max-usd X]
             [--repeats 3 | --repeats data=2,question=3,design=3,execution=2]
-            [--data bank | generated-0..3] [--run NAME]
+            [--data bank | generated-0..3] [--design agent | prefilled] [--run NAME]
     report  --run NAME                           the stability summary of a run, no network
     list                                         the runs, newest first
 
@@ -120,6 +120,7 @@ def _parser() -> argparse.ArgumentParser:
     one.add_argument("--max-usd", type=float)
     one.add_argument("--repeats", default="3")
     one.add_argument("--data", default="bank")
+    one.add_argument("--design", choices=("agent", "prefilled"), default="agent")
     one.add_argument("--run")
     shown = commands.add_parser("report")
     shown.add_argument("--run", required=True)
@@ -159,6 +160,7 @@ def _run(args: argparse.Namespace) -> int:
             "data": data_of(args.data, folder, args.fake_model),
             "question_case": QUESTION,
             "data_name": args.data,
+            "design_mode": args.design,
         },
     )
     money = f"tối đa {plan.max_usd} USD" if plan.max_usd else "không giới hạn chi phí"

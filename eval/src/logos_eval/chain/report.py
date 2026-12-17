@@ -589,6 +589,17 @@ def lines(folder: Path) -> list[str]:
             )
             if split := _split(leg):
                 out.append(f"      {split}")
+            if stage == "design":
+                design = _read(folder / stage / leg["name"] / "result.json") or {}
+                if agent := design.get("agent"):
+                    moves = ", ".join(agent["phases"]) or "–"
+                    out.append(
+                        f"      {design.get('mode', 'agent')}: {agent['turns']} lượt, "
+                        f"{agent['decisions']} quyết định ({agent['approved']} đã duyệt), "
+                        f"{agent['own_methods']} phương pháp riêng · {moves}"
+                    )
+                elif design.get("mode") == "prefilled":
+                    out.append("      prefilled")
             if leg["outcome"] not in OK:
                 at, why = _why(leg)
                 out.append(f"      ở {at}: {why}")

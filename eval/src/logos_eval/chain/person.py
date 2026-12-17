@@ -353,6 +353,51 @@ def population(view: Json) -> str:
     )[:400]
 
 
+def design_decider(view: Json, standard: Json):
+    """Answer Design's human stops with the same choices as the prefilled control."""
+    import json
+
+    def decide(_dataset: str, request: Json) -> Json:
+        args = request.get("arguments") or {}
+        call = {"call_id": request["call_id"], "approve": True}
+        if (request.get("labels") or {}).get("reads_outcome"):
+            return {**call, "approve": False}
+        if request.get("tool") == "design_decide" and args.get("field") == "primary_metric":
+            try:
+                view["decisions"] = {
+                    **(view.get("decisions") or {}),
+                    "primary_metric": json.loads(args["value_json"]),
+                }
+            except (TypeError, ValueError, KeyError):
+                return {**call, "approve": False}
+        if request.get("tool") == "design_own_method":
+            view["protocol"] = {**(view.get("protocol") or {}), "ceiling": {"level": "exploration"}}
+        if request.get("tool") != "ask_researcher":
+            return call
+        stop = args.get("stop")
+        decided = decisions(view, standard)
+        if stop == "sesoi":
+            value = decided.get("sesoi")
+            answer = (
+                "unknown"
+                if value is None
+                else json.dumps(
+                    {
+                        "sesoi": value,
+                        "source": "Prespecified minimum difference for the chain researcher.",
+                    }
+                )
+            )
+            return {**call, "response": "answer", "answer": answer}
+        if stop == "level":
+            return {**call, "response": "answer", "answer": decided["level"]}
+        if stop == "lock":
+            return {**call, "response": "answer", "answer": "I will submit and lock from Design."}
+        return {**call, "response": "defer", "approve": False}
+
+    return decide
+
+
 def fix_reason(item: Json) -> str:
     """What the person changed for a blocking item of the critic."""
     return (

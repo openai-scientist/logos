@@ -323,6 +323,7 @@ async def relay(plan: Plan, out: Callable[[str], None] = print) -> Json:
         "model": "fake" if plan.fake else os.environ.get("LOGOS_AGENT_MODEL", "not stated"),
         "prices": {} if plan.fake else meter.prices(),
         "data": plan.ctx.get("data_name"),
+        "design_mode": plan.ctx.get("design_mode", "agent"),
     }
     before = read(head)
     write(
