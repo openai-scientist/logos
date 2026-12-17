@@ -22,9 +22,13 @@ import zipfile
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import httpx
+from httpx_sse import aconnect_sse
+
 from logos_eval.bench import journey
 from logos_eval.chain import person
 from logos_eval.live.platform import Refusal
+from logos_eval.s1 import api
 from logos_eval.s2 import drive as s2drive
 from logos_eval.s2 import platform as s2
 
@@ -586,6 +590,104 @@ async def _answer_critique(live: journey.Researcher, url: str, view: Json) -> Js
     return view
 
 
+#: what the person asks the design assistant: the proposals first, then the run function
+ASK_PROPOSALS = (
+    "Hãy đề xuất các quyết định của thiết kế này cho tôi bằng design_suggest, mỗi trường một "
+    "đề xuất kèm lý do dựa trên giả thuyết và dữ liệu: level, primary_metric, features, "
+    "horizon, population, intercurrent, missing_mechanism, subgroups, và feature_sets hay arms "
+    "nếu câu hỏi so sánh. SESOI tôi tự quyết. Trường nào bạn không chắc thì giải thích vì sao."
+)
+ASK_DRY_RUN = (
+    "Tôi đã chốt các quyết định. Hãy đọc run function, chạy dry run và chờ kết quả; nếu dry run "
+    "hỏng, sửa run function rồi chạy lại."
+)
+
+
+async def _ask(live: journey.Researcher, workspace: str, url: str, text: str, notes: list[str]):
+    """One question to the design assistant through the design's own route, followed to the end
+    of its turn; what it asks approval for (a new run function) the person's decider answers.
+    False when the turn broke or ran out of time: the person then goes on by hand."""
+    started_at = time.monotonic()
+    try:
+        async with (
+            asyncio.timeout(live.turn_seconds),
+            aconnect_sse(
+                live.client,
+                "GET",
+                f"{api.PREFIX}{workspace}/events",
+                timeout=httpx.Timeout(60, read=None),
+            ) as stream,
+        ):
+            turn = live.meter.turn()
+            live.unfinished = None
+            started = await live.post(f"{url}/ask", json={"text": text})
+            session = f"{workspace}/sessions/{started['session_id']}"
+            await live._follow(
+                live._resumed(stream, workspace), turn, session, "none", started["turn_id"], []
+            )
+    except Exception as error:  # the message may quote data: only its type is kept
+        notes.append(f"assistant turn broke: {type(error).__name__}")
+        return False
+    finally:
+        notes.append(f"assistant turn: {time.monotonic() - started_at:.0f}s")
+    if live.unfinished:
+        notes.append(f"assistant turn ended {live.unfinished}")
+    return True
+
+
+async def _take_proposals(
+    live: journey.Researcher, url: str, view: Json, decided: Json, notes: list[str], made: Json
+) -> Json:
+    """The assistant's proposals taken into the decisions, the smallest difference that matters
+    apart; kept only when they leave no more blockers than the person's own decisions did."""
+    view = await _view(live, url)
+    proposed = {
+        s["field"]: s["value"] for s in view.get("suggestions") or [] if s["field"] != "sesoi"
+    }
+    made["assistant"] = {"proposed": sorted(proposed), "accepted": []}
+    if not proposed:
+        return view
+    before = len(_blockers(view))
+    try:
+        taken = await live.call(
+            "PUT",
+            f"{url}/decisions",
+            json={
+                "decisions": {**decided, **proposed},
+                "accepted": sorted(proposed),
+                "base_seq": view["base_seq"],
+            },
+        )
+    except Refusal as refused:
+        if refused.status >= 500:
+            raise
+        notes.append(f"assistant's proposals refused: {refused.text[:200]}")
+        return view
+    if len(_blockers(taken)) > before:
+        notes.append("assistant's proposals added blockers: the person's decisions kept")
+        return await live.call(
+            "PUT", f"{url}/decisions", json={"decisions": decided, "base_seq": taken["base_seq"]}
+        )
+    made["assistant"]["accepted"] = sorted(proposed)
+    return taken
+
+
+async def _assistant_dry_run(
+    live: journey.Researcher, target: str, url: str, notes: list[str]
+) -> Json:
+    """The assistant runs the dry run and fixes the run function; the person starts it by hand
+    only when the assistant's run did not pass."""
+    await _ask(live, target, url, ASK_DRY_RUN, notes)
+    view = await wait(
+        "dry_run", lambda: _view(live, url), lambda v: not (v.get("dry_run") or {}).get("running")
+    )
+    found = (view.get("protocol") or {}).get("dry_run") or {}
+    notes.append(f"assistant's dry run: {found.get('status')}")
+    if found.get("status") == "passed":
+        return view
+    return await _dry_run(live, url, notes)
+
+
 async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
     """The design Workspace from the accepted question handoff to a locked protocol handed on.
     A repeat ends once its design is submitted; only the last one is locked (``lock``): a locked
@@ -634,12 +736,18 @@ async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
     view = await live.call(
         "PUT", f"{url}/decisions", json={"decisions": decided, "base_seq": view["base_seq"]}
     )
+    agent = ctx.get("design_agent")
+    if agent:
+        await _ask(live, target, url, ASK_PROPOSALS, notes)
+        view = await _take_proposals(live, url, view, decided, notes, made)
     if fast := person.deviations(view):
         view = await live.call(
             "PUT", f"{url}/deviations", json={"deviations": fast, "base_seq": view["base_seq"]}
         )
     if person.needs_dry_run(view):
-        view = await _dry_run(live, url, notes)
+        view = await (
+            _assistant_dry_run(live, target, url, notes) if agent else _dry_run(live, url, notes)
+        )
     try:
         view = await live.call("POST", f"{url}/critique")
     except Refusal as refused:
