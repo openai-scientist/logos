@@ -213,7 +213,7 @@ class ScriptedChain(journey.ScriptedResearcher):
 
 
 #: how long a timing question stays the agent's to answer before the person answers it
-GRACE_S = 480
+GRACE_S = 120
 
 
 async def answer_timing(
