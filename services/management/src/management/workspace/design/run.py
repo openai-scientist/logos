@@ -100,6 +100,25 @@ async def _sandbox(
     more: dict | None = None,
     kept: dict[str, bytes | None] | None = None,
 ) -> tuple[dict, dict] | str:
+    """``_sandbox_once``, once more when Docker's exec stream lost a reply while the files were
+    copied in: nothing ran yet, so the second start is the same run."""
+    from agents.sandbox.errors import ExecTransportError
+
+    try:
+        return await _sandbox_once(app_state, files, timeout, step, more=more, kept=kept)
+    except ExecTransportError:
+        return await _sandbox_once(app_state, files, timeout, step, more=more, kept=kept)
+
+
+async def _sandbox_once(
+    app_state,
+    files: dict[str, bytes],
+    timeout: int,
+    step=None,
+    *,
+    more: dict | None = None,
+    kept: dict[str, bytes | None] | None = None,
+) -> tuple[dict, dict] | str:
     """Run the platform's harness, then its scorer, and read what they wrote. ``more``: scripts
     run after them, by name, each mapped to the JSON file it writes; what each wrote replaces its
     entry, or why it did not (a text). A script of ``more`` that fails never fails the run.
@@ -503,10 +522,6 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
     if running(design):
         raise APIError(
             409, "DRY_RUN_RUNNING", "A dry run of this design is running", reason="BR-ED-19"
-        )
-    if protocol.dry_run is not None and protocol.dry_run.status == "passed":
-        raise APIError(
-            409, "DRY_RUN_PASSED", "The dry run already passed on this version", reason="BR-ED-19"
         )
     failed = failures(design, protocol)
     allowed = 1 + int(standard_of(protocol).budgets["dry_run_fixes"])

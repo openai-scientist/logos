@@ -662,7 +662,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         ``exploration.parquet`` in the working directory holds ``columns`` (those this step and
         the ones it continues read, no other) and the outcome, after the data stage's approved
         steps, in the rows' order; pandas, scikit-learn, scipy and statsmodels are there, no
-        network, five minutes for a step with those before it. Keep the design the study would
+        network, five minutes for a step with those before it: a step that runs to the limit is
+        lost, so start a resampling or a search small (a hundred draws, a few settings), read
+        how long it took, and grow it only when the answer needs it. Keep the design the study would
         use: later rows tested on a model fit on earlier ones when the order matters,
         transformations fit inside the training fold. Leave out a column known only after the
         outcome. Print one JSON object on the last line, every number under its name.
@@ -2287,7 +2289,9 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Ask the researcher at a stop of the stage, in plain words for someone new to research:
         ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
-        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group), ethics (one
+        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group; read the data
+        handoff first and name what it holds, such as personal, financial or demographic columns,
+        recommending the answer they support), ethics (one
         of the five checklist items as ``subject``: purpose, identify, harm, overreach,
         transparency), ethics_review (the checklist again before the handoff), attribute (a
         column nobody can change, as ``subject``), timing (whether a column is known before the

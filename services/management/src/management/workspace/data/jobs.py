@@ -336,8 +336,11 @@ async def mine_at(
     def compute(r):
         def made():
             start = len(r.lines)
-            now = service.cleaning(r).version.id
-            if now != version:
+            work = service.cleaning(r)
+            # a pin names the clean version a publication was made of (or, before one, the data
+            # version itself); the rows read are those of the clean version now
+            now = work.head().id
+            if version not in (now, work.version.id):
                 raise CleaningError(
                     f"the data stage now stands at {now}, not the pinned {version}: "
                     "analyse through the pinned handoff, or ask the researcher to pin anew"
@@ -367,8 +370,11 @@ async def rows_at(
     def compute(r):
         def made():
             start = len(r.lines)
-            now = service.cleaning(r).version.id
-            if now != version:
+            work = service.cleaning(r)
+            # a pin names the clean version a publication was made of (or, before one, the data
+            # version itself); the rows read are those of the clean version now
+            now = work.head().id
+            if version not in (now, work.version.id):
                 raise CleaningError(
                     f"the data stage now stands at {now}, not the pinned {version}: "
                     "analyse through the pinned handoff, or ask the researcher to pin anew"

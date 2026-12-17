@@ -311,7 +311,9 @@ class PhasePlan:
         condition past the minimum not met is carried to the handoff as a limitation."""
         if not summary.strip():
             raise ValueError("a change of phase needs a summary of what was done")
-        plan = self.change(progress, to, reasons, self.added(record))
+        # a phase done once and come back to holds its work already: it is not empty-handed
+        again = any(s.phase == self.current(record) for s in self.summaries(record))
+        plan = self.change(progress, to, reasons, None if again else self.added(record))
         reason = (reason or "").strip() or None
         if plan["back"] and reason is None:
             raise ValueError("going back to an earlier phase needs a reason")
