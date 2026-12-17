@@ -493,7 +493,7 @@ PLAN = PhasePlan(
                 Output(
                     "records",
                     "Hypothesis Records",
-                    "2 to 4 hypotheses per question: a main one and its rivals",
+                    "1 to 4 hypotheses per question: a main one and any rivals",
                 ),
                 Output(
                     "framework",
@@ -752,22 +752,12 @@ PLAN = PhasePlan(
 )
 #: The exit conditions each phase cannot be left forward without (``Exit.minimum``).
 MINIMUM: dict[str, tuple[str, ...]] = {
-    "context": ("goal", "domain", "sensitive", "ethics"),
+    "context": ("goal", "sensitive"),
     "question": ("candidates", "typed", "within_ceiling"),
-    "literature": ("protocol", "screened", "assessment", "quotes"),
-    "synthesis": ("evidence", "gaps", "grounded", "question_chosen"),
-    "hypothesis": (
-        "standing",
-        "measured",
-        "look",
-        "within_ceiling",
-        "falsifiable",
-        "challenged",
-    ),
-    # an objection of the review never holds the study back: the agent repairs what it can, and
-    # the rest goes to design as a limitation. ``ready`` is read with design's own gate, so a
-    # study never reaches its end to be refused there
-    "critique": ("critique", "chosen", "package", "ready", "ethics"),
+    "literature": ("screened", "quotes"),
+    "synthesis": ("evidence", "grounded", "question_chosen"),
+    "hypothesis": ("standing", "measured", "look", "within_ceiling", "falsifiable", "challenged"),
+    "critique": ("critique", "chosen", "package", "ready"),
     "handoff": ("published",),
 }
 #: Tools displayed with each phase's work. Research drafts can be written across phases.

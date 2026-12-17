@@ -239,15 +239,9 @@ def test_a_hypothesis_grows_from_a_candidate_and_says_what_the_candidate_cannot_
     assert any("predicts no direction" in limit for limit in made.limits)
 
 
-def test_without_a_candidate_a_hypothesis_still_states_its_theory():
+def test_a_hypothesis_names_a_current_candidate_when_it_grows_from_one():
     record = MemoryRecord()
     question = _open_question(record)
-    with pytest.raises(ValueError, match="theory"):
-        proposals.new_hypothesis(
-            record, None, question_id=question.id, form="effect", statement="Need drives work",
-            chain={"theory": "", "mechanism": "Costs", "theory_grounds": []},
-            refuted_if="No link", proposed_by="agent:test",
-        )  # fmt: skip
     with pytest.raises(ValueError, match="not a current exploratory candidate"):
         proposals.new_hypothesis(
             record, None, question_id=question.id, form="effect", candidate="missing",

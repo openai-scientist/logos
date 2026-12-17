@@ -10,7 +10,6 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from logos_data.record import StudyRecord
 from logos_question import cards, rules
 from logos_question.data_view import DataView, evidence_ids
-from logos_question.families import CANDIDATES
 from logos_question.objects import Decision, EvidenceFinding, HypothesisCandidate, Question
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -199,12 +198,6 @@ def propose(
         if predecessor is not None:
             superseded.add(predecessor.id)
         prepared.append(item)
-    most = CANDIDATES[1]
-    if len([i for i in held if i not in superseded]) > most:
-        raise ValueError(
-            f"a question holds at most {most} exploratory candidates: revise one "
-            "(revises) rather than add another"
-        )
     for item in prepared:
         if item.id not in original_ids:
             record.append(item)

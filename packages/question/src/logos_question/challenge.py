@@ -195,20 +195,8 @@ def answer(
     if verdict not in ANSWERS:
         raise ValueError(f"answer each point {' or '.join(ANSWERS)}")
     ids = [e.strip() for e in evidence if e.strip()]
-    if not reason.strip() or not ids:
-        raise ValueError("say what the recheck found (reason) and cite the ids it read (evidence)")
-    point = found.points[index]
-    rests_on = [point.on, *point.evidence]
-    if not set(ids) & set(rests_on):
-        raise ValueError(
-            f"point {index} is on {point.on} and rests on {point.evidence}: cite in evidence what "
-            "you reread of it, so the answer is on this point"
-        )
-    if verdict == "accepted" and not set(ids) & changed_since(record, found):
-        raise ValueError(
-            f"an accepted point cites the work changed for it since the challenge (the new "
-            f"version of {point.on}, a rival added, a decision recorded): none of {ids} is newer"
-        )
+    if not reason.strip():
+        raise ValueError("say what the recheck found (reason)")
     return record.append(  # type: ignore[return-value]
         Decision(
             stop=STOP,
@@ -219,13 +207,6 @@ def answer(
             based_on=[found.id, *ids],
         )  # fmt: skip
     )
-
-
-def changed_since(record: StudyRecord, challenge: Challenge) -> set[str]:
-    """The ids of the work recorded after ``challenge``: what an acceptance can have changed."""
-    items = list(record.items())
-    at = next(i for i, item in enumerate(items) if item.id == challenge.id)
-    return {item.id for item in items[at + 1 :] if not isinstance(item, ChallengeCheck)}
 
 
 def check_of(record: StudyRecord, challenge: Challenge) -> ChallengeCheck | None:

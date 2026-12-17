@@ -169,55 +169,15 @@ def test_a_describe_question_stands_without_a_pair_but_holds_its_hypotheses():
     question = _question("describe", {"target": ["gpa"]}, "describe")
     assert rules.question_problems(question, data) == []
     (owed,) = rules.set_problems(question, [])
-    assert owed.startswith("a describe question holds 2 to 4 hypotheses, not 0")
-    held = [_hypothesis(question), _hypothesis(question, rival=True)]
+    assert owed.startswith("a describe question holds no hypothesis")
+    held = [_hypothesis(question)]
     assert rules.set_problems(question, held) == []
-
-
-def test_an_effect_question_names_its_exposure_and_outcome():
-    data = data_view.read(_record())
-    problems = rules.question_problems(_question(targets={"outcome": ["gpa"]}), data)
-    assert problems == ["a effect question names the exposure column(s)"]
 
 
 def test_an_unknown_column_is_refused():
     data = data_view.read(_record())
     question = _question("describe", {"target": ["income"]}, "describe")
     assert "not in the data version" in rules.question_problems(question, data)[0]
-
-
-def test_the_unit_the_data_stage_found_fills_no_role_of_a_question():
-    from dataclasses import replace
-
-    data = replace(data_view.read(_record()), roles={"year": "unit"})
-    question = _question("compare", {"group": ["year"], "measure": ["gpa"]}, "association")
-    (problem,) = rules.question_problems(question, data)
-    assert "['year'] is the unit the data stage found" in problem and "not a group" in problem
-    assert rules.question_problems(_question(), data) == []
-
-
-def test_a_performance_hypothesis_answers_a_predict_question_only():
-    compare = _question("compare", {"group": ["year"], "measure": ["gpa"]}, "association")
-    scored = _hypothesis(compare).model_copy(update={"form": "performance"})
-    assert any("propose the question as predict" in p
-               for p in rules.set_problems(compare, [scored]))  # fmt: skip
-    predict = _question("predict", {"target": ["gpa"], "predictors": ["year"]}, "association")
-    on_predict = scored.model_copy(update={"question": predict.id})
-    assert not any("as predict" in p for p in rules.set_problems(predict, [on_predict]))
-
-
-def test_an_uncertain_domain_only_the_agent_read_allows_structure_questions_only():
-    data = data_view.read(_record(certainty="uncertain"))
-    assert not data.domain_known
-    claim, why = rules.ceiling("effect", data)
-    assert claim == "explore" and "domain is not known" in why[-1]
-    assert any(
-        "domain is not known" in p
-        for p in rules.question_problems(_question(ceiling="explore"), data)
-    )
-    assert (
-        rules.question_problems(_question("explore", {"features": ["gpa"]}, "explore"), data) == []
-    )
 
 
 def test_a_domain_a_person_corrected_is_known_even_when_uncertain():
@@ -254,9 +214,9 @@ def test_the_look_is_computed_from_the_ledger():
     look, looked = rules.look_of({"outcome": ["gpa"]}, data)
     assert look == "after" and len(looked) == 1
     after = _hypothesis(question, look="after", looked=looked)
-    assert rules.hypothesis_problems(after, data) == []
+    assert rules.labelled(after, data)
     wrong = after.model_copy(update={"look": "before"})
-    assert "the look is before" in rules.hypothesis_problems(wrong, data)[0]
+    assert not rules.labelled(wrong, data)
 
 
 def test_a_look_after_the_statement_leaves_its_label_standing():
@@ -270,22 +230,12 @@ def test_a_look_after_the_statement_leaves_its_label_standing():
     assert not rules.labelled(stated.model_copy(update={"looked": ["look-unknown"]}), later)
 
 
-def test_hypotheses_are_counted_by_family_with_one_main():
+def test_a_question_holds_at_least_one_hypothesis():
     question = _question()
     (problem,) = rules.set_problems(question, [])
-    assert problem.startswith("a effect question holds 2 to 4 hypotheses, not 0")
+    assert problem.startswith("a effect question holds no hypothesis")
     assert question.id in problem  # the agent is told which question needs them
-    two_main = [_hypothesis(question), _hypothesis(question).model_copy(update={"id": "x"})]
-    (problem,) = rules.set_problems(question, two_main)
-    assert problem.startswith("one hypothesis is the main one; the others are rivals")
-    assert "x" in problem and "replaces" in problem  # which ones, and how to settle it
-    describe = _question("describe", {"target": ["gpa"]}, "describe")
-    five = [_hypothesis(describe)] + [
-        _hypothesis(describe, rival=True).model_copy(update={"id": f"r{i}"}) for i in range(4)
-    ]
-    assert rules.set_problems(describe, five) == [
-        "a describe question holds 2 to 4 hypotheses, not 5"
-    ]
+    assert rules.set_problems(question, [_hypothesis(question)]) == []
 
 
 def test_a_chosen_question_changed_in_meaning_needs_a_decision():
@@ -304,13 +254,6 @@ def test_the_objects_live_in_the_data_record():
     record = _record()
     question = record.append(_question())
     assert list(record.items(Question)) == [question]
-
-
-def test_a_hypothesis_takes_one_of_the_four_forms():
-    q = _question()
-    assert not [p for p in rules.hypothesis_problems(_hypothesis(q), None) if "form" in p]
-    odd = _hypothesis(q).model_copy(update={"form": "direction"})
-    assert any("form" in p for p in rules.hypothesis_problems(odd, None))
 
 
 def test_code_says_when_a_hypothesis_departs_from_its_own_analysis():

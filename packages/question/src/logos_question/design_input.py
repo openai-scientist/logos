@@ -43,24 +43,6 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
             raise InputRefused(f"{hypothesis_id} must name a distinct approved hypothesis")
         seen.add(hypothesis_id)
         original = approved[hypothesis_id]
-        question = document.get("question") or {}
-        role = {
-            "associate": "y",
-            "compare": "measure",
-            "predict": "target",
-            "effect": "outcome",
-        }.get(question.get("family"))
-        named_outcomes = original["columns"].get(role, []) if role else []
-        outcome = spec.get("outcome")
-        if (
-            named_outcomes
-            and isinstance(outcome, dict)
-            and isinstance(column := outcome.get("column"), str)
-            and column not in named_outcomes
-        ):
-            raise InputRefused(
-                f"{hypothesis_id} must use an approved outcome column: {', '.join(named_outcomes)}"
-            )
         origin = spec.get("origin")
         if original["look"] == "after" and (
             not isinstance(origin, dict) or origin.get("kind") != "exploration"

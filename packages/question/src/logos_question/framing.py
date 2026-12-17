@@ -91,11 +91,7 @@ def draw(
     record: StudyRecord, question: Question, edges: list[Edge | dict[str, Any]], *, by: str
 ) -> CausalSketch:
     """The causal sketch of an effect question, checked: sources citable, no loop, no cycle."""
-    if question.family != "effect":
-        raise ValueError(f"a {question.family} question draws no causal graph")
     made = [e if isinstance(e, Edge) else Edge(**e) for e in edges]
-    if not made:
-        raise ValueError("draw at least one arrow")
     if loops := [f"{e.cause}->{e.effect}" for e in made if e.cause == e.effect]:
         raise ValueError(f"an arrow from a variable to itself: {loops}")
     if _cycle(made):

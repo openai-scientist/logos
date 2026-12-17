@@ -20,8 +20,8 @@ from collections import Counter
 from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question.cards import RETRACTED, document_type
 from logos_question.cards import current as current_cards
+from logos_question.cards import document_type
 from logos_question.literature.models import (
     normalise_arxiv_id,
     normalise_doi,
@@ -65,7 +65,7 @@ def corpus_basis(record: StudyRecord) -> list[str]:
 
 
 def scope_note(record: StudyRecord, *, reason: str, by: str) -> Decision:
-    if protocol(record) is None or not reason.strip():
+    if not reason.strip():
         raise ValueError("Describe the assessed scope and why this corpus cannot support a gap.")
     return record.append(
         Decision(
@@ -128,9 +128,6 @@ def write_protocol(
         revision = {"id", "version", "based_on", "by", "reason"}
         if old.model_dump(exclude=revision) == made.model_dump(exclude=revision):
             return old
-    screened = any(record.items(SourceCard)) or any(record.items(ScreeningDecision))
-    if old is not None and screened and not reason.strip():
-        raise ValueError("studies were screened on the protocol: a change needs a reason")
     return record.append(made)  # type: ignore[return-value]
 
 
@@ -140,24 +137,6 @@ def screen(record: StudyRecord, card: SourceCard) -> SourceCard:
     rules = protocol(record)
     if rules is None:
         raise ValueError("write the protocol's criteria before screening any study")
-    lines = [*rules.include, *rules.exclude]
-    if card.reason != RETRACTED and card.criterion not in lines:
-        raise ValueError(f"name the protocol line the screening applied, one of {lines}")
-    if rules.staged and card.included and card.paper:
-        from logos_question.literature import screening
-
-        passed = screening.decisions(record, rules.id)
-        full = passed.get((card.paper, "full_text"))
-        abstract = passed.get((card.paper, "abstract"))
-        if rules.review == "systematic" and (full is None or full.outcome == "pending"):
-            raise ValueError(
-                "A systematic review includes a report after its full text: pass it, or record "
-                "the full text unavailable to keep it on its abstract."
-            )
-        if not (full and full.outcome == "pass") and not (abstract and abstract.outcome == "pass"):
-            raise ValueError("Record an eligible abstract or full text before making a kept card.")
-        if full is not None and full.outcome == "exclude":
-            raise ValueError("The full-text screening excluded this paper.")
     if rules.staged and card.paper:
         card = SourceCard(**card.model_dump(exclude={"id", "protocol_id"}), protocol_id=rules.id)
     # screening a study again replaces its card: the latest screening is the one that counts

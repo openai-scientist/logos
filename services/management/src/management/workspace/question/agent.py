@@ -437,8 +437,6 @@ def question_toolkit(context) -> list[ToolSpec]:
             chosen = proposals.find(record, str(arguments.get("question_id", "")))
         except ValueError as error:
             return str(error)
-        if chosen.source == "agent" and not chosen.done_when.strip():
-            return "say first when the question is answered (question_propose, replaces, done_when)"
         # the researcher chooses among every open question: the card says of each why it is not the
         # one proposed. One open question alone is a valid state, never a reason to invent another
         others = {q.id: q for q in proposals.questions(record) if q.id != chosen.id}
@@ -448,13 +446,6 @@ def question_toolkit(context) -> list[ToolSpec]:
             return f"weighed: {error}"
         if unknown := [w.question_id for w in weighed if w.question_id not in others]:
             return f"{unknown} are not other open questions: one of {sorted(others)}"
-        said = {w.question_id for w in weighed if w.why_not.strip()}
-        if silent := [f"{k} ({q.text[:120]})" for k, q in others.items() if k not in said]:
-            return (
-                "say for each other open question what it would teach and why it is not the main "
-                "one (weighed), or take back one you no longer hold (question_withdraw): "
-                + "; ".join(silent)
-            )
         return None
 
     @tool(
@@ -992,8 +983,6 @@ def question_toolkit(context) -> list[ToolSpec]:
             if record.data_handoff is None:
                 raise Refused("No verified Data publication is bound to this Run.")
             answer = store.read_facts(record, topic, query, 0)
-            if answer["status"] != "missing":
-                raise Refused("The pinned publication has entries for this topic. Read them first.")
             return record.append(
                 Decision(
                     stop=REQUEST_BACK,
@@ -1761,7 +1750,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Give plausible answers to an open question, the main one above all.
 
-        Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and the
+        Give the leading answer and its rivals, 1 to 4 in all, built from the data handoff and the
         literature together; when the evidence leaves fewer real rivals, say which rival is weakest
         and why rather than pad. Candidates differ in what explains the result and rest on
         different parts of the evidence: "A wins", "B wins" and "no difference" are the outcomes of

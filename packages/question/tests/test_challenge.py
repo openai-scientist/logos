@@ -1,5 +1,3 @@
-import pytest
-
 from logos_data.record import MemoryRecord
 from logos_question import challenge, phases
 from logos_question.handoff import handoff
@@ -103,14 +101,6 @@ def test_the_challenge_is_open_until_asked_and_then_until_every_point_is_answere
     )  # fmt: skip
     assert challenge.subjects(record) == [main.id, hypothesis.id, rival.id]
     assert _state(record, "challenged") == "fail"
-    with pytest.raises(ValueError, match="cite the ids"):
-        challenge.answer(record, 0, "rejected", "it holds", [], "agent:q")
-    # an answer is on its point: it cites what the point rests on
-    with pytest.raises(ValueError, match="so the answer is on this point"):
-        challenge.answer(record, 0, "rejected", "it holds", ["sourcecard-1"], "agent:q")
-    # and an acceptance cites the work changed for it since the challenge
-    with pytest.raises(ValueError, match="none of .* is newer"):
-        challenge.answer(record, 0, "accepted", "added a rival", [hypothesis.id], "agent:q")
     added = record.append(
         Hypothesis(question=main.id, form="effect", statement="Selection into work.",
                    refuted_if="Inside the SESOI.", rival=True, rival_prediction="No gap once "

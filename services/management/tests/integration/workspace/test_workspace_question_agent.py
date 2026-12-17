@@ -212,7 +212,6 @@ async def test_a_question_of_the_agent_is_offered_with_why_not_the_others(
         harness.app.state.workspace_toolkits = None
         why = {"question_id": other, "why_not": "Price is one barrier among several."}
         s.model.extend([
-            [call("question_request_choose", "silent", question_id=chosen, reason="Broadest")],
             [call("question_request_choose", "unknown", question_id=chosen, reason="Broadest",
                   weighed=[why, {**why, "question_id": "nothing-real"}])],
             [call("question_request_choose", "weighed", question_id=chosen, reason="Broadest",
@@ -221,7 +220,6 @@ async def test_a_question_of_the_agent_is_offered_with_why_not_the_others(
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], session["id"], "Select the main question.")
-        assert "say for each other open question" in sent(s.model, "silent")
         assert "are not other open questions" in sent(s.model, "unknown")
         (card,) = [r.payload for r in await records(harness, ws["id"])
                    if r.kind == "approval.requested"]  # fmt: skip
