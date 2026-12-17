@@ -167,6 +167,28 @@ def test_the_interval_is_said_by_the_methods_of_the_rows_that_ran(part):
     assert ("development rows" in said) == (part == "development")
 
 
+def test_each_fold_shows_the_share_of_positives_a_guess_scores_beside_each_model():
+    from logos_execution.results import GUESS, _arms
+
+    scores = {"configs": {
+        "C1": [{"repeat": 0, "fold": i, "average_precision": ap, "prevalence": share}
+               for i, (ap, share) in enumerate([(0.05, 0.04), (0.20, 0.14)])],
+        "C2": [{"repeat": 0, "fold": i, "average_precision": ap, "prevalence": share}
+               for i, (ap, share) in enumerate([(0.04, 0.04), (0.18, 0.14)])],
+    }}  # fmt: skip
+    arms = _arms(scores, ["average_precision"], {"C1": "line", "C2": "forest"})
+    guess = next(a for a in arms if a.config == GUESS)
+    assert guess.by_fold == [0.04, 0.14] and abs(guess.value - 0.09) < 1e-9
+    p, result, (one,) = _read(8)
+    text = render(
+        title="T", products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
+        conclusions={}, limitations=[], not_computed=[],
+        arms=[("H1", "development", a) for a in arms],
+    )  # fmt: skip
+    table = text.split("fold by fold")[1]
+    assert "| 2 | 0.14 | 0.2 | 0.18 |" in table
+
+
 def test_a_run_fork_of_a_design_read_over_origins_is_read_beside_the_main_one():
     from logos_design.model import Fork
 

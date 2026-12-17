@@ -123,6 +123,31 @@ def _models(p: Protocol) -> bool:
     return any(c.role != "estimate" for c in p.matrix)
 
 
+def _by_fold(arms: list) -> list[str]:
+    """Average precision fold by fold beside the share of positives of each fold, which is what a
+    guess scores: where the share moves from fold to fold, a mean over the folds hides it."""
+    out: list[str] = []
+    for member, part in dict.fromkeys((m, p) for m, p, _ in arms):
+        mine = [a for m, p, a in arms if (m, p) == (member, part) and a.by_fold]
+        guess = next((a for a in mine if a.metric == "prevalence"), None)
+        models = [a for a in mine if a.metric == "average_precision"]
+        if guess is None or not models:
+            continue
+        rows = [
+            [str(i), _number(share), *(_number(a.by_fold[i - 1]) if i <= len(a.by_fold) else "—"
+                                       for a in models)]
+            for i, share in enumerate(guess.by_fold, 1)
+        ]  # fmt: skip
+        out += [
+            f"{member} on the {part} rows, fold by fold: the share of positives is what a guess "
+            "scores in average precision, so each model is read against its own fold's share.",
+            "",
+            _table(["Fold", "Share of positives", *(a.name for a in models)], rows),
+            "",
+        ]
+    return out
+
+
 def _fork_row(f: ForkReading) -> list[str]:
     if f.posterior is not None:
         p = f.posterior
@@ -362,6 +387,7 @@ def render(
             ),
             "",
         ]
+        out += _by_fold(arms)
     forks = list(forks)
     if forks:
         out += [

@@ -26,6 +26,8 @@ from logos_execution.evidence import Evidence, bootstrap, corrected_t, registere
 from logos_execution.plan import Part, pairs
 
 Kind = Literal["comparison", "estimate", "stability"]
+#: the arm of a guess: what average precision a model with no skill scores on the same rows
+GUESS = "guess"
 
 
 class _M(BaseModel):
@@ -55,6 +57,8 @@ class Arm(_M):
     #: the mean over the folds, or the one score on the sealed rows
     value: float
     folds: int
+    #: the score of each fold, in the order of the splits (empty: one score)
+    by_fold: list[float] = Field(default=[], exclude_if=lambda v: not v)
 
 
 class Result(_M):
@@ -105,16 +109,29 @@ def _differences(folds: dict[str, Any], compared: str, reference: str, metric: s
 def _arms(scores: dict[str, Any], metrics: list[str], names: dict[str, str]) -> list[Arm]:
     """Each model's score in the primary metric and in every secondary one the plan locked."""
     out = []
+    configs = scores.get("configs") or {}
     for metric in metrics:
-        for config, folds in (scores.get("configs") or {}).items():
+        for config, folds in configs.items():
             got = [float(f[metric]) for f in folds or [] if f.get(metric) is not None]
             if got:
                 out.append(
                     Arm(
                         config=config, name=names.get(config, config), metric=metric,
                         value=sum(got) / len(got), folds=len(got),
+                        by_fold=got if len(got) > 1 else [],
                     )
                 )  # fmt: skip
+    # every configuration scores the same rows: the share of positives is read from the first
+    first = next(iter(configs.values()), None) or []
+    shares = [float(f["prevalence"]) for f in first if f.get("prevalence") is not None]
+    if shares:
+        out.append(
+            Arm(
+                config=GUESS, name="a guess (the share of positives)", metric="prevalence",
+                value=sum(shares) / len(shares), folds=len(shares),
+                by_fold=shares if len(shares) > 1 else [],
+            )
+        )  # fmt: skip
     return out
 
 
