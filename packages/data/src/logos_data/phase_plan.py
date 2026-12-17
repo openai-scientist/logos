@@ -493,10 +493,12 @@ class PhasePlan:
         listed = "; ".join(_open(now, minimum=True))
         if not self.open_with_reasons:
             raise ValueError(f"{now['name']} is not done: its minimum is open: {listed}")
-        if held := [c["key"] for c in opened if c["integrity"]]:
+        if held := [c for c in opened if c["integrity"]]:
+            # each says what to do, from the evidence the condition reads: never a bare key
             raise ValueError(
-                f"{now['name']} is not done: an integrity condition cannot be left open: "
-                + ", ".join(held)
+                f"{now['name']} is not done: an integrity condition cannot be left open, so do "
+                "its work on the current version first: "
+                + "; ".join(f"{c['key']}: {c['text']} ({c['state']}: {c['why']})" for c in held)
             )
         if missing := [c for c in opened if not str(reasons.get(c["key"], "")).strip()]:
             raise ValueError(

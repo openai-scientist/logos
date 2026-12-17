@@ -188,7 +188,7 @@ def test_a_plan_that_allows_it_leaves_a_minimum_open_with_a_reason_never_an_inte
     moved = lenient.change(out, "b", {"x": "the source is closed"})
     assert moved["carried"] == ["First: x holds (left open: the source is closed)"]
     rows["a"] = Row({"x": NO, "v": NO}, True)
-    with pytest.raises(ValueError, match="integrity condition cannot be left open: v"):
+    with pytest.raises(ValueError, match="integrity condition cannot be left open, so do its work on the current version first: v"):
         lenient.change(lenient.progress(rows, "a"), "b", {"x": "a", "v": "b"})
 
 

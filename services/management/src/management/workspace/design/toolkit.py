@@ -26,7 +26,7 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.projects.models import ProjectMembership
-from management.workspace.design import compute, decision, prepare, researcher, run, service
+from management.workspace.design import compute, decision, facts, prepare, researcher, run, service
 from management.workspace.design.agent import DECIDED
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import (
@@ -105,6 +105,9 @@ def design_toolkit(context) -> list[ToolSpec]:
         workspace = await db.get(Workspace, context.workspace_id)
         if design is None:
             raise Refused(f"no design {design_id} in this Workspace: list them first")
+        # every tool reads the data as the phases and routes do, with the looks design_compute
+        # recorded: else a dry run is kept under another plan than the one the phase checks
+        design.data = await facts.with_current_exposure(db, workspace.project_id, design.data)
         return workspace, design
 
     def _filled(design):
