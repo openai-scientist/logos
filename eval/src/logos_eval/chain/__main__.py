@@ -2,7 +2,7 @@
 
     run     --stack NAME | --url URL --token T   [--fake-model] [--max-usd X]
             [--repeats 3 | --repeats data=2,question=3,design=3,execution=2]
-            [--data bank | generated-0..3] [--run NAME] [--design-agent]
+            [--data bank | generated-0..3] [--run NAME]
     report  --run NAME                           the stability summary of a run, no network
     list                                         the runs, newest first
 
@@ -10,8 +10,7 @@
 from its management container, a session is signed in with the code its log prints, and its log is
 read for server faults. A real model is priced by ``BENCH_USD_PER_MTOK_INPUT`` and
 ``_OUTPUT``; with ``--max-usd`` no new repeat starts once the run spent that much.
-A run goes on when its name is given again. ``--design-agent``: the person works the design
-through its assistant (proposals, the run function, the dry run), not by setting each decision."""
+A run goes on when its name is given again."""
 
 from __future__ import annotations
 
@@ -122,7 +121,6 @@ def _parser() -> argparse.ArgumentParser:
     one.add_argument("--repeats", default="3")
     one.add_argument("--data", default="bank")
     one.add_argument("--run")
-    one.add_argument("--design-agent", action="store_true")
     shown = commands.add_parser("report")
     shown.add_argument("--run", required=True)
     commands.add_parser("list")
@@ -161,7 +159,6 @@ def _run(args: argparse.Namespace) -> int:
             "data": data_of(args.data, folder, args.fake_model),
             "question_case": QUESTION,
             "data_name": args.data,
-            "design_agent": args.design_agent,
         },
     )
     money = f"tối đa {plan.max_usd} USD" if plan.max_usd else "không giới hạn chi phí"
