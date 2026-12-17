@@ -437,18 +437,16 @@ def forks(
             )
         )
     for x in data.limitations:
-        cols = [c for c in x.columns if c in used]
-        if x.columns and not cols:
+        # a fork drops the predictors the limit is on; a limit with no such column (on the
+        # outcome, the rows or the study) names no change to run and stays a limitation
+        cols = [c for c in x.columns if c in used and c != data.outcome]
+        if not cols:
             continue
         found.append(
             Fork(
                 id=f"limit:{x.id}",
                 name=f"Without the limit {x.id}",
-                change=(
-                    f"Repeat the main analysis without {', '.join(cols)}."
-                    if cols
-                    else "Repeat the main analysis with this limit handled the other way."
-                ),
+                change=f"Repeat the main analysis without {', '.join(cols)}.",
                 why=f"The data stage kept a limit on these data: {x.text}",
                 source="limitation",
             )

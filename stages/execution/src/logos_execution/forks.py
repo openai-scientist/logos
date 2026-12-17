@@ -47,6 +47,8 @@ class Variant(_M):
     kind: Kind
     #: for ``same`` and ``agent``: why code does not run it
     why: str | None = None
+    #: for a ``run`` of a data limit: the predictors the run leaves out
+    drop: tuple[str, ...] = ()
 
 
 def _complete(protocol: Protocol) -> bool:
@@ -57,11 +59,20 @@ def _complete(protocol: Protocol) -> bool:
 def variants(protocol: Protocol) -> list[Variant]:
     """Every fork the design kept, with how Execution carries it out."""
     out: list[Variant] = []
+    limits = {f"limit:{x.id}": x for x in protocol.data.limitations}
     for f in protocol.forks:
         if not f.kept:
             continue
         base = {"id": f.id, "name": f.name, "change": f.change}
-        if f.id in ("unseen_seeds_recheck", "other_seeds"):
+        limit = limits.get(f.id)
+        drop = tuple(
+            c for c in (limit.columns if limit else [])
+            if c in protocol.features and c != protocol.data.outcome
+        )  # fmt: skip
+        if drop and len(drop) < len(protocol.features):
+            # the main run without the predictors the limit is on: code runs it as planned
+            out.append(Variant(**base, kind="run", drop=drop))
+        elif f.id in ("unseen_seeds_recheck", "other_seeds"):
             out.append(Variant(**base, kind="run"))
         elif f.id == "bayesian_correlated_t" and protocol.validation.scheme.startswith(
             "rolling_origin"
@@ -101,6 +112,13 @@ def plan_of(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[
     if variant.kind != "run":
         raise ValueError(f"{variant.id} is not run")
     out = {**plan, "fork": variant.id}
+    if variant.drop:
+        out["features"] = [c for c in plan["features"] if c not in variant.drop]
+        out["configs"] = [
+            {**c, "columns": [x for x in c["columns"] if x not in variant.drop]}
+            if c.get("columns") else c
+            for c in plan.get("configs") or []
+        ]  # fmt: skip
     if variant.id in ("unseen_seeds_recheck", "other_seeds"):
         out["seed_base"] = int(plan["seed_base"]) + SEED_SHIFT
         if plan.get("paired"):

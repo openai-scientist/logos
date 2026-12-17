@@ -200,3 +200,16 @@ def test_several_comparisons_say_how_their_tests_are_adjusted():
     assert p.analysis.comparisons > 1 and p.analysis.multiplicity == "holm"
     assert "Holm's method" in (p.analysis.rule.family or "")
     assert "imbalance:class_weight" in p.validation.learned_in_fold
+
+
+def test_a_limit_with_no_predictor_to_drop_stays_a_limitation_and_is_no_fork():
+    data = gpa_data(
+        limitations=[
+            DataLimit(id="L1", kind="finding", text="Rare class", columns=[gpa_data().outcome]),
+            DataLimit(id="L2", kind="criterion", text="Unit of observation unknown"),
+        ]
+    )
+    filled = fill(gpa_question(), data, gpa_decisions(), aggregates=AGG)
+    assert not [f for f in filled.protocol.forks if f.id.startswith("limit:")]
+    assert filled.protocol.strategy is not None
+    assert {x.id for x in filled.protocol.strategy.limitations} == {"L1", "L2"}

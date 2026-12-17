@@ -132,3 +132,24 @@ def test_a_test_changed_after_the_reading_lowers_the_claim_and_keeps_the_numbers
     assert one.level == "exploration" and one.decision == readings[0].decision
     assert "after the results were read" in one.reasons[0]
     assert after_reading(readings, {"other": 1}) == readings
+
+
+def test_a_data_limit_on_predictors_is_run_by_code_without_them():
+    from logos_design.model import DataLimit, Fork
+
+    from logos_execution.forks import plan_of
+
+    p = _protocols()["D-H1"]
+    kept, dropped = p.features[0], p.features[1]
+    data = p.data.model_copy(update={"limitations": [
+        DataLimit(id="L1", kind="finding", text="codes unknown", columns=[dropped]),
+    ]})  # fmt: skip
+    fork = Fork(id="limit:L1", name="Without the limit L1", change="x", why="x",
+                source="limitation")  # fmt: skip
+    (variant,) = variants(p.model_copy(update={"forks": [fork], "data": data}))
+    assert variant.kind == "run" and variant.drop == (dropped,)
+    plan = {"features": list(p.features), "configs": [{"id": "C1", "columns": [kept, dropped]}]}
+    ran = plan_of(p, variant, plan)
+    assert dropped not in ran["features"] and kept in ran["features"]
+    assert ran["configs"][0]["columns"] == [kept]
+
