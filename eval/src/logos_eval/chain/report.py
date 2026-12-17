@@ -365,7 +365,9 @@ def _carried(column: str, features: set[str]) -> str | None:
 TOP = 3
 
 
-def signals(folder: Path, batons: dict[str, Json | None]) -> list[str]:
+def signals(
+    folder: Path, batons: dict[str, Json | None], verdicts: list | None = None
+) -> list[str]:
     """Where each signal the Data stage measured on the open rows is lost on its way to the model.
 
     A signal is a column the Data stage found associated with the outcome (its leakage reference,
@@ -502,6 +504,18 @@ def signals(folder: Path, batons: dict[str, Json | None]) -> list[str]:
                 else f"chưa biết (Execution {missing(execution)})"
             )
         )
+    if verdicts is not None:
+        # the invariant the trace holds the chain to: no signal the data stage measured and did
+        # not forbid is lost on the way to the model (a flag in its place counts as lost)
+        lost = [r[2] for r in usable if r[4][3] != "có"]
+        verdicts.append(
+            (
+                "Mọi tín hiệu Data đo được và không cấm đều vào tới model",
+                None if model is None else not lost,
+                f"{len(usable) - len(lost)}/{len(usable)}"
+                + (f" · mất: {', '.join(lost)}" if lost and model is not None else ""),
+            )
+        )
     out.append(
         "  cột số xếp theo AUC, rồi cột phân loại theo V: hai thang khác nhau, không so chéo"
     )
@@ -594,9 +608,10 @@ def lines(folder: Path) -> list[str]:
         out.append(f"  {NAMES[stage]:<10} lần {chosen}: {_dur(seconds)}{note} · {_clock(leg)}")
     out.append(f"  {'tổng':<10} {_dur(total)}")
     out += ["", "Dấu vết tín hiệu (Data đo trên phần mở; mỗi Workspace mang tiếp hay làm mất)"]
-    out += signals(folder, batons)
+    kept: list = []
+    out += signals(folder, batons, kept)
     out += ["", "Chuỗi có giữ nguyên vẹn không"]
-    for what, held, detail in checks(folder, batons, stages):
+    for what, held, detail in [*checks(folder, batons, stages), *kept]:
         mark = "chưa rõ" if held is None else ("giữ" if held else "GÃY")
         out.append(f"  [{mark}] {what} · {detail}")
     stop = head.get("stopped_at")
