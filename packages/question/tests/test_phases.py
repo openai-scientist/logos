@@ -88,11 +88,11 @@ def test_each_phase_says_what_it_is_worth_and_names_the_outputs_of_the_brief():
                for p in phases.progress(MemoryRecord(), None)}  # fmt: skip
     assert outputs == {
         "context": ["Problem Statement", "Research Context", "Context Map"],
-        "question": ["Research Questions", "Exploratory Hypotheses", "Question Type",
+        "question": ["Research Questions", "Grounds", "Question Type",
                      "Completion Criteria", "Claim Ceiling"],
         "literature": ["Literature Collection", "Screening Records", "Evidence Cards",
                        "Literature Map"],
-        "synthesis": ["Evidence Matrix", "Research Gaps", "Theory Candidates",
+        "synthesis": ["Main Question", "Evidence Matrix", "Research Gaps", "Theory Candidates",
                       "Conceptual Relationships"],
         "hypothesis": ["Hypothesis Records", "Conceptual Framework", "Falsification Criteria"],
         "critique": ["Independent Critique", "Readiness Assessment", "Research Brief",
@@ -120,23 +120,28 @@ def test_a_question_owes_its_type_when_it_is_answered_and_a_claim_within_its_cei
     record.append(_question("describe", {}, "describe"))
     assert _exit(record, "question") == {
         "candidates": True, "framed": True, "typed": True, "done_when": False,
-        "within_ceiling": True, "working": True, "early_hypotheses": True, "leads": True,
-        "examined": True,
+        "within_ceiling": True, "grounded": True, "examined": True,
     }  # fmt: skip
     record.append(_question("describe", {}, "causal", done_when="the share is known"))
     met = _exit(record, "question")
     assert met["within_ceiling"] is False  # a describe question cannot claim cause
 
 
-def test_a_scoped_review_records_its_working_choice_before_leaving_question():
+def test_the_main_question_is_chosen_once_after_the_synthesis():
     record = MemoryRecord()
     record.question_intake = {"mode": "literature_only"}
     draft = record.append(_question("describe", {}, "describe", done_when="A supported rate"))
-    assert not _exit(record, "question")["working"]
-    proposals.choose(record, None, draft.id, by="person:dat", reason="In scope", level="working")
-    assert _exit(record, "question")["working"]
-    assert proposals.working_question(record).id == draft.id
-    assert not draft.main
+    # every question stays open through the literature: choosing is not owed in the question phase
+    assert set(phases.MINIMUM["question"]) == {"candidates", "typed", "within_ceiling"}
+    assert "question_chosen" in phases.MINIMUM["synthesis"]
+    assert not _exit(record, "synthesis")["question_chosen"]
+    # before the choice, the synthesis shows the work on the questions, the choice comes after
+    row = next(p for p in phases.progress(record, None) if p["key"] == "synthesis")
+    tools = [w["tool"] for w in row["work"]]
+    assert tools.index("question_propose") < tools.index("question_request_choose")
+    assert "question_search_literature" in tools  # no kept study bears on the question yet
+    proposals.choose(record, None, draft.id, by="person:dat", reason="In scope")
+    assert _exit(record, "synthesis")["question_chosen"]
 
 
 def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
@@ -574,7 +579,7 @@ def test_final_review_is_available_when_the_run_reaches_review():
     assert "read_review_feedback" not in PLAN.tools_refused("handoff")
 
 
-def test_every_found_paper_is_screened_or_left_by_a_recorded_scope():
+def test_every_found_paper_has_a_screening_decision():
     record = MemoryRecord()
     papers = [FoundPaper(id=f"p{i}", title=f"Study {i}", abstract="Work outcomes") for i in (1, 2)]
     review.log_search(record, queries=["work"], found=2, records=papers, errors=[], by="agent:q")
@@ -583,4 +588,9 @@ def test_every_found_paper_is_screened_or_left_by_a_recorded_scope():
     row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
     # one paper found and never screened: not accounted for, and the work names how many
     assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is False
-    assert any("screen the 1 found papers" in w["text"] for w in row["work"])
+    work = next(w for w in row["work"] if "screen at title the 1 found papers" in w["text"])
+    assert work["ids"] == ["p2"]
+    record.append(SourceCard(title="Study 2", paper="p2", included=False, reason="off topic",
+                             criterion="exclude_1", proposed_by="agent:q"))  # fmt: skip
+    row = next(p for p in phases.progress(record, None) if p["key"] == "literature")
+    assert {e["key"]: e["met"] for e in row["exit"]}["screened"] is True

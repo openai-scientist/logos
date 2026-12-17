@@ -18,6 +18,7 @@
 - **The label** counts the unknown findings that touch the views as they are now
   (``coverage.columns_in_use``), also those made after the verification.
 - **Constraints from the roles**: a column of role ``unit`` hands on ``split_by_group``, one of role
+  ``unit`` or ``identifier`` a ``forbidden_column`` (a name is no predictor), one of role
   ``time`` ``keep_row_order`` and ``time_index``, one of role ``weight`` ``weights`` and those of
   roles ``stratum`` and ``cluster`` ``survey_design``, whatever the seal; they follow the roles as
   they stand now, so a role changed hands on the new one only.
@@ -87,6 +88,7 @@ SCHEMA_ID = f"https://logos.local/schemas/data-handoff/{HANDOFF_VERSION}.json"
 AFTER_OUTCOME = "known only after the outcome"
 #: Why another column declared an outcome is handed on as a forbidden predictor.
 OTHER_OUTCOME = "another outcome of the study"
+NAMES_A_UNIT = "names the case a row belongs to, measures nothing of it"
 WITHHELD = "withheld until a prediction opens the chart of the outcome (eda/outcome)"
 
 #: What each kind of constraint asks of the stages after this one.
@@ -193,6 +195,7 @@ EXITS: dict[str, tuple[tuple[str, str], ...]] = {
             "what carries the outcome is handed on, each pattern tested against another "
             "explanation",
         ),
+        ("patterns_assessed", "every pattern is assessed in the candidate registry"),
         ("metric_settled", "how a class outcome is scored, and against what, is settled"),
     ),
     "verify": (
@@ -1108,7 +1111,9 @@ def constraints(cleaning: Cleaning, version: CleanVersion | None = None) -> list
                 "columns": columns,
                 "value": value,
                 "binding": kind in BINDING,
-                "rule": RULES[kind],
+                "rule": "never use as a predictor: " + NAMES_A_UNIT
+                if kind == "forbidden_column"
+                else RULES[kind],
                 "based_on": based_on,
                 **_settled(
                     unconfirmed[0] if unconfirmed else (roles[0].confirmed_by if roles else None)
@@ -1148,6 +1153,8 @@ def _from_roles(cleaning: Cleaning) -> list[tuple[str, list[str], Any, list[str]
     strata, clusters = having("stratum"), having("cluster")
     if units:
         out.append(("split_by_group", units, None, based(units)))
+    for column in having("unit", "identifier"):  # a name is no predictor, whatever the seal
+        out.append(("forbidden_column", [column], {"why": NAMES_A_UNIT}, based([column])))
     if times:
         out.append(("keep_row_order", times[:1], None, based(times[:1])))
         out.append(("time_index", times, None, based(times)))
@@ -1400,6 +1407,7 @@ def _rows(
         if not p.correction and "tests" not in (getattr(runs.get(p.run), "output", None) or {})
     ]  # fmt: skip
     unchallenged = [p for p in patterns if p.reads_outcome and p.challenge_run is None]
+    unassessed = [p for p in patterns if p.status == "pending"]
     outcome_read = bool(outcome_looks) or any(r.reads_outcome for r in runs.values())
     # the verification of the recipe now (an older pass says nothing of later steps); its
     # integrity is what blocks, the rest of it is carried to the handoff as limitations: no
@@ -1647,6 +1655,17 @@ def _rows(
                         f"{len(unchallenged)} patterns about the outcome with no other "
                         "explanation tried",
                         patterns=[p.id for p in unchallenged],
+                    )
+                ),  # fmt: skip
+                "patterns_assessed": (
+                    _criterion("na", "no pattern recorded")
+                    if not patterns
+                    else _criterion("pass", f"{len(patterns)} patterns assessed")
+                    if not unassessed
+                    else _criterion(
+                        "unknown",
+                        f"{len(unassessed)} patterns still pending in the candidate registry",
+                        patterns=[p.id for p in unassessed],
                     )
                 ),  # fmt: skip
                 "metric_settled": settled(

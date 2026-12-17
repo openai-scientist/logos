@@ -11,6 +11,7 @@ from management.workspace import configuration_proposal, final_review, kinds, ph
 from management.workspace.configuration_proposal import ProposedValue
 from management.workspace.context import context_toolkit
 from management.workspace.data.agent import agent_toolkit
+from management.workspace.data.tools import data_toolkit
 from management.workspace.turns import read_input_tool
 
 
@@ -60,3 +61,24 @@ def test_proposed_values_refuse_free_form_objects():
 
     with pytest.raises(ValidationError):
         ProposedValue(label="Choice", value={"unknown": 1}, consequence="Change", recommended=False)
+
+
+def test_every_tool_the_phases_name_is_given_to_the_data_agent():
+    """A phase that asks for a tool (in its tools or in what its exit says to do) the agent was
+    never given cannot be left: the agent can only say the tool is missing."""
+    import re
+
+    from logos_dataset import phases
+
+    from management.workspace import final_review
+    from management.workspace.data.agent import agent_toolkit
+
+    context = SimpleNamespace(
+        app_state=None, workspace_id=uuid4(), study_id=uuid4(), user_id=uuid4(),
+        role="assistant", model="m", mode="together", kind="data",
+    )  # fmt: skip
+    specs = [*data_toolkit(context), *agent_toolkit(context), *final_review.toolkit(context)]
+    given = {spec.name for spec in specs} | {"data_load_outcome"}  # the sandbox's own
+    named = {name for names in phases.TOOLS.values() for name in names}
+    named |= {n for text in phases.HINTS.values() for n in re.findall(r"\bdata_\w+", text)}
+    assert named - given == set()

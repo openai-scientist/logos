@@ -373,11 +373,11 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
 
 
 @pytest.mark.parametrize("mode", ["together", "auto"])
-async def test_outside_guided_mode_the_agent_approves_a_change_of_values_and_keeps_its_basis(
+async def test_outside_guided_mode_the_agent_approves_a_change_of_values_on_evidence_only(
     harness: Harness, mode
 ):
-    """The agent approves a change of values itself and the step says so; a step that cites a
-    run rests on evidence, one that cites nothing on an assumption that the handoff carries."""
+    """The agent approves a change of values that cites a run itself and the step says so; one
+    that cites nothing rests on an assumption and waits for the researcher, its basis kept."""
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
         await at_phase(harness, ws["id"], "treat")
@@ -416,12 +416,14 @@ async def test_outside_guided_mode_the_agent_approves_a_change_of_values_and_kee
         steps = {x["id"]: x for x in (await client.get(f"{base}/steps")).json()["data"]}
         rows = await records(harness, ws["id"])
     done = _finished(rows)
-    assert done["a1"]["status"] == "ran" and done["a2"]["status"] == "ran"
-    assert not any(r.kind == "approval.requested" for r in rows)
-    for step_id in (nines["id"], unknown["id"]):
-        assert steps[step_id]["state"] == "approved"
-        assert steps[step_id]["approved_by"] == "agent"
-    # an approval is never evidence: the assumption stays an assumption
+    assert done["a1"]["status"] == "ran" and "a2" not in done
+    asked = [r.payload["call_id"] for r in rows if r.kind == "approval.requested"]
+    assert asked == ["a2"]
+    assert steps[nines["id"]]["state"] == "approved"
+    assert steps[nines["id"]]["approved_by"] == "agent"
+    # the agent reviewed it, not the researcher who never saw it
+    assert steps[nines["id"]]["reviewer"].startswith("agent:")
+    assert steps[unknown["id"]]["state"] == "proposed"
     assert steps[unknown["id"]]["basis"] == "assumption"
 
 

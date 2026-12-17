@@ -12,10 +12,10 @@ question.
 
 ## At the final choice
 
-Put the candidate questions side by side with scope, completion criteria and claim ceiling.
-Recommend a working candidate through `question_request_choose` so the researcher can approve or
-ask for a revision. Revisit it with the evidence matrix after synthesis and use the same tool to
-request the primary choice. Use the decision card when a choice affects the research record.
+The main question is chosen once, after the synthesis. Put the open questions side by side: what
+the data handoff, your own analysis and the papers show for each, what each would teach, its scope
+and its claim ceiling. Recommend one through `question_request_choose` and say of each other one
+why it is not the main one: it stays a direction the researcher can start the next study from.
 
 ## Few stops
 

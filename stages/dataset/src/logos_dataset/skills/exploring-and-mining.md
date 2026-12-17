@@ -30,7 +30,10 @@ never results: each pattern is labelled exploratory with the runs and looks it t
 - Groups of any shape, with rows that belong to none: `sklearn.cluster.HDBSCAN`; its noise
   label is a result, not a failure.
 - Groups on numeric and categorical columns together: `kmodes.kprototypes.KPrototypes`, or a
-  distance that takes both (`gower.gower_matrix`) passed to a clustering that reads a distance.
+  distance that takes both (`gower.gower_matrix(frame.astype(object), cat_features=mask)`, where
+  `mask` holds one True or False per column, True for a categorical one: it does not read pandas'
+  string columns) passed to a clustering that reads a distance, such as
+  `HDBSCAN(metric="precomputed")`.
   Scaling a code as a number is no answer.
 - Levels that go together on many columns: `mlxtend.frequent_patterns.fpgrowth` then
   `association_rules`; report support, confidence and lift, and how many rules were mined.

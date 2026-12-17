@@ -246,6 +246,8 @@ async def test_the_same_call_twice_answers_with_the_first_result_and_runs_once()
     assert received == [{"group": "a"}]
     first, second = of(events, "tool.finished")
     assert second.get("repeated") is True and first.get("repeated") is None
+    # how long the call took, not where the machine's clock stands
+    assert all(e["duration_ms"] < 60_000 for e in (first, second))
     sent = json.dumps(model.calls[2].input, default=str)
     assert "already ran" in sent
 

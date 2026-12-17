@@ -20,6 +20,7 @@ from uuid import UUID
 
 from logos_agent import Refused, Result, ToolSpec, tool
 from logos_data.review import split_review_work
+from pydantic import BaseModel
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -295,7 +296,11 @@ async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
                 "review_id": found["object_id"],
                 "version": found["version"],
                 "state": found["state"],
-                "findings": found["critique"].get("disagreements", []),
+                # each with the number record_finding_recheck takes
+                "findings": [
+                    {"index": index, **item}
+                    for index, item in enumerate(found["critique"].get("disagreements", []))
+                ],
             }
         )
     else:
@@ -319,11 +324,39 @@ async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
                     }
                     for index, item in enumerate(found.objections)
                 ],
+                # what only another round can read: no version of it was reviewed
+                "new_since_review": phases.beyond_review(record),
             }
         )
     if report is not None and report["state"] == "stale":
         report["next"] = STALE_NEXT
     return report
+
+
+ONCE = (
+    "The independent review of this question ran: record each finding with "
+    "record_finding_recheck, citing what you checked; leave what stays open, and what is new "
+    "since the review, on the move card with why. The researcher decides whether to have it "
+    "reviewed again."
+)
+
+
+class FindingRecheck(BaseModel):
+    """One finding rechecked: as ``record_finding_recheck`` takes it."""
+
+    index: int
+    verdict: Literal["confirmed", "dismissed", "fixed"]
+    evidence: list[str]
+    reason: str
+    needs: str = ""
+
+
+def _reviewed_once(record) -> bool:
+    """A question's review is one round by default: one completed review stands."""
+    from logos_question import phases
+
+    found = phases.critique_of(record)
+    return found is not None and found.state == "done"
 
 
 def toolkit(context) -> list[ToolSpec]:
@@ -344,15 +377,19 @@ def toolkit(context) -> list[ToolSpec]:
         title="Run the independent final review",
     )
     async def run_final_review() -> Result:
-        """At Verify or Critique, retry an independent review that did not start, or, once you
-        repaired what the last review found or stated something it did not read, have the work
-        reviewed again: each round reads the current versions, within the Run's budget of rounds.
-        The Run starts review when it reaches the review phase. If a review is running, wait for
-        it."""
+        """At Verify or Critique, retry an independent review that did not start or failed. The
+        Run starts review when it reaches the review phase; if a review is running, wait for it.
+        A question's review runs once: after it, record each finding with
+        record_finding_recheck, citing what you checked; what stays open, and what you stated
+        after it (the report's ``new_since_review``), goes on the move card with why, and the
+        researcher decides whether to have it reviewed again."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
+            reviewed = workspace.kind != "data" and _reviewed_once(await store.load(db, workspace))
         if await _running_review(workspace):
             return Result({"state": "ended"}, words=["ended", "read_review_feedback"])
+        if reviewed:
+            raise Refused(ONCE)
         try:
             if workspace.kind == "data":
                 found = await critic.critique(app_state, workspace_id, user_id)
@@ -401,8 +438,10 @@ def toolkit(context) -> list[ToolSpec]:
         evidence: list[str],
         reason: str,
         needs: str = "",
+        also: list[FindingRecheck] | None = None,
     ) -> Result:
         """Record an independent recheck, citing source, check or analysis IDs actually inspected.
+        ``index`` is the finding's ``index`` as read_review_feedback gives it.
 
         After a repair, cite the checked result and record the finding as fixed. Dismiss incorrect
         feedback with contrary evidence. A finding that is right and that this work can repair (a
@@ -410,8 +449,41 @@ def toolkit(context) -> list[ToolSpec]:
         test) is repaired first and recorded once, as fixed. Record it confirmed only when the
         repair takes what this work does not have, and say what in ``needs`` (which new rows,
         which fact or choice, and who holds it).
+        ``also``: the other findings of the same review you rechecked, each checked as this one;
+        one that does not hold is returned refused with why, the others are recorded.
         This tool records evidence and does not apply changes to data or to a research question.
         """
+        if not also:
+            return await _recheck(review_id, version, index, verdict, evidence, reason, needs)
+        recorded: list[dict[str, Any]] = []
+        refused: dict[int, str] = {}
+        first = FindingRecheck(
+            index=index, verdict=verdict, evidence=evidence, reason=reason, needs=needs
+        )
+        for item in [first, *also]:
+            try:
+                done = await _recheck(
+                    review_id, version, item.index, item.verdict, item.evidence, item.reason,
+                    item.needs,
+                )  # fmt: skip
+            except Refused as error:
+                refused[item.index] = str(error)
+                continue
+            recorded.append(done.data)
+        return Result(
+            {"recorded": recorded, **({"refused": refused} if refused else {})},
+            words=[*(r["verdict"] for r in recorded), *refused.values()],
+        )
+
+    async def _recheck(
+        review_id: str,
+        version: int,
+        index: int,
+        verdict: str,
+        evidence: list[str],
+        reason: str,
+        needs: str,
+    ) -> Result:
         if not evidence or not reason.strip():
             raise Refused("Cite evidence from the recheck and explain what it shows")
         async with study_reads(app_state, workspace_id) as db:

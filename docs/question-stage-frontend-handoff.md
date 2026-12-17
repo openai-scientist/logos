@@ -55,9 +55,12 @@ papers and the public search trace together. The agent can consult the accepted 
 using the reference from the context index and a topic such as `dictionary` or `findings`.
 
 The learner's journey has six phases. Keep `handoff` as the publish action inside Critique &
-Handoff when displaying the backend phase keys. The `working_question_id` on Canvas is the
-working choice. The primary question comes from the decision card or the direct choice route.
-Show `hypothesis_candidates` on Canvas once a working question has been drafted. Each candidate
+Handoff when displaying the backend phase keys. The main question is chosen
+once, after the synthesis, on the decision card or by the direct choice route; until then every
+question is open, and Canvas no longer has `working_question_id`. A question may carry `refs`, the
+ids that opened it. The choice card's `alternatives[]` gives each other open question with its
+`refs` and `why_not`; it has no `selection_level` and no `weighed`.
+Show `hypothesis_candidates` on Canvas once a question has been drafted. Each candidate
 has a mechanism, expected observation, distinguishing check, exploratory assurance and Look
 provenance. Learners can see how the candidates change as evidence arrives. The formally testable
 set is the separate `hypotheses` field used by experiment design. Phase progress and formal
@@ -182,19 +185,20 @@ means time, when the data stage found drift or change points.
 | Stop the study with a reason | `POST /stop` | `why`, `needs[]` |
 | Hand over | `POST /handoff`; read with `GET /handoff` | none |
 
-A sixth candidate from the agent is refused (cap of 5). A person can always add one.
+There is no cap on the questions the agent opens. It can revise or take back its own, never one
+the researcher wrote nor the chosen main question. A person can always add one.
 
 ## The handoff document
 
-`GET /handoff` returns the document (schema `1.0.0`; cards carry `doc_type` and `stance`, gaps `scope`, and the document `critique` with each objection's answer and `intake`). It is the stage's output, so give it a
+`GET /handoff` returns the document (schema `1.1.0`; cards carry `doc_type` and `stance`, gaps `scope`, and the document `critique` with each objection's answer and `intake`). It is the stage's output, so give it a
 readable page:
 
 - `outcome`: `handed` (with `question`) or `stopped` (with `stopped`: why and what is needed).
 - `question`: the chosen question with `ceiling`, `ceiling_reasons`, `threats`, `rivals`,
   `measurement_validity`, `feasibility[]`, `dag[]`, `chosen_by` and `done_when`.
 - `hypotheses[]`: statement, `refuted_if`, chain, prediction, SESOI.
-- `purpose`, `ethics`, `evidence` (cited cards), `considered[]` (questions weighed and why
-  they were dropped), `requests_back[]` (what goes back to the data stage), `limitations[]`
+- `purpose`, `ethics`, `evidence` (cited cards), `considered[]` (questions weighed, with what
+  each rests on in `refs` and why it was not chosen or was taken back in `why_not`), `requests_back[]` (what goes back to the data stage), `limitations[]`
   (including what the data stage found), and `data_version`.
 
 ## Relation to the current run screen

@@ -44,3 +44,31 @@ async def test_a_column_whose_values_are_emails_keeps_the_workspace_strict(harne
     async with harness.client() as client:
         s, ws, _ = await _prepared(harness, client, content=content)
         assert await _scope(harness, ws["id"]) == STRICT
+
+
+async def test_a_table_made_from_a_scanned_version_keeps_its_scan(harness: Harness):
+    """A published table's parent is an Intake: what its original was scanned for still counts."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from management.datasets.models import DatasetVersion
+    from management.workspace.exposure import holds_personal
+
+    content = table().replace(b"city", b"contact", 1)
+    async with harness.client() as client:
+        s, _, _ = await _prepared(harness, client, content=content)
+    async with harness.app.state.session_factory() as db:
+        intake = await db.scalar(select(DatasetVersion).where(DatasetVersion.kind == "intake"))
+        original = await db.get(DatasetVersion, intake.parent_version_id)
+        intake.personal_values, original.personal_values = None, ["contact"]
+        await db.flush()
+        published = SimpleNamespace(
+            dataset_id=intake.dataset_id,
+            parent_version_id=intake.id,
+            personal_values=None,
+            column_names=intake.column_names,
+        )
+        assert await holds_personal(db, UUID(s.project["id"]), published)
+        original.personal_values = None
+        assert not await holds_personal(db, UUID(s.project["id"]), published)

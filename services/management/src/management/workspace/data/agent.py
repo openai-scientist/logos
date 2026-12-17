@@ -37,10 +37,13 @@ import dataclasses
 import inspect
 import io
 import json
+import logging
+from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
+from fastapi.concurrency import run_in_threadpool
 from logos_agent import (
     Option,
     Refused,
@@ -61,11 +64,13 @@ from logos_dataset.dictionary import (
     roles_of,
 )
 from logos_dataset.explain import SENTENCES
+from logos_dataset.rebuild import readable_from_bytes
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from management.core.sessions import Principal
 from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
+from management.datasets.intake import raw_bytes
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
@@ -260,6 +265,33 @@ DOCUMENT_SOURCE = "catalogue"
 ANSWER_SOURCE = "researcher"  # the researcher's answer to a question, kept to be quoted
 MESSAGE = "message"  # evidence that quotes what the researcher wrote in a message
 MESSAGE_SOURCE = "researcher_message"  # that message, kept as a document to be quoted
+
+
+logger = logging.getLogger(__name__)
+
+#: The first lines of each other sheet ``data_sheets`` gives: enough to tell notes from a table.
+SHEET_DOCUMENT_LINES = 60
+
+
+async def _sheet_documents(store, original, sheet: str) -> list[dict[str, Any]]:
+    """The text of every sheet of a workbook but ``sheet``, its first lines and how many it has;
+    none for any other file or an original that cannot be read."""
+    if not sheet or original is None or original.storage_key is None:
+        return []
+    try:
+        data = await raw_bytes(store, original.storage_key)
+        read = await run_in_threadpool(
+            readable_from_bytes, data, PurePosixPath(original.storage_key).name, None, sheet
+        )
+    except Exception as error:  # the message may quote a cell: only its kind is logged
+        logger.info("sheets not read as documents: %s", type(error).__name__)
+        return []
+    documents = []
+    for name, text in read.documents:
+        lines = text.splitlines()
+        shown = "\n".join(lines[:SHEET_DOCUMENT_LINES])
+        documents.append({"sheet": name, "lines": len(lines), "text": shown})
+    return documents
 
 
 def _text(value: Any) -> str:
@@ -1367,9 +1399,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_sheets() -> Result:
         """The tables of the original this Workspace was opened from: for a workbook, one per
         sheet that reads as a table (its name, rows, columns, version id), and which one is open.
-        No sheet is joined to another. When another sheet looks like the study's main table, say
-        why to the researcher, who opens a Workspace on it; a codebook or notes sheet is a
-        document of the original (data_documents)."""
+        No sheet is joined to another. ``documents`` holds the text of every other sheet, its
+        first lines: read a codebook or notes sheet there as a document of the original, not as a
+        table. When another sheet looks like the study's main table, say why to the researcher,
+        who opens a Workspace on it."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             latest = await latest_revision(db, workspace)
@@ -1393,7 +1426,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
                  "version": str(v.id), "open": v.id == opened.id}
                 for v in siblings
             ]  # fmt: skip
-        return Result({"sheets": sheets}, words=["sheets", json.dumps(sheets)])
+            original = await db.get(PlatformVersion, opened.parent_version_id)
+        documents = await _sheet_documents(context.app_state.file_store, original, opened.sheet)
+        found = {"sheets": sheets, "documents": documents}
+        return Result(found, words=["sheets", json.dumps(found)])
 
     @tool(
         reads_outcome=False,

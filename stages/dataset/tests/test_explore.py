@@ -401,3 +401,17 @@ def test_spellings_that_differ_only_by_case_or_spaces_map_to_the_common_one():
     assert spelling_variants(cells) == {"OLD TOWN": "Old Town", "old  town ": "Old Town"}
     assert spelling_variants(pd.Series([1, 2, 3])) == {}
     assert spelling_variants(pd.Series(["a", "b"])) == {}
+
+
+def test_a_step_that_changes_the_rows_touches_every_column_and_one_on_values_only_its_own():
+    from logos_dataset.explore import EVERY_COLUMN, changed_columns
+
+    value = {"id": "s1", "state": "approved", "kind": "to_missing", "params": {},
+             "columns": ["age"], "step_class": "value"}  # fmt: skip
+    rows = {"id": "s2", "state": "approved", "kind": "drop_duplicates", "params": {},
+            "columns": ["id"], "step_class": "rows"}  # fmt: skip
+    assert changed_columns([], [value]) == {"age"}
+    # dropping duplicate ids changes the rows every pattern was read on
+    assert changed_columns([value], [value, rows]) == {EVERY_COLUMN}
+    assert changed_columns([value, rows], [value]) == {EVERY_COLUMN}
+    assert changed_columns([value], [value]) == set()

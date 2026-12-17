@@ -33,7 +33,14 @@ from logos_data.objects import Run
 from logos_data.record import StudyRecord
 from logos_question import challenge, ethics, framing, hypothesis_candidates, review, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.data_view import TIMING, DataView, evidence_ids, evidence_of, leads
+from logos_question.data_view import (
+    TIMING,
+    DataView,
+    evidence_ids,
+    evidence_of,
+    leads,
+    unused_leads,
+)
 from logos_question.feasibility import (
     TIME_ORDERED,
     confirm_on,
@@ -48,6 +55,7 @@ from logos_question.phases import (
     critique_of,
     critique_state,
     current_hypotheses,
+    current_questions,
     intake_of,
     latest,
     open_blockers,
@@ -58,6 +66,8 @@ from logos_question.phases import (
     unreviewed,
 )
 from logos_question.rules import (
+    NOT_CHOSEN,
+    QUESTION_WITHDRAWN,
     against_pilot,
     chain_problems,
     direction_of,
@@ -145,6 +155,10 @@ class Considered(_Strict):
     #: the family of a question, the form of a hypothesis: what a stopped stage still shows
     family: str | None = None
     form: str | None = None
+    #: what it rests on, and for a question not chosen or taken back, why: a direction the next
+    #: study can start from
+    refs: list[str] = Field(default=[], exclude_if=lambda value: not value)
+    why_not: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class RequestBack(_Strict):
@@ -409,6 +423,24 @@ def _evidence(record: StudyRecord) -> Evidence:
     )
 
 
+def _other_directions(record: StudyRecord, chosen: Question | None) -> list[str]:
+    """What a reader of the other directions must know: what of the data handoff opened none, and
+    that the rows held out confirm one study."""
+    out = []
+    if unused := unused_leads(record):
+        out.append(
+            f"{len(unused)} leads of the data handoff opened no question, candidate or "
+            f"hypothesis: {', '.join(unused)}"
+        )
+    others = chosen is not None and len(current_questions(record)) > 1
+    if others and getattr(record, "data_handoff", None):
+        out.append(
+            "the other questions were opened on the same rows: once the rows held out test this "
+            "study's hypotheses, another question needs new rows to be confirmed"
+        )
+    return out
+
+
 def _unscreened(record: StudyRecord) -> list[str]:
     """What the review left unscreened, said as a limitation: how many to screen is the agent's
     judgement, what it left is shown."""
@@ -589,6 +621,8 @@ def _notes(record, data, main, mine, stop) -> list[str]:
         out.append("a kept study has no checked quote")
     out += [f"{g.id}: {issue}" for g in synthesis.gaps(record)
             for issue in synthesis.gap_issues(record, g)]  # fmt: skip
+    out += [f"{g.id}: {news}" for g in synthesis.gaps(record)
+            if (news := synthesis.gap_news(record, g))]  # fmt: skip
     # with no data version yet there is no feasibility to read
     if main:
         out += set_problems(main[0], current_hypotheses(record))
@@ -660,13 +694,25 @@ def handoff(
             + _unsound(record, chosen, mine, data)
         ):
             raise HandoffRefused("; ".join(problems))
+    reasons = {
+        d.subject: d.reason  # type: ignore[attr-defined]
+        for d in record.items(Decision)
+        if d.stop in (NOT_CHOSEN, QUESTION_WITHDRAWN)  # type: ignore[attr-defined]
+    }
     considered = [
-        Considered(id=q.id, kind="question", text=q.text, kept=q is chosen, family=q.family)
+        Considered(
+            id=q.id, kind="question", text=q.text, kept=q is chosen, family=q.family, refs=q.refs,
+            why_not="" if q is chosen else next(
+                (reasons[i] for i in (q.id, *q.based_on) if i in reasons), ""),
+        )
         for q in questions
     ] + [
-        Considered(id=h.id, kind="hypothesis", text=h.statement, kept=h in mine, form=h.form)
+        Considered(
+            id=h.id, kind="hypothesis", text=h.statement, kept=h in mine, form=h.form,
+            refs=h.grounds,
+        )
         for h in hypotheses
-    ]
+    ]  # fmt: skip
     requests = [
         RequestBack(asked=d.choice, reason=d.reason, by=d.by)
         for d in record.items(Decision)
@@ -731,6 +777,7 @@ def handoff(
                 + list(limits)
                 + (issues_for(chosen, mine, data) if chosen else [])
                 + _unscreened(record)
+                + _other_directions(record, chosen)
                 + ready["notes"]
                 + _left_open(record)
                 + _judged(record)

@@ -224,7 +224,7 @@ async def test_each_table_sheet_of_a_workbook_is_an_intake_of_its_own_and_none_i
 
     book = xlsx(
         [["id", "score"], [1, 90], [2, 75]],
-        [["id", "branch"], [1, "north"], [2, "south"], [3, "east"]],
+        [["id", "branch"], [1, "north"], [2, "a@example.com"], [3, "east"]],
     )
     async with harness.client() as client:
         session = await login(harness, client, uid="owner", email="owner@example.com")
@@ -244,6 +244,8 @@ async def test_each_table_sheet_of_a_workbook_is_an_intake_of_its_own_and_none_i
         )
         assert [(v.sheet, v.row_count) for v in intakes] == [("Sheet0", 2), ("Sheet1", 3)]
         assert intakes[1].column_names == ["id", "branch"]
+        # each sheet's own cells are scanned, not only the first sheet's
+        assert [v.personal_values for v in intakes] == [None, ["branch"]]
         raw = await db.get(DatasetVersion, intakes[1].parent_version_id)
         built = await load_intake(harness.app.state.file_store, raw, intakes[1])
         assert len(built.frame) == 3

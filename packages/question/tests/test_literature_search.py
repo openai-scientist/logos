@@ -211,3 +211,22 @@ def test_dedup_keeps_distinct_reports_with_the_same_title():
         ]
     )
     assert len(reports) == 2
+
+
+async def test_a_source_that_runs_out_its_wait_trips_its_breaker_once_per_search():
+    import asyncio
+
+    from logos_question.literature.providers.http import CircuitBreaker
+
+    class _Slow(_Provider):
+        async def search(self, query: str, **kwargs: Any) -> list[Paper]:
+            await asyncio.sleep(1)
+            return []
+
+    slow = _Slow()
+    slow.breaker = CircuitBreaker("demo", threshold=2)
+    search = MultiSourceSearch([slow], inter_query_delay=0, source_wait=0.01)
+    await search.search(["a", "b"], limit=5)
+    assert slow.breaker.state == "closed"  # two strings ran out in one search: one failure
+    await search.search(["c"], limit=5)
+    assert slow.breaker.state == "open"  # the next search that runs out opens it

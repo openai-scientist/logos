@@ -84,9 +84,8 @@ def extract(
     stance: str = "",
     **fields: Any,
 ) -> EvidenceFinding:
-    """Check a passage and save a finding while reading the paper. A paper read in full says, for
-    each current candidate answer of the working question, what its results show
-    (``bears_on``), each with the passage: an answer it tested is not passed over."""
+    """Check a passage and save a finding while reading the paper. ``bears_on``: what its results
+    show for the candidate answers it speaks to, each with the passage."""
     protocol = review.protocol(record)
     paper = review.found(record).get(paper_id)
     if protocol is None or not protocol.staged or paper is None:
@@ -98,7 +97,7 @@ def extract(
     text, source_version = source_text_and_version(record, paper, depth)
     if not source_version or not quoted(quote, text):
         raise ValueError(f"Copy a passage from the {depth} of {paper_id} word for word.")
-    _checked_bearings(record, paper_id, depth, text, bears_on)
+    _checked_bearings(record, paper_id, text, bears_on)
     draft = EvidenceFinding(
         **fields, card="", passage=quote, evidence_depth=depth, source_version=source_version,
         bears_on=list(bears_on),
@@ -125,7 +124,7 @@ def extract(
 
 
 def _checked_bearings(
-    record: StudyRecord, paper_id: str, depth: str, text: str, bears_on: Sequence[Bearing]
+    record: StudyRecord, paper_id: str, text: str, bears_on: Sequence[Bearing]
 ) -> None:
     current = {c["id"]: c for c in hypothesis_candidates.view(record) if c["current"]}
     for b in bears_on:
@@ -141,25 +140,6 @@ def _checked_bearings(
                 f"Copy the passage of {paper_id} that gives its result on {b.candidate} word for "
                 "word, or say not_tested when it reports none."
             )
-    if depth != "full_text":
-        return
-    papers = {c.id: c.paper for c in cards.citable(record)}
-    said = {b.candidate for b in bears_on} | {
-        b.candidate
-        for f in record.items(EvidenceFinding)
-        if papers.get(f.card) == paper_id and f.evidence_depth == "full_text"  # type: ignore[attr-defined]
-        for b in f.bears_on  # type: ignore[attr-defined]
-    }
-    if missing := [
-        f"{i} ({c['statement'][:160]})"
-        for i, c in current.items()
-        if not said & {i, *c["based_on"]}
-    ]:
-        raise ValueError(
-            "You read this paper in full: say in bears_on what its results show for each candidate "
-            "answer, reading its results sections and tables, with the passage quoted, or "
-            f"not_tested. Missing: {'; '.join(missing)}"
-        )
 
 
 def matrix(record: StudyRecord) -> dict[str, Any]:
@@ -204,6 +184,47 @@ def matrix(record: StudyRecord) -> dict[str, Any]:
     }
 
 
+def papers_of_questions(
+    record: StudyRecord, questions: Sequence[Any]
+) -> tuple[dict[str, list[str]], list[str]]:
+    """The kept studies each open question takes in (its refs, its candidates' refs, a paper's
+    results said of one of its candidates), and the kept studies none of them takes in: where a
+    paper may open or change a direction. Said, never owed."""
+    findings = {f.id: f for f in record.items(EvidenceFinding)}
+    kept = [c.id for c in cards.current(record) if c.included]
+    by: dict[str, list[str]] = {}
+    for q in questions:
+        current = [c for c in hypothesis_candidates.view(record, q.id) if c["current"]]
+        refs = {*q.refs, *(r for c in current for r in c["refs"])}
+        ids = {c["id"] for c in current}
+        refs |= {f.card for f in findings.values() if {b.candidate for b in f.bears_on} & ids}
+        refs |= {findings[r].card for r in refs if r in findings}
+        by[q.id] = [c for c in kept if c in refs]
+    taken = {c for papers in by.values() for c in papers}
+    return by, [c for c in kept if c not in taken]
+
+
+def gap_news(record: StudyRecord, gap: Gap) -> str:
+    """What the review gained after the gap was written: whether it changes the gap is a judgement,
+    so it is said, never a reason the gap no longer stands."""
+    if gap.justification is None:
+        return ""
+    seen, rules = set(gap.corpus), review.protocol(record)
+    added = [
+        c.id
+        for c in cards.current(record)
+        if c.included and c.id not in seen and not seen & set(c.based_on)
+    ]
+    if rules is not None and rules.id not in seen:
+        added.append("new criteria")
+    if not added:
+        return ""
+    return (
+        f"written before {', '.join(added)}: write it again with replaces if one of these "
+        "changes it"
+    )
+
+
 def gap_issues(record: StudyRecord, gap: Gap) -> list[str]:
     checks = cards.gap_problems(gap, record)
     if gap.justification is None:
@@ -219,19 +240,6 @@ def gap_issues(record: StudyRecord, gap: Gap) -> list[str]:
     sources = {*gap.justification.established_by, *gap.justification.supporting_evidence}
     if sources - cited:
         checks.append("The gap justification cites evidence that is missing or no longer eligible.")
-    # only what could change the gap makes it old: other criteria, or a kept study it never saw.
-    # A paper screened out later, or a new search that kept nothing, leaves it standing.
-    seen, rules = set(gap.corpus), review.protocol(record)
-    added = [
-        c.id
-        for c in cards.current(record)
-        if c.included and c.id not in seen and not seen & set(c.based_on)
-    ]
-    if added or (rules is not None and rules.id not in seen):
-        checks.append(
-            f"The corpus changed after this gap was written ({', '.join(added) or 'criteria'}). "
-            "Review the gap again: write it again with replaces, saying what these change."
-        )
     if gap.replaces and gap.replaces not in {item.id for item in record.items(Gap)}:
         checks.append("The gap it replaces is not part of this research record.")
     return checks

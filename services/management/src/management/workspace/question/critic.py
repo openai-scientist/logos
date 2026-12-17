@@ -22,6 +22,10 @@ recorded as ``not_independent``: a limitation, not a refusal."""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+import logging
 from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
@@ -73,6 +77,8 @@ from management.workspace.turns import (
     budget_of,
 )
 
+logger = logging.getLogger(__name__)
+
 #: How many papers a search of the reviewer shows with their abstracts.
 SHOWN = 25
 #: The researcher's answers that frame the study: the reviewer reads them blind (they are the
@@ -106,7 +112,7 @@ COMPARE_INSTRUCTIONS = (
     "not measure the concept), feasible (the data cannot answer it). Support covers the data "
     "too: does each item of the data handoff a claim rests on (data_evidence) say what the claim "
     "says, with its numbers? Is a lead of data_leads the data supports more strongly left "
-    "without a real reason (leads_not_pursued)? "
+    "out of every question (leads_unused), so a direction worth more was missed? "
     "Record each difference that matters with question_critic_object, on the id it concerns, "
     "citing the ids it rests on (cards, questions, hypotheses, gaps, the papers you expected, "
     "the data handoff's items and leads, column:<name>); code rejects "
@@ -205,6 +211,7 @@ def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -
         "hypothesis_candidates": hypothesis_candidates.view(record),
         "data_evidence": _data_evidence(record),
         "data_leads": data_view.leads(record),
+        "leads_unused": data_view.unused_leads(record),
         "leads_not_pursued": [
             {"lead": d.subject, "why": d.reason}
             for d in record.items(Decision)
@@ -271,8 +278,117 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
     )
 
 
+def _critic_context(app_state, workspace: Workspace, user_id: UUID, name: str | None):
+    return WorkspaceContext(
+        app_state=app_state,
+        workspace_id=workspace.id,
+        study_id=workspace.project_id,
+        kind=workspace.kind,
+        user_id=user_id,
+        role=str(Role.CRITIC),
+        model=name or "none",
+    )
+
+
+def _critic_runtime(
+    context, critic, settings, tools: list[ToolSpec], instructions: str, trace, *, blind=False
+) -> Runtime:
+    return Runtime(
+        model=critic,
+        tools=[*tools, *context_toolkit(context, blind=blind)],
+        instructions=instructions,
+        record=trace,
+        disclosure=OpenDisclosure(),
+        mode=Mode.TOGETHER,
+        role=Role.CRITIC,
+        name="critic",
+        model_settings=settings,
+        budget=budget_of(context),
+    )
+
+
+async def _blind(
+    app_state, workspace: Workspace, record, reviewer, context, actor
+) -> tuple[BlindReview | None, str, str]:
+    """The reviewer's blind analysis of ``record``: the one committed on the same brief, or a
+    new one run and committed now; with what it said and, when it failed, why."""
+    critic, name = reviewer.model, reviewer.name
+    notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"), _brief_digest(record))
+    if (same := _same_blind(record, name or "none", notes)) is not None:
+        return same, "", ""
+    trace = _ReviewRecord(context)
+    status, output = await _ran(
+        _critic_runtime(
+            context, critic, reviewer.settings, notes.tools(app_state, workspace.id),
+            BLIND_INSTRUCTIONS, trace, blind=True,
+        ),
+        "Analyse this study blind, then lock your analysis by ending your turn.",
+    )  # fmt: skip
+    if status != "done" or "critic_read_brief" not in trace.seen:
+        why = (
+            f"The blind analysis ended with {status}. Run the review again."
+            if status != "done"
+            else "The reviewer did not read the brief."
+        )
+        return None, output, why
+    blind = notes.lock(name or "none", phases.review_basis(record, include_stop=True))
+    async with study_writes(app_state, workspace.id) as db:
+        held = await store.load(db, workspace)
+        held.append(blind)
+        await store.flush(db, workspace, held, actor)
+    return blind, output, ""
+
+
+def _ahead_tasks(app_state) -> dict[UUID, asyncio.Task]:
+    tasks = getattr(app_state, "question_blind_ahead", None)
+    if tasks is None:
+        tasks = {}
+        app_state.question_blind_ahead = tasks
+    return tasks
+
+
+def blind_ahead(app_state, workspace_id: UUID, user_id: UUID) -> None:
+    """Start the blind analysis in the background: it reads the brief alone, settled before the
+    hypotheses, so it runs while the assistant works and the review then only compares."""
+    tasks = _ahead_tasks(app_state)
+    if workspace_id in tasks:
+        return
+
+    async def go() -> None:
+        from management.workspace import ready
+
+        # in guided mode nothing starts by itself: the review waits for the researcher
+        if await ready.guided(app_state, workspace_id):
+            return
+        try:
+            reviewer = await critic_of(app_state, workspace_id)
+        except APIError:
+            return
+        if reviewer.why or reviewer.model is None:
+            return
+        async with study_reads(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            record = await store.load(db, workspace)
+        actor = Actor("agent", user_id, f"{Role.CRITIC}:{reviewer.name or 'none'}")
+        context = _critic_context(app_state, workspace, user_id, reviewer.name)
+        await _blind(app_state, workspace, record, reviewer, context, actor)
+
+    task = asyncio.create_task(go())
+    tasks[workspace_id] = task
+
+    def done(t: asyncio.Task) -> None:
+        tasks.pop(workspace_id, None)
+        if not t.cancelled() and t.exception() is not None:
+            logger.warning("blind analysis ahead failed: %s", type(t.exception()).__name__)
+
+    task.add_done_callback(done)
+
+
 async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
     """Run the review of ``workspace`` now and record it; returns the critique."""
+    # the blind analysis started ahead ends first, so the review reuses it
+    if (ahead := _ahead_tasks(app_state).get(workspace.id)) is not None:
+        await asyncio.gather(ahead, return_exceptions=True)
     reviewer = await critic_of(app_state, workspace.id)
     critic, name, why = reviewer.model, reviewer.name, reviewer.why
     reason = why or ""
@@ -290,35 +406,10 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             actor,
             Critique(state="not_independent", model=name, reason=reason, on=on, basis_sha256=basis),
         )
-    context = WorkspaceContext(
-        app_state=app_state,
-        workspace_id=workspace.id,
-        study_id=workspace.project_id,
-        kind=workspace.kind,
-        user_id=user_id,
-        role=str(Role.CRITIC),
-        model=name or "none",
-    )
+    context = _critic_context(app_state, workspace, user_id, name)
 
-    def runtime(
-        tools: list[ToolSpec],
-        instructions: str,
-        trace: _ReviewRecord,
-        *,
-        blind: bool = False,
-    ) -> Runtime:
-        return Runtime(
-            model=critic,
-            tools=[*tools, *context_toolkit(context, blind=blind)],
-            instructions=instructions,
-            record=trace,
-            disclosure=OpenDisclosure(),
-            mode=Mode.TOGETHER,
-            role=Role.CRITIC,
-            name="critic",
-            model_settings=reviewer.settings,
-            budget=budget_of(context),
-        )
+    def runtime(tools: list[ToolSpec], instructions: str, trace: _ReviewRecord) -> Runtime:
+        return _critic_runtime(context, critic, reviewer.settings, tools, instructions, trace)
 
     def failed(text: str, why: str, blind: str | None = None) -> Critique:
         return Critique(
@@ -331,25 +422,14 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             blind=blind,
         )
 
-    # 1. blind: the brief, the documents and its own searches; committed before the comparison
-    notes = _BlindNotes(record, nonce_for(None, f"critic:{workspace.id}"))
-    trace = _ReviewRecord(context)
-    status, output = await _ran(
-        runtime(notes.tools(app_state, workspace.id), BLIND_INSTRUCTIONS, trace, blind=True),
-        "Analyse this study blind, then lock your analysis by ending your turn.",
-    )
-    if status != "done" or "critic_read_brief" not in trace.seen:
-        why = (
-            f"The blind analysis ended with {status}. Run the review again."
-            if status != "done"
-            else "The reviewer did not read the brief."
-        )
+    # 1. blind: the brief, the documents and its own searches; committed before the comparison.
+    # What it knows of the study is the brief: a later round on the same brief reuses the
+    # analysis already committed, so no new search reshuffles what it expects. Its screening
+    # stays a sample of the review's papers, compared with their current decisions; the papers
+    # the review added since are the ones a review asked for, so screening them blind adds nothing
+    blind, output, why = await _blind(app_state, workspace, record, reviewer, context, actor)
+    if blind is None:
         return await _save(app_state, workspace, actor, failed(output, why))
-    blind = notes.lock(name or "none", basis)
-    async with study_writes(app_state, workspace.id) as db:
-        held = await store.load(db, workspace)
-        held.append(blind)
-        await store.flush(db, workspace, held, actor)
     counted = independent.counted(record, blind, on)
     agreement = independent.agreement(record, blind)
 
@@ -369,7 +449,7 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
                     for paper_id, paper in review.found(record).items()
                     if (text := review.source_text(record, paper).strip())
                 },
-                notes.code,
+                nonce_for(None, f"critic:{workspace.id}"),
             ),
             COMPARE_INSTRUCTIONS,
             trace,
@@ -419,11 +499,25 @@ async def _save(app_state, workspace: Workspace, actor: Actor, made: Critique) -
     return made.model_dump(mode="json")
 
 
+def _brief_digest(record) -> str:
+    text = json.dumps(_brief(record), sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _same_blind(record, model: str, notes: _BlindNotes) -> BlindReview | None:
+    """The latest blind analysis of ``model`` made on the same brief, if any."""
+    found = [b for b in record.items(BlindReview) if b.model == model]
+    last = found[-1] if found else None
+    if last is None or not last.brief_sha256:
+        return None
+    return last if last.brief_sha256 == notes.brief else None
+
+
 class _BlindNotes:
     """What the reviewer notes blind, and the tools it notes it with: none reads the assistant's
     work. The papers it may expect come from its own searches or the review's."""
 
-    def __init__(self, record, code: str) -> None:
+    def __init__(self, record, code: str, brief: str = "") -> None:
         self.record = record
         self.code = code
         self.papers: dict[str, FoundPaper] = {}
@@ -439,12 +533,18 @@ class _BlindNotes:
         protocol = review.protocol(record)
         self.criteria = [] if protocol is None else [*protocol.include, *protocol.exclude]
         self.criterion_ids = screening.criteria(protocol) if protocol else {}
-        self.sample = independent.sample(record, phases.review_basis(record, include_stop=True))
+        # seeded by the brief, so a revision of the work alone does not draw another sample
+        self.brief = brief
+        self.sample = independent.sample(
+            record, brief or phases.review_basis(record, include_stop=True)
+        )
 
     def lock(self, model: str, basis: str) -> BlindReview:
         return BlindReview(
             model=model,
             basis_sha256=basis,
+            brief_sha256=self.brief,
+            sample=[p.id for p in self.sample],
             questions=self.notes["question"],
             out_of_reach=self.notes["out_of_reach"],
             rivals=self.notes["rival"],

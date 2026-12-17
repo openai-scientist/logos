@@ -46,6 +46,7 @@ from logos_data.objects import (
     Run,
     Stored,
 )
+from logos_data.reads import lineage
 from logos_dataset.cleaning import (
     LEARNS,
     Cleaning,
@@ -536,7 +537,9 @@ class Exploration:
         the pattern it repeats; ``relevant`` and ``opportunity`` need the pattern checked against
         chance first (a p value does not make it relevant, nor its absence irrelevant: the
         reason says what it means in practice)."""
-        pattern = next((p for p in self.patterns() if p.id == pattern_id), None)
+        # the id of any version of the pattern names it: its latest version is assessed
+        every = [p for p in self.record.items(Pattern) if self.version.id in p.based_on]
+        pattern = next((p for p in self.patterns() if pattern_id in lineage(p, every)), None)
         if pattern is None:
             raise ExploreRefused("no_pattern", f"no pattern {pattern_id} on this version")
         if status not in get_args(PatternStatus):
@@ -645,29 +648,40 @@ class Exploration:
         ]
 
 
+#: What ``changed_columns`` gives when a changed step drops or merges rows or touches the
+#: outcome: the rows of every column moved, so nothing explored stands.
+EVERY_COLUMN = "*"
+#: The step classes that change which rows there are, or the outcome, not only some columns.
+ROW_CLASSES = ("rows", "outcome")
+
+
 def changed_columns(before: list[dict[str, Any]], after: list[dict[str, Any]]) -> set[str]:
     """The columns of every step whose state, kind or parameters differ between two lists of
-    steps of the Working Revision (added, removed, approved, rejected, changed)."""
+    steps of the Working Revision (added, removed, approved, rejected, changed);
+    ``{EVERY_COLUMN}`` when one of them drops or merges rows or touches the outcome."""
 
     def keyed(steps: list[dict[str, Any]]) -> dict[str, tuple]:
         return {
             str(s.get("id")): (s.get("state"), s.get("kind"), repr(s.get("params")),
-                               tuple(s.get("columns") or []))
+                               tuple(s.get("columns") or []), s.get("step_class"))
             for s in steps
         }  # fmt: skip
 
     old, new = keyed(before), keyed(after)
     moved = {i for i in old.keys() | new.keys() if old.get(i) != new.get(i)}
-    return {c for i in moved for c in (*(old.get(i) or (0, 0, 0, ()))[3],
-                                       *(new.get(i) or (0, 0, 0, ()))[3])}  # fmt: skip
+    sides = [k for i in moved for k in (old.get(i), new.get(i)) if k is not None]
+    if any(k[4] in ROW_CLASSES for k in sides):
+        return {EVERY_COLUMN}
+    return {c for k in sides for c in k[3]}
 
 
 def resting_on(exploration: Exploration, columns: set[str]) -> list[str]:
-    """The current patterns and features that rest on any of ``columns`` (a feature also on the
-    columns it is made from): what a change of the steps on those columns makes stale. The
-    rest stands."""
+    """The current patterns and features that rest on any of ``columns`` (a feature on the
+    columns it is made from), or every one for ``EVERY_COLUMN``: what a change of the steps on
+    those columns makes stale. The rest stands."""
     items: list[Feature | Pattern] = [*exploration.patterns(), *exploration.features()]
-    return [x.id for x in items if set(x.columns) & columns]
+    every = EVERY_COLUMN in columns
+    return [x.id for x in items if every or set(x.columns) & columns]
 
 
 def challenged(pattern: Pattern) -> str:

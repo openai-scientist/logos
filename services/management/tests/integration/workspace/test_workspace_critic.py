@@ -648,3 +648,80 @@ async def test_each_turn_of_the_critic_books_one_cost_entry_with_its_tokens(harn
     assert len(booked) == 2  # one per turn: the blind analysis and the comparison
     assert all(e.source == "workspace" and e.role == "critic" for e in booked)
     assert sorted((e.input_tokens, e.output_tokens) for e in booked) == [(20, 5), (30, 4)]
+
+
+async def test_the_data_agent_holds_the_tools_that_recheck_the_critique(harness: Harness):
+    """The handoff refuses a blocker of the critique nobody rechecked: the agent that hands off
+    can read the critique and record its recheck."""
+    from management.workspace.models import AgentSession
+    from management.workspace.models import Workspace as Held
+    from management.workspace.turns import make_runtime
+    from tests.integration.workspace.helpers import agent_session
+
+    async with harness.client() as client:
+        s, ws, _ = await _ready(harness, client, sealed=False)
+        harness.app.state.workspace_toolkits = None  # the platform's own tools
+        sess = await agent_session(client, s, ws["id"])
+    async with harness.factory() as db:
+        row = await db.get(AgentSession, UUID(sess["id"]))
+        held = await db.get(Held, UUID(ws["id"]))
+    runtime = await make_runtime(harness.app.state, held, row, row.created_by)
+    assert {"read_review_feedback", "record_finding_recheck"} <= set(runtime.specs)
+    assert "run_final_review" not in runtime.specs  # verification starts the data critique
+
+
+async def test_a_critic_may_cite_a_library_finding_and_a_source_document(harness: Harness):
+    """The library's findings are neither side's, and a source document is what both read: a
+    difference citing them is judged, never rejected for want of evidence."""
+    from logos_data.objects import Document
+
+    async with harness.client() as client:
+        s, ws, base = await _ready(harness, client)
+        text = "pdays: 999 means client was not previously contacted"
+        await _work(harness, ws, "user", lambda r: r.append(
+            Document(name="codebook.txt", source="upload", sha256=digest(text), text=text)
+        ))  # fmt: skip
+        library = await _work(harness, ws, "user", lambda r: [
+            f.id for f in service.cleaning(r).findings() if f.source == "library"
+            and f.kind not in ("clear", "skipped") and not f.reads_outcome
+        ])  # fmt: skip
+        cited = object_id(library[0], UUID(ws["id"]))
+        # a later version of the finding keeps the id its first version had on the record
+        await _work(harness, ws, "user", lambda r: service.classify(
+            r, library[0], "signal", "looked again", by="agent:assistant"
+        ))  # fmt: skip
+
+        def disagree(call_id, text, critic, assistant, kind="missed"):
+            return [function_call("critic_disagree", {
+                "kind": kind, "text": text, "critic_evidence": critic,
+                "assistant_evidence": assistant}, call_id=call_id)]  # fmt: skip
+
+        _critic(
+            harness,
+            s,
+            [
+                [assistant_message("Phân tích độc lập xong.")],
+                disagree("finding", "Trợ lý bỏ sót một vấn đề.", [cited], [cited]),
+                disagree("document", "Codebook nói khác.", [cited, digest(text)], []),
+                [assistant_message("So sánh xong.")],
+            ],
+        )
+        found = await _critic_review(harness, client, s, base)
+    judged = {d["text"]: d for d in found["critique"]["disagreements"]}
+    assert judged["Trợ lý bỏ sót một vấn đề."]["status"] == "open", judged
+    assert judged["Codebook nói khác."]["status"] == "open", judged
+
+
+async def test_a_pattern_is_assessed_in_the_registry_on_the_workspace_record(harness: Harness):
+    """The agent places a pattern in the candidate registry: a new version of the pattern on
+    the record, its status read back."""
+    async with harness.client() as client:
+        s, ws, base = await _ready(harness, client)
+        run = await _run(harness, ws, ASSISTANT, {"p_value": 0.01, "tests": 3})
+        made = await _work(harness, ws, "agent:assistant", lambda r: service.add_pattern(
+            r, "agent:assistant", description="a group", run=run, columns=["pdays"], size=3,
+        ))  # fmt: skip
+        assessed = await _work(harness, ws, "agent:assistant", lambda r: service.assess_pattern(
+            r, made["id"], "not_relevant", "off the aim", [run],
+        ))  # fmt: skip
+    assert assessed["status"] == "not_relevant"

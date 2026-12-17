@@ -177,3 +177,23 @@ def test_a_challenge_that_scored_nothing_keeps_the_phase_open_until_every_subjec
     assert challenge.unscored(record, challenge.latest(record)) == []
     assert _state(record, "challenged") == "pass"
     assert challenge.score_of(record, hypothesis.id).testable == 7
+
+
+def test_the_questions_are_challenged_before_the_choice_and_not_reopened_after_it():
+    record, main, hypothesis, rival = _study(chosen=False)
+    assert challenge.stage_of(record) == "questions"
+    assert challenge.subjects(record) == [main.id]
+    point = ChallengePoint(on=main.id, text="No customer id: rows are not independent.",
+                           evidence=[main.id], change="Limit the claim to rows.")  # fmt: skip
+    record.append(Challenge(stage="questions", state="done", model="critic", on=[main.id],
+                            points=[point]))  # fmt: skip
+    # the choice of the main question follows; its hypotheses are then challenged alone
+    chosen = record.append(main.model_copy(update={"chosen_by": "person:dat"}))
+    assert challenge.stage_of(record) == "hypotheses" and challenge.settled(record)
+    assert chosen.id not in challenge.subjects(record)
+    assert hypothesis.id in challenge.subjects(record)
+    # the challenge before the choice is not the hypotheses' challenge
+    assert challenge.latest(record) is None
+    assert _state(record, "challenged") == "fail"
+    kept, aside = challenge.kept(record, [point], None)
+    assert kept == [] and "challenged before the researcher chose it" in aside[0]

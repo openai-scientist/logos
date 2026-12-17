@@ -27,15 +27,17 @@ next unresolved reports after saving them. Use `question_read_fulltext` for elig
 reports. Record why the text is unavailable when it cannot be read. A systematic review assesses
 every eligible report in its corpus. A rapid review may assess a narrower group and report the
 remainder. While reading, use `question_note_paper` to save the passage and finding together.
-Check relevance against the working question's population, unit of analysis, outcome, and
-comparison or study design. A source can help explain the context without directly supporting
-the claim. Compare the relevance coverage with what was actually read and extracted. If a search
-finds mostly out-of-scope papers, narrow it using the missing measurement or population, or follow
-citations from the closest study. Keep relevant null findings and competing explanations visible.
+Search for every open question and for what the data showed (a signal, a group, a change over
+time), and write criteria for the whole problem, so a paper on any direction can be kept. Judge
+relevance by what a paper could change: explain a signal, contradict it, bound it to a place or a
+time, or open a direction nobody had. When a paper does, open or revise the question
+(`question_propose`). A source can help explain the context without directly supporting the
+claim. Compare the relevance coverage with what was actually read and extracted. If a search
+finds mostly off-target papers, use the missing measurement or population, or follow citations from
+the closest study. Keep relevant null findings and competing explanations visible.
 Keep the abstract-only limitation where applicable. For studies addressing the same claim,
 reuse the wording of that claim in the matrix and record how each result bears on it. Preserve
-credible studies that disagree. Extract readable evidence before launching additional searches
-for the same question. Keep eligibility criteria while refining queries. If criteria must
+credible studies that disagree. Read what you found on a direction before searching it again. Keep eligibility criteria while refining queries. If criteria must
 change, use the saved decisions to recheck already read sources before opening new searches.
 If an eligible reading has no result that addresses the question, say what it lacks in the
 `no_finding` of its `question_note_paper`.
@@ -48,7 +50,8 @@ research question or measure, explain differences in designs and estimates, and 
 would resolve the uncertainty. An observational estimate and an assigned-treatment estimate
 can be compared while their claims stay distinct.
 
-A gap is what the literature has not answered. Name its kind and cite the cards it rests on:
+A gap is what the literature has not answered, not your question said again: it comes from what the
+papers show and disagree on, beside what the data showed. Name its kind and cite the cards it rests on:
 
 - **context**: answered elsewhere, not for this population, place or time;
 - **conflict**: studies disagree; say on what;

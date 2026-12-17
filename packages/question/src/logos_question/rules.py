@@ -30,6 +30,10 @@ from logos_question.objects import Decision, Hypothesis, Question
 
 #: The stop at which a person approves a change of meaning of a chosen question.
 MEANING_CHANGE = "meaning_change"
+#: The stop where an open question is taken back (a duplicate, a direction no longer held).
+QUESTION_WITHDRAWN = "question_withdrawn"
+#: The stop that keeps why another open question was not the one chosen.
+NOT_CHOSEN = "not_chosen"
 #: The role the data stage gives a column that says which rows belong to one unit.
 UNIT_ROLE = "unit"
 #: The fields whose change changes what a question asks.
@@ -244,6 +248,11 @@ def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
 def corrected(decisions: list[Decision]) -> set[str]:
     """The question versions a person let correct: what was built on one goes on with the next."""
     return {d.subject for d in decisions if d.stop == MEANING_CHANGE and d.known}
+
+
+def withdrawn(decisions: list[Decision]) -> set[str]:
+    """The questions taken back: kept on the record, out of the open set."""
+    return {d.subject for d in decisions if d.stop == QUESTION_WITHDRAWN}
 
 
 def change_problems(old: Question, new: Question, decisions: list[Decision]) -> list[str]:

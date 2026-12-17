@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from collections import Counter
 from typing import Any, Literal
 
@@ -29,13 +30,13 @@ from logos_question import (
     evidence_comparison,
     framing,
     hypothesis_candidates,
-    independent,
     phases,
     proposals,
     review,
     rules,
     synthesis,
 )
+from logos_question import challenge as challenge_core
 from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING
 from logos_question.families import Family
 from logos_question.handoff import REQUEST_BACK
@@ -103,10 +104,9 @@ RECORD_ANSWER = (
 )
 SOURCES = (
     "the selected Project Documents and academic literature; a literature-only Run starts here",
-    "when a data handoff is pinned, it is the first evidence of a data question: read_input "
-    "gives its overview, then read every page of topic=analyses (what the data stage computed: "
-    "tests, mined subgroups, with their statistics), findings, patterns and candidates before "
-    "you propose candidates, and dictionary for column meaning and timing. A lead the data "
+    "when a data handoff is pinned, it is the first evidence of a data question: "
+    "question_read_data gives all of it at once (package), each item with its id and numbers; "
+    "read it whole before you open questions, and read_input for an item in full. A lead the data "
     "stage computed but did not write up as a pattern is still a lead. When a meaning or time "
     "window for a named variable is missing, record that precise data need with "
     "question_record_data_need.",
@@ -303,13 +303,11 @@ class ColumnTiming(BaseModel):
 
 
 class Weighed(BaseModel):
-    """Another proposed question the chosen one was weighed against (``question_request_choose``):
-    why it lost on the same criteria, with the ids of the record or the data handoff that show
-    it."""
+    """Another open question the proposed one is set beside (``question_request_choose``): what it
+    would teach and why it is not the main one; it goes on with the handoff."""
 
     question_id: str
-    lost_because: str
-    evidence: list[str]
+    why_not: str
 
 
 class LeadNote(BaseModel):
@@ -391,29 +389,50 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def choose_preview(
         question_id: str,
         reason: str,
-        selection_level: proposals.SelectionLevel,
         weighed: list[Weighed] | None = None,
     ) -> Result:
         def build(record):
             options = proposals.questions(record)
             selected = proposals.find(record, question_id)
-            current = (
-                proposals.working_question(record)
-                if selection_level == "working"
-                else next(
-                    (q for q in options if q.main and q.chosen_by),
-                    None,
-                )
-            )
+            current = next((q for q in options if q.main and q.chosen_by), None)
+            why_not = {w.question_id: w.why_not for w in weighed or []}
             purpose = framing.purpose(record)
+            # the kept studies each question takes in, and those none takes in, beside the choice
+            papers, untaken = synthesis.papers_of_questions(record, options)
+            # what the reviewer of the open questions found on each, and its score
+            challenged = challenge_core.latest(record, "questions")
+
+            def reviewed(q):
+                if challenged is None or q.id not in challenged.on:
+                    return None
+                return {
+                    "points": [p.model_dump() for p in challenged.points if p.on == q.id],
+                    "score": next((s.model_dump() for s in challenged.scores if s.on == q.id),
+                                  None),
+                }  # fmt: skip
+
             return {
                 "current": current.model_dump() if current else None,
-                "proposed": selected.model_dump(),
-                "alternatives": [{"id": q.id, "text": q.text} for q in options if q != selected],
+                "proposed": {
+                    **selected.model_dump(),
+                    "papers": papers.get(selected.id, []),
+                    "challenge": reviewed(selected),
+                },
+                "alternatives": [
+                    {
+                        "id": q.id,
+                        "text": q.text,
+                        "refs": q.refs,
+                        "papers": papers.get(q.id, []),
+                        "challenge": reviewed(q),
+                        "why_not": why_not.get(q.id, ""),
+                    }
+                    for q in options
+                    if q != selected
+                ],
+                "papers_no_question_takes_in": untaken,
                 "purpose": purpose.model_dump() if purpose else None,
-                "selection_level": selection_level,
                 "reason": reason,
-                "weighed": [w.model_dump() for w in weighed or []],
             }
 
         return await preview_card(build)
@@ -428,29 +447,24 @@ def question_toolkit(context) -> list[ToolSpec]:
             chosen = proposals.find(record, str(arguments.get("question_id", "")))
         except ValueError as error:
             return str(error)
-        if chosen.source == "researcher":  # the researcher's own question needs no contest
-            return None
-        others = {q.id for q in proposals.questions(record) if q.id != chosen.id}
-        known = independent._known(record, None, data_view.read(record, None, record.facts))
+        if chosen.source == "agent" and not chosen.done_when.strip():
+            return "say first when the question is answered (question_propose, replaces, done_when)"
+        # the researcher chooses among every open question: the card says of each why it is not the
+        # one proposed. One open question alone is a valid state, never a reason to invent another
+        others = {q.id: q for q in proposals.questions(record) if q.id != chosen.id}
         try:
             weighed = [Weighed.model_validate(w) for w in arguments.get("weighed") or []]
         except ValueError as error:
             return f"weighed: {error}"
-        if not any(w.question_id in others for w in weighed):
+        if unknown := [w.question_id for w in weighed if w.question_id not in others]:
+            return f"{unknown} are not other open questions: one of {sorted(others)}"
+        said = {w.question_id for w in weighed if w.why_not.strip()}
+        if silent := [f"{k} ({q.text[:120]})" for k, q in others.items() if k not in said]:
             return (
-                "weigh the chosen question against at least one other proposed question "
-                "(weighed): propose the strongest alternatives that would also serve the "
-                "purpose, then say on the same criteria why each lost (the signal the data "
-                "handoff shows for its columns, how directly it changes the researcher's "
-                "decision, whether its columns are known before the outcome, what it leaves "
-                "out), citing the ids that show it"
+                "say for each other open question what it would teach and why it is not the main "
+                "one (weighed), or take back one you no longer hold (question_withdraw): "
+                + "; ".join(silent)
             )
-        for w in weighed:
-            if w.question_id not in others:
-                return f"{w.question_id} is not another current question"
-            cited = [e for e in w.evidence if e in known or independent.CONTEXT_REF.fullmatch(e)]
-            if not w.lost_because.strip() or not cited:
-                return f"say why {w.question_id} lost, citing ids of the record or the handoff"
         return None
 
     @tool(
@@ -459,32 +473,28 @@ def question_toolkit(context) -> list[ToolSpec]:
         decision=True,
         preview=choose_preview,
         refuses=refused_choice,
-        title="Choose the {selection_level} research question",
+        title="Choose the main research question",
     )
     async def question_request_choose(
         question_id: str,
         reason: str,
-        selection_level: proposals.SelectionLevel,
         weighed: list[Weighed] | None = None,
     ) -> Result:
-        """Ask the researcher to select a working question for literature, or the primary
-        question after synthesis. Explain why this question serves the stated purpose and what
-        it leaves open. ``weighed``: the other proposed questions it beat, each with why it lost
-        on the same criteria (the signal the data handoff shows for its columns, how directly
-        its answer changes the researcher's decision, whether its columns are known before the
-        outcome, what it leaves out) and the ids that show it; a question of your own is never
-        offered alone. The researcher can decline and suggest a different question."""
+        """Ask the researcher to choose the main question among the open ones, once the data
+        handoff, your own analyses and the papers stand side by side. ``reason``: what this
+        question would teach given all three, the gap it fills and what it leaves open; its fit
+        to the stated purpose is one reason among others, not the test the others fail.
+        ``weighed``: each other open question, with what it would teach and why it is not the
+        main one; they stay directions of the study and go on with the handoff. The card shows
+        the kept studies each question takes in and those none takes in. The researcher can
+        decline and choose a different one."""
         weighed = list(weighed or [])
         arguments = {"question_id": question_id, "weighed": [w.model_dump() for w in weighed]}
         if why := await refused_choice(arguments):
             raise Refused(why)
-        contest = "".join(
-            f" Weighed against {w.question_id}: {w.lost_because} ({', '.join(w.evidence)})."
-            for w in weighed
-        )
         return await apply_card("question_request_choose", lambda r, d, key: proposals.choose(
-            r, d, question_id, by=str(context.user_id), reason=reason + contest,
-            level=selection_level, approval_key=key,
+            r, d, question_id, by=str(context.user_id), reason=reason,
+            why_not={w.question_id: w.why_not for w in weighed}, approval_key=key,
         ))  # fmt: skip
 
     def correction(text: str, done_when: str, unit: str, population: str, targets_json: str):
@@ -656,8 +666,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         and fitted models still there, so you only write what is new; leave it empty to start
         afresh.
 
-        Work as a careful analyst would: look at the data before you model it; run the comparison
-        the question asks, beside the simplest baseline on the same rows; follow up what surprises
+        Work as a careful analyst would: look at the data before you model it; take further what
+        the data handoff left open and look for what it did not (who, when, under what condition,
+        through what), so a question can rest on it (its run id in ``refs``); run the comparison
+        a question asks, beside the simplest baseline on the same rows; follow up what surprises
         you (a method below the baseline, one fold or period unlike the others, a gain that
         vanishes) until you know whether it is the data or your code. Methods that do no better
         than no skill cannot be told apart: find out why first (a predictor left out, a period
@@ -737,6 +749,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         if before is not None:
             return Result({"run_id": before.id, "output": before.output,
                            "note": "already ran: this is the result of the same code"})  # fmt: skip
+        started = time.monotonic()
         printed = await sandbox.run_code(
             found,
             {
@@ -775,6 +788,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             # a code the data stage cleared is no longer in the rows: look for its flag instead
             "already_applied": [data_view.cleaned(step) for step in given["cleaning"]],
             "columns_it_added": given["added_columns"],
+            # what the step took of its time, the steps it continues replayed with it: size the
+            # next one to what is left, or start afresh
+            "seconds": round(time.monotonic() - started),
+            "limit_seconds": CODE_SECONDS,
         }
         return Result(out, refs=refs, words=_strings(out))
 
@@ -849,15 +866,15 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Note the leads not pursued",
     )
     async def question_note_leads(notes: list[LeadNote]) -> Result:
-        """Say, for each lead of the data handoff you do not build on, why it is not pursued: the
-        same pattern as another lead, too small to matter, an artefact of how the data was
-        collected. That it does not answer the question you have in mind is no reason: it may
-        change that answer (for whom, when, under what condition), or be a question of its own
-        (question_propose). ``lead``: its id as question_read_data or the
+        """Keep why a lead of the data handoff is not pursued, when the reason is worth a reader's
+        time: an artefact of how the data was collected, a signal your own analysis took apart.
+        Nothing is owed for the others: code lists what no question rests on. That a lead does
+        not answer the question you have in mind is no reason: it may change that answer (for
+        whom, when, under what condition), or be a question of its own (question_propose).
+        ``lead``: its id as question_read_data or the
         phase text lists it (a pattern or finding id, or ``<run>#<condition>`` for a subgroup or
         rule a mining run kept, or ``column:<name>`` for a column the handoff ties to the outcome
-        that no search took in, when you do not search it yourself). A lead a candidate rests on
-        needs no note."""
+        that no search took in, when you do not search it yourself)."""
 
         def work(record, _data):
             known = data_view.leads(record) | {
@@ -885,10 +902,14 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
     async def question_read_data() -> Result:
-        """What the data stage settled: the data version, its columns and their confirmed roles,
-        whether a person confirmed the domain, the looks at the outcome so far, and the questions
-        the data stage left (``candidates``), how many patterns, findings and analyses its
-        handoff holds (read them with read_input by topic), what its checks found (``issues``:
+        """What the data stage settled, and its whole handoff at once (``package``): the
+        dictionary, every finding by kind with its numbers (relations to the outcome, drift and
+        change points over time, columns that move together, codes, limits), the patterns, the
+        subgroups and rules its mining kept, the looks, limitations, constraints, timing and the
+        directions it left. Read all of it before you open a question: each item's id is what a
+        question rests on (refs), and read_input gives an item whole. Also the data version, its
+        columns and their confirmed roles, whether a person confirmed the domain, what its checks
+        found (``issues``:
         carry them as limitations, never build a question on a column they make unusable) and
         the checks it skipped for want of an outcome. Consult this when the Run has a data
         input. In a literature-only Run, frame a question from the selected documents and
@@ -942,6 +963,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                     for k in ("analyses", "findings", "patterns")
                 },
                 "leads": data_view.leads(record),
+                "leads_unused": data_view.unused_leads(record),
+                "package": data_view.package_map(record),
+                "package_parts_unopened": data_view.unopened_parts(record),
                 "issues": [
                     {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
                     for i in data.issues
@@ -1170,19 +1194,20 @@ def question_toolkit(context) -> list[ToolSpec]:
         year_min: int = 0,
     ) -> Result:
         """Search the open literature for ``queries`` (one idea each, in English, a few key terms
-        rather than a sentence: each concept of the question in its several names, the dataset's
-        name, the methods' names, the outcome's field). A source such as arXiv returns only the
-        papers holding every term, so a long query finds little there: widen with more short
-        queries, not longer ones. When the data's documents name the study it was published with,
-        search that title or its DOI too: the review holds the data's own paper. Every paper
-        found goes on the record with the search's log, so each keeps a status (not screened until
-        you screen it) and code counts the review's flow. ``limit``: papers per query from each
-        source, as many as the question needs; a source answers up to its own maximum. Returns the
-        papers new to this review (id, title, year, doi, open: an open copy whose full text
-        question_read_fulltext reads), the first ones listed; read them with
-        their abstracts, page by page, with question_read_papers. Titles come framed as text from
-        outside. Use purpose=counterevidence to find null, mixed or opposing results and set
-        target to the claim or question you want to challenge."""
+        rather than a sentence). Search for each open direction, not for one question: the concepts
+        of each in their several names, what the data handoff and your analyses showed (a signal, a
+        group, a change over time) and what could explain it, the dataset's name, the methods'
+        names, the outcome's field. A source such as arXiv returns only the papers holding every
+        term, so a long query finds little there: widen with more short queries, not longer ones.
+        When the data's documents name the study it was published with, search that title or its DOI
+        too: the review holds the data's own paper. Every paper found goes on the record with the
+        search's log, so each keeps a status (not screened until you screen it) and code counts the
+        review's flow. ``limit``: papers per query from each source, as many as the question needs;
+        a source answers up to its own maximum. Returns the papers new to this review (id, title,
+        year, doi, open: an open copy whose full text question_read_fulltext reads), the first ones
+        listed; read them with their abstracts, page by page, with question_read_papers. Titles come
+        framed as text from outside. Use purpose=counterevidence to find null, mixed or opposing
+        results and set target to the claim or question you want to challenge."""
         if not queries:
             raise Refused("name at least one query")
         if purpose == "counterevidence" and not target.strip():
@@ -1320,11 +1345,13 @@ def question_toolkit(context) -> list[ToolSpec]:
             result = review_work.progress(record, limit=limit, offset=offset)
             for item in result["items"]:
                 item["title"] = frame(item["title"], code)
-            question = proposals.working_question(record)
             intake = record.question_intake or {}
             return {
                 **result,
-                "working_question": question.text if question else None,
+                "questions": [
+                    {"id": q.id, "text": q.text, "main": bool(q.main and q.chosen_by)}
+                    for q in proposals.questions(record)
+                ],
                 "public_sources": intake.get("public_sources", "search_allowed"),
                 "selected_documents": [
                     {"id": f"doc:{doc['sha256'][:12]}", "name": doc["name"]}
@@ -1430,17 +1457,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Read the full text of a paper",
     )
     async def question_read_fulltext(paper_id: str, start: int = 0, find: str = "") -> Result:
-        """Read a selected document or an open-access paper's full text, to judge what
-        the study did and found beyond its abstract and to quote it. The text is fetched once
-        from the address its source gave, only from open-access hosts, and kept on the record, so
-        a quote of it is checked by code. ``total`` is its length: read on from ``next``, or give
-        ``find`` (a word of your question, a method, a table, the dataset's name) to list where the
-        paper speaks of it and read from that ``start``. What a paper found on your question stands
-        in its results, discussion and appendices: read those before you say it does not report
-        something. Record the resulting full-text
-        screening with question_screen_round. An unavailable copy gives a reason to record in
-        that round. Its abstract can still be used, with its limitation (a systematic review
-        once the full text is recorded unavailable)."""
+        """Read a selected document or an open-access paper's full text, to judge what the study did
+        and found beyond its abstract and to quote it. The text is fetched once from the address its
+        source gave, only from open-access hosts, and kept on the record, so a quote of it is
+        checked by code. ``total`` is its length: read on from ``next``, or give ``find`` (a word of
+        an open question, a method, a table, the dataset's name) to list where the paper speaks of
+        it and read from that ``start``. What a paper found on your questions stands in its results,
+        discussion and appendices: read those before you say it does not report something. Record
+        the resulting full-text screening with question_screen_round. An unavailable copy gives a
+        reason to record in that round. Its abstract can still be used, with its limitation (a
+        systematic review once the full text is recorded unavailable)."""
         found, read, protocol, scoped_run = await look(
             lambda r: (review.found(r), review.full_texts(r), review.protocol(r), r.run_id)
         )
@@ -1546,21 +1572,21 @@ def question_toolkit(context) -> list[ToolSpec]:
         appraisal: PaperAppraisal | None = None,
         no_finding: str = "",
     ) -> Result:
-        """Once you have read a paper, say in one note all the review keeps of it; code writes
-        the screening of each round up to ``read``, its card, its findings and appraisal.
-        ``keep`` with ``criterion`` an include line of the protocol (its id or text), or set aside
-        with an exclude line, and ``reason``. A paper kept gives ``findings``: each result that
-        bears on the question with the passage that reports it, copied word for word (a
-        result, never a method), its ``effect`` and ``uncertainty`` as the paper gives them. Look
-        first for the numbers on the question's own quantity, or from which it can be computed
-        (its tables, its sensitivity analyses, a split like the study's), and for what it says
-        its sample could not tell apart;
-        ``bears_on``: what its results show for each current candidate answer (a paper read in
-        full answers for each); ``stance``: whether it supports the expected answer, goes against
-        it, both (mixed) or neither (neutral); ``appraisal``: its design, risk of bias, whether it
-        applies to this data, and why. A paper kept with nothing usable gives ``no_finding``:
-        what it lacks. A note that does not hold is refused whole, with why. Screen many papers on
-        their titles at once with question_screen_round."""
+        """Once you have read a paper, say in one note all the review keeps of it; code writes the
+        screening of each round up to ``read``, its card, its findings and appraisal. ``keep`` with
+        ``criterion`` an include line of the protocol (its id or text), or set aside with an exclude
+        line, and ``reason``. A paper kept gives ``findings``: each result that bears on an open
+        question or on what the data showed, with the passage that reports it, copied word for word
+        (a result, never a method), its ``effect`` and ``uncertainty`` as the paper gives them. Look
+        first for the numbers on a question's own quantity, or from which it can be computed (its
+        tables, its sensitivity analyses, a split like the study's), and for what it says its sample
+        could not tell apart; ``bears_on``: what its results show for the candidate answers it
+        speaks to; a paper that opens or overturns a direction is a question to open or revise
+        (question_propose). ``stance``: whether it goes with what the data showed on the direction
+        it speaks to, against it, both (mixed) or neither (neutral); ``appraisal``: its design, risk
+        of bias, whether it applies to this data, and why. A paper kept with nothing usable gives
+        ``no_finding``: what it lacks. A note that does not hold is refused whole, with why. Screen
+        many papers on their titles at once with question_screen_round."""
         if stance and stance not in STANCES:
             raise Refused(f"stance is one of {list(STANCES)}")
         made, refs = await run(lambda r, _d: paper_note.note_paper(
@@ -1693,10 +1719,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         unit: str = "",
         population: str = "",
         done_when: str = "",
+        refs: list[str] | None = None,
+        replaces: str = "",
     ) -> Result:
-        """Propose a question for the researcher to choose from. Propose several that go in
-        different directions the data handoff and the literature open, each resting on what they
-        show, not one question reworded. ``family``: describe, monitor,
+        """Open a question, at any time: from the data handoff, from your own analysis, from a
+        paper. Open each direction that could teach something different, not one question
+        reworded, and none only to have another beside the first. ``refs``: the ids that opened
+        it (items of the data handoff, your run ids, cards, findings, ``column:<name>``,
+        documents). ``replaces``: the open question this is a new version of; what you leave
+        empty is kept and the refs of both are, so a paper or an analysis that changes a question
+        changes it here (question_withdraw takes one back). ``family``: describe, monitor,
         measure, explore, structure, compare, associate, predict, effect or other. Which of two
         models, encodings or algorithms predicts the target better is a predict question (target,
         predictors): the methods are not a column, so it is never a compare of groups.
@@ -1705,8 +1737,10 @@ def question_toolkit(context) -> list[ToolSpec]:
         ``done_when``: what answer settles the question (its completion criteria), in plain
         words; a question without it stays open in the question phase. Code sets the ceiling of
         the claim and refuses a question the data cannot carry; it
-        tells you why. Propose, never choose: the researcher picks the main question."""
+        tells you why. Propose, never choose: the researcher picks the main question after the
+        synthesis, and the others go on with the handoff."""
         targets = _json(targets_json, "targets_json")
+        opened_by = list(refs or [])
 
         def work(record, data):
             return proposals.new_question(
@@ -1722,11 +1756,18 @@ def question_toolkit(context) -> list[ToolSpec]:
                 targets=targets,
                 done_when=done_when,
                 proposed_by=by,
+                refs=opened_by,
+                replaces=replaces,
             )
 
         made, refs = await run(work)
         return Result(
-            {"question": made.id, "ceiling": made.ceiling, "why_not_higher": made.ceiling_reasons},
+            {
+                "question": made.id,
+                "refs": made.refs,
+                "ceiling": made.ceiling,
+                "why_not_higher": made.ceiling_reasons,
+            },
             refs=refs,
         )
 
@@ -1739,7 +1780,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     async def question_propose_hypothesis_candidates(
         question_id: str, candidates: list[hypothesis_candidates.CandidateInput]
     ) -> Result:
-        """Give the researcher plausible answers to a working question early in the study.
+        """Give plausible answers to an open question, the main one above all.
 
         Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and the
         literature together; when the evidence leaves fewer real rivals, say which rival is weakest
@@ -1758,15 +1799,24 @@ def question_toolkit(context) -> list[ToolSpec]:
         ids of its analyses, findings and patterns (read_input topics), and code labels them as
         stated after looking. Otherwise refs are checked source card IDs or evidence finding
         IDs; an empty list while selected documents have only been read for context. Refine
-        candidates when checked evidence arrives.
+        candidates when checked evidence arrives. The result names, for each candidate, the
+        findings and patterns of the data handoff on its columns it does not cite: cite one
+        rather than compute it again, or say how your analysis differs.
         These drafts carry an exploratory assurance level.
         """
-        made, refs = await run(lambda record, data: hypothesis_candidates.propose(
-            record, data, question_id, candidates, by=by,
-        ))  # fmt: skip
+        near: dict[str, dict[str, str]] = {}
+
+        def work(record, data):
+            made = hypothesis_candidates.propose(record, data, question_id, candidates, by=by)
+            for item in made:  # what the data stage computed on its columns, not cited
+                near[item.id] = data_view.on_columns(record, item.columns, item.refs)
+            return made
+
+        made, refs = await run(work)
         return Result({
             "question": question_id, "assurance": "exploratory",
-            "candidates": [{"id": item.id, "statement": item.statement, "look": item.look}
+            "candidates": [{"id": item.id, "statement": item.statement, "look": item.look,
+                            "package_on_its_columns": near.get(item.id, {})}
                            for item in made],
         }, refs=refs)  # fmt: skip
 
@@ -1805,8 +1855,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         to the decision;
         never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
         its prediction differs. ``grounds``: kept cards with a checked quote, or the ids of the
-        data handoff's analyses, findings and patterns it rests on. Code computes whether it is
-        stated before or after its columns were looked at.
+        data handoff's analyses, findings and patterns it rests on; the result names those on
+        its columns it does not rest on. Code computes whether it is stated before or after its
+        columns were looked at.
         ``candidate_id``: grow the hypothesis from one of the question's exploratory candidates.
         What you leave out (statement, mechanism, columns, what would refute it) is taken from
         the candidate, and what it cannot give, a general theory or a predicted direction, is
@@ -1868,8 +1919,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             if v
         }
 
+        near: dict[str, str] = {}
+
         def work(record, data):
-            return proposals.new_hypothesis(
+            made = proposals.new_hypothesis(
                 record,
                 data,
                 question_id=question_id,
@@ -1886,6 +1939,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 replaces=replaces or None,
                 **optional,
             )
+            # what the data stage computed on its columns that it does not rest on
+            near.update(data_view.on_columns(record, made.columns, made.grounds))
+            return made
 
         made, refs = await run(work)
         return Result(
@@ -1895,6 +1951,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "looked": made.looked,
                 "refuted_if": made.refuted_if,
                 "reading": rules.against_pilot(made),
+                "package_on_its_columns": near,
             },
             refs=refs,
         )
@@ -1906,11 +1963,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Ask for an independent challenge",
     )
     async def question_request_challenge() -> Result:
-        """Once the main question is chosen and its hypotheses drafted, a reviewer on another
-        model challenges them before they are fixed: a stronger lead, a missing rival, a test
-        that cannot run as specified, evidence used beyond what it shows; and it scores every
-        candidate and hypothesis 1 to 10 on data, literature, testable, purpose and novelty. It
-        takes a few minutes and changes nothing; recheck each point on the data and answer it
+        """A reviewer on another model challenges the work and scores it 1 to 10 on data,
+        literature, testable, purpose and novelty. It takes a few minutes and changes nothing.
+        Before the researcher chooses the main question, it is on the open questions: a stronger
+        lead no question takes up, a question these rows cannot answer, an answer that changes no
+        decision; revise or take back a question for a point that holds, then ask for the choice:
+        the card shows each question's points and scores, and nothing is owed to answer. Once the
+        question is chosen and its hypotheses drafted, it is on the candidates and hypotheses
+        before they are fixed: a stronger lead, a missing rival, a test that cannot run as
+        specified, evidence used beyond what it shows; a question challenged before the choice
+        is not reopened. Recheck each of these points on the data and answer it
         (question_answer_challenge), and show the researcher the score table as the reviewer
         gave it, with why, when you offer the hypotheses to choose from. Ask again after the
         candidates or hypotheses changed, so the new versions are scored."""
@@ -1926,6 +1988,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         return Result(
             {
                 "challenge": made["id"],
+                "stage": made["stage"],
                 "state": made["state"],
                 "reason": made.get("reason", ""),
                 "points": [{"index": i, **p} for i, p in enumerate(made.get("points", []))],
@@ -1975,6 +2038,15 @@ def question_toolkit(context) -> list[ToolSpec]:
                                   "reason": checked.get("reason", ""),
                                   "verdicts": checked.get("verdicts", [])}  # fmt: skip
         return Result(out, refs=refs)
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Take back a question")
+    async def question_withdraw(question_id: str, reason: str) -> Result:
+        """Take back one of your open questions: a duplicate, or a direction the data or a paper
+        closed (to change one you still hold, propose its new version with ``replaces``).
+        ``reason``: what closed it, in one sentence; the handoff carries it. Never the chosen
+        main question or one the researcher wrote."""
+        made, refs = await run(lambda r, d: proposals.withdraw_question(r, question_id, reason, by))
+        return Result({"withdrawn": question_id, "decision": made.id}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Withdraw a hypothesis")
     async def question_withdraw_hypothesis(hypothesis_id: str, reason: str) -> Result:
@@ -2216,7 +2288,6 @@ def question_toolkit(context) -> list[ToolSpec]:
             "choose": "question_request_choose",
             "choose_question": "question_request_choose",
             "primary_question": "question_request_choose",
-            "working_question": "question_request_choose",
             "refocus": "question_request_refocus",
             "change_purpose": "question_request_refocus",
             "handoff": "question_request_handoff",
@@ -2315,6 +2386,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_link_study_reports,
         question_compare_evidence,
         question_propose,
+        question_withdraw,
         question_propose_hypothesis_candidates,
         question_propose_hypothesis,
         question_withdraw_hypothesis,

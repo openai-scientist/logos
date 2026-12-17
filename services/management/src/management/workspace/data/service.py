@@ -609,21 +609,24 @@ def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
 
 
 #: The tiers of change the agent approves by itself where the mode lets it decide (``together``
-#: and ``auto``): a change of format, and a change of values, on evidence or on an assumption
-#: that the step then carries as a limitation. Dropping or merging rows and touching the outcome
-#: are the researcher's, in every mode.
+#: and ``auto``): a change of format, and a change of values that cites evidence. A change of
+#: values on an assumption, dropping or merging rows and touching the outcome are the
+#: researcher's, in every mode.
 AGENT_DECIDES = ("format", "value")
 
 
 def researcher_approves(record: WorkspaceRecord, step_id: str, mode: str) -> bool:
-    """Whether the step waits for the researcher: always in guided mode; otherwise only a step
-    that drops or merges rows, touches the outcome or is written as code."""
+    """Whether the step waits for the researcher: always in guided mode; otherwise a step that
+    drops or merges rows, touches the outcome, is written as code, or changes values on an
+    assumption."""
     if mode == "guided":
         return True
     step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
     if step is None:
         return True  # refused when it runs: nothing to decide
-    return step.kind == "code" or step.step_class not in AGENT_DECIDES
+    if step.kind == "code" or step.step_class not in AGENT_DECIDES:
+        return True
+    return step.step_class == "value" and step.basis == "assumption"
 
 
 def approve(

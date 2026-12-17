@@ -21,16 +21,16 @@ barred columns; and what the researcher could act on under the purpose (who is a
 only who is safe). Compute a missing comparable size on the exploration part. A column no search
 took in has no kept group because nobody looked, not because there is nothing there.
 
-Propose 2 to 4 exploratory candidates per working question, from the data and the literature
+For the main question propose 2 to 4 exploratory candidates, from the data and the literature
 together, with the ids they rest on as `refs`: the leading answer and its rivals. When the
 evidence leaves fewer real rivals, say which rival is weakest and why rather than pad. An
 observation that distinguishes rivals must come out differently under each, not just be larger
 under one. Then grow them into hypotheses with `question_propose_hypothesis` and
 `candidate_id`: the data item grounds it, code labels it as stated after looking, and it can
-only be confirmed on unseen rows. Literature then gives the theory and the mechanism, or says
-none was found.
+only be confirmed on unseen rows. The papers are evidence of their own: they give the theory and
+the mechanism, and they can overturn a candidate or the question itself; revise it then.
 
-Every question holds 2 to 4 hypotheses: one main and its rivals, in the shape the question
+The main question holds 2 to 4 hypotheses: one main and its rivals, in the shape the question
 takes (what a description will show, which method does better, which structure holds, an
 effect); not one exposure and one outcome by default. On compare and
 predict it is often a `performance` claim (model A beats B by at least a stated margin) or an
@@ -59,7 +59,8 @@ researcher at the `rivals` stop.
 
 ## Hypotheses
 
-One main hypothesis and one to three rivals per question. Code labels each before or after
+One main hypothesis and one to three rivals for the main question; the other directions go on
+without any, because the rows held out are read once. Code labels each before or after
 looking from the look ledger; never claim a hypothesis was stated before when its columns were
 looked at. Propose each with `question_propose_hypothesis` as the last link of its chain: the
 theory with its kept cards (`theory_grounds`), the mechanism here, and secondary predictions

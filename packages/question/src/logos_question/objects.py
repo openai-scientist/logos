@@ -101,6 +101,8 @@ class Question(Stored):
     population: str = ""
     targets: dict[str, list[str]] = {}
     done_when: str = ""
+    #: what opened the question: items of the data handoff, this study's own analyses, cards
+    refs: list[str] = Field(default=[], exclude_if=lambda value: not value)
     ceiling: Claim
     ceiling_reasons: list[str] = []
     threats: list[str] = []
@@ -335,7 +337,7 @@ class StudyGroup(Stored):
 
 
 class Bearing(BaseModel):
-    """What a paper's own results say about one possible answer of the working question
+    """What a paper's own results say about one possible answer of an open question
     (``candidate``, its id: hypothesiscandidate-...), in the passage quoted; ``not_tested``: the
     paper reports no such result."""
 
@@ -512,10 +514,14 @@ class BlindReview(Stored):
     digest of its content) before the comparison: the questions it would ask of this data for this
     purpose, what the data cannot answer, the rival explanations it expects named, the studies its
     own searches found that a review should hold, and its screening of a sample of the review's
-    papers. ``basis_sha256``: the research basis it was made on."""
+    papers. ``basis_sha256``: the research basis it was made on; ``brief_sha256`` and
+    ``sample``: the brief it read and the papers it was given to screen, what it saw of the
+    study; a later round on the same brief reuses it."""
 
     model: str = Field(min_length=1)
     basis_sha256: str = Field(min_length=1)
+    brief_sha256: str = ""
+    sample: list[str] = []
     questions: list[str] = []
     out_of_reach: list[str] = []
     rivals: list[str] = []
@@ -555,10 +561,10 @@ SCORED = ("data", "literature", "testable", "purpose", "novelty")
 
 
 class Score(BaseModel):
-    """The reviewer's score of one candidate or hypothesis (``on``), 1 to 10 on each of
-    ``SCORED``: how well the data handoff grounds it, how well the literature does, how cleanly
-    a design could refute it, how much its answer serves the researcher's purpose, and how much
-    it adds beyond the obvious reading; with the ids it read and why, in plain words."""
+    """The reviewer's score of one open question, candidate or hypothesis (``on``), 1 to 10 on
+    each of ``SCORED``: how well the data handoff grounds it, how well the literature does, how
+    cleanly a design could refute it, how much its answer serves the researcher's purpose, and
+    how much it adds beyond the obvious reading; with the ids it read and why, in plain words."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -573,11 +579,14 @@ class Score(BaseModel):
 
 
 class Challenge(Stored):
-    """An independent challenge of the chosen question, its leads, rivals and hypotheses before
-    they are fixed, by a model other than the assistant's (``done``), or ``not_independent`` with
-    its ``reason``. Each point is answered by a decision of the stop ``challenge``; a change made
-    for it does not undo it. ``set_aside``: points code did not keep, each with why."""
+    """An independent challenge by a model other than the assistant's (``done``), or
+    ``not_independent`` with its ``reason``. ``stage``: ``questions``, of the open questions
+    before the researcher chooses the main one, its points and scores shown on the choice; or
+    ``hypotheses``, of the chosen question's candidates, rivals and hypotheses before they are
+    fixed, each point answered by a decision of the stop ``challenge`` (a change made for it does
+    not undo it). ``set_aside``: points code did not keep, each with why."""
 
+    stage: Literal["questions", "hypotheses"] = "hypotheses"
     state: Literal["done", "not_independent", "failed"]
     model: str | None = None
     reason: str = ""

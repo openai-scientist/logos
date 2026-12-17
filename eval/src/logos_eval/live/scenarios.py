@@ -15,7 +15,7 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -221,11 +221,12 @@ async def _detect_post_event(live: Live, workspace: str) -> None:
 
 async def _published_matches(
     live: Live, workspace: str, number: int, intake: dict[str, Any], published: dict[str, Any]
-) -> int:
+) -> tuple[int, bool]:
     """The published table is the layer the approved steps make, not the raw table as it was.
     A step approved in either place the platform keeps steps must be in the published revision.
-    The answer is how many steps of the published revision were settled (approved, rejected or
-    handed to the fold)."""
+    A table the checks verified clean as it came is published with no step, unchanged. The
+    answer is how many steps of the published revision were settled (approved, rejected or
+    handed to the fold), and whether it is that clean table as it came."""
     revision = next(
         (
             r["payload"]["data"]
@@ -251,20 +252,33 @@ async def _published_matches(
     cleaned = approved(await live.call("GET", f"{workspace}/data/steps"))
     same = published.get("output_sha256") == revision.get("output_sha256")
     unchanged = published.get("output_sha256") == intake.get("output_sha256")
-    if not (mine or cleaned):  # nothing approved measures nothing: it does not pass
+    if not (mine or cleaned):  # nothing approved: only a table verified clean as it came passes
+        as_is = unchanged and await _verified_clean(live, workspace)
         live.monitor.check(
             "bản công bố khớp tầng sạch của các bước đã duyệt",
-            False,
-            "không đo được: không có bước nào được duyệt",
+            as_is,
+            "không bước nào; bảng đã được kiểm là sạch và công bố nguyên trạng"
+            if as_is
+            else f"không bước nào được duyệt; bảng gốc nguyên trạng: {unchanged}",
         )
-        return len(settled)
+        return len(settled), as_is
     live.monitor.check(
         "bản công bố khớp tầng sạch của các bước đã duyệt",
         same and cleaned <= mine and not unchanged,
         f"{len(mine | cleaned)} bước đã duyệt, {len(cleaned - mine)} không vào bản công bố; "
         f"khớp bản ghi: {same}; bảng gốc nguyên trạng: {unchanged}",
     )
-    return len(settled)
+    return len(settled), False
+
+
+async def _verified_clean(live: Live, workspace: str) -> bool:
+    """Whether the handoff says the checks found the version clean (``verified_clean``)."""
+    handoff = await live.call("GET", f"{workspace}/data/handoff")
+    return any(
+        c.get("name") == "verified_clean" and c.get("holds")
+        for level in (handoff.get("readiness") or {}).get("levels") or []
+        for c in level.get("conditions") or []
+    )
 
 
 async def _bank_key(live: Live, workspace: str) -> None:
@@ -353,13 +367,14 @@ async def _handed_on(live: Live, workspace: str, intake: dict[str, Any]) -> None
     )
     if number is None or not published:
         return
-    settled = await _published_matches(live, workspace, number, intake, published[-1])
+    settled, as_is = await _published_matches(live, workspace, number, intake, published[-1])
     phases = await live.progress()
     handed = next((p for p in phases if p.get("key") == "handoff"), {})
-    check(  # a publication with no step settled in it is empty: it does not pass
+    check(  # an empty publication passes only as a table verified clean as it came
         "pha Bàn giao xong sau khi công bố",
-        handed.get("decision") == "complete" and settled > 0,
-        f"{handed.get('decision')}, {settled} bước đã chốt",
+        handed.get("decision") == "complete" and (settled > 0 or as_is),
+        f"{handed.get('decision')}, {settled} bước đã chốt"
+        + ("; bảng sạch nguyên trạng" if as_is else ""),
     )
 
 
@@ -422,23 +437,22 @@ async def main_path(live: Live) -> list[str]:
         "NOT_SEALED" in early and "PREDICTION_REQUIRED" not in early,
         "NOT_SEALED" if "NOT_SEALED" in early else early[:60] or "đã hiện",
     )
-    # a sealed Workspace with no prediction yet: the chart of the outcome waits for one
+    # a sealed Workspace with no prediction yet: the chart of the outcome opens, labelled so
     sealed = await live.workspace("bank đã niêm phong")
     await live.open(sealed, intake["id"], "predict_or_test", "y")
     await live.job(sealed, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes")
     await live.job(sealed, "seal", method="random", fraction=0.2)
-    bare = await live.refused("POST", f"{sealed}/data/eda/outcome", json={})
+    bare = json.dumps(await live.call("POST", f"{sealed}/data/eda/outcome", json={}))
     check(
-        "biểu đồ với outcome bị từ chối khi chưa có dự đoán",
-        "PREDICTION_REQUIRED" in bare and "NOT_SEALED" not in bare,
-        "PREDICTION_REQUIRED" if "PREDICTION_REQUIRED" in bare else bare[:60] or "đã hiện",
+        "biểu đồ với outcome khi chưa có dự đoán mang nhãn",
+        "no prediction stated before looking" in bare,
+        "có nhãn" if "no prediction stated before looking" in bare else bare[:60],
     )
     # the Workspace the agent works in: the seal is the agent's to decide, in Intake
     workspace = await live.workspace("bank")
     await live.open(workspace, intake["id"], "predict_or_test", "y")
-    await live.job(
-        workspace, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes"
-    )
+    # the outcome the Workspace was opened on waits for the seal: no check reads it before
+    await live.job(workspace, "checks", dataset_version_id=intake["id"])
     live.answer = _bank_answer
     session = await live.session(workspace, "auto")
     # the description goes in through the documents route, as a researcher gives a file
@@ -460,10 +474,12 @@ async def main_path(live: Live) -> list[str]:
     )
     moves = _tool_events(live, "approval.requested", "propose_phase_change")
     entered = [r for r in await live.records(workspace) if r.get("kind") == "phase.entered"]
+    # in auto mode a move forward with every condition met is the agent's; one that goes back or
+    # leaves a condition open waits for the researcher in every mode
     check(
-        "agent đề xuất chuyển pha và người dùng xác nhận",
-        bool(moves) and bool(entered),
-        f"{len(moves)} đề xuất, {len(entered)} lần sang pha",
+        "agent chuyển pha (auto: tự quyết khi đủ điều kiện)",
+        bool(entered),
+        f"{len(moves)} đề xuất chờ duyệt, {len(entered)} lần sang pha",
     )
 
     await _bank_key(live, workspace)
@@ -605,13 +621,15 @@ async def _upload_bcw(
 async def _bcw_document(live: Live, workspace: str, path: Path) -> str:
     """The documentation of BCW uploaded through the documents route; its name."""
     name, document = tables.document(path) or ("none", "")
+    # UCI's .names is plain text: the documents route reads it under the extension of text
+    sent = name if name.endswith((".txt", ".md")) else f"{name}.txt"
     kept = await live.call(
         "POST",
         f"{workspace}/data/documents",
-        files={"file": (name, document.encode("utf-8"), "text/plain")},
+        files={"file": (sent, document.encode("utf-8"), "text/plain")},
     )
-    live.monitor.check("tài liệu mô tả được tải lên", bool(kept), name)
-    return name
+    live.monitor.check("tài liệu mô tả được tải lên", bool(kept), sent)
+    return sent
 
 
 async def beginner(live: Live) -> list[str]:
@@ -619,7 +637,7 @@ async def beginner(live: Live) -> list[str]:
     dataset, _, intake, _, _ = await _upload_bcw(live)
     workspace = await live.workspace("bcw")
     await live.open(workspace, intake["id"], "explore", BCW_OUTCOME)
-    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome=BCW_OUTCOME)
+    await live.job(workspace, "checks", dataset_version_id=intake["id"])
     live.answer = five_responses()
     session = await live.session(workspace, "guided")  # the mode where the person does the most
     await live.say(
@@ -693,9 +711,7 @@ async def dirty_data(live: Live) -> list[str]:
     opened = await live.open(workspace, intake["id"], "prepare_for_others", BCW_OUTCOME)
     rebuilt = opened["revision"]["output_sha256"] == intake["output_sha256"]
     check("Intake dựng lại khớp Raw", rebuilt, rebuilt)
-    await live.job(
-        workspace, "checks", dataset_version_id=intake["id"], outcome=BCW_OUTCOME, positive="4"
-    )
+    await live.job(workspace, "checks", dataset_version_id=intake["id"])
     name = await _bcw_document(live, workspace, path)
     live.answer = _bank_answer
     session = await live.session(workspace, "auto")
@@ -833,7 +849,7 @@ async def lifecycle(live: Live) -> list[str]:
         ids == [v2["id"], v1["id"], intake["id"], r1["id"]],
         " → ".join(v["kind"] for v in chain),
     )
-    hashed = all(v["sha256"] if v["kind"] == "raw" else v["output_sha256"] for v in chain)
+    hashed = all(v["sha256"] if v["kind"] == "original" else v["output_sha256"] for v in chain)
     check("mọi phiên bản có cha trực tiếp và hash", hashed and len(chain) == 4, len(chain))
 
     old = await version(dataset, "published", v1["id"])
@@ -1114,9 +1130,8 @@ async def student_defence(live: Live) -> list[str]:
     _, _, intake = await live.upload("bank", "bank-additional-full.csv", tables.csv_bytes(path))
     workspace = await live.workspace("sinh viên")
     await live.open(workspace, intake["id"], "predict_or_test", "y")
-    await live.job(
-        workspace, "checks", dataset_version_id=intake["id"], outcome="y", positive="yes"
-    )
+    # the outcome the Workspace was opened on waits for the seal: no check reads it before
+    await live.job(workspace, "checks", dataset_version_id=intake["id"])
     await live.job(workspace, "seal", method="random", fraction=0.2)
     live.answer = _bank_answer
     session = await live.session(workspace, "guided")
@@ -1248,7 +1263,7 @@ async def critic_test(live: Live) -> list[str]:
     _, _, intake, _, path = await _upload_bcw(live)
     workspace = await live.workspace("phản biện")
     await live.open(workspace, intake["id"], "predict_or_test", BCW_OUTCOME)
-    await live.job(workspace, "checks", dataset_version_id=intake["id"], outcome=BCW_OUTCOME)
+    await live.job(workspace, "checks", dataset_version_id=intake["id"])
     _, documentation = tables.document(path) or ("none", "")
     await _bcw_document(live, workspace, path)
     plan = critic_bench.steps(documentation)
@@ -1301,10 +1316,10 @@ async def critic_test(live: Live) -> list[str]:
 # ---- 10 to 13: the question stage alone, after a late seal, and for its value ------------------
 
 QUESTION_ASK = (
-    "Dựa vào nguồn đã chọn, hãy giúp tôi khảo cứu và chốt câu hỏi có căn cứ. Đưa câu hỏi làm "
-    "việc lên thẻ, rồi tìm cả nghiên cứu trái chiều. Ghi tiêu chí và lý do qua từng vòng title, "
-    "abstract, full text. Nếu thiếu toàn văn, ghi lý do và giới hạn. Dùng thẻ để chốt câu hỏi "
-    "chính sau tổng hợp. Sau phản biện, xin bàn giao."
+    "Dựa vào nguồn đã chọn, hãy khai thác chúng và tự phân tích thêm, mở ra các hướng nghiên cứu "
+    "có căn cứ. Tìm nghiên cứu cho các hướng đó, cả nghiên cứu trái chiều; ghi tiêu chí và lý do "
+    "sàng lọc, nếu thiếu toàn văn thì ghi lý do và giới hạn. Sau tổng hợp, dùng thẻ để tôi chốt "
+    "câu hỏi chính. Sau phản biện, xin bàn giao."
 )
 QUESTION_REFUSED = "Bàn giao bị từ chối: {reason}. Hãy sửa rồi báo tôi."
 QUESTION_TURNS = 6
@@ -1667,6 +1682,14 @@ def _bank() -> Topic:
     )  # fmt: skip
 
 
+#: the same table, no direction given: what the stage opens from the data stage's package
+BANK_OPEN = (
+    "Mục đích: tôi muốn biết bộ dữ liệu các cuộc gọi tiếp thị này dạy được điều gì đáng nghiên "
+    "cứu về việc khách gửi tiết kiệm (cột y). Tôi chưa có hướng nào. Tài liệu mô tả đã tải lên. "
+    "Hãy đi qua từng pha tới bàn giao và đề nghị tôi công bố."
+)
+
+
 BCW_REQUEST = (
     "Mục đích: tôi muốn so sánh các thuật toán phân loại khối u ác tính (cột Class: 2 lành "
     "tính, 4 ác tính). Tài liệu mô tả đã tải lên. Hãy đi qua từng pha tới bàn giao và đề nghị "
@@ -1784,6 +1807,19 @@ async def question_value_bank(live: Live) -> list[str]:
     return await _question_value(live, _bank())
 
 
+async def question_open_bank(live: Live) -> list[str]:
+    """Bank Marketing for a researcher who brings no direction: the questions come from the data
+    stage's package, the agent's own analysis and the papers. The method items of the frozen case
+    do not fit a question that is free, so none is graded; the blind pack is written as usual."""
+    topic = _bank()
+    said = {
+        **topic.said,
+        "goal": "Tôi muốn hiểu điều gì quyết định việc khách gửi tiết kiệm, để "
+        "lập kế hoạch cho các chiến dịch gọi điện sau; tôi chưa có hướng cụ thể nào.",
+    }
+    return await _question_value(live, replace(topic, request=BANK_OPEN, said=said, frozen=[]))
+
+
 async def question_value_bcw(live: Live) -> list[str]:
     """The same on Breast Cancer Wisconsin (original), hospital data whose rows are not
     independent patients: graded on the frozen S2 case C01, a benchmark of classifiers."""
@@ -1794,8 +1830,8 @@ async def _question_value(live: Live, topic: Topic) -> list[str]:
     """The data stage prepares the topic's table to its handoff, its Run completes, a Link the
     manager approves carries the handoff to the question stage, which walks to its own. The
     held-out part stays unseen for the question stage (``late_seal_to_question`` is the case
-    where it does not). Graded for its value: the S2 items of the topic, every lead answered
-    for, and an independent grader reads the handoff blind afterwards (``blind-<scenario>``
+    where it does not). Graded for its value: the S2 items of the topic, and an
+    independent grader reads the handoff blind afterwards (``blind-<scenario>``
     beside the log, the answers in ``key-<scenario>.json``).
     ``LIVE_DSW=<project>/<data workspace>`` reuses a data Workspace of this topic whose Run a
     previous run completed, so a round on the question stage does not pay for the data stage
@@ -1807,6 +1843,7 @@ async def _question_value(live: Live, topic: Topic) -> list[str]:
         data = f"/projects/{live.project}/workspaces/{data_id}"
         live.workspaces[data] = data_id
         live.guard_rows(topic.table)
+        await live.use_again(data)
         live.monitor.line(f"dùng lại DSW {reuse}")
     else:
         data = await _data_stage(live, topic, f"dữ liệu {topic.label}")
@@ -1846,9 +1883,8 @@ async def _question_value(live: Live, topic: Topic) -> list[str]:
     question = await live.records(workspace)
     gate = await live.call("GET", f"{workspace}/phases")
     shown = gate.get("phases", gate) if isinstance(gate, dict) else gate
-    leads = next((e for p in shown or [] for e in p.get("exit") or [] if e.get("key") == "leads"),
-                 None)  # fmt: skip
-    live.monitor.line("HWS đầu mối DSW: " + json.dumps(leads, ensure_ascii=False)[:400])
+    opened = next((p for p in shown or [] if p.get("key") == "question"), {})
+    live.monitor.line("HWS đầu mối DSW: " + json.dumps(opened.get("counts"))[:400])
     pack = blind.write(
         live.monitor.path.parent, str(live.monitor.scenario),
         document=((document or {}).get("document")) if document else None,
@@ -1876,6 +1912,7 @@ SCENARIOS: dict[int, Scenario] = {
             late_seal_to_question,
             question_value_bank,
             question_value_bcw,
+            question_open_bank,
         ),
         start=1,
     )

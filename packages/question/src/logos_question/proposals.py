@@ -4,21 +4,28 @@ and refuses with the reasons (``ValueError``). A change is a new version based o
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any
 
 from logos_data.record import StudyRecord
-from logos_question import cards, framing, hypothesis_candidates, review, rules, synthesis
-from logos_question.data_view import DataView, evidence_ids
+from logos_question import (
+    cards,
+    framing,
+    hypothesis_candidates,
+    independent,
+    review,
+    rules,
+    synthesis,
+)
+from logos_question.data_view import DataView, evidence_ids, package_ids
 from logos_question.falsification import PAIRS, falsification, pair
 from logos_question.families import HYPOTHESES
 from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question
-from logos_question.phases import THREATENED, current_hypotheses, latest
-
-SelectionLevel = Literal["working", "primary"]
+from logos_question.phases import THREATENED, current_hypotheses, current_questions
 
 
 def questions(record: StudyRecord) -> list[Question]:
-    return latest(list(record.items(Question)))  # type: ignore[arg-type]
+    """The open questions: the latest version of each, without those taken back."""
+    return current_questions(record)
 
 
 def hypotheses(record: StudyRecord) -> list[Hypothesis]:
@@ -65,33 +72,6 @@ def find_for_deferral(record: StudyRecord, question_id: str) -> Question:
     raise ValueError("Use the current primary question for this decision.")
 
 
-def working_question(record: StudyRecord) -> Question | None:
-    chosen = next(
-        (
-            d
-            for d in reversed(list(record.items(Decision)))
-            if d.stop == "choose" and d.choice == "working"
-        ),
-        None,
-    )
-    if chosen is None:
-        return None
-    by_id = {q.id: q for q in record.items(Question)}
-    original = by_id.get(chosen.subject)
-    if original is None:
-        return None
-    meaning = {"text", "family", "targets", "population", "unit"}
-    for current in questions(record):
-        parent = current
-        while parent.id != original.id and parent.based_on and parent.based_on[0] in by_id:
-            parent = by_id[parent.based_on[0]]
-        if parent.id == original.id and current.model_dump(include=meaning) == original.model_dump(
-            include=meaning
-        ):
-            return current
-    return None
-
-
 def choose(
     record: StudyRecord,
     data: DataView | None,
@@ -99,37 +79,40 @@ def choose(
     *,
     by: str,
     reason: str,
-    level: SelectionLevel = "primary",
+    why_not: dict[str, str] | None = None,
     approval_key: str = "",
 ) -> Question:
+    """The main question, as a person chose it. ``why_not``: for each other open question, why it
+    is not this one; it stays a direction of the study and goes with the handoff."""
     chosen = find(record, question_id)
-    if level == "primary":
-        for candidate in questions(record):
-            if candidate.main and candidate.id != chosen.id:
-                revise_question(record, data, candidate.id, main=False, chosen_by=None)
-        if not chosen.main or not chosen.chosen_by:
-            source = "proposal_kept" if chosen.source == "agent" else chosen.source
-            chosen = revise_question(
-                record,
-                data,
-                chosen.id,
-                main=True,
-                chosen_by=by,
-                source=source,
-            )
+    for candidate in questions(record):
+        if candidate.main and candidate.id != chosen.id:
+            revise_question(record, data, candidate.id, main=False, chosen_by=None)
+    if not chosen.main or not chosen.chosen_by:
+        source = "proposal_kept" if chosen.source == "agent" else chosen.source
+        chosen = revise_question(
+            record,
+            data,
+            chosen.id,
+            main=True,
+            chosen_by=by,
+            source=source,
+        )
     record.append(
         Decision(
             stop="choose",
             subject=chosen.id,
-            choice="main" if level == "primary" else "working",
+            choice="main",
             reason=reason,
             by=by,
             approval_key=approval_key,
-            based_on=(*review.corpus_basis(record), *(gap.id for gap in synthesis.gaps(record)))
-            if level == "primary"
-            else [],
+            based_on=(*review.corpus_basis(record), *(gap.id for gap in synthesis.gaps(record))),
         )
     )
+    for other, why in (why_not or {}).items():
+        record.append(
+            Decision(stop=rules.NOT_CHOSEN, subject=other, choice="kept_open", reason=why, by=by)
+        )
     return chosen
 
 
@@ -141,9 +124,64 @@ def _framed(fields: dict[str, Any], data: DataView | None) -> Question:
     return question
 
 
-def new_question(record: StudyRecord, data: DataView | None, **fields: Any) -> Question:
-    """A question proposed by ``fields["proposed_by"]``, its ceiling set by code."""
-    return record.append(_framed(fields, data))  # type: ignore[return-value]
+def _opened_by(record: StudyRecord, data: DataView | None, refs: list[str]) -> list[str]:
+    """The ids a question rests on, each on the record, in the data handoff or a source."""
+    refs = list(dict.fromkeys(r.strip() for r in refs if r.strip()))
+    known = independent.known_ids(record, None, data) | package_ids(record)
+    if bad := [r for r in refs if r not in known and not independent.CONTEXT_REF.fullmatch(r)]:
+        raise ValueError(
+            "refs are ids of the data handoff, of your own analyses, of cards and findings, "
+            f"column:<name> or a document: {bad} are none"
+        )
+    return refs
+
+
+def new_question(
+    record: StudyRecord,
+    data: DataView | None,
+    *,
+    replaces: str = "",
+    refs: list[str] | None = None,
+    **fields: Any,
+) -> Question:
+    """A question proposed by ``fields["proposed_by"]``, its ceiling set by code. ``refs``: what
+    opened it. ``replaces``: the open question of the assistant this is a new version of; what is
+    left out is kept, and the refs of both are."""
+    opened = _opened_by(record, data, list(refs or []))
+    if not replaces:
+        return record.append(_framed({**fields, "refs": opened}, data))  # type: ignore[return-value]
+    old = find(record, replaces)
+    if old.main and old.chosen_by:
+        raise ValueError(
+            f"{replaces} is the chosen main question: a person approves its correction "
+            "(question_request_correct)"
+        )
+    if old.source != "agent":
+        raise ValueError(f"{replaces} is the researcher's question: propose yours beside it")
+    changes = {k: v for k, v in fields.items() if v and k != "proposed_by"}
+    merged = list(dict.fromkeys([*old.refs, *opened]))
+    return revise_question(record, data, old.id, **changes, refs=merged)
+
+
+def withdraw_question(record: StudyRecord, question_id: str, reason: str, by: str) -> Decision:
+    """Take back an open question of the assistant (a duplicate, a direction no longer held), with
+    the reason; it stays on the record and in the handoff's count of what was considered."""
+    old = find(record, question_id)
+    if old.main and old.chosen_by:
+        raise ValueError("the chosen main question is not taken back: choose another one first")
+    if old.source != "agent":
+        raise ValueError(f"{question_id} is the researcher's question: only they take it back")
+    if not reason.strip():
+        raise ValueError("say why the question is taken back (reason)")
+    return record.append(  # type: ignore[return-value]
+        Decision(
+            stop=rules.QUESTION_WITHDRAWN,
+            subject=question_id,
+            choice="withdrawn",
+            reason=reason,
+            by=by,
+        )
+    )
 
 
 def revise_question(
@@ -211,6 +249,14 @@ def name_threats(
     return revise_question(record, data, question_id, threats=threats, rivals=rivals)
 
 
+def _standing(record: StudyRecord, refs: list[str]) -> list[str]:
+    """The refs a hypothesis may still rest on: items of the data handoff or of this study's own
+    analyses, kept cards, and findings read in one."""
+    data = evidence_ids(record)
+    card = {f.id: f.card for f in record.items(EvidenceFinding)}  # type: ignore[attr-defined]
+    return [r for r in refs if r in data or not cards.uncited(record, [card.get(r, r)])]
+
+
 def _grown_from(
     record: StudyRecord, question_id: str, candidate_id: str, fields: dict[str, Any]
 ) -> dict[str, Any]:
@@ -234,11 +280,10 @@ def _grown_from(
             "no general theory is stated: the hypothesis grows from an exploratory candidate"
         )
     fields["chain"] = chain
-    if not fields.get("grounds"):
-        data = evidence_ids(record)
-        fields["grounds"] = [
-            r for r in found.get("refs") or [] if r in data or not cards.uncited(record, [r])
-        ]
+    # what the candidate rests on stays with what grows from it, beside what the writer adds
+    fields["grounds"] = list(
+        dict.fromkeys([*(fields.get("grounds") or []), *_standing(record, found.get("refs") or [])])
+    )
     if not fields["grounds"] and not chain.get("theory_grounds"):
         limits.append("no kept study with a checked quote and no data evidence grounds it yet")
     if not fields.get("columns") and found.get("columns"):
@@ -308,6 +353,8 @@ def new_hypothesis(
     if not str(fields.get("statement") or "").strip():
         raise ValueError("a hypothesis states what it expects (statement)")
     grounds = list(fields.pop("grounds", None) or [])
+    if replaced is not None:  # a new wording does not lose what the old one rested on
+        grounds = list(dict.fromkeys([*grounds, *_standing(record, replaced.grounds)]))
     chain = fields.get("chain")
     theory = list((chain or {}).get("theory_grounds", []) if isinstance(chain, dict) else
                   (chain.theory_grounds if chain else []))  # fmt: skip

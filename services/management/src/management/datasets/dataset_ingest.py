@@ -411,13 +411,15 @@ async def append_version(
     return version
 
 
-async def _add_intake(db: AsyncSession, raw: DatasetVersion, csv: StoredCsv, user_id: UUID) -> None:
-    """The raw file's Intakes, recorded after it (their parent) when the core built them."""
+async def _add_intake(
+    db: AsyncSession, original: DatasetVersion, csv: StoredCsv, user_id: UUID
+) -> None:
+    """The original file's Intakes, recorded after it (their parent) when the core built them."""
     if not csv.intakes:
         return
     await db.flush()
     for intake in csv.intakes:
-        db.add(intake_version(raw, intake, user_id))
+        db.add(intake_version(original, intake, user_id))
 
 
 async def _add_version(

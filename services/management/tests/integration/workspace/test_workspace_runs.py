@@ -801,6 +801,30 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
         assert finding["answer"]["outcome"] == "disagree"
         assert finding["answer"]["evidence"] == [subject, decision]
         assert "not found: ['nowhere']" in sent(assistant, "unread")
+        # the report says what only another round reads: nothing, the question it read stands
+        assert '"new_since_review": []' in sent(assistant, "feedback")
+        # the review ran once: another round is the researcher's to ask for, not the agent's
+        from management.workspace import final_review
+
+        context = WorkspaceContext(
+            app_state=harness.app.state, workspace_id=UUID(ws["id"]),
+            study_id=UUID(s.project["id"]), kind="question",
+            user_id=UUID(s.session["user"]["id"]), role="tutor", model="m",
+        )  # fmt: skip
+        (again,) = [t for t in final_review.toolkit(context) if t.name == "run_final_review"]
+        with pytest.raises(Refused, match="The researcher decides"):
+            await again.fn()
+        # several findings in one call: each checked as alone, one that does not hold is refused
+        (rechecks,) = [
+            t for t in final_review.toolkit(context) if t.name == "record_finding_recheck"
+        ]
+        both = await rechecks.fn(
+            review_id, 1, 0, "dismissed", [subject, decision], recheck["reason"],
+            also=[final_review.FindingRecheck(index=0, verdict="dismissed", evidence=[],
+                                              reason="none cited")],
+        )  # fmt: skip
+        assert [r["index"] for r in both.data["recorded"]] == [0]
+        assert "Cite evidence" in both.data["refused"][0]
 
 
 async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitation(
@@ -833,7 +857,20 @@ async def test_a_hypothesis_new_since_the_review_is_read_by_another_round(harnes
     reads it, and no round runs again on work that did not change since."""
     async with harness.client() as client:
         s, _, ws, _, _, chosen = await _ready_question(harness, client)
-        critic = _critic(reviews=2)
+        # the brief is the same in the second round: its blind analysis is reused, only the
+        # comparison runs again
+        critic = ScriptedModel(
+            [
+                [function_call("critic_read_brief", {}, call_id="brief")],
+                [assistant_message("Locked the blind analysis.")],
+                *[
+                    [function_call("question_critic_read", {}, call_id="read")],
+                    [assistant_message("Nothing to object.")],
+                ]
+                * 2,
+            ]
+        )
+        critic.model = "independent-question-critic"
         harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
         question_url = f"{s.base}/{ws['id']}/question"
 
@@ -1470,6 +1507,8 @@ async def test_the_question_stage_analyses_the_pinned_rows_and_writes_nothing_to
     )
     ran = await tools["question_run_code"](code, ["city"], 2, "pilot of the question")
     assert ran.data["execution_status"] == "succeeded" and ran.data["outcome"]
+    # the step says what it took of its time, so the next one is sized to it
+    assert ran.data["limit_seconds"] == 300 and 0 <= ran.data["seconds"] <= 300
     assert sandbox.deleted == 1
     again = await tools["question_run_code"](code, ["city"], 2, "pilot of the question")
     assert again.data["run_id"] == ran.data["run_id"] and len(sandbox.commands) == 1

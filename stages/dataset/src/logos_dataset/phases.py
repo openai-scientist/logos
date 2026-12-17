@@ -121,6 +121,9 @@ HINTS: dict[str, str] = {
     "explored": "Explore the data with methods checked against chance.",
     "outcome_looked": "State what you expect before looking at the outcome.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
+    "patterns_assessed": "Assess each pattern in the candidate registry (data_assess_pattern): "
+    "relevant, not relevant, unstable, a duplicate, rejected or a research opportunity, with "
+    "the reason and the evidence.",
     "patterns_challenged": "Hand on what carries the outcome (or that nothing does, with the run "
     "that shows it), and try to break each pattern about the outcome with your own code: name "
     "the other explanation that fits best, test it on the exploration rows with their outcome "
@@ -146,7 +149,7 @@ MINIMUM: dict[str, tuple[str, ...]] = {
     "survey": ("checks_ran", "coverage"),
     "diagnose": ("classified",),
     "treat": ("decided", "none_pending", "rebuilt"),
-    "explore": ("patterns_checked", "metric_settled"),
+    "explore": ("patterns_checked", "patterns_assessed", "metric_settled"),
     "verify": ("verified", "critique"),
     "handoff": ("published",),
 }
@@ -187,7 +190,11 @@ PLAN = PhasePlan(
     name="data",
     # a Workspace that holds a data version starts at its intake; before, at choosing one
     start=lambda record: WITH_DATA if any(True for _ in record.items(DatasetVersion)) else FIRST,
-    cross_phase_tools=frozenset({"data_classify_finding", "data_reject_finding"}),
+    # a decision that changes no data is recorded where it is found: an answer of timing found in
+    # Explore does not send the study back through Understand, Survey, Diagnose and Treat
+    cross_phase_tools=frozenset(
+        {"data_classify_finding", "data_reject_finding", "data_settle_timing"}
+    ),
     phases=tuple(
         Phase(
             key,

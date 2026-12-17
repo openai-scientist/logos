@@ -38,6 +38,9 @@ the data stage confirmed is. A question with no data names no columns.
 
 ## How many
 
-Propose three to five candidates, ranked by what the answer is for, not by how easy the data
-makes them. Every candidate is kept in the record, chosen or not: the
-denominator.
+As many as there are different things to learn, no fewer and no more: there is no number to reach.
+Start from everything the data handoff holds and from your own analysis of its rows, then from the
+papers: who, when, under what condition, through what, how stable, how measured. Each says what
+opened it (`refs`). Revise one with `replaces`, take one back with `question_withdraw`. Every
+question is kept in the record, chosen or not: the denominator, and the directions left for the
+next study.
