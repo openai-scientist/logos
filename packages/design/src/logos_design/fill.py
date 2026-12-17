@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Any
 
+from logos_design import comparisons as tests
 from logos_design import decide, own, parts, precision, reading, rules, science
 from logos_design import diagnosis as diagnose
 from logos_design.ceiling import ceiling as compute_ceiling
@@ -46,7 +47,6 @@ DEVIABLE = (
     "validation.tuning",
     "validation.screening",
     "analysis.multiplicity",
-    "analysis.test",
 )
 #: Level 1: never changed, whatever the reason (EX-ED-19).
 FIXED = (
@@ -505,19 +505,8 @@ def sides(question: QuestionFacts, d: Decisions, s: Standard) -> tuple[str, str]
     return compared, reference
 
 
-def _test(question: QuestionFacts, v: Validation, s: Standard) -> str:
-    qtype = question.question_type
-    if qtype == "compare_groups":
-        return s.test("registered")
-    if qtype == "describe":
-        return s.test("describe")
-    if qtype == "cluster":
-        return s.test("cluster")
-    if qtype == "explore":
-        return s.test("explore")
-    if v.sealed:
-        return s.test("sealed_part")
-    return s.test(v.scheme)
+def _test(question: QuestionFacts, v: Validation) -> str:
+    return tests.test_for(question.question_type, v.sealed)
 
 
 def _precision(
@@ -724,7 +713,7 @@ def fill(
     multiplicity = "none_needed" if comparisons <= 1 else s.multiplicity(level)
     if qtype == "explore":
         multiplicity = "benjamini_hochberg"
-    test = _test(question, validation, s)
+    test = _test(question, validation)
     sensitivity = s.sensitivity(qtype, level)
     if qtype == "compare_groups" and not unclear and "with_unclear_variables" in sensitivity:
         sensitivity.remove("with_unclear_variables")
@@ -767,7 +756,9 @@ def fill(
             else "The researcher answered 'I don't know'.",
         ),
         *choices,
-        Choice(field="analysis.test", value=test, set_by="standard", why=s.test_why(test)),
+        Choice(
+            field="analysis.test", value=test, set_by="standard", why=tests.TESTS[test].why
+        ),
         Choice(
             field="analysis.multiplicity",
             value=multiplicity,

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_design import comparisons
 from logos_design.model import Protocol
 from logos_design.standard import Standard, load
 
@@ -115,7 +116,7 @@ def why(protocol: Protocol | None, field: str, standard: Standard | None = None)
     if field.startswith("validation"):
         texts.append(s.scheme_why(protocol.validation.scheme, protocol.data.file_order_only()))
     if field.startswith("analysis.test"):
-        texts.append(s.test_why(a.test))
+        texts.append(comparisons.TESTS[a.test].why if a.test in comparisons.TESTS else "")
     if field.startswith("analysis.sensitivity") or field == "sensitivity":
         texts += [f"{x.replace('_', ' ')}: {s.sensitivity_why(x)}" for x in a.sensitivity]
     if field.startswith("analysis.rule"):

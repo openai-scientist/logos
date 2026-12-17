@@ -36,6 +36,25 @@ predicting the common class for everyone: offer a metric that reads every thresh
 precision, ROC AUC) or a probability score (Brier). Only one metric decides; the others are
 reported.
 
+## The test follows the resampling
+
+Code writes the test from how the rows are resampled, so explain it rather than choose it, and
+choose the resampling with the test in mind:
+
+- Folds or time origins share training rows, so a plain t-test over them understates the
+  variance and claims more than the data show. The corrected resampled t (Nadeau & Bengio 2003)
+  widens the interval for that overlap; over time origins it is read the same way, with the
+  rows before each origin as its training rows.
+- The sealed rows are scored once: the bootstrap of the paired difference gives the interval,
+  and it does not cover fitting again on other rows.
+- A comparison of groups or a description reads the interval of its registered method.
+- Clusters are read by their stability under resampling (Hennig 2007), always as exploration.
+
+A few folds or origins give a wide interval: more repeats or origins narrow it at the cost of
+time; say that trade in numbers (design_compute) when the researcher asks for a sharper answer.
+A Bayesian correlated t (Benavoli et al. 2017) is read beside the main test as a robustness
+check, never in its place.
+
 ## The smallest difference that matters
 
 Do not give a number. Ask, in this order:

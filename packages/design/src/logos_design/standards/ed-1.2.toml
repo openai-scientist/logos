@@ -176,27 +176,6 @@ row_kfold_groups = "Rows of the same unit would sit on both sides of a split (L3
 prediction_schemes_inference = "This question does not need predictions on new rows."
 single_holdout_small = "Too few rows: one held-out part gives a very wide error band."
 
-# --- tests by scheme ---------------------------------------------------------------------------
-
-[tests]
-repeated_kfold = "corrected_resampled_t"
-group_kfold = "corrected_resampled_t"
-rolling_origin = "corrected_resampled_t"
-rolling_origin_grouped = "corrected_resampled_t"
-sealed_part = "paired_bootstrap_on_sealed"
-registered = "registered_method_ci"
-describe = "design_based_ci"
-cluster = "bootstrap_stability"
-explore = "fdr_screen"
-
-[tests.why]
-corrected_resampled_t = "Folds share training rows, so a plain t-test understates the variance; the corrected test (Nadeau and Bengio 2003) does not."
-paired_bootstrap_on_sealed = "One scoring of the sealed rows; the bootstrap of the paired difference gives its interval."
-registered_method_ci = "The interval of the estimate from the registered method."
-design_based_ci = "An interval that follows the sampling design and its weights (Lumley 2010)."
-bootstrap_stability = "Cluster-wise stability under resampling (Hennig 2007)."
-fdr_screen = "Many relations are looked at: the false discovery rate is controlled (Benjamini and Hochberg)."
-
 [multiplicity]
 confirmation = "holm"
 exploration = "benjamini_hochberg"
@@ -797,22 +776,9 @@ continuous = ["residuals"]
 "validation.screening" = ["none", "subset_first"]
 "analysis.multiplicity" = ["holm", "benjamini_hochberg", "bonferroni"]
 
-# the tests a scheme allows; a plain t-test on folds is never one of them
-[deviations.tests]
-repeated_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
-group_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
-rolling_origin = ["corrected_resampled_t", "bayesian_correlated_t"]
-rolling_origin_grouped = ["corrected_resampled_t", "bayesian_correlated_t"]
-sealed_part = ["paired_bootstrap_on_sealed", "registered_method_ci"]
-none = ["registered_method_ci", "design_based_ci"]
-none_blind = ["registered_method_ci", "design_based_ci"]
-bootstrap_stability = ["bootstrap_stability"]
-exploration_part = ["fdr_screen"]
-
 [deviations.why]
 range = "Outside the range the field accepts for this setting."
 value = "Not one of the values the standard accepts for this setting."
-test = "Folds share training rows: a plain t-test understates the variance (Nadeau and Bengio 2003; Bouckaert and Frank 2004). Only tests that account for it are allowed."
 multiplicity = "With more than one comparison at confirmation, a correction is required."
 screening = "Screening configurations on a subset chooses on the data: it is for exploration only, and every configuration screened out still counts."
 

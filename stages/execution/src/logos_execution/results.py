@@ -19,6 +19,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
+from logos_design import comparisons
 from logos_design.model import Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -150,7 +151,16 @@ def read(
     names = _models(protocol)
     items: list[Item] = []
     missing: list[str] = []
-    if qtype in ("describe", "compare_groups"):
+    # the test the plan locked reads the sealed rows; the development rows are read with the
+    # test that fits their resampling (the same table Design wrote the plan from)
+    sealed = part == "sealed"
+    test = protocol.analysis.test if sealed else comparisons.test_for(qtype, False)
+    if why := comparisons.misfit(test, qtype, sealed):
+        missing.append(why)
+        reads = None
+    else:
+        reads = comparisons.TESTS[test].reads
+    if reads == "estimate":
         values = (scores.get("estimate") or {}).get("values")
         estimate = facts.get("estimate") or {}
         if not values or not (scores.get("estimate") or {}).get("finite"):
@@ -174,7 +184,7 @@ def read(
                     ),
                 )
             )  # fmt: skip
-    elif qtype == "cluster":
+    elif reads == "stability":
         for config, folds in (scores.get("configs") or {}).items():
             got = [f["stability"] for f in folds or [] if f.get("stability") is not None]
             if not got:
@@ -187,12 +197,12 @@ def read(
                     evidence=spread(got),
                 )
             )  # fmt: skip
-    elif qtype == "explore":
+    elif reads == "screen":
         missing.append(
             "A screen of many relations is not computed by Execution yet: its relations stay "
             "leads for a later confirmation."
         )
-    elif part == "sealed":
+    elif reads == "sealed":
         for found in scores.get("paired") or []:
             if found is None:
                 continue
@@ -208,7 +218,7 @@ def read(
             scored = any(i.compared == c and i.reference == r for i in items)
             if not scored and not any(m.startswith(f"{c} against {r}") for m in missing):
                 missing.append(f"{c} against {r}: no prediction to score on the sealed rows.")
-    else:
+    elif reads == "folds":
         folds = scores.get("configs") or {}
         ratio = _ratio(facts)
         for c, r in pairs(protocol):
