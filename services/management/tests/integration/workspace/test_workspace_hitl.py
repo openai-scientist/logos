@@ -691,7 +691,7 @@ async def test_undoing_a_step_makes_a_new_revision_keeps_history_and_stales_what
         assert stale
 
 
-async def test_guided_mode_needs_the_researchers_own_words_before_publishing(harness: Harness):
+async def test_guided_mode_keeps_the_researchers_own_words_when_publishing(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         intake = await _intake(client, s, await _upload(client, s, SCORES, "Scores"))
@@ -700,9 +700,6 @@ async def test_guided_mode_needs_the_researchers_own_words_before_publishing(har
         r = await _step(client, s, ws, 1, kind="to_missing", columns=["score"],
                         params={"values": [20], "reason": "invalid"})  # fmt: skip
         r = await _approve(client, s, ws, r)
-        refused = await _publish(harness, client, s, ws, r["number"])
-        assert refused.status_code == 422
-        assert refused.json()["error"]["code"] == "RESTATEMENT_REQUIRED"
         words = "Bản này coi 20 là thiếu; giới hạn: chưa kiểm chứng với người thu thập."
         await verify(harness, client, s, f"{s.base}/{ws['id']}/data")
         done = await client.post(

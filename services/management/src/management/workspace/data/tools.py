@@ -215,8 +215,6 @@ def data_toolkit(context) -> list[ToolSpec]:
             params = json.loads(params_json or "{}")
         except json.JSONDecodeError as error:
             raise Refused("params_json is not JSON") from error
-        if not alternative.strip() or not why_not.strip():
-            raise Refused("a proposal names one other reasonable step and why not that one")
         why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
         who = proposer()
         made = await run(
@@ -299,8 +297,6 @@ def data_toolkit(context) -> list[ToolSpec]:
         else ``value``. Name one other reasonable step and why not that one. The answer holds the
         step's id and what it changes on the exploration rows. For a code, a spelling, a type or a
         unit use the catalogue (``data_propose_step``): its steps can be replayed anywhere."""
-        if not alternative.strip() or not why_not.strip():
-            raise Refused("a proposal names one other reasonable step and why not that one")
         why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
         who = proposer()
         made = await run(

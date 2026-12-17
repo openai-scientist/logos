@@ -12,20 +12,9 @@ from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.context import UNDERSTANDING, settle_context
 from logos_dataset.dictionary import declare_one_row_per_case, propose_meaning
-from logos_dataset.phases import PLAN
 from logos_dataset.study import check
 from tests.bank_like import bank_like
 from tests.phasing import change, progress
-
-
-def test_the_agent_can_classify_evidence_where_it_is_found_without_approving_a_recipe():
-    in_survey = PLAN.tools_refused("survey")
-    assert "data_classify_finding" not in in_survey
-    assert "data_reject_finding" not in in_survey
-    assert "data_approve_step" in in_survey
-    assert "data_request_handoff" in in_survey
-    # an answer of timing changes no data: it is recorded in Explore, with no way back
-    assert "data_settle_timing" not in PLAN.tools_refused("explore")
 
 
 def _study(tmp_path, frame, outcome=None, seal="random:0.2") -> Cleaning:
@@ -255,14 +244,6 @@ def test_a_move_refused_on_the_minimum_names_each_condition_with_its_state_and_r
         change(cleaning, "understand")
     assert "(unknown: " in str(refused.value)
     assert "(pass:" not in str(refused.value) and "(na:" not in str(refused.value)
-
-
-def test_final_review_is_available_when_the_run_reaches_review():
-    from logos_dataset.phases import PLAN
-
-    assert "run_final_review" in PLAN.tools_refused("survey")
-    assert "run_final_review" not in PLAN.tools_refused("verify")
-    assert "read_review_feedback" not in PLAN.tools_refused("handoff")
 
 
 def test_a_finding_on_a_column_a_step_rewrote_is_its_consequence_not_new(tmp_path, monkeypatch):

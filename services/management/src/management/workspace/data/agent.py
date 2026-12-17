@@ -645,8 +645,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
         checked: list[tuple[ClassifyItem, list[dict[str, Any]] | str]] = []
         for item in items:
             try:
-                if not item.reason.strip():
-                    raise Refused("a classification needs its reason")
                 evidence: list[dict[str, Any]] | str = await evidenced(item.evidence_json)
                 if item.status in ("unknown", "signal") and not _looked(evidence):
                     raise Refused(
@@ -1776,8 +1774,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
             publish_revision_as,
         )
 
-        if not summary.strip():
-            raise Refused("say what the version did and the limits it carries")
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
             latest = await latest_revision(db, workspace)

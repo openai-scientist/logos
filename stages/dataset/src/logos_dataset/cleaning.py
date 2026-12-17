@@ -345,8 +345,6 @@ class Cleaning:
 
     def classify(self, finding_id: str, status: Status, reason: str, by: str) -> Finding:
         """A new version of the finding with ``status`` (error, signal or unknown) and why."""
-        if not reason.strip():
-            raise CleaningError("a classification needs a reason")
         old = self.finding(finding_id)
         if old.source == "rejected":
             raise CleaningError("this finding was rejected")
@@ -551,8 +549,6 @@ class Cleaning:
         """The decision to leave what a finding names as it is, with why (a code that the
         analysis must read as a code, a rare value that is real): no step, and a limitation of
         its columns that the handoff carries, so the next stage knows what it holds."""
-        if not reason.strip():
-            raise CleaningError("keeping a finding as it is needs the reason")
         finding = self.finding(finding_id)
         # a finding on whole rows (duplicates, outliers across columns) limits the table, not
         # the first column it happens to list

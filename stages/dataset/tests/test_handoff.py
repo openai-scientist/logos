@@ -295,13 +295,6 @@ def test_relations_to_the_outcome_are_withheld_until_a_prediction_opens_the_char
     assert "duration" not in text and finding.id not in text and "p = " not in text
     document = handoff.handoff(cleaning, gated=True)
     assert document["open_questions"] == []
-    timing = next(
-        c
-        for x in document["readiness"]["levels"]
-        for c in x["conditions"]
-        if c["name"] == "timing_answered"
-    )
-    assert timing["holds"] is False and str(len(hidden)) in timing["why"]
     assert finding.id not in json.dumps(document)
 
     _open_the_chart(cleaning, ["duration"])

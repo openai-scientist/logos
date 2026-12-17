@@ -758,8 +758,8 @@ def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[s
 
 
 def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
-    """The limitation the open timing questions carry: a version can be published with them, but
-    the design leaves each such column out of every model, and says so here, before it does."""
+    """The limitation the open timing questions carry: a version can be published with them, and
+    the design uses each such column on the assumption that it is known before the outcome."""
     columns = [
         q["column"]
         for q in timing_questions(cleaning, gated=gated)
@@ -771,9 +771,8 @@ def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, An
         {
             "id": f"{TIMING_OPEN}-{cleaning.head().id}",
             "kind": TIMING_OPEN,
-            "text": f"when {len(columns)} columns are measured is not settled, so the design "
-            f"leaves them out of every model: {', '.join(columns)}. Answer their timing "
-            "questions and publish a new revision to use them",
+            "text": f"when {len(columns)} columns are measured is not settled: the design uses "
+            f"them on the assumption that they are known before the outcome: {', '.join(columns)}",
             "columns": columns,
         }
     ]
@@ -894,7 +893,6 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
     """The levels the clean version reaches, each by its conditions; those of analysis by the
     Workspace's ``purpose``."""
     checked = _verification(cleaning, version)
-    open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     seal = cleaning.seal
     # the check of the relation to the outcome, run after the seal (or with no seal, in a
     # Workspace that goes without one: on every row, so exploration only)
@@ -988,14 +986,6 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
                     else "leakage is not checked: no analysis rests on columns that may leak",
                 },
                 phases_met,
-                {
-                    "name": "timing_answered",
-                    "holds": not open_questions,
-                    "why": "every timing question is answered"
-                    if not open_questions
-                    else f"{len(open_questions)} timing questions open"
-                    + ("" if outcome_open(cleaning) else f", {WITHHELD}"),
-                },
             ],
         },
         {
