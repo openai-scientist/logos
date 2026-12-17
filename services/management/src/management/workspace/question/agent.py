@@ -1068,7 +1068,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         answer is for (``use``, for ``users``) and what answer A and answer B each lead to. Write
         it once the researcher has said it; never invent it. When a tie or an undecided result is
         a likely answer, ask what they would do then and keep it in ``use``. Same action
-        for A and B is kept and shown as a warning."""
+        for A and B is kept and shown as a warning. Aim for an objective of 20-30 words only
+        when this preserves the researcher's own words and meaning; never shorten an exact quote
+        or omit a qualification to meet a word count."""
         made, refs = await run(
             lambda r, _d: framing.write_purpose(
                 r, use=use, if_a=if_a, if_b=if_b, users=users, by=by
@@ -1568,7 +1570,8 @@ def question_toolkit(context) -> list[ToolSpec]:
 
         Use criterion IDs like include_1 or exclude_2. A broad title may stay pending and move
         to abstract. A missing abstract or inaccessible full text is unavailable with a reason.
-        Review eligible sources into cards after the screening rounds.
+        Review eligible sources into cards after the screening rounds. Aim for a specific
+        screening reason of 10-15 words when the criterion and uncertainty remain clear.
         """
         result, refs = await run(
             lambda record, _data: screening.batch(
@@ -1604,7 +1607,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         it speaks to, against it, both (mixed) or neither (neutral); ``appraisal``: its design, risk
         of bias, whether it applies to this data, and why. A paper kept with nothing usable gives
         ``no_finding``: what it lacks. A note that does not hold is refused whole, with why. Screen
-        many papers on their titles at once with question_screen_round."""
+        many papers on their titles at once with question_screen_round. Aim for a screening
+        reason of 10-15 words without losing the criterion or uncertainty; copy quotes exactly."""
         if stance and stance not in STANCES:
             raise Refused(f"stance is one of {list(STANCES)}")
         made, refs = await run(lambda r, _d: paper_note.note_paper(
@@ -1702,7 +1706,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         measurement or new. ``sources``: the ids of the cards it rests on, each kept with a
         checked quote; a ``new`` gap cites the cards screened in the search that found nothing.
         ``scope``: the sources searched and up to when, so the gap claims only "not found within
-        this scope"; a gap without it stays open in the synthesis phase."""
+        this scope"; a gap without it stays open in the synthesis phase. Aim for one sentence
+        for ``text``, retaining the scope and uncertainty in their own fields."""
 
         def work(record, _data):
             if record.question_intake is not None and (justification is None or not scope.strip()):
@@ -1756,7 +1761,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         words; a question without it stays open in the question phase. Code sets the ceiling of
         the claim and refuses a question the data cannot carry; it
         tells you why. Propose, never choose: the researcher picks the main question after the
-        synthesis, and the others go on with the handoff."""
+        synthesis, and the others go on with the handoff. Aim for 15-25 words for ``text`` and
+        one or two sentences for ``why_it_matters``, using plain English without repeating the
+        question. Preserve qualifications and all required details over these length targets."""
         targets = _json(targets_json, "targets_json")
         opened_by = list(refs or [])
 
@@ -1820,7 +1827,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         candidates when checked evidence arrives. The result names, for each candidate, the
         findings and patterns of the data handoff on its columns it does not cite: cite one
         rather than compute it again, or say how your analysis differs.
-        These drafts carry an exploratory assurance level.
+        These drafts carry an exploratory assurance level. Aim for a 20-30 word claim, a
+        one- or two-sentence rationale, and a one-sentence feasible test method when the
+        candidate fields support them. Do not invent a title or other field.
         """
         near: dict[str, dict[str, str]] = {}
 
@@ -1916,7 +1925,13 @@ def question_toolkit(context) -> list[ToolSpec]:
         (question_run_code) is the ground a comparison needs; offer the researcher sizes for the
         sesoi from it, 2 or 3 options in the purpose's own terms (what each would mean for the
         people, cost or cases at stake, beside the baseline and the pilot's uncertainty), never
-        an abstract number alone."""
+        an abstract number alone. In plain English, aim for a 20-30 word ``statement``, a
+        one- or two-sentence rationale, a one-sentence test method, and one or two sentences
+        for each limitation where those fields are supported. If a title is supported, aim for
+        3-8 words; do not invent a title field. Avoid repeating boilerplate across sections.
+        Lengths are guidance, not constraints: preserve exact quotes, mathematical thresholds,
+        uncertainty, alternatives, evidence, exploratory or deferred status, and every mandatory
+        detail rather than shortening them or fabricating content."""
         columns = _json(columns_json, "columns_json")
         sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
         chain = {
@@ -2026,7 +2041,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         each answer against the work as it now stands, at once, and the result says which points
         it found resolved: change the work for one that is not and answer it again. One the work
         cannot resolve with the data and tools at hand is left open with why; the researcher
-        decides, and it is carried as a limitation of the handoff."""
+        decides, and it is carried as a limitation of the handoff. Aim for one sentence for each
+        resolution reason and one or two sentences for a limitation, without omitting the
+        recheck, uncertainty, evidence or why a point remains open."""
         from logos_question import challenge as core
 
         from management.core.errors import APIError

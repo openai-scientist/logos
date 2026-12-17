@@ -203,7 +203,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         evidence: list[str] | None = None,
     ) -> Result:
         """Propose a cleaning step of the catalogue answering some findings, with why, one other
-        reasonable step and why not that one. findings: what the step answers. evidence: the ids
+        reasonable step and why not that one. Write the reason in one English sentence; retain
+        the alternative, why not, uncertainty and all evidence separately. findings: what the
+        step answers. evidence: the ids
         of what says the treatment is right (a column meaning quoted from a document, a document
         or its extract, the researcher's answer of fact, a run of your code such as the code_rows
         of a preview); none read the outcome. A step with no evidence rests on an assumption: it
@@ -303,7 +305,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         """Propose a cleaning step you write as code: ``def step(df): ... return df``. It runs in
         the sandbox on the clean table without the outcome; ``df``'s index is the row key, keep it
         on the rows you keep. Its class comes from what it changes: ``rows`` when it drops rows,
-        else ``value``. Name one other reasonable step and why not that one. The answer holds the
+        else ``value``. Write the reason in one English sentence; retain uncertainty. Name one
+        other reasonable step and why not that one. The answer holds the
         step's id and what it changes on the exploration rows. For a code, a spelling, a type or a
         unit use the catalogue (``data_propose_step``): its steps can be replayed anywhere."""
         if not alternative.strip() or not why_not.strip():

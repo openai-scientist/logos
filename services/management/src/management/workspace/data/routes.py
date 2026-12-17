@@ -1156,6 +1156,51 @@ async def read_progress(
     )
 
 
+@router.get("/studio-summary", response_model=ApiResponse[dict[str, Any]])
+async def read_studio_summary(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Read display summaries from the selected run without starting work or writing."""
+    from management.workspace.data import lifecycle, studio_summary
+    from management.workspace.data.jobs import at_revision
+    from management.workspace.data.store import load, projections_of
+
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    published = await published_from_recipe(db, workspace)
+    jobs = {}
+    for kind in ("checks", "eda"):
+        payload = await db.scalar(
+            select(StudyRecord.payload)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.kind == FINISHED,
+                StudyRecord.payload["job"].as_string() == kind,
+            )
+            .order_by(StudyRecord.seq.desc())
+            .limit(1)
+        )
+        jobs[kind] = payload.get("result") if isinstance(payload, dict) else None
+    await db.commit()
+    critique = await critic.state_of(request.app.state, workspace)
+    async with jobs_of(request.app.state)._lock(workspace.id):
+        try:
+            async with study_reads(request.app.state, workspace.id) as reads:
+                revision = await lifecycle.latest_revision(reads, workspace)
+                record = await load(reads, request.app.state, workspace)
+                await at_revision(request.app.state, reads, record, revision)
+                result = studio_summary.summarize(
+                    record, published, critique, jobs.get("checks"), jobs.get("eda")
+                )
+        finally:
+            # Derived core objects from a read must not enter the shared projection or be saved.
+            projections_of(request.app.state).drop(workspace.id)
+    return ok(result)
+
+
 @router.get("/params", response_model=ApiResponse[dict[str, Any]])
 async def read_params(
     project_id: UUID,

@@ -275,6 +275,41 @@ def _dump(item) -> dict[str, Any]:
     return item.model_dump(mode="json")
 
 
+@router.get("/studio-summary", response_model=Item)
+async def read_studio_summary(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    run_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """Project the selected run for the read-only studio."""
+    from management.workspace import context as context_engine
+    from management.workspace.question import studio_evidence, studio_review, studio_summary
+
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
+    mapped = await context_engine.view(request.app.state, workspace.id)
+
+    def work(record, data):
+        if record.question_intake is not None:
+            mapped.update(
+                question_intake=record.question_intake,
+                pin_status=record.pin_status,
+                pin_reason=record.pin_reason,
+            )
+        record.studio_context = mapped
+        return {
+            "context": studio_summary.context_summary(record, data),
+            "questions": studio_summary.questions_summary(record, data),
+            "hypotheses": studio_summary.hypotheses_summary(record, data),
+            "evidence": studio_evidence.evidence_summary(record, data),
+            "review": studio_review.review_summary(record, data),
+        }
+
+    return ok(await _run(request, workspace, principal, work))
+
+
 @router.get("/progress", response_model=Item)
 async def read_progress(
     project_id: UUID,

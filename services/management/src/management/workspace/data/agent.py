@@ -123,6 +123,11 @@ SOURCES = (
     "your own code in the sandbox, on the data version",
 )
 ASK_DESCRIPTION = """Ask the researcher, framed as Question -> Context -> Options -> Explanation.
+For newly written text use concise English: a dataset brief is 2-3 sentences; an explanation
+or recommendation is 1-2 sentences; a limitation is 1-2 sentences; a response to a critic
+is up to 2 sentences. When summarizing EDA, lead with up to 3 observations, state their row
+scope, and do not claim causation from association. Preserve uncertainty, evidence, dissent,
+alternatives and rationale; these lengths guide wording and never justify omitting them.
 ``kind``: ``self_answerable`` (you could find it yourself: this is refused, look it up), ``method``
 (you choose how to do something: give your choice as the recommended option; it does not wait,
 the researcher is told and may change it later), ``fact`` (only the data's source knows it) or
@@ -188,7 +193,7 @@ class MeaningItem(BaseModel):
     (its sha256) with the words that say so."""
 
     column: str
-    meaning: str
+    meaning: Annotated[str, Field(description="Meaning in 5-12 English words; retain uncertainty.")]
     role: str
     unit: str = ""
     document: str = ""
@@ -221,11 +226,13 @@ class RangeItem(BaseModel):
 class FindingItem(BaseModel):
     """One finding of ``data_add_finding``: its name, kind, columns, evidence and reason."""
 
-    name: str
+    name: Annotated[str, Field(description="Finding title in 3-8 English words.")]
     kind: Annotated[str, Field(description=KIND)]
     columns: list[str]
     evidence: list[str]
-    reason: str
+    reason: Annotated[
+        str, Field(description="Explanation in 1-2 English sentences, with uncertainty.")
+    ]
     statistics_json: str = "{}"
     covers: Annotated[
         Literal[tuple(CATALOGUE)] | None,  # type: ignore[valid-type]
@@ -523,7 +530,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         with ``data_outcome_chart``): each chart with what it shows, why it matters and the
         detail, its columns, its n and the part of the rows it read, the findings it rests on
         and, where the data's classification lets you see them, the summary numbers it draws.
-        Read it whenever you reason about the data: it is open in every phase."""
+        Read it whenever you reason about the data: it is open in every phase. When writing an
+        EDA summary, lead with up to 3 observations, state their row scope, and do not infer
+        causation from association. Keep the evidence and uncertainty."""
         story = await run(service.eda)
         charts = [*story["items"], *story["more"]]
         if context.scope != OPEN:

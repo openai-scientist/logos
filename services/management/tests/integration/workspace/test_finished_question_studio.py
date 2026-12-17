@@ -106,6 +106,14 @@ async def test_completed_question_studio_remains_readable(harness: Harness):
         historical = await client.get(f"{base}/question/progress?run_id={run_id}")
         assert historical.status_code == 200, historical.text
         assert historical.json()["data"]["questions"] == before.json()["data"]["questions"]
+        summary = await client.get(f"{base}/question/studio-summary?run_id={run_id}")
+        assert summary.status_code == 200, summary.text
+        view = summary.json()["data"]
+        assert [h["detail"]["id"] for h in view["hypotheses"]] == [
+            h["id"] for h in before.json()["data"]["hypotheses"]
+        ]
+        assert view["review"]["critique"]["id"]
+        assert view["review"]["handoff"]["latest"]["document_available"]
         phases = await client.get(f"{base}/phases?run_id={run_id}")
         assert phases.status_code == 200, phases.text
         refused = await client.post(

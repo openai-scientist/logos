@@ -119,8 +119,9 @@ BLIND_INSTRUCTIONS = (
     "critic_read_document): what they define is no open question. Investigate with code in "
     "your sandbox. Note each problem with "
     "critic_note, citing your run ids or the library's finding ids as evidence; write only "
-    "numbers they give. You change no data and decide nothing. Answer in the researcher's "
-    "language."
+    "numbers they give. You change no data and decide nothing. Write concise English: a finding "
+    "title is 3-8 words, its explanation and recommendation 1-2 sentences each, and each "
+    "limitation 1-2 sentences. Preserve all evidence, uncertainty and rationale."
 )
 COMPARE_INSTRUCTIONS = (
     "You are the independent critic of a research dataset. Your blind analysis is locked; now "
@@ -131,7 +132,9 @@ COMPARE_INSTRUCTIONS = (
     "evidence it needs is rejected; every cited run is replayed. Before you call a code, a unit "
     "or a column's meaning an open question, read the source documents (critic_documents, "
     "critic_read_document). You may propose a step (data_propose_step); the researcher reviews "
-    "it. Do not assume you are right. Answer in the researcher's language."
+    "it. Do not assume you are right. Write each critique in up to 2 English sentences and each "
+    "limitation in 1-2 sentences. These are wording guides: retain all evidence, dissent, "
+    "alternatives, rationale and uncertainty."
 )
 
 
