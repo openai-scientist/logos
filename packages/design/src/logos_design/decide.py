@@ -340,14 +340,25 @@ def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard
 def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
     arms = [own.arm(decisions, standard, a) for a in decisions.arms]
     unknown = [a for a, found in zip(decisions.arms, arms, strict=True) if found is None]
+    offered = "Arms of the standard: constant (the share of positives or the mean), " + ", ".join(
+        a.id for a in standard.arms()
+    )
     if unknown:
         return [
-            Problem(code="BR-ED-03", field="arms", message=f"Unknown arms: {', '.join(unknown)}.")
+            Problem(
+                code="BR-ED-03",
+                field="arms",
+                message=f"Unknown arms: {', '.join(unknown)}. {offered}.",
+            )
         ]
     known = [a for a in arms if a is not None]
     if len(known) < 2:
         return [
-            Problem(code="BR-ED-03", field="arms", message="Choose at least two arms to compare.")
+            Problem(
+                code="BR-ED-03",
+                field="arms",
+                message=f"Choose at least two arms to compare. {offered}.",
+            )
         ]
     factors = {a.factor for a in known}
     if len(factors) > 1:
