@@ -620,6 +620,28 @@ def _agent_design_counts(journal: list[Json], view: Json) -> Json:
     }  # fmt: skip
 
 
+#: a turn ended for good: not one that stopped to wait for the person's approval
+WAITING = "waiting_approval"
+
+
+async def _agent_settled(live: journey.Researcher, target: str, limit_s: float = 1800) -> None:
+    """Return when no assistant or critic turn of the Workspace is still running."""
+    waited = 0.0
+    while waited < limit_s:
+        rows = await live.records(target)
+        started = {r["payload"].get("turn_id") for r in rows if r["kind"] == "turn.started"}
+        ended = {
+            r["payload"].get("turn_id")
+            for r in rows
+            if r["kind"] == "turn.finished" and r["payload"].get("status") != WAITING
+        }
+        if not (started - ended - {None}):
+            return
+        # the whole record is read each time: not every few seconds
+        await asyncio.sleep(10)
+        waited += 10
+
+
 async def _agent_design(
     live: journey.Researcher,
     target: str,
@@ -641,7 +663,11 @@ async def _agent_design(
     current = None
     try:
         for _ in range(12):
+            # the platform continues a phase on its own: a prompt sent while that turn runs is
+            # refused, so the person waits for the agent to settle before saying more
+            await _agent_settled(live, target)
             await live.say(target, session, dataset, prompt)
+            await _agent_settled(live, target)
             phases = (await live.call("GET", f"{target}/phases"))["phases"]
             current = next(p for p in phases if p["current"])
             state.update(await _view(live, url))
