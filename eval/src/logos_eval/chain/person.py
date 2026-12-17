@@ -213,9 +213,11 @@ def fields(document: Json, chosen: Json, dictionary: Json, data: Json, table: by
             if (chosen.get("chain") or {}).get("theory_grounds")
             else "theory"
         },
-        "contrast": _sets(document, chosen, names, forbidden, outcome)
-        if kind == "predict"
-        else None or _contrast(kind, others, shape),
+        # nested sets of predictors when the hypotheses read them, else the comparison as before
+        "contrast": (
+            _sets(document, chosen, names, forbidden, outcome) if kind == "predict" else None
+        )
+        or _contrast(kind, others, shape),
     }
     outcome_shape = shape.get(outcome) or {}
     if outcome_shape.get("kind") == "binary":
