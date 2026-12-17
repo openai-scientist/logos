@@ -54,16 +54,6 @@ def _usable(data: DataFacts, column: str, field: str) -> list[Problem]:
                 message=f"{column} is measured after the outcome: using it would leak the answer.",
             )
         ]
-    if found.timing_open:
-        return [
-            Problem(
-                code="EX-ED-04",
-                field=field,
-                message=f"Whether {column} is known before the outcome is still an open question "
-                "in the data stage. Ask the data stage (request 'xin dữ liệu') or use another "
-                "column.",
-            )
-        ]
     return []
 
 
@@ -169,16 +159,6 @@ def check(
     elif qtype != "explore":
         problems += metric_problems(question, data, decisions, standard)
 
-    needs_sesoi = qtype in ("compare_groups", "predict", "compare_methods", "ablation", "forecast")
-    if needs_sesoi and decisions.sesoi is None and not decisions.sesoi_unknown:
-        problems.append(
-            Problem(
-                code="BR-ED-04",
-                field="sesoi",
-                message="Enter the smallest difference that matters, in the unit of the "
-                "outcome or metric, or answer 'I don't know'.",
-            )
-        )
     if decisions.sesoi_unknown:
         problems.append(
             Problem(
@@ -190,14 +170,6 @@ def check(
                 blocking=False,
             )
         )
-
-    if qtype in ("describe", "cluster") and decisions.target is None:
-        what = (
-            "the precision you need"
-            if qtype == "describe"
-            else "the stability a cluster must reach"
-        )
-        problems.append(Problem(code="BR-ED-04", field="target", message=f"Enter {what}."))
 
     if qtype == "compare_groups":
         if decisions.groups is None:

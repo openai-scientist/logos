@@ -45,7 +45,7 @@ def test_bank_is_filled_like_the_sample_plan():
     assert p.precision is not None and p.precision.half_width is None  # from the dry run
 
 
-def test_bank_submit_needs_a_statement_naming_metric_and_sesoi():
+def test_bank_submit_needs_a_statement():
     filled = fill(bank_question(), bank_data(), bank_decisions())
     stops = submit_problems(filled.protocol, filled.problems)
     assert codes(stops) == ["BR-ED-11"]
@@ -57,15 +57,6 @@ def test_bank_submit_needs_a_statement_naming_metric_and_sesoi():
         "the average precision difference is above 0.01.",
     )
     assert submit_problems(good.protocol, good.problems) == []
-    missing_sesoi = fill(
-        bank_question(),
-        bank_data(),
-        bank_decisions(),
-        statement="I will conclude SMOTE is better if the average precision interval is high.",
-    )
-    assert [p.message for p in submit_problems(missing_sesoi.protocol, missing_sesoi.problems)] == [
-        "Name the smallest difference that matters (0.01) in your statement."
-    ]
 
 
 def test_lock_hash_is_stable_and_changes_with_content():

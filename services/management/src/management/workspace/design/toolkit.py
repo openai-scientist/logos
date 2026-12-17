@@ -19,7 +19,6 @@ from logos_design import check as dry_check
 from logos_design import own
 from logos_design.explain import why
 from logos_design.model import OwnMethod
-from logos_design.phases import PLAN
 from logos_design.problems import DesignError
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -28,14 +27,12 @@ from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.projects.models import ProjectMembership
 from management.workspace.design import compute, decision, prepare, researcher, run, service
-from management.workspace.design.agent import DECIDED, PHASE
+from management.workspace.design.agent import DECIDED
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import (
     CAUSATION,
-    CORE,
     Actor,
     append_record,
-    parse,
     study_reads,
     study_writes,
 )
@@ -487,17 +484,12 @@ def design_toolkit(context) -> list[ToolSpec]:
             }
         )
 
-    field_phases = {
-        "outcome": "estimand", "groups": "estimand", "variables": "estimand",
-        "features": "estimand", "horizon": "estimand", "population": "estimand",
-        "intercurrent": "estimand", "primary_metric": "analysis", "arms": "analysis",
-        "feature_sets": "analysis", "missing_mechanism": "analysis", "target": "decision",
-        "sesoi_basis": "decision", "subgroups": "robustness",
-    }  # fmt: skip
-
     def _values(field, value_json, why_text):
-        if field not in field_phases or field not in SUGGESTIBLE:
-            raise Refused("The researcher owns SESOI and level. Choose a suggestible design field.")
+        if field not in SUGGESTIBLE:
+            raise Refused(
+                "field is one of: " + ", ".join(SUGGESTIBLE) + "; the SESOI is set with "
+                "design_propose_sesoi"
+            )
         if not why_text.strip():
             raise Refused("Give the reason for this decision.")
         try:
@@ -505,30 +497,11 @@ def design_toolkit(context) -> list[ToolSpec]:
         except json.JSONDecodeError as error:
             raise Refused("value_json is not JSON.") from error
 
-    async def _phase_for(db, expected):
-        from logos_data.objects import PhaseEntered
-
-        found = await db.scalars(
-            select(StudyRecord.payload)
-            .where(
-                StudyRecord.workspace_id == context.workspace_id,
-                StudyRecord.kind == PHASE,
-            )
-            .order_by(StudyRecord.seq.desc())
-        )
-        entry = next(
-            (item for body in found if isinstance(item := parse(body[CORE]), PhaseEntered)), None
-        )
-        current = entry.phase if entry is not None else PLAN.first
-        if expected != current:
-            raise Refused(f"This decision belongs to {expected}. The Workspace is in {current}.")
-
     async def _preview(design_id: str, field: str, value_json: str, why_text: str, refs: list[str]):
         values = _values(field, value_json, why_text)
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id)
             await _may_change(db, workspace, design)
-            await _phase_for(db, field_phases[field])
             after = decision.changed(design, values)
             result = await decision.compare(db, workspace, design, after)
             result.data["base_seq"] = design.revision
@@ -537,8 +510,6 @@ def design_toolkit(context) -> list[ToolSpec]:
     @tool(
         reads_outcome=False, changes_data=False, decision=True,
         title="Design decision for {field}", preview=_preview,
-        refuses=lambda arguments: "The researcher owns SESOI and level."
-        if arguments.get("field") in ("sesoi", "level") else None,
     )  # fmt: skip
     async def design_decide(
         design_id: str, field: str, value_json: str, why_text: str, refs: list[str]
@@ -548,7 +519,6 @@ def design_toolkit(context) -> list[ToolSpec]:
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
-            await _phase_for(db, field_phases[field])
             started = await db.get(StudyRecord, CAUSATION.get()) if CAUSATION.get() else None
             card = None
             if started is not None:
@@ -592,7 +562,6 @@ def design_toolkit(context) -> list[ToolSpec]:
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id)
             await _may_change(db, workspace, design)
-            await _phase_for(db, "lock")
             made = await _filled_or_refused(db, workspace.project_id, design)
         try:
             await critique_design(context.app_state, workspace, design, made, context.user_id)
@@ -617,7 +586,6 @@ def design_toolkit(context) -> list[ToolSpec]:
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
-            await _phase_for(db, "analysis")
             methods = list(design.decisions.own_methods) if design.decisions else []
             if any(m.id == method.id for m in methods):
                 raise Refused("This own-method ID is already declared.")
@@ -655,7 +623,6 @@ def design_toolkit(context) -> list[ToolSpec]:
                     context,
                     _load,
                     _may_change,
-                    _phase_for,
                 ),
             ]
         ),

@@ -22,7 +22,9 @@ def arm(arms: Decisions, standard: Standard, name: str) -> Arm | None:
             return Arm(name, factor, method.label, None, method.learns)
         return None
     if ident == "constant":
-        return Arm("model:constant", "model", "Constant (the share of positives or the mean)", None, False)
+        return Arm(
+            "model:constant", "model", "Constant (the share of positives or the mean)", None, False
+        )
     # Question names a model arm by the model alone
     return standard.arm(name) or (None if ":" in name else standard.arm(f"model:{name}"))
 
@@ -46,8 +48,6 @@ def plan_problems(decisions: Decisions, qtype: str) -> list[Problem]:
         message = "Only prediction and method comparisons can fit declared methods."
     elif decisions.feature_sets and sum(m.kind == "model" for m in decisions.own_methods) > 1:
         message = "A comparison of feature sets must use the same single model on every set."
-    elif set(decisions.own_method_confirmations) - {m.id for m in decisions.own_methods}:
-        message = "Only a declared method can be confirmed."
     else:
         return []
     return [Problem(code="EX-ED-38", field="own_methods", message=message)]

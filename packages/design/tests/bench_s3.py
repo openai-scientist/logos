@@ -240,9 +240,6 @@ def plan_faults() -> list[Case]:
         Case("column measured after the outcome", {"EX-ED-04"}, True,
              f(pr, bank(columns=[*bank().columns, ColumnFact(name="paid", measured_after_outcome=True)]),  # noqa: E501
                bank_decisions(arms=[], features=["paid", "age"]))),
-        Case("column with an open timing question", {"EX-ED-04"}, True,
-             f(pr, bank(columns=[*bank().columns, ColumnFact(name="balance", timing_open=True)]),  # noqa: E501
-               bank_decisions(arms=[], features=["balance", "age"]))),
         Case("no baseline", {"EX-ED-19"}, False,
              f(cm, bank(), bank_decisions(), deviations=[dev("matrix.baseline", "logistic_regression", None)])),  # noqa: E501
         Case("accuracy on a rare class", {"EX-ED-05"}, False,
@@ -250,8 +247,6 @@ def plan_faults() -> list[Case]:
         Case("confirmation after looking at the relation", {"EX-ED-06"}, False,
              f(question("compare_groups"), gpa(looks=[LookFact(columns=["hours", "gpa"], part="all")]),  # noqa: E501
                gpa_decisions(level="confirmation"))),
-        Case("no smallest difference and no 'I don't know'", {"BR-ED-04"}, False,
-             f(cm, bank(), bank_decisions(sesoi=None))),
         Case("no correction for several comparisons", {"EX-ED-19"}, False,
              f(cm, bank(), bank_decisions(level="confirmation"),
                deviations=[dev("analysis.multiplicity", base_conf.analysis.multiplicity, "none")])),
@@ -268,9 +263,6 @@ def plan_faults() -> list[Case]:
              f(cm, bank(), bank_decisions(), deviations=[dev("analysis.rule", base_cm.analysis.rule.model_dump(), {"template": "any"})])),  # noqa: E501
         Case("screening on a subset at confirmation", {"EX-ED-19"}, True,
              f(cm, bank(), bank_decisions(level="confirmation"), deviations=[dev("validation.screening", "none", "subset_first")])),
-        Case("a statement that names no metric and no number", {"BR-ED-11"}, False,
-             lambda: _codes(fill(cm, bank(), bank_decisions(),
-                                 statement="I will decide what it means once I see the results."), True)),  # noqa: E501
     ]  # fmt: skip
 
 

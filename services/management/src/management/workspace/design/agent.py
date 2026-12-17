@@ -25,9 +25,12 @@ DESIGN_AGENT_INSTRUCTIONS = (
     "through analysis, decision, robustness, dry run and lock. Make choices on this study's "
     "data: quantify measurable trade-offs with design_compute and cite the run in refs. "
     "Use design_decide for proposals with an impact preview and propose_phase_change when the "
-    "record supports the next phase. Ask the researcher for SESOI with its source and for the "
-    "level. If the researcher delegates SESOI, present it with design_propose_sesoi for approval. "
-    "The researcher owns both decisions and the lock. Keep sealed rows untouched. "
+    "record supports the next phase. Choose the SESOI with its source (design_propose_sesoi) "
+    "and the level (design_decide) yourself, say why in plain words, and let the researcher "
+    "change them. An exploration reads the development rows only: name that population in the "
+    "estimand, and tell the researcher in plain words that the sealed rows wait for a later "
+    "confirmation. "
+    "The researcher owns the lock. Keep sealed rows untouched. "
     "Use design_own_method if the menu cannot answer the question. Repair the run function "
     "within the dry_run_fixes budget. Preserve the plan. At lock, get independent critique, "
     "draft answers, draft the package with package_draft, keep or drop its contents and ask "
@@ -47,34 +50,6 @@ WORK = (
     facts.COMPUTE_LOOK,
     "design.request",
 )
-
-
-def _sesoi(decisions):
-    return tuple(decisions.get(key) for key in ("sesoi", "sesoi_basis", "sesoi_source"))
-
-
-def _researcher_sesoi(events, protocol) -> bool | None:
-    if protocol.analysis.rule.sesoi is None and protocol.question_type in (
-        "explore",
-        "describe",
-        "cluster",
-    ):
-        return True
-    value, _, source = _sesoi(protocol.decisions.model_dump())
-    if value is None and not protocol.decisions.sesoi_unknown:
-        return False
-    if value is not None and not source:
-        return False
-    for event in reversed(events):
-        if event.kind != DECIDED:
-            continue
-        if _sesoi(event.payload["decisions"]) != _sesoi(protocol.decisions.model_dump()):
-            break
-        if event.actor_kind == "user" and not event.payload.get("prefilled"):
-            return True
-        if event.payload.get("delegated") and event.payload.get("approved_by"):
-            return True
-    return False
 
 
 async def _member(db, workspace: Workspace, design, events) -> Member:
@@ -125,7 +100,6 @@ async def _member(db, workspace: Workspace, design, events) -> Member:
         problems=tuple(made.problems) if made is not None and locked is None else (),
         running=run.running(design),
         sealed=not bool(live.sealed and live.sealed.spent),
-        sesoi_by_researcher=_researcher_sesoi(records, protocol),
         reasons=(
             all(c.why.strip() for c in protocol.choices)
             and all(e.payload.get("why") and computes.intersection(e.payload.get("refs", []))

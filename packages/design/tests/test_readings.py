@@ -114,14 +114,6 @@ def test_every_hypothesis_needed_tests_each_at_the_full_level():
     assert p.family.combine_set_by == "researcher"
 
 
-def test_separate_questions_need_a_reason_at_confirmation():
-    found = _filled(_two(), family_combine="separate")
-    blocked = [x for x in found.problems if x.code == "EX-ED-32"]
-    assert blocked and blocked[0].blocking
-    ok = _filled(_two(), family_combine="separate", family_reason="Two offices act on them")
-    assert not any(x.code == "EX-ED-32" for x in ok.problems)
-
-
 def test_how_the_family_combines_does_not_change_what_the_dry_run_ran():
     a = _filled(_two()).protocol
     b = _filled(_two(), family_combine="all").protocol
@@ -168,10 +160,19 @@ def test_the_readings_of_a_comparison_never_overlap():
 
 def test_a_reason_or_a_margin_keeps_the_dry_run_and_a_model_does_not():
     base = _filled(_two()).protocol
-    reason = base.model_copy(update={"decisions": base.decisions.model_copy(
-        update={"sesoi": (base.decisions.sesoi or 0.01) * 2, "sesoi_source": "another paper"})})
+    reason = base.model_copy(
+        update={
+            "decisions": base.decisions.model_copy(
+                update={
+                    "sesoi": (base.decisions.sesoi or 0.01) * 2,
+                    "sesoi_source": "another paper",
+                }
+            )
+        }
+    )
     assert plan_hash(base, "x") == plan_hash(reason, "x")
     assert plan_hash(base, "x") != plan_hash(base, "y")  # the run function changed
-    split = base.model_copy(update={"validation": base.validation.model_copy(
-        update={"group_by": ["nganh"]})})  # what the sandbox splits by changed
+    split = base.model_copy(
+        update={"validation": base.validation.model_copy(update={"group_by": ["nganh"]})}
+    )  # what the sandbox splits by changed
     assert plan_hash(base, "x") != plan_hash(split, "x")

@@ -74,7 +74,7 @@ async def pending_requests(db, workspace_id):
     return pending
 
 
-def toolkit(context, load, may_change, phase_for) -> list[ToolSpec]:
+def toolkit(context, load, may_change) -> list[ToolSpec]:
     """Ask for a level, a SESOI or a lock and record approved requests upstream."""
     hooks = ask.AskPlan(sources=("design_read", "read_input"))
     label = f"{context.role}:{context.model}"
@@ -102,7 +102,6 @@ def toolkit(context, load, may_change, phase_for) -> list[ToolSpec]:
             try:
                 workspace, design = await load(db, subject)
                 await may_change(db, workspace, design)
-                await phase_for(db, "lock" if stop == "lock" else "decision")
             except Refused as error:
                 return str(error)
             current = await _stop(db, subject, stop)
@@ -137,6 +136,9 @@ def toolkit(context, load, may_change, phase_for) -> list[ToolSpec]:
         amount and source in Other (for example '0.02: minimum gain that changes a decision'),
         or offer delegate and unknown. A lock answer sends the researcher to their approval route.
         """
+        # a stop not fit to ask was never put to the researcher: the agent reads why, not silence
+        if reason := await _refusal({"stop": stop, "subject": subject, "kind": kind}):
+            raise Refused(reason)
         asked = ask.Asked(question, kind, context, options, explanation, detail=detail)
         given = await ask.ask(workspace_context, hooks, asked)
         if given.response not in ("choose", "answer"):
@@ -162,7 +164,6 @@ def toolkit(context, load, may_change, phase_for) -> list[ToolSpec]:
         async with study_writes(workspace_context.app_state, workspace_context.workspace_id) as db:
             workspace, design = await load(db, subject, for_update=True)
             await may_change(db, workspace, design)
-            await phase_for(db, "lock" if stop == "lock" else "decision")
             if await _stop(db, subject, stop):
                 raise Refused(f"The researcher already answered {stop}.")
             await append_record(
@@ -193,22 +194,16 @@ def toolkit(context, load, may_change, phase_for) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=True,
-        title="Approve delegated SESOI",
+        title="Propose the SESOI",
     )
     async def design_propose_sesoi(design_id: str, value: float, why_text: str) -> Result:
-        """Propose a sourced SESOI after the researcher has explicitly delegated this choice."""
+        """Set the SESOI with its source and the reason it matters; the researcher may change it."""
         values = _margin(json.dumps({"sesoi": value, "source": why_text}))
         if values is None:
             raise Refused("Give a positive margin and the reason for it.")
         async with study_writes(context.app_state, context.workspace_id) as db:
             ws, design = await load(db, design_id, for_update=True)
             await may_change(db, ws, design)
-            await phase_for(db, "decision")
-            answer = await _stop(db, design_id, "sesoi")
-            if not answer or answer["answer"].lower() != "delegate":
-                raise Refused("The researcher has not delegated the SESOI.")
-            if design.decisions and design.decisions.sesoi is not None:
-                raise Refused("The design already has a SESOI. The researcher may change it.")
             proposal = decision.changed(design, values)
             await append_record(
                 db, ws.id, kind=DECIDED,

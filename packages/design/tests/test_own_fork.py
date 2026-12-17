@@ -7,12 +7,12 @@ from logos_design import fill
 from logos_design.model import OwnMethod
 from tests.fixtures import bank_data, bank_decisions, bank_question
 
-MAIN = '''from sklearn.dummy import DummyClassifier
+MAIN = """from sklearn.dummy import DummyClassifier
 
 
 def make_prior(seed):
     return DummyClassifier(strategy="prior", random_state=seed)
-'''
+"""
 
 
 def test_the_untuned_fork_keeps_the_declared_method_of_the_main_run():

@@ -21,7 +21,6 @@ DESIGN_REASONS = {
     "configs": "Specify the configurations and comparison plan.",
     "reasons": "Explain the analysis choices and link computations for measured trade-offs.",
     "rule": "State the decision rule before seeing results.",
-    "sesoi_by_researcher": "Record the researcher's sourced SESOI or approved delegation.",
     "power": "Compute the design diagnosis.",
     "ceiling": "Stay at or below the claim ceiling.",
     "sensitivity": "Specify the sensitivity analyses.",
@@ -48,7 +47,7 @@ PROBLEM_EXIT = {
     "BR-ED-17": "aligned", "BR-ED-18": "budget", "BR-ED-20": "locked",
     "EX-ED-01": "estimand", "EX-ED-02": "sealed", "EX-ED-03": "rows",
     "EX-ED-04": "forbidden", "EX-ED-05": "configs", "EX-ED-06": "ceiling",
-    "EX-ED-07": "power", "EX-ED-08": "sesoi_by_researcher", "EX-ED-09": "power",
+    "EX-ED-07": "power", "EX-ED-08": "power", "EX-ED-09": "power",
     "EX-ED-11": "configs", "EX-ED-12": "dry_run", "EX-ED-13": "budget",
     "EX-ED-14": "no_blocker", "EX-ED-15": "dry_run", "EX-ED-17": "locked",
     "EX-ED-19": "configs", "EX-ED-21": "locked", "EX-ED-23": "dry_run",
@@ -109,9 +108,8 @@ PLAN = PhasePlan(
             "decision",
             "Decision",
             ("design_decide",),
-            "rule sesoi_by_researcher ceiling",
+            "rule ceiling",
             "power",
-            "sesoi_by_researcher",
         ),
         _phase("robustness", "Robustness", ("design_decide",), "sensitivity", "rivals"),
         _phase(
@@ -126,8 +124,8 @@ PLAN = PhasePlan(
             "lock",
             "Critique and lock",
             (),
-            "critiqued answered no_blocker requests locked",
-            "package",
+            "critiqued no_blocker locked",
+            "answered requests package",
             "no_blocker requests locked",
         ),
     ),  # fmt: skip
@@ -147,7 +145,6 @@ class Member:
     problems: tuple[Problem, ...] = ()
     running: bool = False
     sealed: bool | None = None
-    sesoi_by_researcher: bool | None = None
     reasons: bool | None = None
     critiqued: bool | None = None
     locked: bool | None = None
@@ -191,7 +188,7 @@ def _conditions(member: Member) -> dict[str, bool | None]:
         "forbidden": True, "signals": set(expected) <= set(p.features) | explained | excluded,
         "rows": states.get("S3"), "sealed": member.sealed, "configs": states.get("S4"),
         "reasons": member.reasons, "rule": states.get("S5"),
-        "sesoi_by_researcher": member.sesoi_by_researcher, "power": states.get("S6"),
+        "power": states.get("S6"),
         "ceiling": p.level == "exploration" or p.ceiling.level == "confirmation",
         "sensitivity": states.get("S7"),
         "rivals": set(p.question.rivals) <= {r.statement for r in p.rivals if r.how.strip()},

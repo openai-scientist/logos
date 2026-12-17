@@ -68,7 +68,6 @@ def _complete():
         p,
         status="committed",
         sealed=True,
-        sesoi_by_researcher=True,
         reasons=True,
         critiqued=True,
         locked=True,

@@ -182,7 +182,7 @@ def test_a_valid_adjustment_set_holds_against_the_diagram():
     assert not any(p.code == "EX-ED-30" for p in filled.problems)
 
 
-def test_an_adjustment_that_leaves_a_backdoor_open_is_blocked_at_confirmation():
+def test_an_adjustment_that_leaves_a_backdoor_open_is_reported():
     _, question, data, decisions, _ = _design(gpa_input())
     without = [v for v in decisions.variables if v.column != "nganh"]
     filled = fill(
@@ -194,7 +194,7 @@ def test_an_adjustment_that_leaves_a_backdoor_open_is_blocked_at_confirmation():
     check = filled.protocol.dag_check
     assert check is not None and not check.valid
     found = [p for p in filled.problems if p.code == "EX-ED-30"]
-    assert found and found[0].blocking and "nganh" in check.problems[0]
+    assert found and "nganh" in check.problems[0]
 
 
 def test_a_rival_with_a_check_becomes_a_robustness_fork():

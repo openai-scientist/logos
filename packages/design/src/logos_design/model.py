@@ -311,8 +311,6 @@ class Decisions(_Strict):
             raise ValueError("a smallest difference and 'I don't know' cannot both be given")
         if len({m.id for m in self.own_methods}) != len(self.own_methods):
             raise ValueError("each own method needs a unique ID")
-        if any(len(reason.strip()) < 20 for reason in self.own_method_confirmations.values()):
-            raise ValueError("confirmation of an own method needs a specific reason")
         return self
 
 

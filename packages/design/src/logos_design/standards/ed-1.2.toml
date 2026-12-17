@@ -181,8 +181,8 @@ single_holdout_small = "Too few rows: one held-out part gives a very wide error 
 [tests]
 repeated_kfold = "corrected_resampled_t"
 group_kfold = "corrected_resampled_t"
-rolling_origin = "spread_over_origins"
-rolling_origin_grouped = "spread_over_origins"
+rolling_origin = "corrected_resampled_t"
+rolling_origin_grouped = "corrected_resampled_t"
 sealed_part = "paired_bootstrap_on_sealed"
 registered = "registered_method_ci"
 describe = "design_based_ci"
@@ -191,7 +191,6 @@ explore = "fdr_screen"
 
 [tests.why]
 corrected_resampled_t = "Folds share training rows, so a plain t-test understates the variance; the corrected test (Nadeau and Bengio 2003) does not."
-spread_over_origins = "Few time origins: report the difference at each origin and its spread; the confirmation decides."
 paired_bootstrap_on_sealed = "One scoring of the sealed rows; the bootstrap of the paired difference gives its interval."
 registered_method_ci = "The interval of the estimate from the registered method."
 design_based_ci = "An interval that follows the sampling design and its weights (Lumley 2010)."
@@ -617,14 +616,6 @@ interval = "95% percentile interval of the paired difference over bootstrap draw
 source = "Efron & Tibshirani 1993"
 executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
 
-[estimators.spread_over_origins]
-name = "Comparison of configurations over a few origins"
-model = "Each configuration fitted on the rows before each origin only, every step that learns fitted there"
-contrast = "The primary metric on the rows after each origin; the difference to the one it is compared with at each origin, and their mean"
-interval = "The lowest and highest difference over the origins: a spread, not an interval of confidence and no test"
-source = "Hyndman & Athanasopoulos 2021"
-executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
-
 # --- the tables of the report (STROBE; Gamble et al. 2017) ------------------------------------------
 
 [tables.characteristics_groups]
@@ -810,8 +801,8 @@ continuous = ["residuals"]
 [deviations.tests]
 repeated_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
 group_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
-rolling_origin = ["spread_over_origins"]
-rolling_origin_grouped = ["spread_over_origins"]
+rolling_origin = ["corrected_resampled_t", "bayesian_correlated_t"]
+rolling_origin_grouped = ["corrected_resampled_t", "bayesian_correlated_t"]
 sealed_part = ["paired_bootstrap_on_sealed", "registered_method_ci"]
 none = ["registered_method_ci", "design_based_ci"]
 none_blind = ["registered_method_ci", "design_based_ci"]

@@ -199,11 +199,6 @@ def _folds_summary(metric: str | None, v: Validation) -> str:
             f"differences over the {planned} development folds are a lead read before it; the "
             "two are never combined"
         )
-    if v.scheme.startswith("rolling"):
-        return (
-            f"The difference in {metric or 'the metric'} at each of {planned} origins, its mean "
-            "and its spread over them, which is no test"
-        )
     return (
         f"The mean over {planned} test folds of the difference in {metric or 'the metric'}, with "
         "an interval corrected for overlapping training sets"
@@ -313,15 +308,6 @@ def variables(
                 ground="Keeps a unit's rows on one side of every split."
                 if name in validation.group_by
                 else "Orders the rows in time: the past trains, the future tests.",
-            )
-        elif c.timing_open and question.question_type in PREDICTIVE:
-            row = VariableRow(
-                column=name,
-                use="excluded",
-                timing="open",
-                by="data_stage",
-                ground="The data stage could not say when it was measured: left out until that "
-                "is answered.",
             )
         else:
             row = VariableRow(
@@ -494,11 +480,7 @@ def rivals(question: QuestionFacts, data: DataFacts) -> tuple[list[Rival], list[
     # open: adjusting for an outcome's descendant, or restricting on it, cannot tell a rival apart
     # (Kapoor & Narayanan 2023; Tennant et al. 2021). A negative control outcome is read as an
     # outcome, so it only needs to exist.
-    names = {
-        c.name
-        for c in data.columns
-        if not (c.forbidden or c.measured_after_outcome or c.timing_open)
-    }
+    names = {c.name for c in data.columns if not (c.forbidden or c.measured_after_outcome)}
     outcomes = {c.name for c in data.columns}
     specs = (question.hypothesis or {}).get("rivals") or [
         {"statement": r, "check": {"kind": "none"}} for r in question.rivals

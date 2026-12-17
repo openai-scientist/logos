@@ -131,7 +131,7 @@ def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[s
         for c in data.columns
         if c.name != outcome
         and c.role in PREDICTOR_ROLES
-        and not (c.forbidden or c.measured_after_outcome or c.timing_open)
+        and not (c.forbidden or c.measured_after_outcome)
     ]
 
 
@@ -688,7 +688,7 @@ def fill(
                 field="level",
                 message=f"Only {data.rows} rows: below {s.defaults['min_rows']}, a design is an "
                 "exploration only.",
-                blocking=level == "confirmation",
+                blocking=False,
             )
         )
         level = "exploration"
@@ -714,9 +714,8 @@ def fill(
     ]
     if held_back and qtype in PREDICTIVE:
         limits.append(
-            f"{len(held_back)} columns are left out of every model because the data stage did "
-            f"not settle when they are measured: {', '.join(held_back)}. Answer their timing in "
-            "the data Workspace and publish a new revision to use them."
+            f"{len(held_back)} columns are used on the assumption that they are known before the "
+            f"outcome, which the data stage did not confirm: {', '.join(held_back)}."
         )
 
     matrix = _matrix(question, data, decisions, s)
@@ -809,7 +808,7 @@ def fill(
                 field="precision",
                 message=found.note
                 + " Choose: move to exploration, compare fewer arms, or ask for more data.",
-                blocking=level == "confirmation",
+                blocking=False,
             )
         )
 
@@ -907,26 +906,10 @@ def fill(
                 field="variables",
                 message="The adjustment set does not hold against the hypothesis's causal "
                 "diagram: " + dag_found.problems[0],
-                blocking=level == "confirmation",
+                blocking=False,
             )
         )
     if nine:
-        problems += _nine_step_problems(qtype, level, decisions, found_diagnosis)
-        if (
-            family is not None
-            and family.combine == "separate"
-            and not (family_reason or "").strip()
-        ):
-            problems.append(
-                Problem(
-                    code="EX-ED-32",
-                    field="family",
-                    message="Reading the hypotheses of the family as separate questions, with no "
-                    "correction across them, needs a reason: say why no claim is made from the "
-                    "family as a whole.",
-                    blocking=level == "confirmation",
-                )
-            )
         if found_diagnosis.adequate is False:
             problems.append(
                 Problem(
@@ -1184,18 +1167,6 @@ def _science(
         uses.setdefault(c, "feature")
     problems: list[Problem] = []
     missing = science.missing_plan(question, data, d, uses, agg.missing if agg else None, s)
-    if science.needs_mechanism(missing, s):
-        problems.append(
-            Problem(
-                code="EX-ED-33",
-                field="missing_mechanism",
-                message=f"{missing.largest:.0%} of a column the plan reads is missing: say why "
-                "values are missing (completely at random, at random given other columns, or "
-                "because of the missing value itself), so the plan can say what its result "
-                "rests on.",
-                blocking=confirming,
-            )
-        )
     found_balance = science.balance(question, adjust_for, agg.balance if agg else None, s)
     if found_balance is not None and found_balance.verdict == "severe":
         problems.append(
@@ -1219,15 +1190,6 @@ def _science(
         baseline,
         s,
     )
-    if size is not None and not size.enough:
-        problems.append(
-            Problem(
-                code="EX-ED-35",
-                field="sample_size",
-                message=size.text,
-                blocking=confirming and qtype == "predict",
-            )
-        )
     known = {c.name: c for c in data.columns}
     for g in d.subgroups:
         col = known.get(g.column)
@@ -1238,8 +1200,6 @@ def _science(
             bad = "is the outcome"
         elif col.forbidden or col.measured_after_outcome:
             bad = "is measured after time zero or may not be used"
-        elif col.timing_open:
-            bad = "has an open question on when it is measured"
         if bad:
             problems.append(
                 Problem(
@@ -1278,46 +1238,6 @@ def _science(
         "estimator": science.estimator(question, data, d, adjust_for, analysis.test, s),
     }
     return found, problems
-
-
-def _nine_step_problems(qtype: str, level: str, d: Decisions, found: Diagnosis) -> list[Problem]:
-    """What the nine steps ask of a confirmation: what the researcher knew of the data (step 3)
-    and where the smallest difference comes from (step 5). At exploration they are warnings."""
-    confirming = level == "confirmation"
-    out: list[Problem] = []
-    if not (d.known_before and d.known_before.strip()):
-        out.append(
-            Problem(
-                code="EX-ED-26",
-                field="known_before",
-                message="Say what you knew of these data before this plan (papers, reports, "
-                "tables you saw), or that you knew nothing else: a confirmation on existing data "
-                "needs it (Van den Akker et al. 2021).",
-                blocking=confirming,
-            )
-        )
-    if d.sesoi is not None and d.sesoi_basis is None:
-        out.append(
-            Problem(
-                code="EX-ED-27",
-                field="sesoi_basis",
-                message="Say where the smallest difference comes from: a published effect, what "
-                "a user would act on, what the data can detect, or a named convention (Lakens, "
-                "Scheel & Isager 2018).",
-                blocking=confirming,
-            )
-        )
-    if confirming and qtype in PREDICTIVE and found.method == "pending":
-        out.append(
-            Problem(
-                code="EX-ED-28",
-                field="diagnosis",
-                message="Run the diagnosis before submitting a confirmation: it tells whether "
-                "the design can detect the smallest difference that matters.",
-                blocking=False,
-            )
-        )
-    return out
 
 
 def _execution(qtype: str, level: str, s: Standard) -> ExecutionContract:

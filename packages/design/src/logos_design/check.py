@@ -477,7 +477,7 @@ def leakage(
         c
         for c in protocol.features
         if (found := protocol.data.column(c)) is not None
-        and (found.forbidden or found.measured_after_outcome or found.timing_open)
+        and (found.forbidden or found.measured_after_outcome)
     ]
     outcome = protocol.decisions.outcome or protocol.data.outcome
     if bad or (outcome and outcome in facts.get("features", [])):

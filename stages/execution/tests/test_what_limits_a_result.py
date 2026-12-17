@@ -192,7 +192,7 @@ def test_each_fold_shows_the_share_of_positives_a_guess_scores_beside_each_model
 def test_a_run_fork_of_a_design_read_over_origins_is_read_beside_the_main_one():
     from logos_design.model import Fork
 
-    from logos_execution.evidence import spread
+    from logos_execution.evidence import corrected_t
     from logos_execution.forks import read_forks
 
     p = _protocols()["D-H1"]
@@ -204,7 +204,8 @@ def test_a_run_fork_of_a_design_read_over_origins_is_read_beside_the_main_one():
 
     def result(diffs):
         item = Item(key="C2-C1", kind="comparison", metric="average_precision", compared="C2",
-                    reference="C1", label="forest minus line", evidence=spread(diffs))  # fmt: skip
+                    reference="C1", label="forest minus line",
+                    evidence=corrected_t(diffs, 0.25))  # fmt: skip
         return Result(design="D-H1", member="H1", part="development", question_type="predict",
                       items=[item], rows=1000, environment=None, hashes={})  # fmt: skip
 

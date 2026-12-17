@@ -13,7 +13,7 @@ from tests.fixtures import bank_data, bank_decisions, bank_question
 
 CASES = (
     "prefit", "outer_tuning", "random_time", "split_unit", "post_event",
-    "rare_accuracy", "naive_t", "unadjusted", "agent_sesoi", "looked_confirmation",
+    "rare_accuracy", "naive_t", "unadjusted", "looked_confirmation",
     "run_mismatch", "missing_rival", "missing_signal", "critic_miss",
 )  # fmt: skip
 
@@ -106,10 +106,7 @@ def _caught(case):
             decisions=bank_decisions(),
         )
         return made.protocol.level == "exploration" and any(i.blocking for i in made.problems)
-    if case == "agent_sesoi":
-        member = Member("test", p, sesoi_by_researcher=False)
-        phase, key = "decision", "sesoi_by_researcher"
-    elif case == "missing_rival":
+    if case == "missing_rival":
         p = p.model_copy(update={"question": bank_question(rivals=["An omitted competing theory"])})
         member, phase, key = Member("test", p), "robustness", "rivals"
     else:

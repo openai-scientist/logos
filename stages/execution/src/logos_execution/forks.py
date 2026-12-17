@@ -242,9 +242,7 @@ def read_forks(
         if got is None:
             out.append(ForkReading(**base, why="Its run gave no result."))
             continue
-        # a spread over ordered origins is no test, yet it is read beside the main one as the
-        # main one is read: leaving it out dropped every run fork of a design read in time order
-        tested = [i for i in got.items if i.evidence.tested or i.kind == "comparison"]
+        tested = [i for i in got.items if i.evidence.tested]
         decisions = decide(
             [Claimed(key=i.key, design=design, member=member, rule=rule, evidence=i.evidence)
              for i in tested],

@@ -98,14 +98,6 @@ async def family_members(db: AsyncSession, workspace: Workspace, key: str) -> li
 async def hand_on(
     db: AsyncSession, app_state, workspace: Workspace, key: str, *, actor_user_id: UUID
 ) -> StudyRecord:
-    from management.workspace.design.researcher import pending_requests
-
-    if pending := await pending_requests(db, workspace.id):
-        raise APIError(
-            409,
-            "DESIGN_REQUEST_OPEN",
-            "Resolve or limit the pending Design requests: " + ", ".join(pending) + ".",
-        )
     members = await family_members(db, workspace, key)
     family = members[0].question.family
     if family is not None:
