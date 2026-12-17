@@ -470,16 +470,18 @@ def signals(folder: Path, batons: dict[str, Json | None]) -> list[str]:
         else:
             steps.append(_carried(column, model) or ("–" if lost else "mất"))
         strength = max(values["value"], 1 - values["value"]) if auc else values["value"]
-        rows.append((auc, strength, column, shown, steps))
+        within = (block.get("within_order") or {}).get("median")
+        inside = "–" if within is None else f"{within:.2f}"
+        rows.append((auc, strength, column, shown, steps, inside))
     rows.sort(key=lambda r: (not r[0], -r[1]))
 
     out = [
-        f"  {'#':>2} {'cột':<16} {'độ mạnh':<9} {'Data':<24} {'Question':<11} "
+        f"  {'#':>2} {'cột':<16} {'độ mạnh':<9} {'trong khối':<10} {'Data':<24} {'Question':<11} "
         f"{'Design':<17} Execution"
     ]
-    for rank, (_, _, column, shown, steps) in enumerate(rows, 1):
+    for rank, (_, _, column, shown, steps, inside) in enumerate(rows, 1):
         out.append(
-            f"  {rank:>2} {column:<16} {shown:<9} {steps[0][:24]:<24} "
+            f"  {rank:>2} {column:<16} {shown:<9} {inside:<10} {steps[0][:24]:<24} "
             f"{steps[1]:<11} {steps[2]:<17} {steps[3]}"
         )
     usable = [r for r in rows if not r[4][0].startswith("cấm")]
@@ -502,6 +504,11 @@ def signals(folder: Path, batons: dict[str, Json | None]) -> list[str]:
         )
     out.append(
         "  cột số xếp theo AUC, rồi cột phân loại theo V: hai thang khác nhau, không so chéo"
+    )
+    out.append(
+        "  trong khối: trung vị độ mạnh đo lại trong 5 khối dòng liền nhau theo thứ tự tệp; "
+        "gần 0.50 (AUC) hay 0.00 (V) là cột chỉ đánh dấu thời điểm, model chấm trên khối sau "
+        "không dùng được"
     )
     return out
 
