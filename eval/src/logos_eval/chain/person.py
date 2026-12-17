@@ -335,11 +335,26 @@ def decisions(view: Json, standard: Json) -> Json:
     # the highest level the platform allows on this data and question; a look at the outcome on
     # the exploration rows does not spend the sealed ones, the platform's ceiling says what does
     made["level"] = "confirmation" if sealed and ceiling == "confirmation" else "exploration"
-    value = SESOI.get(str(made.get("primary_metric")))
+    value = named_margin(view)
+    if value is None:
+        value = SESOI.get(str(made.get("primary_metric")))
     if made.get("sesoi") is None and value is not None:
         made["sesoi"], made["sesoi_unknown"] = value, False
         made.setdefault("sesoi_basis", None)
     return made
+
+
+#: a margin as the hypothesis writes it: 0.01 or 0,01
+MARGIN = re.compile(r"(?<![\d.,])0[.,](\d{1,3})(?![\d])")
+
+
+def named_margin(view: Json) -> float | None:
+    """The one margin the approved hypothesis names in its words, which the person who approved
+    it answers when Design asks; None when it names none or several."""
+    h = ((view.get("question") or {}).get("hypothesis")) or {}
+    text = " ".join(str(h.get(k) or "") for k in ("statement", "prediction", "falsification"))
+    found = {float("0." + m) for m in MARGIN.findall(text)}
+    return found.pop() if len(found) == 1 else None
 
 
 def population(view: Json) -> str:

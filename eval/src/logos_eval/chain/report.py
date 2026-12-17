@@ -307,7 +307,8 @@ def _sums(archive: Path) -> tuple[bool, str]:
 
 def _why(leg: Json) -> tuple[str, str]:
     stopped = leg["result"].get("stopped") or {}
-    why = stopped.get("why") or _get(leg["error"], "said") or "không ghi lý do"
+    refused = (leg["result"].get("refusals") or [None])[-1]
+    why = stopped.get("why") or _get(leg["error"], "said") or refused or "không ghi lý do"
     at = stopped.get("step") or ", ".join(_get(leg["error"], "at") or []) or "–"
     with contextlib.suppress(ValueError, TypeError, AttributeError):
         why = json.loads(why).get("message") or why

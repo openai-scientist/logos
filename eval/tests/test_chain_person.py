@@ -26,3 +26,12 @@ def test_one_set_or_sets_that_do_not_nest_make_none():
     assert _sets(_doc(["age", "job"], ["age", "pdays"]), {}, NAMES, {}, "y") is None
     # a forbidden column is no part of a set
     assert _sets(_doc(["age", "duration"], ["age"]), {}, NAMES, {"duration": "after"}, "y") is None
+
+
+def test_the_person_answers_the_margin_the_hypothesis_they_approved_names():
+    from logos_eval.chain.person import named_margin
+
+    named = {"question": {"hypothesis": {"statement": "AP beats the share by at least 0,01."}}}
+    assert named_margin(named) == 0.01
+    several = {"question": {"hypothesis": {"prediction": "0.01", "falsification": "below 0.02"}}}
+    assert named_margin(several) is None and named_margin({}) is None
