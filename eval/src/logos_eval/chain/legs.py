@@ -624,10 +624,21 @@ def _agent_design_counts(journal: list[Json], view: Json) -> Json:
 WAITING = "waiting_approval"
 
 
-async def _agent_settled(live: journey.Researcher, target: str, limit_s: float = 1800) -> None:
-    """Return when no assistant or critic turn of the Workspace is still running."""
+async def _agent_settled(
+    live: journey.Researcher,
+    target: str,
+    limit_s: float = 1800,
+    session: str | None = None,
+    dataset: str = "",
+) -> None:
+    """Return when no assistant or critic turn of the Workspace is still running. A turn the
+    platform continued on its own and that stops for approval is decided by the person, as in
+    any turn: else the wait never ends."""
     waited = 0.0
     while waited < limit_s:
+        if session is not None and (await live.call("GET", session)).get("status") == WAITING:
+            await live.resume(target, session, dataset)
+            continue
         rows = await live.records(target)
         started = {r["payload"].get("turn_id") for r in rows if r["kind"] == "turn.started"}
         ended = {
@@ -653,6 +664,8 @@ async def _agent_design(
 ) -> Json:
     """Drive the Design Workspace through researcher decisions and phase changes."""
     session = await live.session(target, mode="auto")
+    made["session"] = session
+    made["dataset"] = dataset
     state = dict(view)
     live.decider = person.design_decider(state, standard)
     prompt = (
@@ -665,9 +678,9 @@ async def _agent_design(
         for _ in range(12):
             # the platform continues a phase on its own: a prompt sent while that turn runs is
             # refused, so the person waits for the agent to settle before saying more
-            await _agent_settled(live, target)
+            await _agent_settled(live, target, session=session, dataset=dataset)
             await live.say(target, session, dataset, prompt)
-            await _agent_settled(live, target)
+            await _agent_settled(live, target, session=session, dataset=dataset)
             phases = (await live.call("GET", f"{target}/phases"))["phases"]
             current = next(p for p in phases if p["current"])
             state.update(await _view(live, url))
@@ -775,6 +788,8 @@ async def design(leg: journey.Leg, baton: Json, ctx: Json, made: Json) -> str:
         "base": base,
         "workspace": target,
         "level": (view.get("decisions") or {}).get("level"),
+        "session": made.get("session"),
+        "dataset": made.get("dataset", ""),
     }
     return "package"
 
@@ -803,7 +818,10 @@ async def lock(leg: journey.Leg, baton: Json, submitted: Json, made: Json) -> st
     handed = await live.call("POST", hand_on)
     leg.keep("handed", handed)
     # the agent answers the lock in a turn of its own: the Run is closed once that turn is over
-    await _agent_settled(live, target)
+    # a turn it stops for approval is decided as any other: else the lock waits on it forever
+    await _agent_settled(
+        live, target, session=submitted.get("session"), dataset=submitted.get("dataset", "")
+    )
     run_id = await finish_run(live, target)
     made["handed"] = handed
     made["baton"] = {
