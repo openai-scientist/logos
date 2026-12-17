@@ -225,7 +225,11 @@ def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
     least, most = HYPOTHESES[question.family]
     problems = []
     if not least <= len(mine) <= most:
-        where = f": propose them on {question.id} ({question.text[:120]!r})" * (len(mine) < least)
+        # both ways out, so a question added late is not left standing alone
+        where = (
+            f": propose them on {question.id} ({question.text[:120]!r}) in the hypothesis phase, "
+            "or withdraw that question if it does not stand on its own"
+        ) * (len(mine) < least)
         problems.append(
             f"a {question.family} question holds {least} to {most} hypotheses, not {len(mine)}"
             + where
