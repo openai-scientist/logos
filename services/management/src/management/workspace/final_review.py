@@ -97,6 +97,7 @@ async def _events(db, workspace_id, run):
         .where(
             StudyRecord.workspace_id == workspace_id,
             StudyRecord.seq > run.start_seq,
+            StudyRecord.run_id == run.id,
             StudyRecord.kind.in_((STARTED, ENDED)),
         )
         .order_by(StudyRecord.seq)
@@ -402,7 +403,7 @@ def toolkit(context) -> list[ToolSpec]:
     async def _running_review(workspace) -> bool:
         """Wait for the review code started in the background; False when none runs."""
         if workspace.kind == "data":
-            task = critic.critics_of(app_state).tasks.get(workspace_id)
+            task = await critic.critics_of(app_state).task_for(app_state, workspace_id)
         else:
             task = background_of(app_state).tasks.get(workspace_id)
         if task is None:

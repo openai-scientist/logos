@@ -25,10 +25,10 @@ from logos_design.standard import load, standard_of
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import runs
 from management.workspace.configuration import agent_model
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import study_reads, study_writes
+from management.workspace.run_scope import selected_run_id
 from management.workspace.screen import (  # noqa: F401 - the design's routes take them from here
     READ_AS_CONTEXT,
     Ask,
@@ -37,6 +37,7 @@ from management.workspace.screen import (  # noqa: F401 - the design's routes ta
     researcher_lines,
     short,
 )
+from management.workspace.session_scope import current_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -118,85 +119,102 @@ def phase_reader(context, step: str):
     return phase
 
 
+async def _design_session(db, workspace: Workspace, user_id: UUID, design_id: str) -> AgentSession:
+    query = select(AgentSession).where(
+        AgentSession.workspace_id == workspace.id,
+        AgentSession.created_by == user_id,
+        AgentSession.design_id == design_id,
+        AgentSession.role == "assistant",
+    )
+    row = await db.scalar(
+        (await current_sessions(db, workspace.id, query))
+        .order_by(AgentSession.created_at.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    if row is None:
+        row = AgentSession(
+            workspace_id=workspace.id,
+            run_id=await selected_run_id(db, workspace.id),
+            role="assistant",
+            status="idle",
+            created_by=user_id,
+            design_id=design_id,
+        )
+        db.add(row)
+        await db.flush()
+    elif row.status == "waiting_approval":
+        raise APIError(
+            409,
+            "APPROVAL_WAITING",
+            "The assistant waits for your approval of a change: approve or reject it first.",
+        )
+    elif row.status == "running":
+        raise APIError(409, "SESSION_BUSY", "The assistant is still answering.")
+    return row
+
+
 async def session_for(
     app_state, workspace: Workspace, user_id: UUID, design_id: str
 ) -> AgentSession:
-    """The researcher's conversation about this design. Refused while a turn is pending."""
+    """Return a design session for callers that do not start a turn."""
+    from management.workspace.turns import require_active_run
+
     async with study_writes(app_state, workspace.id) as db:
-        await db.get(Workspace, workspace.id, with_for_update=True)
-        row = await db.scalar(
-            select(AgentSession)
-            .where(
-                AgentSession.workspace_id == workspace.id,
-                AgentSession.created_by == user_id,
-                AgentSession.design_id == design_id,
-                AgentSession.role == "assistant",
-            )
-            .order_by(AgentSession.created_at.desc())
-            .limit(1)
-        )
-        if row is None:
-            row = AgentSession(
-                workspace_id=workspace.id,
-                role="assistant",
-                status="idle",
-                created_by=user_id,
-                design_id=design_id,
-            )
-            db.add(row)
-            await db.flush()
-        elif row.status == "waiting_approval":
-            raise APIError(
-                409,
-                "APPROVAL_WAITING",
-                "The assistant waits for your approval of a change: approve or reject it first.",
-            )
-        elif row.status == "running":
-            raise APIError(409, "SESSION_BUSY", "The assistant is still answering.")
-        return row
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        await require_active_run(db, held)
+        return await _design_session(db, held, user_id, design_id)
 
 
 async def start(
     app_state,
     workspace: Workspace,
-    session: AgentSession,
+    session: AgentSession | None,
     user_id: UUID,
     text: str,
     *,
     step: str | None = None,
     base_seq: int | None = None,
     title: str = "Design assistant",
-) -> str:
+    design_id: str | None = None,
+) -> str | tuple[str, UUID]:
     """Start a turn of the session on ``text`` in the background, as the workspace's own route
     does: within the project's budget, inside a Run. ``step`` and ``base_seq`` are a design
     session's: a session of no design goes on with the whole Workspace's record."""
     from management.workspace.turns import (
         ensure_turn_allowed,
         make_runtime,
+        mark_running,
+        require_active_run,
         set_running,
         turns_of,
     )
 
     async with study_reads(app_state, workspace.id) as db:
+        await require_active_run(db, workspace)
         await ensure_turn_allowed(app_state, db, workspace.project_id)
-    session = await set_running(
-        app_state,
-        workspace.id,
-        session.id,
-        waiting=False,
-        design_step=step,
-        design_base_seq=base_seq,
-    )
+    if design_id is not None:
+        async with study_writes(app_state, workspace.id) as writes:
+            held = await writes.get(Workspace, workspace.id, with_for_update=True)
+            await require_active_run(writes, held)
+            session = await _design_session(writes, held, user_id, design_id)
+            mark_running(
+                app_state, session, waiting=False, design_step=step, design_base_seq=base_seq
+            )
+    else:
+        assert session is not None
+        session = await set_running(
+            app_state,
+            workspace.id,
+            session.id,
+            waiting=False,
+            design_step=step,
+            design_base_seq=base_seq,
+            run_actor=user_id,
+            run_title=title,
+        )
     try:
         await agent_model(app_state, workspace.id, Role(session.role))
-        async with study_writes(app_state, workspace.id) as writes:
-            await runs.ensure_open(
-                writes,
-                app_state,
-                await writes.get(Workspace, workspace.id, with_for_update=True),
-                actor_user_id=user_id,
-                title=title,
-            )
         runtime = await make_runtime(app_state, workspace, session, user_id)
     except BaseException:
         async with study_writes(app_state, workspace.id) as writes:
@@ -212,7 +230,8 @@ async def start(
         turn_id=session.turn_id,
         own=session.design_id is not None,
     )
-    return str(session.turn_id)
+    turn_id = str(session.turn_id)
+    return (turn_id, session.id) if design_id is not None else turn_id
 
 
 def fix_text(design, dry: dict[str, Any], attempt: int, allowed: int) -> str:
@@ -273,16 +292,17 @@ async def fix_dry_run(app_state, workspace_id: UUID, design_id: str, user_id: UU
     if failed >= allowed:
         return None
     try:
-        session = await session_for(app_state, workspace, user_id, design_id)
-        return await start(
+        turn_id, _ = await start(
             app_state,
             workspace,
-            session,
+            None,
             user_id,
             fix_text(design, dry, failed, allowed),
             step="S8" if nine(standard) else "B5",
             base_seq=design.revision,
+            design_id=design_id,
         )
+        return turn_id
     except APIError as refused:
         logger.info("dry run fix not started: %s", refused.code)
         return None

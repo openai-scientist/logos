@@ -42,7 +42,7 @@ from management.core.sessions import (
 from management.db.session import get_db
 from management.workspace.configuration import follow_mode
 from management.workspace.models import Workspace
-from management.workspace.runs import open_run
+from management.workspace.runs import runs_of
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}", tags=["configuration"])
@@ -134,7 +134,9 @@ class Place:
             return []
         found = []
         for workspace in await self.under(db):
-            if (run := await open_run(db, workspace.id)) is not None:
+            for run in await runs_of(db, workspace.id):
+                if run.finished is not None:
+                    continue
                 found.append(
                     {"workspace_id": str(workspace.id), "run_id": run.id, "number": run.number}
                 )

@@ -69,7 +69,9 @@ from management.workspace.record import (
 from management.workspace.record import (
     object_id as record_object_id,
 )
+from management.workspace.run_scope import data_floor, selected_run_id
 from management.workspace.runs import instructions_for, open_run, turn_key
+from management.workspace.session_scope import session_is_current
 from management.workspace.skill_context import skill_source
 
 logger = logging.getLogger("management.workspace.turns")
@@ -178,6 +180,7 @@ async def continuation(
     )
     query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
+        query = query.where(StudyRecord.seq > await data_floor(db, workspace_id))
         rows = (await db.execute(query.order_by(StudyRecord.seq.desc()).limit(400))).all()
     rows.reverse()
     turn_id = next(
@@ -585,8 +588,39 @@ async def plan_of(
     )
     query = _session_records(query, own_session_id)
     async with study_reads(app_state, workspace_id) as db:
+        query = query.where(StudyRecord.seq > await data_floor(db, workspace_id))
         payload = await db.scalar(query.order_by(StudyRecord.seq.desc()).limit(1))
     return list((payload or {}).get("steps") or [])
+
+
+async def require_active_run(db, workspace: Workspace) -> None:
+    """Require research work to name an active run before changing its session."""
+    if workspace.kind in ("data", "question", "design", "execution"):
+        if await selected_run_id(db, workspace.id) is None:
+            raise APIError(409, "RUN_ID_REQUIRED", "Start and select a Run before starting work")
+
+
+def mark_running(
+    app_state,
+    row: AgentSession,
+    *,
+    waiting: bool,
+    design_step: str | None = None,
+    design_base_seq: int | None = None,
+) -> None:
+    """Change a locked session only after validating its turn state."""
+    busy = turns_of(app_state).busy(row.id)
+    if waiting:
+        if row.status != "waiting_approval" or row.run_state is None or busy:
+            raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
+    elif row.status != "idle" or busy:
+        raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
+    else:
+        row.turn_id = str(uuid4())
+        if row.design_id is not None:
+            row.design_step = design_step
+            row.design_base_seq = design_base_seq
+    row.status = "running"
 
 
 async def set_running(
@@ -597,28 +631,33 @@ async def set_running(
     waiting: bool,
     design_step: str | None = None,
     design_base_seq: int | None = None,
+    run_actor: UUID | None = None,
+    run_title: str | None = None,
 ) -> AgentSession:
     """Check the session's status and set it ``running`` in one transaction, its row locked (and
     the Study Record's lock held in this process): of two requests at once, one goes on and the
     other is refused. ``waiting``: the session must wait for a decision, else be idle."""
     async with study_writes(app_state, workspace_id) as writes:
+        if run_title is not None:
+            from management.workspace import runs
+
+            workspace = await writes.get(Workspace, workspace_id, with_for_update=True)
+            await require_active_run(writes, workspace)
+            await runs.ensure_open(
+                writes, app_state, workspace, actor_user_id=run_actor, title=run_title
+            )
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
-        busy = turns_of(app_state).busy(session_id)
-        if waiting:
-            if row.status != "waiting_approval" or row.run_state is None or busy:
-                raise APIError(
-                    409, "NOTHING_WAITING", "No call of this session waits for a decision"
-                )
-        elif row.status != "idle" or busy:
-            raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
-        else:
-            row.turn_id = str(uuid4())
-            if row.design_id is not None:
-                row.design_step = design_step
-                row.design_base_seq = design_base_seq
-        row.status = "running"
+        if row is None or not await session_is_current(writes, workspace_id, session_id):
+            raise APIError(404, "NOT_FOUND", "Session was not found")
+        mark_running(
+            app_state,
+            row,
+            waiting=waiting,
+            design_step=design_step,
+            design_base_seq=design_base_seq,
+        )
     return row
 
 
@@ -1009,8 +1048,13 @@ class Turns:
                 async with study_writes(app_state, workspace_id) as db:
                     session = await db.get(AgentSession, session_id)
                     workspace = await db.get(Workspace, workspace_id)
-                    ended = kinds.kind_of(workspace.kind).turn_ended if workspace else None
-                    if session is not None:
+                    current = session is not None and await session_is_current(
+                        db, workspace_id, session_id
+                    )
+                    ended = (
+                        kinds.kind_of(workspace.kind).turn_ended if workspace and current else None
+                    )
+                    if current:
                         if outcome is not None:
                             waiting = outcome.state is not None
                             # a turn paused for its budget waits like one waiting for an approval

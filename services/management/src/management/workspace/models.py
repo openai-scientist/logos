@@ -82,6 +82,7 @@ class AgentSession(Base):
     __tablename__ = "agent_sessions"
     __table_args__ = (
         Index("ix_agent_sessions_design_owner", "workspace_id", "created_by", "design_id"),
+        Index("ix_agent_sessions_workspace_run", "workspace_id", "run_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -89,6 +90,7 @@ class AgentSession(Base):
         Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(64))
     # idle, running or waiting_approval
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="idle")
     turn_id: Mapped[str | None] = mapped_column(String(64))
@@ -153,6 +155,7 @@ class StudyRecord(Base):
         Index("ix_study_records_object", "study_id", "object_id", "version"),
         # the chain of one request or turn, read as one (migration 20261210_0133)
         Index("ix_study_records_correlation", "correlation_id"),
+        Index("ix_study_records_workspace_run", "workspace_id", "run_id"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -163,6 +166,7 @@ class StudyRecord(Base):
         Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     seq: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(64))
     kind: Mapped[str] = mapped_column(String(60), nullable=False)
     object_id: Mapped[str | None] = mapped_column(String(64))
     object_kind: Mapped[str | None] = mapped_column(String(60))
@@ -190,13 +194,17 @@ class WorkspaceExplorationThread(Base):
     outside the phases: its steps never enter the study's findings."""
 
     __tablename__ = "workspace_exploration_threads"
-    __table_args__ = (Index("ix_workspace_exploration_threads_ws", "workspace_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_workspace_exploration_threads_ws", "workspace_id", "created_at"),
+        Index("ix_exploration_threads_workspace_run", "workspace_id", "run_id"),
+    )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
     workspace_id: Mapped[UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    run_id: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 

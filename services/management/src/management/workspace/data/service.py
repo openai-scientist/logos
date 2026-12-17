@@ -74,7 +74,7 @@ from management.workspace.data import store
 from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, core_id, object_id, study_writes
+from management.workspace.record import append_record, core_id, study_writes
 
 #: The source of a document the researcher uploaded.
 UPLOAD_SOURCE = "upload"
@@ -791,11 +791,9 @@ async def mark_stale_after_params(
     """Mark stale, through the Study Record's own stale mechanism, every object the old thresholds
     made and what was built on them; nothing runs again by itself. Returns how many objects of
     this Workspace were marked."""
-    cause = objects.ref(
-        "data.paramschange", object_id(change["id"], workspace_id), change.get("version", 1)
-    )
     why = f"threshold {change.get('field')} changed. Nothing reruns by itself"
-    return await _mark_stale(app_state, workspace_id, cause, computed, why)
+    return await _mark_stale(app_state, workspace_id, "data.paramschange", change["id"],
+                             change.get("version", 1), computed, why)
 
 
 async def mark_stale_after_role(
@@ -805,11 +803,9 @@ async def mark_stale_after_role(
     (``rerun_after_roles``), as for a change of a threshold. Returns how many were marked."""
     if not computed:
         return 0
-    cause = objects.ref(
-        "data.columnmeaning", object_id(meaning["id"], workspace_id), meaning.get("version", 1)
-    )
     why = f"the role of column {meaning.get('column')} changed to {meaning.get('role')}"
-    return await _mark_stale(app_state, workspace_id, cause, computed, why)
+    return await _mark_stale(app_state, workspace_id, "data.columnmeaning", meaning["id"],
+                             meaning.get("version", 1), computed, why)
 
 
 async def stale_after_defaults(
@@ -846,9 +842,14 @@ async def stale_after_defaults(
 
 
 async def _mark_stale(
-    app_state, workspace_id: UUID, cause: dict[str, Any], computed: list[str], why: str
+    app_state, workspace_id: UUID, kind: str, cause_id: str, version: int,
+    computed: list[str], why: str,
 ) -> int:
     async with study_writes(app_state, workspace_id) as db:
+        from management.workspace.run_scope import data_floor
+
+        cause = objects.ref(kind, store.data_id(cause_id, workspace_id,
+                                               await data_floor(db, workspace_id)), version)
         workspace = await db.get(Workspace, workspace_id)
         return await _stale_in(db, workspace, cause, computed, why)
 
@@ -857,11 +858,15 @@ async def _stale_in(
     db, workspace: Workspace, cause: dict[str, Any], computed: list[str], why: str
 ) -> int:
     workspace_id = workspace.id
-    marks = {object_id(c, workspace_id) for c in computed}
+    from management.workspace.run_scope import data_floor
+
+    floor = await data_floor(db, workspace_id)
+    marks = {store.data_id(c, workspace_id, floor) for c in computed}
     rows = await db.scalars(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
+            StudyRecord.seq > floor,
             StudyRecord.object_id.in_(marks),
             StudyRecord.kind.like("object.%"),
         )
@@ -939,10 +944,13 @@ async def mark_stale_after_context(
     mechanism); nothing runs again by itself."""
     if replaced is None:
         return
-    cause = objects.ref("data.datacontext", object_id(context["id"], workspace_id), 1)
     async with study_writes(app_state, workspace_id) as db:
+        from management.workspace.run_scope import data_floor
+
+        floor = await data_floor(db, workspace_id)
+        cause = objects.ref("data.datacontext", store.data_id(context["id"], workspace_id, floor), 1)
         workspace = await db.get(Workspace, workspace_id)
-        old = object_id(replaced, workspace_id)
+        old = store.data_id(replaced, workspace_id, floor)
         await objects._mark_stale(db, workspace.project_id, [(old, 1)], cause)
 
 

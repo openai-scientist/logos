@@ -26,7 +26,7 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import exposure, objects, ready, runs, skill_context, tutor
+from management.workspace import exposure, objects, ready, skill_context, tutor
 from management.workspace.configuration import agent_model, choose_mode, follow_mode, mode_of
 from management.workspace.configuration_routes import router as configuration_router
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
@@ -53,18 +53,24 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
+from management.workspace.request_scope import bind_workspace_run
+from management.workspace.run_scope import selected_run_id
 from management.workspace.runs_routes import router as runs_router
 from management.workspace.screen import Ask
+from management.workspace.session_scope import current_sessions, session_is_current
 from management.workspace.turns import (
     ensure_turn_allowed,
     make_runtime,
+    require_active_run,
     set_running,
     turns_of,
 )
 
 logger = logging.getLogger("management.workspace")
 
-router = APIRouter(prefix="/projects", tags=["workspaces"])
+router = APIRouter(
+    prefix="/projects", tags=["workspaces"], dependencies=[Depends(bind_workspace_run)]
+)
 router.include_router(data_router)
 router.include_router(threads_router)
 router.include_router(lifecycle_router)
@@ -276,6 +282,8 @@ async def _session(
         or ((row.design_id is not None or row.role == Role.TUTOR) and row.created_by != user_id)
     ):
         raise APIError(404, "NOT_FOUND", "Session was not found")
+    if not await session_is_current(db, workspace.id, row.id):
+        raise APIError(404, "NOT_FOUND", "Session was not found")
     return row
 
 
@@ -331,7 +339,8 @@ async def list_workspaces(
 ) -> ApiResponse[list[WorkspaceItem]]:
     await require_project_access(db, principal, project_id)
     rows = await db.scalars(
-        select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.created_at)
+        select(Workspace).where(Workspace.project_id == project_id)
+        .order_by(Workspace.created_at, Workspace.id)
     )
     return ok([workspace_item(row) for row in rows])
 
@@ -414,10 +423,9 @@ async def list_sessions(
     await require_project_access(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
     mode = await mode_of(db, workspace)
+    query = select(AgentSession).where(AgentSession.workspace_id == workspace_id)
     rows = await db.scalars(
-        select(AgentSession)
-        .where(AgentSession.workspace_id == workspace_id)
-        .order_by(AgentSession.created_at)
+        (await current_sessions(db, workspace_id, query)).order_by(AgentSession.created_at)
     )
     # a design's conversation and a tutor are the researcher's own (``_session``)
     return ok(
@@ -572,13 +580,18 @@ async def open_session(
     if body.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor through the Workspace's ask")
     workspace = await _workspace(db, project_id, workspace_id)
+    workspace = await db.get(Workspace, workspace.id, with_for_update=True)
+    await require_active_run(db, workspace)
     if body.mode is not None:
         await choose_mode(db, request.app.state, workspace, str(body.mode), principal.user.id)
         await db.commit()
         await follow_mode(request.app.state, [workspace])
+    workspace = await db.get(Workspace, workspace.id, with_for_update=True)
+    await require_active_run(db, workspace)
     mode = await mode_of(db, workspace)
     row = AgentSession(
         workspace_id=workspace.id,
+        run_id=await selected_run_id(db, workspace.id),
         role=str(body.role),
         status="idle",
         created_by=principal.user.id,
@@ -623,6 +636,7 @@ async def send_turn(
     """Start a turn in the background; its events come on the Workspace's stream."""
     await _writable(db, principal, project_id)
     workspace = await _workspace(db, project_id, workspace_id)
+    await require_active_run(db, workspace)
     session = await _session(db, workspace, session_id, principal.user.id)
     if session.design_id is not None:
         raise APIError(409, "USE_DESIGN_ASK", "Start this session's turn from its design.")
@@ -630,16 +644,11 @@ async def send_turn(
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor from the Workspace's ask.")
     await ensure_turn_allowed(request.app.state, db, project_id)
     await agent_model(request.app.state, workspace.id, Role(session.role))
-    session = await set_running(request.app.state, workspace_id, session.id, waiting=False)
-    # no work goes outside a Run: the first turn with none open opens one, before the agent is
-    # built, so the agent reads the Run it works in; a turn that cannot start gives the session
-    # back, so it is never left running with no turn
+    session = await set_running(
+        request.app.state, workspace_id, session.id, waiting=False,
+        run_actor=principal.user.id, run_title=body.text,
+    )
     try:
-        async with study_writes(request.app.state, workspace_id) as writes:
-            await runs.ensure_open(
-                writes, request.app.state, await writes.get(Workspace, workspace_id),
-                actor_user_id=principal.user.id, title=body.text,
-            )  # fmt: skip
         runtime = await make_runtime(request.app.state, workspace, session, principal.user.id)
     except BaseException:
         async with study_writes(request.app.state, workspace_id) as writes:
@@ -792,6 +801,8 @@ async def change_mode(
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
+        if row is None or not await session_is_current(writes, workspace.id, session_id):
+            raise APIError(404, "NOT_FOUND", "Session was not found")
         held = await writes.get(Workspace, workspace.id)
         before = await choose_mode(
             writes, request.app.state, held, str(body.mode), principal.user.id

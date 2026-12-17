@@ -1,0 +1,58 @@
+"""Bind a studio run only after the caller can access its workspace."""
+
+from collections.abc import AsyncIterator
+from uuid import UUID
+
+from fastapi import Request
+
+from management.access.service import require_project_access
+from management.core.errors import APIError
+from management.core.sessions import get_principal_without_touch, require_active_csrf
+from management.workspace.models import Workspace
+from management.workspace.run_scope import finished_run, requested_run, selected_run_id, studio_read
+
+WORKSPACE_VIEWS = {"runs", "inputs", "skills", "exposures", "events"}
+
+
+async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
+    parts = request.url.path.strip("/").split("/")
+    if "workspaces" not in parts:
+        yield
+        return
+    index = parts.index("workspaces")
+    if (len(parts) <= index + 2 or parts[index + 2] in WORKSPACE_VIEWS
+            or (request.method == "GET" and parts[index + 2:] == ["data", "schema"])):
+        yield
+        return
+    try:
+        project_id = UUID(str(request.path_params["project_id"]))
+        workspace_id = UUID(str(request.path_params["workspace_id"]))
+    except (KeyError, ValueError):
+        yield  # Let the route handle invalid path parameters.
+        return
+
+    token = None
+    read_token = None
+    try:
+        async with request.app.state.session_factory() as db:
+            principal = await get_principal_without_touch(request, db)
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                await require_active_csrf(request, principal)
+            await require_project_access(db, principal, project_id)
+            workspace = await db.get(Workspace, workspace_id)
+            if workspace is None or workspace.project_id != project_id:
+                raise APIError(404, "NOT_FOUND", "Workspace was not found")
+            run_id = request.query_params.get("run_id")
+            if run_id == "":
+                raise APIError(409, "RUN_MISMATCH", "Run id cannot be empty")
+            token = requested_run.set((workspace_id, run_id) if run_id is not None else None)
+            if request.method == "GET" and run_id and await finished_run(db, workspace_id, run_id):
+                read_token = studio_read.set((workspace_id, run_id))
+            selected = await selected_run_id(db, workspace_id)
+            requested_run.set((workspace_id, selected or ""))
+        yield
+    finally:
+        if read_token is not None:
+            studio_read.reset(read_token)
+        if token is not None:
+            requested_run.reset(token)

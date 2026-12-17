@@ -4,6 +4,7 @@ evidence of both sides, replayed; nobody right by default; the verification done
 critique ran (or could not, for want of an independent model), and again not once a new revision
 makes it stale. The models are scripted; the replay is too, except where Docker runs it."""
 
+import asyncio
 import json
 from uuid import UUID
 
@@ -132,6 +133,37 @@ async def _progress(client, base) -> dict:
     assert answer.status_code == 200, answer.text
     phases = (await client.get(phases_url(base))).json()["data"]["phases"]
     return {**answer.json()["data"], "phases": phases}
+
+
+async def test_critique_cannot_write_after_its_run_finishes(harness: Harness, monkeypatch):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/runs"
+        opened = await client.post(base, json={"title": "First"}, headers=s.headers)
+        assert opened.status_code == 201, opened.text
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(app_state, workspace_id, user_id):
+            started.set()
+            await release.wait()
+            async with study_writes(app_state, workspace_id) as db:
+                await append_record(db, workspace_id, kind="critic.stale_test",
+                                    payload={"summary": "late"}, actor_kind="user",
+                                    actor_user_id=user_id)
+
+        monkeypatch.setattr(critic_module, "critique", delayed)
+        manager = critic_module.critics_of(harness.app.state)
+        assert await manager.start(harness.app.state, UUID(ws["id"]), UUID(s.session["user"]["id"]))
+        await started.wait()
+        finished = await client.post(f"{base}/{opened.json()['data']['id']}/finish",
+                                     json={"status": "stopped", "reason": "done"},
+                                     headers=s.headers)
+        assert finished.status_code == 200, finished.text
+        release.set()
+        await manager.settle()
+        assert all(row.kind != "critic.stale_test" for row in await records(harness, ws["id"]))
+        assert not manager.failed
 
 
 def _phase(progress: dict, key: str = "verify") -> dict:

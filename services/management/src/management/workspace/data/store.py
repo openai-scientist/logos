@@ -18,6 +18,7 @@ in ``payload.core`` and the object in ``payload.data``; neither holds a row of d
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable, Hashable
 from dataclasses import dataclass, field
@@ -59,6 +60,7 @@ from management.workspace.record import (
     object_id,
     replay,
 )
+from management.workspace.run_scope import data_floor, requested_run
 
 KIND_PREFIX = "data."
 SEAL_DECIDED = "seal.decided"
@@ -66,6 +68,20 @@ SEAL_DECIDED = "seal.decided"
 PHASE_ENTERED = "phase.entered"
 PHASE_SUMMARY = "phase.summary"
 T = TypeVar("T")
+
+
+def data_id(core: str, workspace_id: UUID, floor: int = 0) -> str:
+    """Keep legacy IDs at floor zero and distinguish identical objects in fresh runs."""
+    marked = object_id(core, workspace_id)
+    scope = requested_run.get()
+    if not floor and scope and scope[0] == workspace_id and scope[1]:
+        return f"{marked}-r{hashlib.sha256(scope[1].encode()).hexdigest()[:16]}"
+    return f"{marked}-{floor:x}" if floor else marked
+
+
+def projection_key(workspace_id: UUID) -> tuple[UUID, str | None]:
+    scope = requested_run.get()
+    return workspace_id, scope[1] if scope and scope[0] == workspace_id else None
 
 
 def object_kind(item: Stored) -> str:
@@ -88,11 +104,13 @@ class WorkspaceRecord(MemoryRecord):
         raws: dict[str, bytes],
         steps: list[dict[str, Any]] | None = None,
         opened_from: str | None = None,
+        floor: int = 0,
     ) -> None:
         super().__init__()
         self.lines = list(lines)
         self.loaded = len(self.lines)
         self.raws = dict(raws)
+        self.floor = floor
         self.steps = None if steps is None else [dict(s) for s in steps]
         self.opened_from = opened_from
         self.outcome: str | None = None  # the revision's outcome
@@ -170,6 +188,7 @@ class Projection:
     record: WorkspaceRecord
     seq: int
     rows: int
+    floor: int = 0
 
 
 @dataclass
@@ -177,17 +196,17 @@ class Projections:
     """The kept records of this process, by Workspace. ``built`` counts the records read from
     the Study Record from the start; ``applied`` the lines added to a kept one."""
 
-    held: dict[UUID, Projection] = field(default_factory=dict)
+    held: dict[tuple[UUID, str | None], Projection] = field(default_factory=dict)
     built: int = 0
     applied: int = 0
 
     def drop(self, workspace_id: UUID) -> None:
-        self.held.pop(workspace_id, None)
+        self.held.pop(projection_key(workspace_id), None)
 
     def rollback(self, workspace_id: UUID) -> None:
         """An operation failed before its lines were written: they leave the kept record, and
         so does what was derived from them."""
-        held = self.held.get(workspace_id)
+        held = self.held.get(projection_key(workspace_id))
         if held is None:
             return
         if not held.record.rollback():
@@ -213,12 +232,13 @@ async def _bytes(file_store, key: str) -> bytes:
     return b"".join(chunks)
 
 
-async def _tail(db: AsyncSession, workspace_id: UUID) -> tuple[int, int]:
+async def _tail(db: AsyncSession, workspace_id: UUID, floor: int) -> tuple[int, int]:
     """The last ``seq`` of the Workspace's data records, and how many there are."""
     row = (
         await db.execute(
             select(func.max(StudyRecord.seq), func.count(StudyRecord.id)).where(
                 StudyRecord.workspace_id == workspace_id,
+                StudyRecord.seq > floor,
                 StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
             )
         )
@@ -242,7 +262,7 @@ async def _raws(
             continue
         version_ref, _, resource_name = source.removeprefix(SOURCE_PREFIX).partition("#")
         platform = await db.get(PlatformVersion, UUID(version_ref))
-        if platform is not None and platform.layout == "package":
+        if platform is not None and platform.layout == "package" and resource_name:
             resource = await db.scalar(
                 select(DatasetVersionResource)
                 .where(
@@ -256,7 +276,7 @@ async def _raws(
                 from management.datasets.package import resource_bytes
 
                 raws[item["raw_sha256"]] = await resource_bytes(app_state.file_store, resource)
-        elif platform is not None and platform.kind != "original":
+        elif platform is not None and (platform.kind != "original" or platform.layout == "package"):
             # an intake or a published version: its table, read as the checks read it
             try:
                 raws[item["raw_sha256"]] = await workspace_table(
@@ -274,8 +294,12 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
     only the lines written since added; read from the start when it cannot be matched (a record
     it does not know of up to its ``seq``, or none kept in this process)."""
     projections = projections_of(app_state)
-    seq, rows = await _tail(db, workspace.id)
-    held = projections.held.get(workspace.id)
+    floor = await data_floor(db, workspace.id)
+    seq, rows = await _tail(db, workspace.id, floor)
+    key = projection_key(workspace.id)
+    held = projections.held.get(key)
+    if held is not None and held.floor != floor:
+        held = None
     if held is not None and (held.seq, held.rows) != (seq, rows):
         later = list(
             await db.scalars(
@@ -294,12 +318,15 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
             held = None
     if held is None:
         found = await db.scalars(
-            core_events(workspace.id, KIND_PREFIX).order_by(StudyRecord.seq.asc())
+            core_events(workspace.id, KIND_PREFIX).where(StudyRecord.seq > floor)
+            .order_by(StudyRecord.seq.asc())
         )
         lines = core_lines(found)
         raws: dict[str, bytes] = {}
         await _raws(db, app_state, workspace.id, lines, raws)
-        held = projections.held[workspace.id] = Projection(WorkspaceRecord(lines, raws), seq, rows)
+        held = projections.held[key] = Projection(
+            WorkspaceRecord(lines, raws, floor=floor), seq, rows, floor
+        )
         # the defaults hold for the Run: read once, and again when a Run opens (``forget``)
         held.record.defaults = await defaults_of(db, workspace)
         projections.built += 1
@@ -310,7 +337,7 @@ async def load(db: AsyncSession, app_state, workspace: Workspace) -> WorkspaceRe
 def forget(app_state, workspace_id: UUID) -> None:
     """The kept record of ``workspace_id`` is read again at the next operation: a Run opened, and
     its defaults may differ."""
-    projections_of(app_state).held.pop(workspace_id, None)
+    projections_of(app_state).drop(workspace_id)
 
 
 async def defaults_of(db: AsyncSession, workspace: Workspace) -> dict[str, Any]:
@@ -325,10 +352,14 @@ async def defaults_of(db: AsyncSession, workspace: Workspace) -> dict[str, Any]:
 async def written(db: AsyncSession, app_state, workspace_id: UUID, record: WorkspaceRecord) -> None:
     """The operation's lines are written (``flush``): the kept record now stands at the
     Workspace's last data record."""
-    held = projections_of(app_state).held.get(workspace_id)
+    held = projections_of(app_state).held.get(projection_key(workspace_id))
     if held is None or held.record is not record:
         return
-    held.seq, held.rows = await _tail(db, workspace_id)
+    floor = await data_floor(db, workspace_id)
+    if held.floor != floor:
+        projections_of(app_state).drop(workspace_id)
+        return
+    held.seq, held.rows = await _tail(db, workspace_id, floor)
     record.loaded = len(record.lines)
 
 
@@ -420,7 +451,9 @@ async def flush(
     refs: dict[str, dict[str, Any]] = {}
 
     def ref(item: Stored, life: _Life) -> dict[str, Any]:
-        return objects.ref(object_kind(item), object_id(life.root, workspace.id), life.version)
+        return objects.ref(
+            object_kind(item), data_id(life.root, workspace.id, record.floor), life.version
+        )
 
     versions: list[tuple[str, int]] = []
     held = list(record.items())
@@ -496,5 +529,22 @@ async def facts_of(db: AsyncSession, workspace: Workspace, until: int | None = N
     """What this data Workspace hands on of its data (``logos_data.facts``), as its record stands
     up to ``until``: what a Workspace downstream reads when no package of it is frozen yet."""
     record = MemoryRecord()
-    record.lines = await replay(db, workspace.id, KIND_PREFIX, until=until)
+    if until is None:
+        floor = await data_floor(db, workspace.id)
+        record.lines = await replay(db, workspace.id, KIND_PREFIX, after=floor)
+    else:
+        # A pinned handoff belongs to the run that wrote it, even if runs interleaved.
+        from management.workspace.runs import run_holding
+
+        run = await run_holding(db, workspace.id, until)
+        floor = (run.start_seq if run and
+                 (run.data.get("plan") or {}).get("fresh_data") else 0)
+        query = (core_events(workspace.id, KIND_PREFIX)
+                 .where(StudyRecord.seq > floor, StudyRecord.seq <= until)
+                 .execution_options(include_all_runs=True))
+        if run is None:
+            query = query.where(StudyRecord.run_id.is_(None))
+        else:
+            query = query.where(StudyRecord.run_id == run.id)
+        record.lines = core_lines(await db.scalars(query.order_by(StudyRecord.seq)))
     return data_facts(record)

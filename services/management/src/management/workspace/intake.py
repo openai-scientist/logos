@@ -60,8 +60,8 @@ async def check_documents(db: AsyncSession, project_id: UUID, intake: dict) -> N
 async def current(db: AsyncSession, workspace: Workspace) -> runs.Run | None:
     if workspace.kind != "question":
         return None
-    history = await runs.runs_of(db, workspace.id)
-    return history[-1] if history and "question_intake" in history[-1].data else None
+    run = await runs.open_run(db, workspace.id)
+    return run if run is not None and "question_intake" in run.data else None
 
 
 async def inputs(db: AsyncSession, workspace: Workspace):

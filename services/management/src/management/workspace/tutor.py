@@ -26,7 +26,9 @@ from management.workspace.ask import open_questions
 from management.workspace.configuration import in_use
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads, study_writes
+from management.workspace.run_scope import selected_run_id
 from management.workspace.screen import READ_AS_CONTEXT, Screen, block, researcher_lines, short
+from management.workspace.session_scope import current_sessions
 
 INSTRUCTIONS = (
     "You are the researcher's tutor in this Workspace. Another agent does the Workspace's work; "
@@ -63,19 +65,20 @@ async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSe
     """The researcher's tutor in this Workspace. Refused while it is answering."""
     async with study_writes(app_state, workspace.id) as db:
         await db.get(Workspace, workspace.id, with_for_update=True)
+        query = select(AgentSession).where(
+            AgentSession.workspace_id == workspace.id,
+            AgentSession.created_by == user_id,
+            AgentSession.role == Role.TUTOR.value,
+        )
         row = await db.scalar(
-            select(AgentSession)
-            .where(
-                AgentSession.workspace_id == workspace.id,
-                AgentSession.created_by == user_id,
-                AgentSession.role == Role.TUTOR.value,
-            )
+            (await current_sessions(db, workspace.id, query))
             .order_by(AgentSession.created_at.desc())
             .limit(1)
         )
         if row is None:
             row = AgentSession(
                 workspace_id=workspace.id,
+                run_id=await selected_run_id(db, workspace.id),
                 role=Role.TUTOR.value,
                 status="idle",
                 created_by=user_id,
@@ -95,16 +98,13 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
         state = await phase_service.progress(app_state, workspace, actor)
         lines.append(f"The study is in the phase {state['current']}.")
     async with study_reads(app_state, workspace.id) as db:
-        working = (
-            await db.scalars(
-                select(AgentSession).where(
-                    AgentSession.workspace_id == workspace.id,
-                    AgentSession.design_id.is_(None),
-                    AgentSession.role.not_in((Role.TUTOR.value, Role.CRITIC.value)),
-                    AgentSession.status != "idle",
-                )
-            )
-        ).all()
+        query = select(AgentSession).where(
+            AgentSession.workspace_id == workspace.id,
+            AgentSession.design_id.is_(None),
+            AgentSession.role.not_in((Role.TUTOR.value, Role.CRITIC.value)),
+            AgentSession.status != "idle",
+        )
+        working = (await db.scalars(await current_sessions(db, workspace.id, query))).all()
         waiting = await _waiting_calls(db, workspace.id, working)
         explanation = (await in_use(db, workspace))["agent.explanation"]
         review = await final_review.review_report(db, workspace)

@@ -37,6 +37,8 @@ from management.workspace.configuration import in_use
 from management.workspace.execution import service
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.run_scope import requested_run, selected_run_id
+from management.workspace.session_scope import current_sessions
 
 logger = logging.getLogger("management.workspace.execution")
 
@@ -160,19 +162,20 @@ def review_due(state: service.State) -> bool:
 async def _session(app_state, workspace_id: UUID, user_id: UUID) -> AgentSession:
     """The researcher's conversation in this Workspace: the latest, or a new one."""
     async with study_writes(app_state, workspace_id) as db:
+        query = select(AgentSession).where(
+            AgentSession.workspace_id == workspace_id,
+            AgentSession.created_by == user_id,
+            AgentSession.role == "assistant",
+        )
         row = await db.scalar(
-            select(AgentSession)
-            .where(
-                AgentSession.workspace_id == workspace_id,
-                AgentSession.created_by == user_id,
-                AgentSession.role == "assistant",
-            )
+            (await current_sessions(db, workspace_id, query))
             .order_by(AgentSession.created_at.desc())
             .limit(1)
         )
         if row is None:
             row = AgentSession(
-                workspace_id=workspace_id, role="assistant", status="idle", created_by=user_id,
+                workspace_id=workspace_id, run_id=await selected_run_id(db, workspace_id),
+                role="assistant", status="idle", created_by=user_id,
             )  # fmt: skip
             db.add(row)
             await db.flush()
@@ -204,8 +207,12 @@ async def _turn(app_state, workspace_id: UUID) -> bool:
     async with study_reads(app_state, workspace_id) as db:
         rows = list(
             await db.scalars(
-                select(AgentSession).where(
-                    AgentSession.workspace_id == workspace_id, AgentSession.role == "assistant"
+                await current_sessions(
+                    db,
+                    workspace_id,
+                    select(AgentSession).where(
+                        AgentSession.workspace_id == workspace_id, AgentSession.role == "assistant"
+                    ),
                 )
             )
         )
@@ -307,44 +314,50 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = F
             go_on(app_state, workspace_id, user_id)
 
 
-_running: dict[UUID, asyncio.Task] = {}
-_again: dict[UUID, UUID] = {}
-_asked: set[UUID] = set()
+_running: dict[tuple[UUID, str | None], asyncio.Task] = {}
+_again: dict[tuple[UUID, str | None], UUID] = {}
+_asked: set[tuple[UUID, str | None]] = set()
+
+
+def _scope(workspace_id: UUID) -> tuple[UUID, str | None]:
+    selected = requested_run.get()
+    return workspace_id, selected[1] if selected and selected[0] == workspace_id else None
 
 
 def go_on(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False) -> None:
     """Do what is due in the Workspace, in the background, one step at a time: called while a
     step runs, it runs once more after it. ``asked``: the researcher said to go on, so the step
     held for them in guided mode is taken (only that one)."""
-    if workspace_id in _running:
-        _again[workspace_id] = user_id
+    key = _scope(workspace_id)
+    if key in _running:
+        _again[key] = user_id
         if asked:
-            _asked.add(workspace_id)
+            _asked.add(key)
         return
     if asked:
-        _asked.add(workspace_id)
+        _asked.add(key)
 
     async def steps() -> None:
         by: UUID | None = user_id
         try:
             while by is not None:
                 try:
-                    taken = workspace_id in _asked
-                    _asked.discard(workspace_id)
+                    taken = key in _asked
+                    _asked.discard(key)
                     await _step(app_state, workspace_id, by, asked=taken)
                 except Exception:  # noqa: BLE001 - the Workspace still goes on by hand
                     logger.warning("execution did not go on by itself", exc_info=True)
-                by = _again.pop(workspace_id, None)
+                by = _again.pop(key, None)
         finally:
-            _running.pop(workspace_id, None)
+            _running.pop(key, None)
 
-    task = _running[workspace_id] = asyncio.create_task(steps())
+    task = _running[key] = asyncio.create_task(steps())
     tasks.add(task)
     task.add_done_callback(tasks.discard)
 
 
 async def quiet(app_state, workspace_id: UUID) -> None:
     """Until the step running for the Workspace ends (a review it started, above all)."""
-    task = _running.get(workspace_id)
+    task = _running.get(_scope(workspace_id))
     if task is not None:
         await asyncio.gather(task, return_exceptions=True)

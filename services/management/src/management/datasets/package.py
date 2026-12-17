@@ -104,7 +104,7 @@ def resource_item(resource):
 
 
 def synchronize_relations(descriptor, resources):
-    """Write each lookup as a foreign key on the preceding resource providing its key."""
+    """Write each lookup on the tables contributing rows to its source column."""
     entries = {entry["name"]: entry for entry in descriptor["resources"]}
     primary = next(resource for resource in resources if resource.role == "primary")
     names = {resource.name for resource in resources}
@@ -121,7 +121,10 @@ def synchronize_relations(descriptor, resources):
         else:
             schema.pop("foreignKeys", None)
         schemas[resource.name] = schema
-    providers = [primary] + [r for r in resources if r.role == "stack"]
+    # Stacks append rows to the primary table. They share its columns rather
+    # than introducing additional sources for the same lookup key.
+    stacks = [r for r in resources if r.role == "stack"]
+    providers = [primary]
     for resource in resources:
         if resource.role != "lookup" or not resource.key:
             continue
@@ -131,12 +134,16 @@ def synchronize_relations(descriptor, resources):
                 422, "PACKAGE_RELATION_AMBIGUOUS", "Choose a relationship with one clear source."
             )
         provider = matches[0]
-        schemas[provider.name].setdefault("foreignKeys", []).append(
-            {
-                "fields": resource.key,
-                "reference": {"resource": resource.name, "fields": resource.key},
-            }
-        )
+        sources = [provider]
+        if provider is primary:
+            sources.extend(r for r in stacks if resource.key in (r.column_names or []))
+        for source in sources:
+            schemas[source.name].setdefault("foreignKeys", []).append(
+                {
+                    "fields": resource.key,
+                    "reference": {"resource": resource.name, "fields": resource.key},
+                }
+            )
         providers.append(resource)
     for resource in resources:
         if entries[resource.name].get("schema") is not None or schemas[resource.name]:

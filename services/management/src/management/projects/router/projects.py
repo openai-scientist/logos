@@ -74,6 +74,7 @@ from management.projects.service import (
 )
 from management.projects.settings_service import invite_ttl_hours
 from management.research.models import ResearchRun, active_run_filter
+from management.workspace.provision import provision
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -172,6 +173,7 @@ async def create_project(
     )
     db.add(membership)
     await db.flush()
+    await provision(db, project.id, principal.user.id)
     record_audit(
         db,
         actor_user_id=principal.user.id,

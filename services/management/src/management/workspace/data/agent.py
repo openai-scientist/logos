@@ -104,10 +104,10 @@ from management.workspace.record import (
     Actor,
     append_record,
     core_id,
-    object_id,
     study_reads,
     study_writes,
 )
+from management.workspace.run_scope import data_floor
 
 #: The kind of a finding of the agent: the library's word for it when there is one, so one thing
 #: has one name in the record. Read from the library's own templates, never copied.
@@ -327,17 +327,25 @@ def agent_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
     reviewer = str(context.user_id)  # a decision runs once this person said yes
+    floor = 0
 
     async def run(work) -> Any:
+        def scoped(record):
+            nonlocal floor
+            floor = record.floor
+            return work(record)
+
         try:
             return await jobs_of(context.app_state).run(
-                context.app_state, context.workspace_id, work, actor
+                context.app_state, context.workspace_id, scoped, actor
             )
         except KNOWN as error:
             raise Refused(str(error)) from error
 
     def ref(kind: str, core: str) -> dict[str, Any]:
-        return objects.ref(f"data.{kind}", object_id(core, context.workspace_id), 1)
+        from management.workspace.data.store import data_id
+
+        return objects.ref(f"data.{kind}", data_id(core, context.workspace_id, floor), 1)
 
     async def note(kind: str, summary: str, **payload: Any) -> None:
         async with study_writes(context.app_state, context.workspace_id) as db:
@@ -1086,7 +1094,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         made = await run(lambda r: service.chart(r, core_id(run_id), spec))
         chart = await context.create_object(
             object_kind="data.chart",
-            data={"run": object_id(made["run"], context.workspace_id), "spec": made["spec"]},
+            data={"run": ref("run", made["run"])["id"], "spec": made["spec"]},
         )
         return Result(
             {"recorded": {"n": 1}, "values": {"n": made["values"]}},
@@ -1104,7 +1112,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             words.extend([text, *where, *where.values()])
             return text
 
-        run_id = object_id(made["run"], context.workspace_id)
+        run_id = ref("run", made["run"])["id"]
         words.append(run_id)
         out: dict[str, Any] = {"rows": {"n": rows}, "run": {"n": rows, "label": run_id}}
         if method == "clusters":
@@ -1204,7 +1212,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         comes back with its null bar, null_p, bootstrap interval and stability; record what holds
         with data_add_pattern(run_id=the run here)."""
         made = await run(lambda r: service.check_pattern(r, code, null, larger))
-        run_id = object_id(made["run"], context.workspace_id)
+        run_id = ref("run", made["run"])["id"]
         numbers = {
             name: {
                 "n": made["rows"], "estimate": v["observed"], "mean": v["null_mean"],
@@ -1365,6 +1373,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 select(StudyRecord)
                 .where(
                     StudyRecord.workspace_id == context.workspace_id,
+                    StudyRecord.seq > await data_floor(db, context.workspace_id),
                     StudyRecord.object_kind == "data.candidates",
                 )
                 .order_by(StudyRecord.seq.asc())
@@ -1443,6 +1452,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
         run the checks. When the search found several datasets of that name, or the package holds
         several tables, ask the researcher first with ask_researcher (options: the keys, or the
         table names); it is refused until they answered."""
+        from management.workspace import runs
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            current = await runs.open_run(db, context.workspace_id)
+            if current is not None and (current.data.get("plan") or {}).get("fresh_data"):
+                raise Refused(
+                    "This Run uses its selected dataset; start another Run to use different data."
+                )
         found, description = await candidate(key)
         others = await search(found.name)
         if fetch.ambiguous(others, found) and not await answered(
@@ -1499,6 +1516,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             rows = await db.scalars(
                 select(StudyRecord).where(
                     StudyRecord.workspace_id == context.workspace_id,
+                    StudyRecord.seq > await data_floor(db, context.workspace_id),
                     StudyRecord.kind == "approval.decided",
                 )
             )
@@ -1520,6 +1538,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 select(StudyRecord)
                 .where(
                     StudyRecord.workspace_id == context.workspace_id,
+                    StudyRecord.seq > await data_floor(db, context.workspace_id),
                     StudyRecord.kind == "turn.started",
                 )
                 .order_by(StudyRecord.seq.desc())
@@ -1746,7 +1765,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         ``unavailable``: go on, the label carries it."""
         from management.workspace.data import critic  # it imports this module
 
-        task = critic.critics_of(context.app_state).tasks.get(context.workspace_id)
+        task = await critic.critics_of(context.app_state).task_for(
+            context.app_state, context.workspace_id
+        )
         if task is not None:
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=max(1, min(seconds, 600)))

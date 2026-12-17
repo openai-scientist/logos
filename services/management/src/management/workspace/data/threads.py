@@ -13,7 +13,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.workspace.models import WorkspaceExplorationStep, WorkspaceExplorationThread
+from management.workspace.models import (
+    WorkspaceExplorationStep,
+    WorkspaceExplorationThread,
+)
+from management.workspace.run_scope import selected_run_id
 
 LABEL = "khám phá"
 
@@ -74,11 +78,14 @@ async def _counts(db: AsyncSession, thread_ids: list[UUID]) -> dict[UUID, tuple[
 
 
 async def threads(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]]:
+    run_id = await selected_run_id(db, workspace_id)
+    query = select(WorkspaceExplorationThread).where(
+        WorkspaceExplorationThread.workspace_id == workspace_id,
+        WorkspaceExplorationThread.run_id == run_id,
+    )
     found = (
         await db.scalars(
-            select(WorkspaceExplorationThread)
-            .where(WorkspaceExplorationThread.workspace_id == workspace_id)
-            .order_by(
+            query.order_by(
                 WorkspaceExplorationThread.created_at.desc(), WorkspaceExplorationThread.id.desc()
             )
         )
@@ -89,7 +96,12 @@ async def threads(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]]:
 
 async def thread_of(db: AsyncSession, workspace_id: UUID, thread_id: UUID):
     thread = await db.get(WorkspaceExplorationThread, thread_id)
-    if thread is None or thread.workspace_id != workspace_id:
+    run_id = await selected_run_id(db, workspace_id)
+    if (
+        thread is None
+        or thread.workspace_id != workspace_id
+        or thread.run_id != run_id
+    ):
         raise APIError(404, "NOT_FOUND", "Thread was not found")
     return thread
 
@@ -104,13 +116,12 @@ async def create(
 ) -> WorkspaceExplorationThread:
     title = (title or "").strip()
     if not title:
-        have = await db.scalar(
-            select(func.count(WorkspaceExplorationThread.id)).where(
-                WorkspaceExplorationThread.workspace_id == workspace_id
-            )
-        )
-        title = f"Thread {(have or 0) + 1}"
-    thread = WorkspaceExplorationThread(workspace_id=workspace_id, title=title, created_by=by)
+        have = await threads(db, workspace_id)
+        title = f"Thread {len(have) + 1}"
+    thread = WorkspaceExplorationThread(
+        workspace_id=workspace_id, run_id=await selected_run_id(db, workspace_id),
+        title=title, created_by=by,
+    )
     db.add(thread)
     await db.flush()
     return thread

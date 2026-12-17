@@ -30,9 +30,9 @@ from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
 from management.db.session import get_db
-from management.workspace import skill_context
+from management.workspace import runs, skill_context
 from management.workspace.data import critic, dossier, evidence, formulator, service
-from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
+from management.workspace.data.jobs import FINISHED, KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.tables import (
     TABLE_NAME,
@@ -40,8 +40,9 @@ from management.workspace.data.tables import (
     cached_parent,
     workspace_table,
 )
-from management.workspace.models import Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads
+from management.workspace.run_scope import requested_run, selected_run_id
 
 #: Mounted under the Workspace router's ``/projects``.
 router = APIRouter(prefix="/{project_id}/workspaces/{workspace_id}/data", tags=["workspace data"])
@@ -148,7 +149,13 @@ class PurposeViewCreate(BaseModel):
 
 
 async def _data_workspace(
-    db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, *, write: bool
+    db: AsyncSession,
+    principal: Principal,
+    project_id: UUID,
+    workspace_id: UUID,
+    *,
+    write: bool,
+    run_scoped: bool = True,
 ) -> Workspace:
     project, _ = await require_project_access(db, principal, project_id, contribute=write)
     if write:
@@ -158,6 +165,9 @@ async def _data_workspace(
         raise APIError(404, "NOT_FOUND", "Workspace was not found")
     if row.kind != "data":
         raise APIError(409, "NOT_A_DATA_WORKSPACE", "This route is for a data Workspace")
+    if run_scoped:
+        run_id = await selected_run_id(db, workspace_id)
+        requested_run.set((workspace_id, run_id or ""))
     return row
 
 
@@ -169,10 +179,12 @@ def _by(principal: Principal) -> str:
     return str(principal.user.id)
 
 
-async def _run(request: Request, workspace: Workspace, principal: Principal, work) -> Any:
+async def _run(
+    request: Request, workspace: Workspace, principal: Principal, work, *, expected_floor=None
+) -> Any:
     try:
         return await jobs_of(request.app.state).run(
-            request.app.state, workspace.id, work, _user(principal)
+            request.app.state, workspace.id, work, _user(principal), expected_floor=expected_floor
         )
     except KNOWN as error:
         raise refusal(error) from error
@@ -222,8 +234,27 @@ async def submit_checks(
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    run = await runs.open_run(db, workspace.id)
+    if run is not None and (run.data.get("plan") or {}).get("fresh_data"):
+        selected = run.data.get("datasets") or []
+        if len(selected) != 1 or str(version_id) != str(selected[0].get("version_id")):
+            raise APIError(
+                409, "RUN_DATASET_MISMATCH", "Checks must use the dataset selected for this Run."
+            )
+        if resource_name is not None:
+            raise APIError(
+                422, "RESOURCE_OVERRIDE_NOT_ALLOWED", "A Run uses the whole selected dataset."
+            )
     store = app_state.file_store
-    if version.layout == "package":
+    if version.layout == "package" and resource_name is None and run is not None:
+        try:
+            data = await workspace_table(app_state, db, workspace.id, version)
+        except ParentUnreadable as error:
+            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        name = TABLE_NAME
+    elif version.layout == "package":
+        if resource_name is None:
+            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
         if not resource_name:
             raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
         resource = await db.scalar(
@@ -323,14 +354,18 @@ async def read_version_schema(
     type (integer, number, boolean, datetime, text; inferred from the first rows), the row and
     column counts. Never a row. 404 NOT_FOUND, 409 DATASET_FILE_MISSING (the file is gone from
     storage), 422 PLATFORM_STORAGE_REQUIRED, as ``checks``."""
-    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await _data_workspace(db, principal, project_id, workspace_id, write=False, run_scoped=False)
     version = await db.get(PlatformVersion, dataset_version_id)
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     if version.layout == "package":
         if not resource_name:
-            raise APIError(409, "PACKAGE_RESOURCE_REQUIRED", "Select a table from the collection.")
+            from management.workspace.data.tables import collection_table
+
+            content, _ = await collection_table(db, request.app.state.file_store, version)
+            frame = pd.read_parquet(io.BytesIO(content))
+            return ok(_schema(dataset_version_id, frame, len(frame)))
         resource = await db.scalar(
             select(DatasetVersionResource).where(
                 DatasetVersionResource.version_id == version.id,
@@ -743,7 +778,7 @@ async def verify_version(
     )
     # the verification starts the independent critique, by code: the assistant cannot skip it
     verifying = jobs_of(request.app.state).tasks.get(answer.data.id)
-    critic.critics_of(request.app.state).start(
+    await critic.critics_of(request.app.state).start(
         request.app.state, workspace.id, principal.user.id, after=verifying, only_if_needed=True
     )
     return answer
@@ -773,7 +808,7 @@ async def start_critic_review(
             409, "REVIEW_LIMIT", "Review limit reached. Recheck findings and record repairs."
         )
     await db.commit()
-    started = critic.critics_of(request.app.state).start(
+    started = await critic.critics_of(request.app.state).start(
         request.app.state, workspace.id, principal.user.id
     )
     if not started:
@@ -795,11 +830,9 @@ async def read_critic_review(
     label."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
-    critics = critic.critics_of(request.app.state)
-    if critics.running(workspace.id):
-        return ok({"state": "running"})
-    if workspace.id in critics.failed:
-        return ok(await critic.state_of(request.app.state, workspace))
+    state = await critic.state_of(request.app.state, workspace)
+    if state is not None and state["state"] in ("running", "failed", "unavailable"):
+        return ok(state)
     async with study_reads(request.app.state, workspace.id) as reads:
         return ok(await critic.latest(reads, workspace))
 
@@ -896,6 +929,30 @@ async def read_job(
 
 
 # ---- phase 6: the picture story and the gate of the outcome --------------------------------------
+
+
+@router.get("/eda", response_model=ApiResponse[JobItem | None])
+async def read_eda(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[JobItem | None]:
+    """Read the selected run's last successful chart job without starting another one."""
+    await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    saved = await db.scalar(
+        select(StudyRecord.payload)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.kind == FINISHED,
+            StudyRecord.payload["job"].as_string() == "eda",
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    if saved is None:
+        return ok(None)
+    return ok(JobItem(id=saved["job_id"], kind="eda", status="finished", result=saved["result"]))
 
 
 @router.post("/eda", status_code=202, response_model=ApiResponse[JobItem])

@@ -22,6 +22,7 @@ from management.workspace.data.lifecycle import opening
 from management.workspace.data.store import WorkspaceRecord
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads
+from management.workspace.run_scope import data_floor
 
 
 def _context(record: WorkspaceRecord) -> dict[str, Any] | None:
@@ -68,6 +69,7 @@ async def brief(app_state, workspace_id: UUID, actor: Actor) -> dict[str, Any]:
         rows = await db.scalars(
             select(StudyRecord).where(
                 StudyRecord.workspace_id == workspace_id,
+                StudyRecord.seq > await data_floor(db, workspace_id),
                 StudyRecord.kind == "approval.decided",
             )
         )

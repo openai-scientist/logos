@@ -84,6 +84,7 @@ from management.workspace.data.tables import (
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import CORE, Actor, append_record, parse
+from management.workspace.run_scope import data_floor
 
 logger = logging.getLogger("management.workspace.data")
 
@@ -160,6 +161,7 @@ async def recipe_id(db: AsyncSession, workspace_id: UUID) -> str | None:
         select(StudyRecord.object_id)
         .where(
             StudyRecord.workspace_id == workspace_id,
+            StudyRecord.seq > await data_floor(db, workspace_id),
             StudyRecord.object_kind == RECIPE,
             StudyRecord.version == 1,
         )
@@ -220,6 +222,7 @@ async def core_items(db: AsyncSession, workspace_id: UUID) -> list[Stored]:
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id == workspace_id,
+            StudyRecord.seq > await data_floor(db, workspace_id),
             StudyRecord.object_kind.like(f"{KIND_PREFIX}%"),
         )
         .order_by(StudyRecord.seq.asc())

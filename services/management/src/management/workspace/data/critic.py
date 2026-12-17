@@ -85,16 +85,16 @@ from management.workspace.data import service
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
-from management.workspace.data.store import WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord, data_id
 from management.workspace.data.tools import data_toolkit
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import (
     Actor,
     core_id,
-    object_id,
     study_reads,
     study_writes,
 )
+from management.workspace.run_scope import data_floor, expected_data_floor, requested_run
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
@@ -142,17 +142,24 @@ COMPARE_INSTRUCTIONS = (
 class Critics:
     """The critiques running in this process, by Workspace."""
 
-    tasks: dict[UUID, asyncio.Task] = field(default_factory=dict)
+    tasks: dict[tuple[UUID, str, int], asyncio.Task] = field(default_factory=dict)
     #: the last critique of a Workspace that ended in an error, with its kind, until a new one
     #: starts: its state reads ``failed`` and a verification starts it again
-    failed: dict[UUID, str] = field(default_factory=dict)
+    failed: dict[tuple[UUID, str, int], str] = field(default_factory=dict)
     #: how many critiques of a Workspace failed one after another
-    failures: dict[UUID, int] = field(default_factory=dict)
+    failures: dict[tuple[UUID, str, int], int] = field(default_factory=dict)
 
-    def running(self, workspace_id: UUID) -> bool:
-        return workspace_id in self.tasks
+    async def key(self, app_state, workspace_id: UUID) -> tuple[UUID, str, int]:
+        from management.workspace.runs import open_run
 
-    def start(
+        async with study_reads(app_state, workspace_id) as db:
+            run = await open_run(db, workspace_id)
+            return workspace_id, "" if run is None else run.id, await data_floor(db, workspace_id)
+
+    async def task_for(self, app_state, workspace_id: UUID) -> asyncio.Task | None:
+        return self.tasks.get(await self.key(app_state, workspace_id))
+
+    async def start(
         self,
         app_state,
         workspace_id: UUID,
@@ -163,15 +170,27 @@ class Critics:
     ) -> bool:
         """Start the critique in the background (after ``after``, a job it must follow); False
         when one is already running. ``only_if_needed``: skip it when a current one exists."""
-        if self.running(workspace_id):
+        scope = await self.key(app_state, workspace_id)
+        if scope in self.tasks:
             return False
-        self.failed.pop(workspace_id, None)
+        self.failed.pop(scope, None)
 
         async def go() -> None:
             from management.workspace import final_review
 
+            run_token = requested_run.set((workspace_id, scope[1]))
+            floor_token = expected_data_floor.set((workspace_id, scope[2]))
+            try:
+                await perform(final_review)
+            finally:
+                expected_data_floor.reset(floor_token)
+                requested_run.reset(run_token)
+
+        async def perform(final_review) -> None:
             if after is not None:
                 await asyncio.gather(after, return_exceptions=True)
+            if await self.key(app_state, workspace_id) != scope:
+                return
             if only_if_needed:
                 async with study_reads(app_state, workspace_id) as db:
                     if not await final_review.rounds_available(app_state, db, workspace_id):
@@ -182,30 +201,35 @@ class Critics:
                 # is of the current revision, and stands while its data version is the current one
                 if found is not None and found["state"] in ("done", "not_independent"):
                     version = await jobs_of(app_state).run(
-                        app_state, workspace_id, _version_id, Actor("agent", user_id, BY)
+                        app_state, workspace_id, _version_id, Actor("agent", user_id, BY),
+                        expected_floor=scope[2],
                     )
                     if found["dataset_version"] == version:
                         return
             await critique(app_state, workspace_id, user_id)
 
         task = asyncio.create_task(go())
-        self.tasks[workspace_id] = task
+        self.tasks[scope] = task
         # the data jobs' settle waits for it too, so a test or a shutdown sees it end
         jobs = jobs_of(app_state)
-        key = f"critique:{workspace_id}"
+        key = f"critique:{workspace_id}:{scope[1]}:{scope[2]}"
         jobs.tasks[key] = task
 
         def done(t: asyncio.Task) -> None:
-            self.tasks.pop(workspace_id, None)
+            if self.tasks.get(scope) is t:
+                self.tasks.pop(scope, None)
             jobs.tasks.pop(key, None)
             if t.cancelled():
                 return
-            if t.exception() is None:
-                self.failures.pop(workspace_id, None)
+            error = t.exception()
+            if error is None:
+                self.failures.pop(scope, None)
                 return
-            self.failed[workspace_id] = type(t.exception()).__name__
-            self.failures[workspace_id] = self.failures.get(workspace_id, 0) + 1
-            logger.warning("critique failed: %s", type(t.exception()).__name__)
+            if isinstance(error, APIError) and error.code in ("RUN_MISMATCH", "DATA_RUN_CHANGED"):
+                return
+            self.failed[scope] = type(error).__name__
+            self.failures[scope] = self.failures.get(scope, 0) + 1
+            logger.warning("critique failed: %s", type(error).__name__)
 
         task.add_done_callback(done)
         return True
@@ -231,7 +255,8 @@ async def _rows(db, workspace_id: UUID, kind: str) -> list[StudyRecord]:
     return list(
         await db.scalars(
             select(StudyRecord)
-            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == kind)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == kind,
+                   StudyRecord.seq > await data_floor(db, workspace_id))
             .order_by(StudyRecord.seq.asc())
         )
     )
@@ -308,14 +333,15 @@ async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
     async with study_reads(app_state, workspace.id) as db:
         found = await latest(db, workspace)
     critics = critics_of(app_state)
-    if critics.running(workspace.id):
+    scope = await critics.key(app_state, workspace.id)
+    if scope in critics.tasks:
         return {"state": "running", "dataset_version": None, "limitations": []}
-    if workspace.id in critics.failed:
+    if scope in critics.failed:
         return {
             # failed again after a new start: the study goes on, and its label says so
-            "state": "failed" if critics.failures.get(workspace.id, 1) < 2 else "unavailable",
+            "state": "failed" if critics.failures.get(scope, 1) < 2 else "unavailable",
             "dataset_version": None,
-            "limitations": [f"the critique failed ({critics.failed[workspace.id]})"],
+            "limitations": [f"the critique failed ({critics.failed[scope]})"],
         }
     return found
 
@@ -334,9 +360,10 @@ class _Work:
 async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict[str, Any]]:
     """The data version and the recipe's revision the critique rests on."""
     refs = []
-    if version is not None:
-        refs.append(objects.ref("data.datasetversion", object_id(version, workspace_id), 1))
     async with study_reads(app_state, workspace_id) as db:
+        if version is not None:
+            floor = await data_floor(db, workspace_id)
+            refs.append(objects.ref("data.datasetversion", data_id(version, workspace_id, floor), 1))
         workspace = await db.get(Workspace, workspace_id)
         recipe = await recipe_id(db, workspace.id)
         if recipe is not None:
@@ -363,6 +390,7 @@ async def _stale_if_behind(app_state, workspace_id: UUID, based_on) -> None:
             select(StudyRecord.object_id)
             .where(
                 StudyRecord.workspace_id == workspace.id,
+                StudyRecord.seq > await data_floor(db, workspace_id),
                 StudyRecord.object_kind == "data.datasetversion",
             )
             .order_by(StudyRecord.seq.desc())
@@ -370,7 +398,10 @@ async def _stale_if_behind(app_state, workspace_id: UUID, based_on) -> None:
         )
         for b in based_on:
             cause = None
-            if b.get("kind") == "recipe" and recipe is not None:
+            if b.get("kind") == "recipe" and recipe is not None and b["id"] != recipe:
+                cause = objects.ref("recipe", recipe,
+                                    await objects.latest_version(db, workspace.project_id, recipe))
+            elif b.get("kind") == "recipe" and recipe is not None:
                 number = await objects.latest_version(db, workspace.project_id, recipe)
                 later = await db.scalars(
                     select(StudyRecord).where(
@@ -394,9 +425,20 @@ async def _stale_if_behind(app_state, workspace_id: UUID, based_on) -> None:
 async def critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
     from management.workspace import final_review
 
-    return await final_review.review(
-        app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id)
-    )
+    if requested_run.get() is not None:
+        return await final_review.review(
+            app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id)
+        )
+    scope = await critics_of(app_state).key(app_state, workspace_id)
+    run_token = requested_run.set((workspace_id, scope[1]))
+    floor_token = expected_data_floor.set((workspace_id, scope[2]))
+    try:
+        return await final_review.review(
+            app_state, workspace_id, user_id, lambda: _critique(app_state, workspace_id, user_id)
+        )
+    finally:
+        expected_data_floor.reset(floor_token)
+        requested_run.reset(run_token)
 
 
 async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, Any]:
@@ -563,7 +605,8 @@ async def _counts(app_state, workspace_id: UUID, since: int) -> dict[str, Any]:
         rows = list(
             await db.scalars(
                 select(StudyRecord)
-                .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq > since)
+                .where(StudyRecord.workspace_id == workspace_id,
+                       StudyRecord.seq > max(since, await data_floor(db, workspace_id)))
                 .order_by(StudyRecord.seq.asc())
             )
         )
@@ -571,6 +614,7 @@ async def _counts(app_state, workspace_id: UUID, since: int) -> dict[str, Any]:
             select(StudyRecord)
             .where(
                 StudyRecord.workspace_id == workspace_id,
+                StudyRecord.seq > await data_floor(db, workspace_id),
                 StudyRecord.seq <= since,
                 StudyRecord.object_kind == "recipe",
                 StudyRecord.kind == "object.committed",
@@ -617,9 +661,6 @@ def _library(record: WorkspaceRecord) -> list[Finding]:
 def _reading_tools(context, actor) -> list[ToolSpec]:
     """What the library and the researcher made: the same in both runs."""
 
-    def oid(core: str) -> str:
-        return object_id(core, context.workspace_id)
-
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the column profile")
     async def critic_columns() -> Result:
         """Each column of the data version: its storage type, missing and distinct counts. The
@@ -664,7 +705,7 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             return {
-                oid(f.id): {"n": int(f.counts.get("n", 0) or 0), "label": f.check,
+                data_id(f.id, context.workspace_id, record.floor): {"n": int(f.counts.get("n", 0) or 0), "label": f.check,
                             "group": f.kind, "column": (f.columns or [""])[0]}
                 for f in _library(record)
             }  # fmt: skip
@@ -828,7 +869,7 @@ def _assistant_tool(context, actor) -> ToolSpec:
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             work = service.cleaning(record)
             findings = {
-                object_id(f.id, context.workspace_id): {"n": 1, "label": f.check,
+                data_id(f.id, context.workspace_id, record.floor): {"n": 1, "label": f.check,
                                                         "group": f"{f.kind}: {f.status}",
                                                         "column": ", ".join(f.columns)}
                 # the assistant's own findings and the library's it classified or rejected
@@ -1140,7 +1181,7 @@ async def _answer_holds(context, actor, items: list[Any]) -> None:
     quote found word for word in a source document."""
 
     def read(record: WorkspaceRecord) -> tuple[set[str], dict[str, str]]:
-        library = {object_id(f.id, context.workspace_id) for f in _library(record)}
+        library = {data_id(f.id, context.workspace_id, record.floor) for f in _library(record)}
         return library, {d.sha256: d.text for d in record.items(Document)}
 
     library, docs = await _work_on(context, actor, read)

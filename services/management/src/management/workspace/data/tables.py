@@ -20,8 +20,10 @@ from logos_dataset.rebuild import table_bytes, table_from_bytes
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.errors import APIError
 from management.datasets.intake import IntakeBroken, load_intake
 from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.package import _read_frame, package_resources, resource_bytes
 from management.infra.file_store import FileStore
 from management.workspace.models import StudyRecord
 
@@ -67,11 +69,90 @@ async def _file(store: FileStore, key: str) -> bytes:
     return b"".join([chunk async for chunk in store.open(key)])
 
 
+async def collection_table(
+    db: AsyncSession, store: FileStore, version: DatasetVersion
+) -> tuple[bytes, dict]:
+    """Materialize the saved, integrity-checked resource configuration without writing it."""
+    descriptor = version.descriptor
+    if (
+        version.layout != "package"
+        or not isinstance(descriptor, dict)
+        or not version.descriptor_key
+    ):
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Package descriptor is missing")
+    canonical = json.dumps(
+        descriptor, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    ).encode()
+    try:
+        stored = await _file(store, version.descriptor_key)
+    except FileNotFoundError as error:
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Package descriptor is missing") from error
+    if hashlib.sha256(canonical).hexdigest() != version.package_sha256 or stored != canonical:
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Package descriptor checksum does not match")
+    resources = await package_resources(db, version.id)
+    entries = descriptor.get("resources")
+    if (
+        not isinstance(entries, list)
+        or len(entries) != len(resources)
+        or any(
+            not isinstance(entry, dict)
+            or any(
+                entry.get(key) != value
+                for key, value in {
+                    "name": resource.name,
+                    "path": resource.path,
+                    "sha256": resource.sha256,
+                    "md5": resource.md5,
+                    "format": resource.format,
+                    "logos:role": resource.role,
+                    "logos:key": resource.key,
+                }.items()
+            )
+            for entry, resource in zip(entries, resources, strict=True)
+        )
+        or [r.position for r in resources] != list(range(len(resources)))
+    ):
+        raise APIError(409, "PACKAGE_INTEGRITY_ERROR", "Package resources do not match descriptor")
+    primary = [r for r in resources if r.role == "primary"]
+    if len(primary) != 1 or descriptor.get("logos:combination_confirmed") is False:
+        raise APIError(
+            422, "PACKAGE_NO_TABLE", "A configured package needs exactly one primary resource"
+        )
+    active = [r for r in resources if r.role in ("primary", "stack", "lookup")]
+    if any(r.row_count is None for r in active) or any(
+        r.role not in ("primary", "stack", "lookup", "aside") for r in resources
+    ):
+        raise APIError(422, "PACKAGE_NO_TABLE", "Combined resources must be readable tables")
+    contents = {r.name: await resource_bytes(store, r) for r in active}
+
+    def make() -> tuple[bytes, dict]:
+        frames = {r.name: _read_frame(contents[r.name], r) for r in active}
+        parts = [
+            Part(r.role, r.name, frames[r.name], key=r.key) for r in active if r.role != "primary"
+        ]
+        frame, report = combine(frames[primary[0].name], primary[0].name, parts)
+        return table_bytes(frame), report
+
+    try:
+        return await run_in_threadpool(make)
+    except CombineRefused as error:
+        raise APIError(
+            422, "PACKAGE_COMBINE_REFUSED", str(error), reason=error.reason, detail=error.details
+        ) from error
+    except (ValueError, OSError) as error:
+        raise APIError(422, "PACKAGE_NO_TABLE", "A package resource cannot be read") from error
+
+
 async def parent_table(db: AsyncSession, store: FileStore, version: DatasetVersion | None) -> bytes:
     """The table of an intake (built again from its raw file) or of a published version (its
     stored file), checked against the recorded ``output_sha256``."""
     if version is None:
         raise ParentUnreadable("parent_unreadable", "the version opened from no longer exists")
+    if version.layout == "package":
+        try:
+            return (await collection_table(db, store, version))[0]
+        except APIError as error:
+            raise ParentUnreadable("parent_unreadable", str(error)) from error
     if version.kind == "intake":
         raw = await db.get(DatasetVersion, version.parent_version_id)
         if raw is None or raw.storage_key is None or not await store.exists(raw.storage_key):
@@ -98,7 +179,8 @@ async def cached_parent(app_state, db: AsyncSession, version: DatasetVersion | N
     if version is None:
         return await parent_table(db, app_state.file_store, version)
     cache = cache_of(app_state)
-    key = f"{version.id}:{version.output_sha256}"
+    digest = version.package_sha256 if version.layout == "package" else version.output_sha256
+    key = f"{version.id}:{digest}"
     table = cache.get(key)
     if table is None:
         table = await parent_table(db, app_state.file_store, version)

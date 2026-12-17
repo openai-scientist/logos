@@ -255,16 +255,19 @@ async def _run(
     """Load the record with the data stage's readiness, run ``work`` on it and write what it
     appended; a refusal of the core is 422 with its reasons."""
     readiness = await _readiness(request, workspace, principal)
-    async with study_writes(request.app.state, workspace.id) as db:
+    read_only = request.method == "GET"
+    session = study_reads if read_only else study_writes
+    async with session(request.app.state, workspace.id) as db:
         record = await store.load(db, workspace)
         try:
             result = work(record, data_view.read(record, readiness, record.facts))
         except (ValueError, HandoffRefused) as error:
             raise APIError(422, "QUESTION_REFUSED", str(error)) from error
-        try:
-            await store.flush(db, workspace, record, _actor(principal))
-        except RecordMoved as error:
-            raise APIError(409, "RECORD_MOVED", str(error)) from error
+        if not read_only:
+            try:
+                await store.flush(db, workspace, record, _actor(principal))
+            except RecordMoved as error:
+                raise APIError(409, "RECORD_MOVED", str(error)) from error
         return result
 
 
@@ -382,7 +385,9 @@ async def read_canvas(
                 "kind": g.kind,
                 "text": g.text,
                 "scope": g.scope,
-                "justification": g.justification.model_dump(mode="json") if g.justification else None,
+                "justification": (
+                    g.justification.model_dump(mode="json") if g.justification else None
+                ),
                 "cards": list(g.based_on),
             }
             for g in synthesis.gaps(record)

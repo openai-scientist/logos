@@ -519,13 +519,14 @@ async def waiting_sessions(
         if design_id is not None
         else or_(AgentSession.design_id.is_(None), mine)
     )
-    rows = await db.scalars(
-        select(AgentSession).where(
-            AgentSession.workspace_id == workspace.id,
-            AgentSession.status == "waiting_approval",
-            scope,
-        )
+    from management.workspace.session_scope import current_sessions
+
+    query = select(AgentSession).where(
+        AgentSession.workspace_id == workspace.id,
+        AgentSession.status == "waiting_approval",
+        scope,
     )
+    rows = await db.scalars(await current_sessions(db, workspace.id, query))
     found = [
         {
             "id": str(r.id),
@@ -558,20 +559,18 @@ async def ask_assistant(
     async with study_reads(request.app.state, workspace.id) as reads:
         design = await _design(reads, workspace, design_id)
         view = await _view(reads, workspace, design, principal.user.id)
-    session = await assistant.session_for(
-        request.app.state, workspace, principal.user.id, design.object_id
-    )
     text = assistant.prefix(design) + body.text.strip() + assistant.screen_block(view, body.screen)
-    turn_id = await assistant.start(
+    turn_id, session_id = await assistant.start(
         request.app.state,
         workspace,
-        session,
+        None,
         principal.user.id,
         text,
         step=assistant.focus_step(view, body.screen),
         base_seq=design.revision,
+        design_id=design.object_id,
     )
-    return ok({"turn_id": turn_id, "session_id": str(session.id)})
+    return ok({"turn_id": turn_id, "session_id": str(session_id)})
 
 
 @router.get("/input-standard", response_model=ApiResponse[dict[str, Any]])

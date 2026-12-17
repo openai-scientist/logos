@@ -16,6 +16,7 @@ import hashlib
 import json
 import time
 from collections import Counter
+from contextlib import contextmanager
 from typing import Any, Literal
 
 from logos_agent import Option, Refused, Result, ToolSpec, tool
@@ -70,6 +71,20 @@ from management.workspace.phases import PhaseAccess
 from management.workspace.question import expectations, store
 from management.workspace.question.literature import literature_of
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
+from management.workspace.run_scope import requested_run, studio_read
+
+
+@contextmanager
+def _pinned_data_scope(workspace_id, run_id):
+    """Read the run that created the pinned handoff, without writing to it."""
+    scope = (workspace_id, run_id or "")
+    selected = requested_run.set(scope)
+    snapshot = studio_read.set(scope)
+    try:
+        yield
+    finally:
+        studio_read.reset(snapshot)
+        requested_run.reset(selected)
 
 #: the stances a card may take
 STANCES: tuple[str, ...] = Stance.__args__  # type: ignore[attr-defined]
@@ -644,7 +659,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         mine = kinds.kind_of(source.kind).mine
         if mine is None:
             raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
-        found, lines = await mine(context.app_state, source.id, version, method, columns, actor)
+        with _pinned_data_scope(source.id, held.data_source_run_id):
+            found, lines = await mine(context.app_state, source.id, version, method, columns, actor)
         kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
         run_ids = [item.id for item in kept if isinstance(item, Run)]
         _, refs = await run(lambda record, _data: [record.append(item) for item in kept])
@@ -712,10 +728,11 @@ def question_toolkit(context) -> list[ToolSpec]:
             min_cell = kinds.kind_of(source.kind).min_cell
             if min_cell is None:
                 raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
-            policy = sandbox.disclosure(
-                await min_cell(context.app_state, db, source.id),
-                open_=await scope_of(db, source) == OPEN,
-            )
+            with _pinned_data_scope(source.id, held.data_source_run_id):
+                policy = sandbox.disclosure(
+                    await min_cell(context.app_state, db, source.id),
+                    open_=await scope_of(db, source) == OPEN,
+                )
         rows = kinds.kind_of(source.kind).rows
         if rows is None:
             raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
@@ -740,7 +757,8 @@ def question_toolkit(context) -> list[ToolSpec]:
             }
             read = [c for c in dict.fromkeys([*looked, *read]) if c not in outcomes]
         whole = f"{earlier}\n{code}" if earlier else code
-        given = await rows(context.app_state, source.id, version, read, comparisons, actor)
+        with _pinned_data_scope(source.id, held.data_source_run_id):
+            given = await rows(context.app_state, source.id, version, read, comparisons, actor)
         tables = {"exploration.parquet": hashlib.sha256(given["table"]).hexdigest()}
         before = next(
             (r for r in held.items(Run) if r.command == whole and r.tables == tables

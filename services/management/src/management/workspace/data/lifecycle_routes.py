@@ -302,7 +302,7 @@ async def open_version(
     ``WORKSPACE_ALREADY_OPENED``). ``inputs``: the other files of the research line, kept by
     every revision (``lifecycle.Revision.inputs``). Commits ``db``'s reads before writing."""
     version = await _project_version(db, workspace.project_id, version_id)
-    if version.kind not in lifecycle.OPENABLE:
+    if version.kind not in lifecycle.OPENABLE and version.layout != "package":
         raise APIError(
             409,
             "VERSION_NOT_OPENABLE",
@@ -835,14 +835,6 @@ async def publish_revision_as(
             contract = service.research_contract(record)
             if contract:
                 reviewed(contract)
-            own_run = None
-            if await runs.open_run(writes, workspace.id) is None:
-                dataset = await writes.get(Dataset, parent.dataset_id)
-                own_run = await runs.start_run(
-                    writes, app_state, held, actor_user_id=principal.user.id,
-                    title=f"Publish {dataset.name} from revision {revision.number}",
-                    purpose="publish", trigger="publish",
-                )  # fmt: skip
             version = await _publish_assessed(
                 app_state,
                 writes,
@@ -855,11 +847,6 @@ async def publish_revision_as(
                 contract,
                 cleanup,
             )
-            if own_run is not None:
-                await runs.finish_run(
-                    writes, held, own_run.id, status="completed", reason=None,
-                    actor_user_id=principal.user.id,
-                )  # fmt: skip
         cleanup.pop_all()
     return version
 

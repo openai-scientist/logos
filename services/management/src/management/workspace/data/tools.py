@@ -18,9 +18,10 @@ from logos_dataset.seal import NotSealed
 
 from management.workspace import objects
 from management.workspace.data import service
+from management.workspace.data.store import data_id
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.exposure import OPEN
-from management.workspace.record import Actor, core_id, object_id
+from management.workspace.record import Actor, core_id
 
 STATES = ("checked", "not_applicable", "unchecked")
 #: what a proposed step changes on the exploration rows, shown with the proposal
@@ -57,6 +58,7 @@ AFTER_TEST = {
 
 def data_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
+    floor = 0
 
     def proposer() -> str:
         """Who proposes: ``agent:critic`` for a call of the critic, else the session's role."""
@@ -73,9 +75,14 @@ def data_toolkit(context) -> list[ToolSpec]:
         return bool(await run(lambda r: service.researcher_approves(r, step_id, mode)))
 
     async def run(work) -> Any:
+        def scoped(record):
+            nonlocal floor
+            floor = record.floor
+            return work(record)
+
         try:
             return await jobs_of(context.app_state).run(
-                context.app_state, context.workspace_id, work, actor
+                context.app_state, context.workspace_id, scoped, actor
             )
         except NotSealed as error:
             raise Refused(f"{error}: {NEEDS_SEAL}") from error
@@ -83,7 +90,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             raise Refused(str(error)) from error
 
     def ref(kind: str, any_id: str) -> dict[str, Any]:
-        return objects.ref(f"data.{kind}", object_id(core_id(any_id), context.workspace_id), 1)
+        return objects.ref(f"data.{kind}", data_id(core_id(any_id), context.workspace_id, floor), 1)
 
     @tool(
         reads_outcome=False,
@@ -512,13 +519,15 @@ def data_toolkit(context) -> list[ToolSpec]:
         result = await run(lambda r: service.verify(r, version or None))
         failing = sum(1 for c in result["conditions"] if not c["holds"])
         critics = critic.critics_of(context.app_state)
-        critics.start(context.app_state, context.workspace_id, context.user_id, only_if_needed=True)
+        await critics.start(context.app_state, context.workspace_id, context.user_id,
+                            only_if_needed=True)
+        running = await critics.task_for(context.app_state, context.workspace_id) is not None
         return Result(
             {
                 "clean": {"n": int(result["clean"])},
                 "limitations": {"n": len(result["limitations"])},
                 "conditions_failing": {"n": failing},
-                "critique_running": {"n": int(critics.running(context.workspace_id))},
+                "critique_running": {"n": int(running)},
             },
             refs=[ref("verification", result["id"])],
         )

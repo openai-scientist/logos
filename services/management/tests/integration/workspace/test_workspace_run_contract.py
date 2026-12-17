@@ -65,7 +65,9 @@ async def test_the_researcher_chooses_the_data_and_the_core_works_up_to_the_phas
         run = made.json()["data"]
         work = run["work"]
         assert work["opened"] and work["checks_job_id"] and work["turn_id"] and work["session_id"]
-        assert run["plan"] == {"until": "survey", "aim": "explore", "outcome": "y"}
+        assert run["plan"] == {"until": "survey", "aim": "explore", "outcome": "y",
+                               "fresh_data": True, "combination": {"layout": "file",
+                               "package_sha256": None, "rows": 400}}
         (primary,) = run["datasets"]
         assert (primary["version_id"], primary["role"], primary["kind"]) == (
             version_id, "primary", "intake")  # fmt: skip
@@ -87,18 +89,17 @@ async def test_the_researcher_chooses_the_data_and_the_core_works_up_to_the_phas
             f"{_runs(s, ws)}/{run['id']}/finish", json={"status": "completed"}, headers=s.headers
         )
         assert finished.status_code == 200, finished.text
-        # a later Run of the same research line: no data to choose, no checks again, the same
-        # session goes on
+        # A later run explicitly selects its version and starts fresh work.
         s.model.extend([[assistant_message("Đã chẩn đoán.")]])
         later = await client.post(
-            _runs(s, ws), json={"title": "Chẩn đoán", "until": "diagnose"}, headers=s.headers
+            _runs(s, ws), json={"title": "Chẩn đoán", "until": "diagnose",
+                                "inputs": [{"dataset_version_id": version_id}], "aim": "explore"},
+            headers=s.headers,
         )
         assert later.status_code == 201, later.text
         again = later.json()["data"]
-        assert again["work"]["checks_job_id"] is None and not again["work"]["opened"]
-        assert again["work"]["session_id"] == work["session_id"]
+        assert again["work"]["checks_job_id"] and again["work"]["opened"]
         assert again["datasets"][0]["version_id"] == version_id
-        assert again["datasets"][0]["revision"]["number"] >= 1
         await _done(harness)
         assert 'up to the phase "diagnose"' in s.model.calls[-1].system_instructions
 
@@ -114,10 +115,10 @@ async def test_the_contract_is_checked_before_any_run_opens(harness: Harness):
             assert answer.status_code == status and code in answer.text, answer.text
 
         await refused({"inputs": [primary]}, 422, "AIM_REQUIRED")
-        await refused({"until": "survey"}, 422, "INPUT_REQUIRED")
+        await refused({"until": "survey"}, 422, "ONE_PRIMARY")
         await refused({"inputs": [primary], "aim": "explore", "until": "lunch"}, 422,
                       "UNKNOWN_PHASE")  # fmt: skip
-        await refused({"inputs": [primary, primary], "aim": "explore"}, 422, "ONE_PRIMARY")
+        await refused({"inputs": [primary, primary], "aim": "explore"}, 422, "VALIDATION_ERROR")
         raws = await client.get(
             f"{PROJECTS}/{s.project['id']}/datasets/{dataset['id']}/versions",
             params={"kind": "raw"},
@@ -129,7 +130,7 @@ async def test_the_contract_is_checked_before_any_run_opens(harness: Harness):
         await refused({"inputs": [primary], "aim": "explore"}, 422, "NOT_A_DATA_WORKSPACE",
                       where=question)  # fmt: skip
         assert (await client.get(_runs(s, ws))).json()["data"] == []
-        # opened on one version, the research line takes no other
+        # Every explicit selection requires an aim, including a later run.
         opened = await client.post(
             _runs(s, ws),
             json={"title": "Mở", "inputs": [primary], "aim": "explore"},
@@ -148,9 +149,52 @@ async def test_the_contract_is_checked_before_any_run_opens(harness: Harness):
             filename="other.csv",
         )
         other_id = await intake_of(client, s, other.json()["data"])
-        await refused({"inputs": [{"dataset_version_id": other_id}]}, 409,
-                      "INPUT_NOT_IN_WORKSPACE")  # fmt: skip
+        await refused({"inputs": [{"dataset_version_id": other_id}]}, 422,
+                      "AIM_REQUIRED")  # fmt: skip
         assert len((await client.get(_runs(s, ws))).json()["data"]) == 1
+
+
+async def test_fresh_data_runs_isolate_recipes_and_repeated_core_ids(harness: Harness):
+    async with harness.client() as client:
+        s, ws, _, version_id = await _fresh(harness, client)
+        other = await upload_dataset(
+            client, s.session, s.project["id"], name="Other", content=two_outcomes(),
+            filename="other.csv",
+        )
+        assert other.status_code == 201, other.text
+        other_id = await intake_of(client, s, other.json()["data"])
+        made_runs = []
+        for chosen in (version_id, version_id, other_id):
+            body = {"title": "Prepare", "inputs": [{"dataset_version_id": chosen}],
+                    "aim": "explore"}
+            preview = await client.post(f"{_runs(s, ws)}/preview", json=body, headers=s.headers)
+            assert preview.status_code == 200, preview.text
+            assert preview.json()["data"]["datasets"][0]["version_id"] == chosen
+            response = await client.post(_runs(s, ws), json=body, headers=s.headers)
+            assert response.status_code == 201, response.text
+            made = response.json()["data"]
+            assert made["workspace_id"] == ws["id"]
+            assert made["plan"]["fresh_data"] is True
+            assert made["datasets"][0]["version_id"] == chosen
+            await _done(harness)
+            ended = await client.post(
+                f"{_runs(s, ws)}/{made['id']}/finish",
+                json={"status": "stopped", "reason": "Selection complete"}, headers=s.headers,
+            )
+            assert ended.status_code == 200, ended.text
+            made_runs.append((made, ended.json()["data"]))
+        rows = await records(harness, ws["id"])
+        recipe_ids = []
+        core_ids = []
+        for made, ended in made_runs:
+            own = [r for r in rows if made["seq"]["from"] < r.seq < ended["seq"]["to"]]
+            recipe_ids.append(next(r.object_id for r in own if r.object_kind == "recipe"))
+            core_ids.append(next(r.object_id for r in own
+                                 if r.object_kind == "data.datasetversion"))
+            detail = (await client.get(f"{_runs(s, ws)}/{made['id']}")).json()["data"]
+            assert detail["datasets"][0]["version_id"] == made["datasets"][0]["version_id"]
+        assert len(set(recipe_ids)) == 3
+        assert core_ids[0] != core_ids[1]
 
 
 async def test_a_run_whose_work_cannot_start_ends_failed_with_the_reason(
@@ -177,7 +221,9 @@ async def test_a_run_whose_work_cannot_start_ends_failed_with_the_reason(
         monkeypatch.undo()
         s.model.extend([[assistant_message("ok")]])
         retried = await client.post(
-            _runs(s, ws), json={"title": "Thử lại", "until": "intake"}, headers=s.headers
+            _runs(s, ws), json={"title": "Thử lại", "until": "intake",
+                                "inputs": [{"dataset_version_id": version_id}], "aim": "explore"},
+            headers=s.headers
         )
         assert retried.status_code == 201, retried.text
         assert retried.json()["data"]["work"]["checks_job_id"]

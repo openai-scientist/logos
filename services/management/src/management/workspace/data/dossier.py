@@ -33,7 +33,7 @@ from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
 from management.workspace.data import lifecycle, service
 from management.workspace.data.jobs import min_cell_of
-from management.workspace.data.store import object_kind
+from management.workspace.data.store import data_id, object_kind
 from management.workspace.data.tables import (
     ParentUnreadable,
     label_of,
@@ -41,7 +41,7 @@ from management.workspace.data.tables import (
     line_table,
 )
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import object_id
+from management.workspace.run_scope import data_floor
 
 UNIT_KINDS = ("key_candidate", "unit_candidate", "repeated_configuration")
 NO_UNIT = "No finding names a key or a repeated unit and nothing states it: ask the data's source."
@@ -64,11 +64,14 @@ async def parent_frame(app_state, db: AsyncSession, revision: lifecycle.Revision
         raise _unreadable(error) from error
 
 
-async def _rows(db: AsyncSession, workspace_id: UUID) -> list[StudyRecord]:
+async def _rows(
+    db: AsyncSession, workspace_id: UUID, *, all_runs: bool = False
+) -> list[StudyRecord]:
     return list(
         await db.scalars(
             select(StudyRecord)
             .where(StudyRecord.workspace_id == workspace_id)
+            .execution_options(include_all_runs=all_runs)
             .order_by(StudyRecord.seq.asc())
         )
     )
@@ -270,11 +273,11 @@ async def _origin(
     )
 
 
-def _core_ref(item: Stored, workspace_id: UUID) -> dict[str, Any]:
-    return {"kind": object_kind(item), "id": object_id(item.id, workspace_id), "version": 1}
+def _core_ref(item: Stored, workspace_id: UUID, floor: int = 0) -> dict[str, Any]:
+    return {"kind": object_kind(item), "id": data_id(item.id, workspace_id, floor), "version": 1}
 
 
-def _row_meaning(items: list[Stored], workspace_id: UUID) -> notebook.RowMeaning:
+def _row_meaning(items: list[Stored], workspace_id: UUID, floor: int = 0) -> notebook.RowMeaning:
     findings = [
         f
         for f in current([i for i in items if isinstance(i, Finding)])
@@ -291,16 +294,16 @@ def _row_meaning(items: list[Stored], workspace_id: UUID) -> notebook.RowMeaning
     for f in findings:
         prefix = "" if f.status != "unknown" else "From the data, not confirmed by a person: "
         parts.append(prefix + explain.finding(f).see)
-        refs.append(_core_ref(f, workspace_id))
+        refs.append(_core_ref(f, workspace_id, floor))
         for column in f.columns:
             if column in meanings:
                 parts.append(f"{column} means: {meanings[column].meaning}.")
-                refs.append(_core_ref(meanings[column], workspace_id))
+                refs.append(_core_ref(meanings[column], workspace_id, floor))
     return notebook.RowMeaning(" ".join(parts), refs)
 
 
 def _folds(
-    items: list[Stored], workspace_id: UUID, steps: list[dict[str, Any]]
+    items: list[Stored], workspace_id: UUID, steps: list[dict[str, Any]], floor: int = 0
 ) -> list[dict[str, Any]]:
     """The ``learn_in_fold`` constraints whose step, if they name one, the revision still hands
     on to the fold."""
@@ -310,7 +313,7 @@ def _folds(
             "columns": list(c.columns),
             "step": str((c.value or {}).get("step")),
             "params": (c.value or {}).get("params", {}),
-            "ref": _core_ref(c, workspace_id),
+            "ref": _core_ref(c, workspace_id, floor),
         }
         for c in items
         if isinstance(c, Constraint)
@@ -353,7 +356,8 @@ async def study(
     if original.storage_key is None or not await store.exists(original.storage_key):
         raise _unreadable(ParentUnreadable("parent_unreadable", "the original file cannot be read"))
     data = b"".join([chunk async for chunk in store.open(original.storage_key)])
-    rows = await _rows(db, workspace.id)
+    floor = await data_floor(db, workspace.id)
+    rows = [row for row in await _rows(db, workspace.id) if row.seq > floor]
     items = await lifecycle.core_items(db, workspace.id)
     recipe_ref = {"kind": "recipe", "id": revision.object_id, "version": revision.number}
 
@@ -362,7 +366,7 @@ async def study(
         if version.kind != "published":
             continue
         source = version.source_details
-        made_in = await _rows(db, UUID(source["workspace_id"]))
+        made_in = await _rows(db, UUID(source["workspace_id"]), all_runs=True)
         times = _approval_times(made_in, source["recipe_object_id"])
         stages.append(
             notebook.Stage(
@@ -395,12 +399,12 @@ async def study(
     made = notebook.Study(
         title=f"{original.original_filename}: revision {revision.number}",
         origin=await _origin(db, original, rows),
-        row=_row_meaning(items, workspace.id),
+        row=_row_meaning(items, workspace.id, floor),
         outcome=revision.outcome,
         outcomes=outcomes,
         stages=stages,
         published=bool(published),
-        folds=_folds(items, workspace.id, revision.steps),
+        folds=_folds(items, workspace.id, revision.steps, floor),
     )
     tables = []
     if revision.inputs:
@@ -419,7 +423,7 @@ async def study(
         {"code": x["code"], "text": x["text"], "ref": recipe_ref} for x in assessment.limitations
     ]
     limits += [
-        {"code": x.kind, "text": x.text, "ref": _core_ref(x, workspace.id)}
+        {"code": x.kind, "text": x.text, "ref": _core_ref(x, workspace.id, floor)}
         for x in items
         if isinstance(x, Limitation)
     ]
@@ -434,7 +438,7 @@ async def study(
             {
                 "columns": list(c.columns),
                 "reason": c.value["reason"],
-                "ref": _core_ref(c, workspace.id),
+                "ref": _core_ref(c, workspace.id, floor),
             }
             for c in forbidden_constraints(items)
         ],
@@ -444,7 +448,7 @@ async def study(
                 "columns": x.columns,
                 "rows_read": x.rows_read,
                 "comparisons": x.comparisons,
-                "ref": _core_ref(x, workspace.id),
+                "ref": _core_ref(x, workspace.id, floor),
             }
             for x in items
             if isinstance(x, Look)
@@ -464,7 +468,7 @@ async def study(
             if r.kind == "nudge.fast_approval"
         ],
         alternatives=[
-            {"ref": _core_ref(x, workspace.id)} for x in items if isinstance(x, Multiverse)
+            {"ref": _core_ref(x, workspace.id, floor)} for x in items if isinstance(x, Multiverse)
         ]
         + [
             {"ref": {"kind": "recipe", "id": revision.object_id, "version": r.version}}

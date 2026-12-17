@@ -131,6 +131,9 @@ async def study_writes(app_state, workspace_id: UUID | None = None) -> AsyncIter
     async with hub.lock_of(workspace_id), app_state.session_factory() as db:
         db.info["touched_workspaces"] = set()
         try:
+            from management.workspace.run_scope import guard_write
+
+            await guard_write(db, workspace_id)
             yield db
             await db.commit()
         except BaseException:
@@ -252,11 +255,18 @@ async def append_record(
     )
     if workspace is None:
         raise LookupError("workspace not found")
+    from management.workspace.run_scope import guard_write, requested_run
+
+    if kind != "run.started":
+        await guard_write(db, workspace_id)
+    requested = requested_run.get()
     workspace.last_seq += 1
     row = StudyRecord(
         id=uuid4(),
         study_id=workspace.project_id,
         workspace_id=workspace.id,
+        run_id=(requested[1] or None)
+        if requested is not None and requested[0] == workspace_id else None,
         seq=workspace.last_seq,
         kind=kind,
         object_id=object_id,

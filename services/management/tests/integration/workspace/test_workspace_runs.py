@@ -91,8 +91,7 @@ async def test_a_workspace_keeps_its_runs_one_after_another_and_never_rewrites_o
         env = first["environment"]
         assert env["models"]["source"].startswith("app.state.workspace_models")
         assert env["packages"]["logos-dataset"] and env["suite_version"]
-        again = await _post(client, _runs_base(s, ws), {"title": "x"}, s.headers)
-        assert again.status_code == 409 and "RUN_OPEN" in again.text
+        assert (await client.get(_runs_base(s, ws))).json()["data"][0]["id"] == first["id"]
         await verify(harness, client, s, base)
         published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
         assert published.status_code == 201, published.text
@@ -151,11 +150,50 @@ async def test_a_turn_opens_a_run_and_a_run_cannot_end_under_a_turn(harness: Har
 async def _published_run(harness, client, *, sealed=False):
     """A data Workspace whose Run #001 published a version (so committed a handoff) and is
     completed, and a question Workspace."""
-    purpose = "predict_or_test" if sealed else "explore"
-    s, ws, base, _ = await _two_outcome_workspace(
-        harness, client, purpose, seal_before_checks=sealed
+    from management.workspace.data.jobs import jobs_of
+    from management.workspace.run_scope import requested_run
+    from tests.helpers.datasets import upload_dataset
+    from tests.integration.workspace.helpers import intake_of
+    from tests.integration.workspace.test_workspace_data import _job
+    from tests.integration.workspace.test_workspace_multi_outcome import (
+        AGENT,
+        _declare,
+        two_outcomes,
     )
-    run = await _start(client, s, ws, title="Chuẩn bị dữ liệu")
+
+    purpose = "predict_or_test" if sealed else "explore"
+    s = await study(harness, client)
+    ws = await workspace(client, s)
+    base = f"{s.base}/{ws['id']}/data"
+    upload = await upload_dataset(
+        client, s.session, s.project["id"], content=two_outcomes(), filename="two.csv"
+    )
+    assert upload.status_code == 201, upload.text
+    version_id = await intake_of(client, s, upload.json()["data"])
+    if sealed:
+        run = await _start(client, s, ws, title="Chuẩn bị dữ liệu", aim=purpose, outcome="y",
+                           inputs=[{"dataset_version_id": version_id}], defer_checks=True)
+        seal = await client.post(
+            f"{base}/seal?run_id={run['id']}",
+            json={"method": "random", "fraction": 0.2}, headers=s.headers,
+        )
+        await _job(harness, client, base, seal)
+        checks = await client.post(
+            f"{base}/checks?run_id={run['id']}",
+            json={"dataset_version_id": version_id, "outcome": "y"}, headers=s.headers,
+        )
+        await _job(harness, client, base, checks)
+    else:
+        run = await _start(client, s, ws, title="Chuẩn bị dữ liệu", aim=purpose, outcome="y",
+                           inputs=[{"dataset_version_id": version_id, "role": "primary"}])
+        await jobs_of(harness.app.state).settle()
+    token = requested_run.set((UUID(ws["id"]), run["id"]))
+    try:
+        await jobs_of(harness.app.state).run(
+            harness.app.state, UUID(ws["id"]), _declare("y2"), AGENT
+        )
+    finally:
+        requested_run.reset(token)
     if sealed:
         timing = await _post(
             client,
@@ -216,10 +254,10 @@ async def test_a_literature_only_run_stays_literature_only_in_a_project_with_dat
         assert (
             await _finish(client, s, question, opened["id"], "abandoned", "Try with data")
         ).is_success
-        await _start(client, s, question, question_intake={**intake, "mode": "dsw"})
-        missing = (await client.get(f"{base}/progress")).json()["data"]["data"]
-        assert missing["workspace_id"] is None and missing["pin_status"] == "fail"
-        assert missing["pin_reason"]
+        missing = await _post(client, _runs_base(s, question),
+                              {"title": "Data", "question_intake": {**intake, "mode": "dsw"}},
+                              s.headers)
+        assert missing.status_code == 422 and "INVALID_INTAKE" in missing.text
 
 
 async def test_equal_artifacts_in_separate_research_runs_have_distinct_refs(harness: Harness):
@@ -294,9 +332,17 @@ async def test_an_accepted_question_intake_keeps_its_data_and_file_versions(harn
         repeated = await _post(client, f"{base}/response", {"accept": True}, s.headers)
         assert repeated.is_success, repeated.text
         assert accepted.json()["data"]["response"] == repeated.json()["data"]["response"]
-        (target_run,) = (await client.get(_runs_base(s, question))).json()["data"]
+        assert (await client.get(_runs_base(s, question))).json()["data"] == []
+        target_run = await _start(client, s, question, question_link_id=request["id"])
         assert target_run["question_intake"] == request["question_intake"]
         pinned = request["items"][0]
+        from management.workspace.data.jobs import jobs_of
+
+        await _start(
+            client, s, data, title="New publication", aim="explore", outcome="y",
+            inputs=[{"dataset_version_id": run["datasets"][0]["version_id"], "role": "primary"}],
+        )
+        await jobs_of(harness.app.state).settle()
         await _publish_new_revision(harness, client, s, data)
         await _upload(client, s, "new.txt", b"New unapproved document", "text/plain")
         now = await client.get(f"{s.base}/{question['id']}/question/progress")
@@ -406,12 +452,13 @@ async def test_a_link_is_asked_decided_by_the_manager_revised_approved_and_accep
                                    {"accept": True}, ana_headers)  # fmt: skip
             assert answered.status_code == 200, answered.text
             response = answered.json()["data"]["response"]
-            assert response["target_run_number"] == 1
+            assert "target_run_number" not in response
             assert "link_answered" in await kinds(client)
-        (target_run,) = (await client.get(_runs_base(s, question))).json()["data"]
-        assert (target_run["trigger"], target_run["status"]) == ("link", "running")
+        assert (await client.get(_runs_base(s, question))).json()["data"] == []
+        target_run = await _start(client, s, question)
+        assert (target_run["trigger"], target_run["status"]) == ("user", "running")
         assert target_run["conditions"] == ["Chỉ dùng y làm outcome", "Không dùng cột cấm"]
-        assert target_run["lineage"]["link"]["source_run_number"] == 1
+        assert link["id"] in target_run["lineage"]["bound_by_links"]
         (pinned,) = target_run["inputs"]
         assert (pinned["object_id"], pinned["version"]) == (handoff["object_id"],
                                                             handoff["version"])  # fmt: skip
@@ -523,13 +570,12 @@ async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is
         blocking = await _start(client, s, question, title="Việc riêng")
         busy = await _post(client, f"{projects}/links/{second['id']}/response",
                            {"accept": True}, s.headers)  # fmt: skip
-        assert busy.status_code == 409 and "TARGET_RUN_OPEN" in busy.text
+        assert busy.status_code == 200, busy.text
         await _finish(client, s, question, blocking["id"], "abandoned", "nhường chỗ")
         accepted = await _post(client, f"{projects}/links/{second['id']}/response",
                                {"accept": True}, s.headers)  # fmt: skip
         assert accepted.status_code == 200, accepted.text
-        runs = (await client.get(_runs_base(s, question))).json()["data"]
-        linked = runs[0]
+        linked = await _start(client, s, question, title="Từ handoff")
         assert linked["inputs"][0]["version"] == 2
         assert linked["inputs"][0]["source_run"]["number"] == 2
         # the manager's conditions bind the next Run too, while it reads what the link pinned
@@ -1102,9 +1148,9 @@ async def _ready_question(harness, client):
         assert response.status_code == status, response.text
         return response.json()["data"]
 
-    inherited = await _transfer(client, s, data_ws, question_ws, dataset_run,
+    await _transfer(client, s, data_ws, question_ws, dataset_run,
                                 ("Exploratory use only",))  # fmt: skip
-    run_id = inherited["response"]["target_run_id"]
+    run_id = (await _start(client, s, question_ws))["id"]
     for stop, choice in (("domain", "Bank clients"), ("sensitive", "no")):
         await send(
             f"{question_url}/decisions", {"stop": stop, "subject": "study", "choice": choice}

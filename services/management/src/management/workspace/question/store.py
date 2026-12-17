@@ -68,6 +68,7 @@ class QuestionRecord(MemoryRecord):
     whether they come from a pinned package, or from the data Workspace as it stands."""
 
     data_handoff: DataHandoffRef | None = None
+    data_source_run_id: str | None = None
     question_intake: dict[str, Any] | None = None
     pin_status: str = "na"
     pin_reason: str | None = None
@@ -283,6 +284,7 @@ async def load(
     record.pin_reason = pin_reason
     record.pin_status = "fail" if pin_reason else ("pass" if pinned else "na")
     if data is not None and made is not None:
+        record.data_source_run_id = made.run_id
         record.data_handoff = DataHandoffRef(
             workspace_id=str(data.id),
             object_id=made.object_id,

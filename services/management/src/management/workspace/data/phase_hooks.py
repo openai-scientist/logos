@@ -29,4 +29,4 @@ async def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> N
 async def start_critique(app_state, workspace_id: UUID, user_id: UUID, _argument: str) -> None:
     from management.workspace.data.critic import critics_of  # the critic reads the registry
 
-    critics_of(app_state).start(app_state, workspace_id, user_id, only_if_needed=True)
+    await critics_of(app_state).start(app_state, workspace_id, user_id, only_if_needed=True)

@@ -67,6 +67,7 @@ async def _versions(db: AsyncSession, study_id: UUID, link_id: str) -> list[Stud
                 StudyRecord.object_id == link_id,
                 StudyRecord.object_kind == LINK,
             )
+            .execution_options(include_all_runs=True)
             .order_by(StudyRecord.version.asc())
         )
     )
@@ -109,6 +110,71 @@ async def _approved_record(
     if (manifest["sha256"] if manifest else None) != preview.get("product_sha256"):
         raise APIError(409, "PRODUCT_INTEGRITY", "The approved product hash changed")
     return row
+
+
+async def question_run_source(
+    db: AsyncSession, workspace: Workspace, link_id: str
+) -> tuple[dict, dict, dict, list[str]]:
+    """Resolve exactly one accepted data handoff and its still-active pin for a new Run."""
+    from management.workspace.run_scope import requested_run
+
+    token = requested_run.set(None)
+    try:
+        row = await current(db, workspace.project_id, link_id)
+        data = row.payload.get("data") or {}
+        if (row.status != ACCEPTED or workspace.kind != "question"
+                or data.get("target", {}).get("workspace_id") != str(workspace.id)
+                or data.get("source", {}).get("kind") != "data"):
+            raise APIError(409, "HANDOFF_UNAVAILABLE", "Select an accepted Data to Question link")
+        selection = data.get("question_intake")
+        response = data.get("response") or {}
+        decision = data.get("decision") or {}
+        approved = decision.get("approved_items") or []
+        pins = response.get("pins") or []
+        if not selection or selection.get("mode") != "dsw" or len(approved) != 1 or len(pins) != 1:
+            raise APIError(409, "HANDOFF_UNAVAILABLE", "The accepted link has no data intake")
+        await intake.check_documents(db, workspace.project_id, selection)
+        chosen = approved[0]
+        pin = next((pin for pin in await objects.active_inputs(db, workspace.id)
+                    if str(pin.id) == pins[0]), None)
+        source = data["source"]
+        if (pin is None or pin.object_id != chosen["object_id"]
+                or pin.version != chosen["version"]
+                or str(pin.source_workspace_id) != source["workspace_id"]):
+            raise APIError(409, "HANDOFF_UNAVAILABLE", "The approved input is no longer pinned")
+        status = await objects.status_of(
+            db, workspace.project_id, chosen["object_id"], chosen["version"]
+        )
+        if status != "committed":
+            raise APIError(409, "ITEM_SUPERSEDED", "The approved publication was replaced")
+        publication = await _approved_record(db, workspace.project_id, data, chosen)
+        preview = data["items"][0]["preview"]
+        binding = response.get("question_data") or {
+            **chosen, "workspace_id": source["workspace_id"], "run_id": source["run_id"],
+            "product_sha256": preview.get("product_sha256"),
+            "dataset_version_id": preview.get("dataset_version_id"),
+            "dataset_sha256": preview.get("dataset_sha256"), "input_id": pins[0],
+        }
+        if (binding.get("input_id") != pins[0] or binding.get("object_id") != chosen["object_id"]
+                or binding.get("version") != chosen["version"]
+                or binding.get("workspace_id") != source["workspace_id"]
+                or binding.get("run_id") != source["run_id"]):
+            raise APIError(409, "HANDOFF_UNAVAILABLE", "The accepted input does not match its link")
+        unavailable = await intake.unavailable_publication(
+            db, publication, products.verified(publication), binding
+        )
+        if unavailable:
+            raise APIError(409, "HANDOFF_UNAVAILABLE", unavailable)
+        lineage = {"link": {"id": link_id, "version": row.version,
+                            "source_workspace_id": source["workspace_id"],
+                            "source_run_id": source["run_id"],
+                            "source_run_number": source["run_number"],
+                            "approved_by": decision["by"],
+                            "decided_on": decision["on_version"]},
+                   "bound_by_links": [link_id]}
+        return selection, binding, lineage, list(decision.get("conditions") or [])
+    finally:
+        requested_run.reset(token)
 
 
 async def question_snapshots(db: AsyncSession, study_id: UUID, link: StudyRecord) -> list[Handed]:
@@ -557,9 +623,8 @@ async def respond(
     note: str | None,
     actor_user_id: UUID,
 ) -> StudyRecord:
-    """The requester's answer to an approval. Accepting pins the approved versions in the target
-    and starts its next Run from them (refused while a Run of the target is open); declining
-    runs nothing."""
+    """The requester's answer to an approval. Accepting pins the approved versions in the target;
+    a researcher starts any subsequent Run explicitly."""
     row = await current(db, study_id, link_id)
     data = _requester(row, actor_user_id)
     if row.status == ACCEPTED and accept:
@@ -581,10 +646,6 @@ async def respond(
         question_data = None
         if question_intake is not None:
             await intake.check_documents(db, study_id, question_intake)
-        if not receives_snapshot and await runs.open_run(db, target.id) is not None:
-            raise APIError(
-                409, "TARGET_RUN_OPEN", "A Run of the target Workspace is open: finish it first"
-            )
         decision = data["decision"]
         for i in decision["approved_items"]:
             state = await objects.status_of(db, study_id, i["object_id"], i["version"])
@@ -649,28 +710,12 @@ async def respond(
             )  # fmt: skip
             pins.append(str(pin.id))
         response["pins"] = pins
+        if question_data is not None:
+            response["question_data"] = {**question_data, "input_id": pins[0]}
         if receives_snapshot:
             summary = f"{target.name} received the approved question handoff."
         else:
-            if question_data is not None:
-                question_data["input_id"] = pins[0]
-            run = await runs.start_run(
-                db, app_state, target, actor_user_id=actor_user_id,
-                title=f"From {source.name} Run #{data['source']['run_number']:03d}",
-                purpose=(question_intake or {}).get("objective") or data["message"], trigger="link",
-                lineage={"link": {"id": link_id, "version": row.version + 1,
-                                  "source_workspace_id": str(source.id),
-                                  "source_run_id": data["source"]["run_id"],
-                                  "source_run_number": data["source"]["run_number"],
-                                  "approved_by": decision["by"],
-                                  "decided_on": decision["on_version"]}},
-                conditions=decision["conditions"],
-                question_intake=question_intake, question_data=question_data,
-            )  # fmt: skip
-            response |= {"target_run_id": run.id, "target_run_number": run.number}
-            summary = (f"{target.name} started Run "
-                       f"#{run.number:03d} from {source.name} Run "
-                       f"#{data['source']['run_number']:03d}.")  # fmt: skip
+            summary = f"{target.name} received the approved inputs; start a Run to use them."
     data["response"] = response
     status = ACCEPTED if accept else DECLINED
     made = await _write(
