@@ -583,7 +583,7 @@ async def _execute(
     if fork is not None:
         variant = next(v for v in variants(protocol) if v.id == fork)
         base["fork"] = fork
-        run_source = source_of(protocol, variant) or run_source
+        run_source = source_of(protocol, variant, run_source) or run_source
     started = datetime.now(UTC)
     from management.workspace.data.jobs import min_cell_of
 
