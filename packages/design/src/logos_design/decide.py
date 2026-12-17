@@ -5,6 +5,7 @@ screen can show them all at once. Code never fills a decision: a missing one is 
 
 from __future__ import annotations
 
+from logos_design import own
 from logos_design.model import DataFacts, Decisions, QuestionFacts, Role, VariableAnswer
 from logos_design.problems import Problem
 from logos_design.standard import Standard
@@ -115,7 +116,7 @@ def check(
 ) -> list[Problem]:
     """Every problem of the decisions as they stand."""
     qtype = question.question_type
-    problems: list[Problem] = []
+    problems: list[Problem] = own.plan_problems(decisions, qtype)
 
     if qtype in NEEDS_OUTCOME or qtype == "describe":
         if data.outcome is None and decisions.outcome is None:
@@ -328,7 +329,7 @@ def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard
 
 
 def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
-    arms = [standard.arm(a) for a in decisions.arms]
+    arms = [own.arm(decisions, standard, a) for a in decisions.arms]
     unknown = [a for a, found in zip(decisions.arms, arms, strict=True) if found is None]
     if unknown:
         return [

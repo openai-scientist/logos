@@ -19,7 +19,7 @@ np = pytest.importorskip("numpy")
 
 from logos_design import fill  # noqa: E402
 from logos_design.check import plan, report, sandbox_files, twin_splits  # noqa: E402
-from logos_design.model import ColumnFact  # noqa: E402
+from logos_design.model import ColumnFact, OwnMethod  # noqa: E402
 from logos_design.runfn import source  # noqa: E402
 from tests.fixtures import (  # noqa: E402
     bank_data,
@@ -224,3 +224,59 @@ def test_nested_sets_of_columns_each_read_their_own_set_in_the_dry_run(tmp_path)
     facts = json.loads((tmp_path / "facts.json").read_text())
     read = {c["id"]: c["columns"] for c in facts["configs"]}
     assert read == {"C1": ["age", "job"], "C2": ["age"], "C3": ["age", "job"]}
+
+
+def test_own_transformer_runs_inside_the_fold_pipeline(tmp_path):
+    protocol = _bank_protocol(
+        arms=["own_step:none", "own:variance"],
+        own_methods=[
+            OwnMethod(
+                id="variance",
+                kind="step",
+                label="Remove constant columns",
+                learns=True,
+                why="Find constant features inside each fold.",
+            )
+        ],
+    )
+    text = source(protocol).replace(
+        '    raise NotImplementedError("Implement variance")',
+        "    from sklearn.feature_selection import VarianceThreshold\n"
+        "    return VarianceThreshold(threshold=0)",
+    )
+    dry, _ = _run(tmp_path, protocol, _bank_table(), text)
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    assert dry.scorer_verified
+
+
+def test_own_model_with_undeclared_randomness_fails_same_seed_replay(tmp_path):
+    protocol = _bank_protocol(
+        arms=["model:logistic_regression", "own:unstable"],
+        own_methods=[
+            OwnMethod(
+                id="unstable",
+                kind="model",
+                label="Unstable toy model",
+                learns=True,
+                why="A deliberately invalid seed test.",
+            )
+        ],
+    )
+    text = source(protocol).replace(
+        'def make_unstable(seed):\n    raise NotImplementedError("Implement unstable")',
+        """class Unstable(BaseEstimator):
+    def fit(self, X, y):
+        self.classes_ = np.array([0, 1])
+        self.p_ = np.random.random()
+        return self
+
+    def predict_proba(self, X):
+        return np.tile((1 - self.p_, self.p_), (len(X), 1))
+
+
+def make_unstable(seed):
+    return Unstable()""",
+    )
+    dry, _ = _run(tmp_path, protocol, _bank_table(), text)
+    assert dry.status == "mismatch"
+    assert any("same seed did not reproduce" in issue.message for issue in dry.problems)

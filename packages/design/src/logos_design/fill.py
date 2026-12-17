@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Any
 
-from logos_design import decide, parts, precision, reading, rules, science
+from logos_design import decide, own, parts, precision, reading, rules, science
 from logos_design import diagnosis as diagnose
 from logos_design.ceiling import ceiling as compute_ceiling
 from logos_design.ceiling import check_pinnable
@@ -201,23 +201,34 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
         return _feature_set_matrix(d, baseline)
     if qtype == "predict":
         configs = [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
-        for model in s.models["menu"]:
+        for model in [
+            *s.models["menu"],
+            *(f"own:{m.id}" for m in d.own_methods if m.kind == "model"),
+        ]:
             configs.append(
-                Config(id=f"C{len(configs) + 1}", model=model, steps=_steps(model), role="compared")
+                Config(
+                    id=f"C{len(configs) + 1}",
+                    model=model,
+                    role="compared",
+                    steps=[
+                        *_steps(model),
+                        *(f"own:{m.id}" for m in d.own_methods if m.kind == "step"),
+                    ],
+                )
             )
         return configs
     # compare_methods: the arms are levels of one factor
-    arms = [a for a in (s.arm(x) for x in d.arms) if a is not None]
+    arms = [a for a in (own.arm(d, s, x) for x in d.arms) if a is not None]
     if not arms:
         return [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
     factor = arms[0].factor
     if factor == "model":
         configs = []
-        models = [a.id.split(":", 1)[1] for a in arms]
+        models = [a.id.removeprefix("model:") for a in arms]
         if baseline not in models:
             configs.append(Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline"))
         for arm in arms:
-            model = arm.id.split(":", 1)[1]
+            model = arm.id.removeprefix("model:")
             configs.append(
                 Config(
                     id=f"C{len(configs) + 1}",
@@ -228,6 +239,19 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
                 )
             )
         return configs
+    if factor == "own_step":
+        return [
+            Config(
+                id=f"C{i}",
+                model=baseline,
+                steps=_steps(
+                    baseline, None if a.id == "own_step:none" else a.id.removeprefix("step:")
+                ),
+                arm=a.id,
+                role="baseline" if a.id == "own_step:none" else "compared",
+            )
+            for i, a in enumerate(arms, 1)
+        ]
     default = DEFAULT_LEVEL.get(factor)
     configs = []
     for model, default_role in ((baseline, "baseline"), (s.models["reference"], "reference")):
@@ -254,13 +278,15 @@ def _feature_set_matrix(d: Decisions, model: str) -> list[Config]:
     """The constant baseline, then one model of the standard's baseline reading each set of
     columns, smallest first: each set is compared with the one before it, the smallest with the
     constant baseline."""
+    model = next((f"own:{m.id}" for m in d.own_methods if m.kind == "model"), model)
+    common = [f"own:{m.id}" for m in d.own_methods if m.kind == "step"]
     configs = [Config(id="C1", model="constant", role="baseline")]
     for f in d.feature_sets:
         configs.append(
             Config(
                 id=f"C{len(configs) + 1}",
                 model=model,
-                steps=_steps(model),
+                steps=[*_steps(model), *common],
                 arm=f"features:{f.id}",
                 columns=list(f.columns),
                 role="compared",
@@ -335,7 +361,7 @@ def _validation(
     learned = ["impute_missing", "encode_categories", "scale_numeric"]
     learned += [f"learn_in_fold:{c}" for r in data.constrained("learn_in_fold") for c in r.columns]
     for arm_id in d.arms:
-        arm = s.arm(arm_id)
+        arm = own.arm(d, s, arm_id)
         if arm is not None and arm.learns:
             learned.append(arm_id)
     tuning = defaults["tuning"]
@@ -451,7 +477,7 @@ def sides(question: QuestionFacts, d: Decisions, s: Standard) -> tuple[str, str]
         compared = "Each pipeline without one component (against the full pipeline)"
         reference = "the full pipeline"
     elif qtype == "compare_methods" and len(d.arms) >= 2:
-        labels = [a.label for a in (s.arm(x) for x in d.arms) if a is not None]
+        labels = [a.label if (a := own.arm(d, s, name)) else name for name in d.arms]
         compared, reference = labels[-1], labels[0]
     else:
         compared, reference = "the model", "the baseline"
@@ -608,6 +634,20 @@ def fill(
         else [],
         sealed_held_by_other=sealed_held_by_other,
     )
+    if decisions.own_methods:
+        unconfirmed = [
+            m.label for m in decisions.own_methods if m.id not in decisions.own_method_confirmations
+        ]
+        if unconfirmed:
+            ceil = ceil.model_copy(
+                update={
+                    "level": "exploration",
+                    "reasons": [
+                        *ceil.reasons,
+                        "Researcher confirmation required for: " + ", ".join(unconfirmed) + ".",
+                    ],
+                }
+            )
     level = decisions.level
     limits: list[str] = []
     if qtype in ("explore", "cluster") and level == "confirmation":

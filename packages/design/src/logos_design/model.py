@@ -256,6 +256,16 @@ class SubgroupAnswer(_Strict):
     direction: str = Field(default="", max_length=300)
 
 
+class OwnMethod(_Strict):
+    """One declared model or in-fold step outside the standard."""
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    kind: Literal["model", "step"]
+    label: str = Field(min_length=1, max_length=120)
+    learns: bool
+    why: str = Field(min_length=3, max_length=2000)
+
+
 class Decisions(_Strict):
     """The researcher's decisions (step B1). ``sesoi`` is ``None`` with ``sesoi_unknown`` when the
     researcher answered "I don't know"; ``target`` is the precision a description needs, or the
@@ -292,10 +302,17 @@ class Decisions(_Strict):
     #: Subgroups declared before any result (at most three), each with its reason and direction.
     subgroups: list[SubgroupAnswer] = Field(default=[], max_length=3, exclude_if=_empty)
 
+    own_methods: list[OwnMethod] = Field(default=[], exclude_if=_empty)
+    own_method_confirmations: dict[str, str] = Field(default={}, exclude_if=_empty)
+
     @model_validator(mode="after")
     def _sesoi_or_unknown(self) -> Decisions:
         if self.sesoi is not None and self.sesoi_unknown:
             raise ValueError("a smallest difference and 'I don't know' cannot both be given")
+        if len({m.id for m in self.own_methods}) != len(self.own_methods):
+            raise ValueError("each own method needs a unique ID")
+        if any(len(reason.strip()) < 20 for reason in self.own_method_confirmations.values()):
+            raise ValueError("confirmation of an own method needs a specific reason")
         return self
 
 

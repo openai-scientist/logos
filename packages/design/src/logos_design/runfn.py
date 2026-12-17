@@ -37,7 +37,7 @@ NO_PREPROCESSING = ("naive_last_value", "constant")
 def tuned(protocol: Protocol, config: Config) -> bool:
     """Whether this configuration's settings are searched inside its training fold."""
     tuning = protocol.validation.tuning
-    if config.model in NO_PREPROCESSING:
+    if config.model in NO_PREPROCESSING or config.model.startswith("own:"):
         return False
     if protocol.question_type == "ablation":
         return "search" in config.steps
@@ -278,7 +278,7 @@ def source(protocol: Protocol, standard: Standard | None = None) -> str:
     )
     metric = protocol.analysis.primary_metric or ""
     built = configs(protocol, s)
-    return TEMPLATE.format(
+    text = TEMPLATE.format(
         standard=protocol.standard,
         returns="cluster labels" if returns(protocol) == "cluster_labels" else "predictions",
         kind=kind,
@@ -288,4 +288,34 @@ def source(protocol: Protocol, standard: Standard | None = None) -> str:
         inner_scoring=INNER_SCORING.get(metric),
         smote_neighbours=int(s.execution["smote_neighbours"]),
         configs=pprint.pformat(built, sort_dicts=True, width=96),
+    )
+    return _own_source(text, protocol)
+
+
+def _own_source(text: str, protocol: Protocol) -> str:
+    from logos_design.own import names
+
+    methods = sorted(names(protocol))
+    if not methods:
+        return text
+    factories = [
+        f'def make_{ident}(seed):\n    raise NotImplementedError("Implement {ident}")'
+        for ident in methods
+    ]
+    registry = "OWN = {" + ", ".join(f"{ident!r}: make_{ident}" for ident in methods) + "}"
+    text = text.replace(
+        "\ndef build(", "\n" + "\n\n".join([*factories, registry]) + "\n\n\ndef build("
+    )
+    text = text.replace(
+        '    model = _model(c["model"], c["k"], seed, balanced="class_weight" in steps)',
+        """    name = c["model"]
+    model = OWN[name[4:]](seed) if name.startswith("own:") else _model(
+        name, c["k"], seed, balanced="class_weight" in steps
+    )""",
+    )
+    return text.replace(
+        '    pipeline = Pipeline([("prepare", _prepare(scale)), ("model", model)])',
+        """    declared = [("own_" + step[4:], OWN[step[4:]](seed))
+                for step in steps if step.startswith("own:")]
+    pipeline = Pipeline([("prepare", _prepare(scale)), *declared, ("model", model)])""",
     )

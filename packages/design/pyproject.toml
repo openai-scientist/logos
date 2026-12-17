@@ -4,8 +4,12 @@ version = "0.1.0"
 description = "The experiment design core: the Protocol, the ED standard as data, the fill by the standard, the claim ceiling, precision and decision rules"
 requires-python = ">=3.12"
 dependencies = [
+    "logos-data",
     "pydantic>=2.6",
 ]
+
+[tool.uv.sources]
+logos-data = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_design import dag as causal
+from logos_design import own
 from logos_design.model import (
     Ceiling,
     Config,
@@ -130,7 +131,7 @@ def estimand(
         contrast = "The pipeline without the component minus the full pipeline"
         summary = _folds_summary(metric, validation)
     elif qtype == "compare_methods":
-        arms = [a.label if (a := s.arm(x)) else x for x in d.arms]
+        arms = [a.label if (a := own.arm(d, s, x)) else x for x in d.arms]
         exposure = "The arms compared: " + (", ".join(arms) if arms else "none chosen yet")
         contrast = "Each pair of arms, on the same folds"
         summary = _folds_summary(metric, validation)

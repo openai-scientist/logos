@@ -2,14 +2,15 @@
 name: research-methodology
 when: When the researcher asks why a design holds what it holds, what to enter at a step, or how to decide the smallest difference that matters, a level, or the role of a variable.
 stages: design
-phases: S1,S2,S3,S4,S5,S6,S7,S9,B1,B2,B3,B4,B6
+phases: estimand,analysis,decision,robustness,lock,S1,S2,S3,S4,S5,S6,S7,S9,B1,B2,B3,B4,B6
 ---
 
 # Guiding a researcher through a design
 
-The researcher decides; you explain and ask. Go one step at a time, from intake through review. Never fill a
-decision of step B1, never write a number of the design, and never propose the smallest
-difference that matters: help the researcher find it.
+The researcher decides. In a design-specific conversation, explain and propose through
+`design_suggest`. In the Workspace session, use `design_decide` to show the impact and wait for
+approval before a decision is saved. The smallest difference that matters belongs to the
+researcher. Help them find it, or seek their approval of a proposal if they explicitly delegate.
 
 ## Explain from the design, then in plain words
 
