@@ -1890,6 +1890,22 @@ GO_ON = (
     "instructions list them) or propose the next phase. End it only to wait for the researcher "
     "or once publication is requested."
 )
+#: What the model is told in auto mode when it answered in the handoff phase and nothing is
+#: published: a refusal it read is work left, not the end of the walk.
+HANDOFF_ON = (
+    "Auto mode: the study is at the handoff and no version is published yet. Do not end the "
+    "turn: repair what refused the handoff, record each finding you rechecked with "
+    "record_finding_recheck, ask the researcher with ask_researcher what only they hold (a fact "
+    "about a column, a choice), then request the handoff again."
+)
+
+
+async def _published(app_state, workspace_id: UUID) -> bool:
+    """Whether the latest Working Revision of the Workspace is published."""
+    async with app_state.session_factory() as db:
+        workspace = await db.get(Workspace, workspace_id)
+        latest = await latest_revision(db, workspace)
+        return latest is None or bool(await published_from_recipe(db, workspace, latest.number))
 
 
 def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = None, phase=None):
@@ -1916,7 +1932,11 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
                 return None
             now = phase()
             now = await now if inspect.isawaitable(now) else now
-            return None if now is None or now.key == "handoff" else GO_ON.format(phase=now.key)
+            if now is None:
+                return None
+            if now.key != "handoff":
+                return GO_ON.format(phase=now.key)
+            return None if await _published(app_state, workspace_id) else HANDOFF_ON
         return (
             "You proposed these and did not decide them: "
             + "; ".join(asks)
