@@ -191,14 +191,6 @@ def decide(
                 estimate=t.evidence.estimate, alpha=alpha,
             )  # fmt: skip
             continue
-        if not t.evidence.tested:
-            decisions[t.key] = Decision(
-                key=t.key, conclusion=None, text="The spread over the origins, not a test",
-                interval=(low, high), estimate=t.evidence.estimate, alpha=alpha,
-                why_not_tested="A few time origins are read by their spread; the confirmation "
-                "on the sealed rows decides (the standard's spread_over_origins).",
-            )  # fmt: skip
-            continue
         conclusion = apply(t.rule, low, high)
         decisions[t.key] = Decision(
             key=t.key, conclusion=conclusion, text=TEXTS[conclusion], interval=(low, high),

@@ -210,16 +210,14 @@ def read(
                 missing.append(f"{c} against {r}: no prediction to score on the sealed rows.")
     else:
         folds = scores.get("configs") or {}
-        rolling = protocol.validation.scheme.startswith("rolling")
         ratio = _ratio(facts)
         for c, r in pairs(protocol):
             diffs = _differences(folds, c, r, metric or "")
             if len(diffs) < 2:
                 missing.append(f"{c} against {r}: fewer than two folds have the metric.")
                 continue
-            evidence = spread(diffs) if rolling else corrected_t(diffs, ratio)
-            where = f"over {len(diffs)} {'origins' if rolling else 'folds'}"
-            items.append(_comparison(c, r, metric, names, evidence, where))
+            evidence = corrected_t(diffs, ratio)
+            items.append(_comparison(c, r, metric, names, evidence, f"over {len(diffs)} folds"))
     failed = [c.get("id") for c in facts.get("configs") or [] if c.get("error")]
     for config in failed:
         missing.append(f"{config} ({names.get(config, config)}) stopped with an error.")

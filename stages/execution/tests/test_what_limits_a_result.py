@@ -74,7 +74,7 @@ def test_an_analysis_that_would_repeat_the_main_one_is_left_to_nobody(share, kin
     robust, other, bayes = variants(p.model_copy(update={"forks": forks, "missing": missing}))
     assert robust.kind == "same" and robust.why
     assert other.kind == kind
-    assert bayes.kind == "none" and "no corrected t" in bayes.why
+    assert bayes.kind == "computed"
 
 
 def test_a_gain_the_scale_has_no_room_for_is_said_before_and_after_the_seal():

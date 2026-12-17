@@ -104,11 +104,10 @@ def test_the_conclusions_do_not_depend_on_the_order_the_results_came_in():
         assert again == first
 
 
-def test_a_spread_of_origins_is_shown_not_tested_and_a_description_reads_its_precision():
+def test_a_description_reads_its_precision_and_a_clustering_its_stability():
     rule = rules.precision_rule(0.05)
     found = decide(
         [
-            Claimed(key="f", design="D1", member="H1", rule=MARGIN, evidence=spread([0.01, -0.02])),
             Claimed(key="d", design="D2", member="Q1", rule=rule,
                  evidence=registered(0.4, 0.37, 0.43, n=900)),
             Claimed(key="s", design="D3", member="Q2", rule=rules.stability_rule(0.75),
@@ -116,9 +115,8 @@ def test_a_spread_of_origins_is_shown_not_tested_and_a_description_reads_its_pre
         ],
         within={}, family=None, level="exploration",
     )  # fmt: skip
-    assert found[0].conclusion is None and "spread" in (found[0].why_not_tested or "")
-    assert found[1].conclusion == "precise_enough"
-    assert found[2].conclusion == "stable"
+    assert found[0].conclusion == "precise_enough"
+    assert found[1].conclusion == "stable"
 
 
 def test_only_comparison_rules_have_tests():

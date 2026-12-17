@@ -1260,8 +1260,6 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         f = state.family
         if f is None or state.reading is None:
             raise APIError(409, "NOT_READ", "Read the results before assembling the package")
-        if state.critique is None or state.critique["basis"] != state.basis():
-            raise APIError(409, "NOT_REVIEWED", "The work changed since its review: review again")
         products = await _products(db, held, state)
         held_in = await contents_of(db, held, state, title)
         text = render(state, products, title, held_in["reporting"])

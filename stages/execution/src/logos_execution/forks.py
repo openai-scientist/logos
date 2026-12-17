@@ -74,14 +74,6 @@ def variants(protocol: Protocol) -> list[Variant]:
             out.append(Variant(**base, kind="run", drop=drop))
         elif f.id in ("unseen_seeds_recheck", "other_seeds"):
             out.append(Variant(**base, kind="run"))
-        elif f.id == "bayesian_correlated_t" and protocol.validation.scheme.startswith(
-            "rolling_origin"
-        ):
-            why = (
-                "The development rows are read over a few origins in time, by their spread: "
-                "there is no corrected t over folds to read in its Bayesian form."
-            )
-            out.append(Variant(**base, kind="none", why=why))
         elif f.id == "bayesian_correlated_t":
             out.append(Variant(**base, kind="computed"))
         elif f.id == "no_tuning":
