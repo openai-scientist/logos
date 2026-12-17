@@ -1088,6 +1088,41 @@ def _separation(x: pd.Series, is_number: bool, y: pd.Series, kind: str, positive
     return _epsilon_squared(y, x.astype(str))
 
 
+#: the consecutive blocks of rows, in the file's order, a separation is measured again within
+WITHIN_BLOCKS = 5
+
+
+def _strength(effect: dict) -> float:
+    """How far an effect is from none, on its own scale: an AUC below a half separates too."""
+    value = effect["value"]
+    return max(value, 1 - value) if effect["effect"] == "auc" else value
+
+
+def _within_order(
+    x: pd.Series, is_number: bool, y: pd.Series, kind: str, positive: str | None, min_cell: int
+) -> dict | None:
+    """The separation measured again within each of ``WITHIN_BLOCKS`` consecutive blocks of the
+    rows, in the file's order, and its median strength. Measured on all the rows at once, a
+    column that only marks when a row came (a rate that changes month to month) separates an
+    outcome whose rate changes with time; within a block it does not, and a model scored on a
+    later block cannot use it. None when no block holds both outcomes on ``min_cell`` rows."""
+    found = []
+    for block in np.array_split(np.arange(len(x)), WITHIN_BLOCKS):
+        part_x, part_y = x.iloc[block], y.iloc[block]
+        if len(block) < min_cell or part_y.nunique() < 2:
+            continue
+        effect = _separation(part_x, is_number, part_y, kind, positive)
+        if effect is not None:
+            found.append(effect)
+    if not found:
+        return None
+    return {
+        "blocks": len(found),
+        "values": [f["value"] for f in found],
+        "median": round(float(np.median([_strength(f) for f in found])), 6),
+    }
+
+
 def _pure_levels(cells: pd.Series, y: pd.Series, codes: set[float], min_cell: int) -> dict | None:
     """Whether holding no value decides the outcome: of the rows with no value, and of the rows of
     each code at an end of the column (``codes``, the ``end_code`` findings: -1, 999 and kin),
@@ -1186,6 +1221,10 @@ def _leakage(
             entry["values"] = _separation(cells[filled], is_number, y[filled], kind, pos)
             if entry["values"] is None:
                 entry["values_skipped"] = "no_variation"
+            else:
+                entry["within_order"] = _within_order(
+                    cells[filled], is_number, y[filled], kind, pos, p.min_cell
+                )
         # only empty cells that decide the outcome name a leak: a code (a sentinel, a top code
         # such as 99999) that decides it is kept for the agent to read, never a signal by itself
         decided = _pure_levels(cells, y, set(), p.min_cell)
