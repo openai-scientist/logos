@@ -119,6 +119,8 @@ def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[s
     question, not an identifier, a unit, a time or a weight)."""
     if question.question_type not in (*PREDICTIVE, "cluster"):
         return []
+    if d.feature_sets:
+        return list(dict.fromkeys(c for f in d.feature_sets for c in f.columns))
     if d.features:
         return list(dict.fromkeys(d.features))
     if question.question_type == "cluster":
@@ -195,6 +197,8 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
     baseline = _baseline_model(data, s)
     if qtype == "ablation":
         return _ablation_matrix(d, s)
+    if d.feature_sets and qtype in FEATURE_SET_TYPES:
+        return _feature_set_matrix(d, baseline)
     if qtype == "predict":
         configs = [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
         for model in s.models["menu"]:
@@ -242,6 +246,29 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
     return configs
 
 
+#: The questions a comparison of nested sets of columns answers.
+FEATURE_SET_TYPES = ("predict", "compare_methods")
+
+
+def _feature_set_matrix(d: Decisions, model: str) -> list[Config]:
+    """The constant baseline, then one model of the standard's baseline reading each set of
+    columns, smallest first: each set is compared with the one before it, the smallest with the
+    constant baseline."""
+    configs = [Config(id="C1", model="constant", role="baseline")]
+    for f in d.feature_sets:
+        configs.append(
+            Config(
+                id=f"C{len(configs) + 1}",
+                model=model,
+                steps=_steps(model),
+                arm=f"features:{f.id}",
+                columns=list(f.columns),
+                role="compared",
+            )
+        )
+    return configs
+
+
 def _ablation_matrix(d: Decisions, s: Standard) -> list[Config]:
     """The full pipeline (the point of reference) and, for each component named, the pipeline
     without it; every other step stays."""
@@ -268,6 +295,8 @@ def _ablation_matrix(d: Decisions, s: Standard) -> list[Config]:
 
 def _comparisons(question: QuestionFacts, d: Decisions, matrix: list[Config]) -> int:
     qtype = question.question_type
+    if d.feature_sets and qtype in FEATURE_SET_TYPES:
+        return len(d.feature_sets)
     if qtype == "compare_groups":
         return 1
     if qtype in ("predict", "forecast", "ablation"):
@@ -413,6 +442,9 @@ def sides(question: QuestionFacts, d: Decisions, s: Standard) -> tuple[str, str]
     qtype = question.question_type
     if qtype == "compare_groups" and d.groups is not None:
         compared, reference = d.groups.a_label, d.groups.b_label
+    elif d.feature_sets and qtype in FEATURE_SET_TYPES:
+        compared = "Each set of columns (against the set before it)"
+        reference = "the set before it (the smallest: the constant baseline)"
     elif qtype == "ablation":
         # the difference is each pipeline without a component minus the full pipeline: "worse"
         # says the component matters

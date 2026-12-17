@@ -210,7 +210,9 @@ def check(
         for answer in decisions.variables:
             problems += _usable(data, answer.column, "variables")
 
-    if qtype == "compare_methods":
+    if decisions.feature_sets:
+        problems += _feature_set_problems(data, decisions, qtype)
+    elif qtype == "compare_methods":
         problems += _arm_problems(data, decisions, standard)
 
     if qtype == "ablation":
@@ -247,6 +249,36 @@ def check(
                 )
             )
     return problems
+
+
+def _feature_set_problems(data: DataFacts, decisions: Decisions, qtype: str) -> list[Problem]:
+    """Nested sets of columns, one model reading each: two sets at least, each holding the one
+    before it and adding to it, every column usable, and no other factor varied beside them."""
+    from logos_design.fill import FEATURE_SET_TYPES
+
+    def problem(message: str) -> Problem:
+        return Problem(code="BR-ED-03", field="feature_sets", message=message)
+
+    if qtype not in FEATURE_SET_TYPES:
+        return [
+            problem("Sets of columns are compared only by a prediction or a method comparison.")
+        ]
+    sets = decisions.feature_sets
+    found: list[Problem] = []
+    if len(sets) < 2:
+        found.append(problem("Name at least two sets of columns, the smaller one first."))
+    if len({f.id for f in sets}) < len(sets):
+        found.append(problem("Each set of columns needs its own id."))
+    for before, after in zip(sets, sets[1:], strict=False):
+        if not set(before.columns) < set(after.columns):
+            found.append(
+                problem(f"{after.label} must hold every column of {before.label} and add one.")
+            )
+    if decisions.arms:
+        found.append(problem("Compare sets of columns or arms, not both: one factor at a time."))
+    for column in dict.fromkeys(c for f in sets for c in f.columns):
+        found += _usable(data, column, "feature_sets")
+    return found
 
 
 def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:

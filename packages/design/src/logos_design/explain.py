@@ -20,6 +20,7 @@ STEP_OF = {
     "variables": "B1",
     "features": "B1",
     "arms": "B2",
+    "feature_sets": "B2",
     "matrix": "B2",
     "validation": "B3",
     "analysis.test": "B4",
@@ -53,6 +54,7 @@ NINE_STEP_OF = {
     "validation": "S3",
     "strategy": "S3",
     "arms": "S4",
+    "feature_sets": "S4",
     "matrix": "S4",
     "analysis.test": "S4",
     "analysis.multiplicity": "S4",
@@ -126,7 +128,7 @@ def why(protocol: Protocol | None, field: str, standard: Standard | None = None)
         texts.append(s.data.get("sesoi_bases", {}).get(protocol.decisions.sesoi_basis, ""))
     if field.startswith("estimand") and protocol.estimand is not None:
         texts.append(s.data.get("claims", {}).get(protocol.estimand.claim, ""))
-    if field.startswith("matrix") or field == "arms":
+    if field.startswith("matrix") or field in ("arms", "feature_sets"):
         texts.append(s.models["why"]["baseline"])
         texts.append(s.models["why"]["menu"])
     out["standard"] = [t for t in texts if t]

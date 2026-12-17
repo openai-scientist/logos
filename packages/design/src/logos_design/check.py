@@ -197,6 +197,7 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "limit_splits": twin_splits(protocol) if dry else None,
         "configs": [
             {"id": c.id, "model": c.model, "steps": c.steps, "arm": c.arm}
+            | ({"columns": list(c.columns)} if c.columns else {})
             for c in protocol.matrix
             if c.role != "estimate"
         ],
@@ -292,6 +293,8 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
         if record is None:
             wrong(config.id, "the run function did not build this configuration.")
             continue
+        if config.columns and record.get("columns") != config.columns:
+            wrong(config.id, "the model read other columns than the set the Protocol names.")
         structure = record.get("structure")
         if structure is None:
             continue  # it failed before it was built: a failed run, not a mismatch
@@ -372,6 +375,15 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
                     f"{part['class']} is seeded with {given}, not with the run's seed {seed}.",
                 )
                 break
+    sets = [c for c in protocol.matrix if c.columns]
+    for before, after in zip(sets, sets[1:], strict=False):
+        if not set(before.columns) < set(after.columns):
+            wrong(after.id, f"its columns do not hold {before.id}'s and add to them.")
+        if (before.model, before.steps) != (after.model, after.steps):
+            wrong(after.id, f"it differs from {before.id} in more than its columns.")
+    for c in sets:
+        if not set(c.columns) <= set(protocol.features):
+            wrong(c.id, "it reads a column that is not among the design's features.")
     return problems
 
 

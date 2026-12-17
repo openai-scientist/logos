@@ -384,6 +384,9 @@ def _configs(p: Protocol) -> list[dict[str, Any]]:
     out = []
     for c in p.matrix:
         arm = s.arm(c.arm) if c.arm else None
+        named = next(
+            (f.label for f in p.decisions.feature_sets if c.arm == f"features:{f.id}"), None
+        )
         out.append(
             {
                 "id": c.id,
@@ -391,8 +394,9 @@ def _configs(p: Protocol) -> list[dict[str, Any]]:
                 "role": c.role,
                 "steps": list(c.steps),
                 "arm": c.arm,
-                "arm_label": arm.label if arm is not None else None,
+                "arm_label": arm.label if arm is not None else named,
             }
+            | ({"columns": list(c.columns)} if c.columns else {})
         )
     return out
 

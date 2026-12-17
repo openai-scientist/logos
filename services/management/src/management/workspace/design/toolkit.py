@@ -58,6 +58,7 @@ SUGGESTIBLE = (
     "primary_metric",
     "groups",
     "arms",
+    "feature_sets",
     "variables",
     "features",
     "horizon",
@@ -235,7 +236,10 @@ def design_toolkit(context) -> list[ToolSpec]:
         """Propose a value for one decision of step B1 (``value_json``: the value as JSON), with
         why. It waits for the researcher, who accepts it into their decisions or not; it never
         changes the design by itself. Never propose the smallest difference that matters (sesoi):
-        that number is the researcher's alone."""
+        that number is the researcher's alone. When the question compares what columns add (a
+        reduced model against one that reads more), propose ``feature_sets``: a list of
+        ``{"id", "label", "columns"}``, smallest first, each holding the one before; one model
+        reads each set and the smallest is compared with the constant baseline."""
         if field not in SUGGESTIBLE:
             raise Refused("propose one of: " + ", ".join(SUGGESTIBLE))
         try:

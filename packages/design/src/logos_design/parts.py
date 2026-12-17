@@ -111,6 +111,20 @@ def estimand(
                 f"{', '.join(adjust_for)} (as if both groups had the population's distribution of "
                 "them), with its 95% interval"
             )
+    elif d.feature_sets and any(c.columns for c in matrix):
+        model = next(c.model for c in matrix if c.columns)
+        shown: list[str] = []
+        before: list[str] = []
+        for f in d.feature_sets:
+            added = [c for c in f.columns if c not in before]
+            shown.append(f"{f.label} ({'+ ' if before else ''}{', '.join(added)})")
+            before = f.columns
+        exposure = f"The columns {model.replace('_', ' ')} reads: " + "; ".join(shown)
+        contrast = (
+            "Each set minus the one before it, on the same folds; the smallest minus the "
+            "constant baseline"
+        )
+        summary = _folds_summary(metric, validation)
     elif qtype == "ablation":
         exposure = "Each component of the full pipeline, removed one at a time"
         contrast = "The pipeline without the component minus the full pipeline"

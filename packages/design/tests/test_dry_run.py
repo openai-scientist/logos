@@ -202,3 +202,25 @@ def test_a_comparison_of_groups_runs_the_platforms_method(tmp_path):
     dry, _ = _run(tmp_path, protocol, table, "def build(config_id, seed):\n    return None\n")
     assert dry.status == "passed", [p.message for p in dry.problems]
     assert {i.status for i in dry.leakage} == {"not_applicable"}
+
+
+def test_nested_sets_of_columns_each_read_their_own_set_in_the_dry_run(tmp_path):
+    from logos_design.model import FeatureSet
+
+    data = bank_data(
+        rows=360,
+        sealed=None,
+        constraints=[c for c in bank_data().constraints if c.kind != "sealed_part"],
+        columns=[*bank_data().columns, ColumnFact(name="job")],
+    )
+    sets = [
+        FeatureSet(id="age", label="Age", columns=["age"]),
+        FeatureSet(id="age_job", label="Age and job", columns=["age", "job"]),
+    ]
+    decisions = bank_decisions(level="exploration", arms=[], feature_sets=sets)
+    protocol = fill(bank_question(question_type="predict"), data, decisions).protocol
+    dry, _ = _run(tmp_path, protocol, _bank_table(), source(protocol))
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    facts = json.loads((tmp_path / "facts.json").read_text())
+    read = {c["id"]: c["columns"] for c in facts["configs"]}
+    assert read == {"C1": ["age", "job"], "C2": ["age"], "C3": ["age", "job"]}

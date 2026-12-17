@@ -267,6 +267,9 @@ def run_models(y, frame, out):
     out["features"] = list(frame.columns)
     for config in PLAN["configs"]:
         record = {"id": config["id"], "folds": 0, "seconds": 0.0}
+        # a configuration of a comparison of sets of columns reads its own set only
+        X = frame[config["columns"]] if config.get("columns") else frame
+        record["columns"] = list(X.columns)
         rows = []
         for repeat, fold, seed, train, test in every:
             try:
@@ -277,13 +280,13 @@ def run_models(y, frame, out):
                     record["seed"] = seed
                 tick = time.perf_counter()
                 if PLAN["question_type"] == "cluster":
-                    a = est.fit(frame.iloc[train]).predict(frame)
+                    a = est.fit(X.iloc[train]).predict(X)
                     est2 = runfn.build(config["id"], seed)
-                    b = est2.fit(frame.iloc[test]).predict(frame)
+                    b = est2.fit(X.iloc[test]).predict(X)
                     rows.append(
                         pd.DataFrame(
                             {
-                                "row": np.arange(len(frame)),
+                                "row": np.arange(len(X)),
                                 "repeat": repeat,
                                 "fold": fold,
                                 "value": a,
@@ -293,7 +296,7 @@ def run_models(y, frame, out):
                     )
                 else:
                     keep = ~np.isnan(y[train])
-                    fit_x, fit_y = frame.iloc[train[keep]], y[train[keep]]
+                    fit_x, fit_y = X.iloc[train[keep]], y[train[keep]]
                     if PLAN["kind"] == "binary":
                         fit_y = fit_y.astype(int)
                     if units is not None and hasattr(est, "cv"):
@@ -301,7 +304,7 @@ def run_models(y, frame, out):
                     else:
                         est.fit(fit_x, fit_y)
                     test = test[~np.isnan(y[test])]
-                    value = predicted(est, frame.iloc[test])
+                    value = predicted(est, X.iloc[test])
                     rows.append(
                         pd.DataFrame({"row": test, "repeat": repeat, "fold": fold, "value": value})
                     )

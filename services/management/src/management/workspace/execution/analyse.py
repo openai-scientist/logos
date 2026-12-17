@@ -82,10 +82,13 @@ def predictions(config, seed=None, without=()):
     n = plan.get("train_rows")
     if not n:
         raise ValueError("predictions() scores the sealed rows; split development rows yourself")
-    unknown = [c for c in without if c not in plan["features"]]
+    # a configuration of a comparison of sets of columns reads its own set only
+    read = next((c.get("columns") for c in plan["configs"] if c["id"] == config), None)
+    read = read or plan["features"]
+    unknown = [c for c in without if c not in read]
     if unknown:
         raise ValueError(f"not a feature of the plan: {unknown}")
-    x = table[[c for c in plan["features"] if c not in set(without)]]
+    x = table[[c for c in read if c not in set(without)]]
     seen = y.iloc[:n].notna()
     target = y.iloc[:n][seen]
     if plan.get("kind") == "binary":

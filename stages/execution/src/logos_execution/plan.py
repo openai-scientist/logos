@@ -30,6 +30,12 @@ def pairs(protocol: Protocol) -> list[tuple[str, str]]:
     qtype = protocol.question_type
     if qtype in ("describe", "compare_groups", "explore", "cluster"):
         return []
+    sets = [c for c in matrix if c.columns]
+    if sets:
+        # nested sets of columns: each against the one before it, the smallest against the
+        # constant baseline
+        chain = [c for c in matrix if c.role == "baseline"][:1] + sets
+        return [(b.id, a.id) for a, b in zip(chain, chain[1:], strict=False)]
     if qtype == "compare_methods":
         arms = list(dict.fromkeys(protocol.decisions.arms))
         armed = [c for c in matrix if c.arm in arms]

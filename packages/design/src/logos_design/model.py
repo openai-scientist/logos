@@ -228,6 +228,15 @@ class Intercurrent(_Strict):
     note: str = Field(default="", max_length=400)
 
 
+class FeatureSet(_Strict):
+    """One set of columns a model reads, in a comparison of nested sets: each set holds the one
+    before it and adds columns, the same model and steps reading each."""
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    label: str = Field(min_length=1, max_length=80)
+    columns: list[str] = Field(min_length=1)
+
+
 class ForkOff(_Strict):
     """A robustness check the researcher leaves out, with the reason."""
 
@@ -275,6 +284,8 @@ class Decisions(_Strict):
     forecast: float | None = Field(default=None, ge=0.01, le=0.99, exclude_if=_none)
     # step 7: the robustness checks the researcher leaves out
     forks_off: list[ForkOff] = Field(default=[], exclude_if=_empty)
+    #: a comparison of methods over nested sets of columns, smallest first (one model)
+    feature_sets: list[FeatureSet] = Field(default=[], exclude_if=_empty)
     #: Why values are missing, as the researcher reads it (Sterne et al. 2009), with the reason.
     missing_mechanism: MissingMechanism | None = Field(default=None, exclude_if=_none)
     missing_reason: str | None = Field(default=None, max_length=1200, exclude_if=_none)
@@ -318,6 +329,8 @@ class Config(_Strict):
     steps: list[str] = []
     arm: str | None = None
     role: Literal["baseline", "compared", "reference", "estimate"]
+    #: the columns this configuration reads, of ``Protocol.features``; none: every one
+    columns: list[str] = Field(default=[], exclude_if=_empty)
 
 
 class Validation(_Strict):

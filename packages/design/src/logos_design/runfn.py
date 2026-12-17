@@ -30,7 +30,8 @@ INNER_SCORING = {
     "r2": "r2",
 }
 #: Models that read the past values of the outcome a forecast adds as features.
-NO_PREPROCESSING = ("naive_last_value",)
+#: The constant baseline (the share of positives, or the mean) reads no column either.
+NO_PREPROCESSING = ("naive_last_value", "constant")
 
 
 def tuned(protocol: Protocol, config: Config) -> bool:
@@ -202,6 +203,10 @@ def _model(name, k, seed, balanced):
         return GaussianMixture(n_components=k, random_state=seed)
     if name == "naive_last_value":
         return LastValue()
+    if name == "constant":
+        from sklearn.dummy import DummyClassifier, DummyRegressor
+
+        return DummyClassifier(strategy="prior") if binary else DummyRegressor()
     raise KeyError(name)
 
 
@@ -238,6 +243,8 @@ def build(config_id, seed):
     steps = c["steps"]
     if c["model"] == "naive_last_value":
         return LastValue()
+    if c["model"] == "constant":
+        return _model("constant", None, seed, balanced=False)
     model = _model(c["model"], c["k"], seed, balanced="class_weight" in steps)
     if "smote" in steps:
         model = InFoldSMOTE(model, k_neighbors=SMOTE_NEIGHBOURS, random_state=seed)
