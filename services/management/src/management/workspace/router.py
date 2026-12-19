@@ -55,6 +55,7 @@ from management.workspace.record import (
 )
 from management.workspace.request_scope import bind_workspace_run
 from management.workspace.run_scope import selected_run_id
+from management.workspace.runs import run_of
 from management.workspace.runs_routes import router as runs_router
 from management.workspace.screen import Ask
 from management.workspace.session_scope import current_sessions, session_is_current
@@ -954,8 +955,9 @@ async def stream_events(
     workspace_id: UUID,
     request: Request,
     after: int | None = Query(default=None, ge=0),
+    run_id: str | None = Query(default=None, min_length=1, max_length=64),
 ) -> StreamingResponse:
-    """Every Study Record of the Workspace as ``event: record`` with ``id`` = ``seq``, from the
+    """Study Records of the Workspace or selected run as ``event: record`` with ``id`` = ``seq``, from the
     table first, then each as it commits; the live text of an answer as ``event: delta`` (no
     ``id``, never stored). Reconnect with ``Last-Event-ID``; a keep-alive comes every 15 s."""
     if request.headers.get("Origin") is not None:
@@ -972,6 +974,8 @@ async def stream_events(
         principal = await get_principal_without_touch(request, db)
         await require_project_access(db, principal, project_id)
         await _workspace(db, project_id, workspace_id)
+        if run_id is not None:
+            await run_of(db, workspace_id, run_id)
     hub = hub_of(request.app.state)
 
     async def frames():
@@ -988,7 +992,9 @@ async def stream_events(
                         await require_project_access(db, principal, project_id)
                         page = [
                             (row.seq, json.dumps(record_item(row), ensure_ascii=False))
-                            for row in await records_after(db, workspace_id, current, STREAM_PAGE)
+                            for row in await records_after(
+                                db, workspace_id, current, STREAM_PAGE, run_id=run_id
+                            )
                         ]
                 except APIError as exc:
                     yield f'event: session-ended\ndata: {{"code":"{exc.code}"}}\n\n'
@@ -1009,6 +1015,8 @@ async def stream_events(
                         break  # read the table again: another process may have written
                     if message[0] == "records":
                         break
+                    if run_id is not None and (len(message) < 3 or message[2] != run_id):
+                        continue
                     data = json.dumps(message[1], ensure_ascii=False)
                     yield f"event: delta\ndata: {data}\n\n"
 

@@ -11,6 +11,7 @@ a Run (a researcher's own action) it runs once, without the round policy."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -360,11 +361,40 @@ def _reviewed_once(record) -> bool:
     return found is not None and found.state == "done"
 
 
+def _data_feedback(report: dict[str, Any] | None) -> Result:
+    """Only pass critique decisions and references, never replay output or source rows."""
+    if report is None:
+        return Result({"state": "not run"}, words=["state", "not run"])
+    findings = []
+    for item in report["findings"]:
+        # The independent critic itself runs under CellDisclosure. Keep its prose and
+        # evidence IDs, excluding replay payloads and free-form researcher responses.
+        finding = {
+            key: item[key]
+            for key in ("index", "kind", "status", "severity", "text", "clear_when")
+            if isinstance(item.get(key), str | int)
+        }
+        for side in ("critic_evidence", "assistant_evidence"):
+            finding[side] = [ref for ref in item.get(side, []) if isinstance(ref, str)]
+        finding["decision"] = (item.get("resolved") or {}).get("choice")
+        findings.append(json.dumps(finding, ensure_ascii=False))
+    data = {
+        "review_id": report["review_id"],
+        "version": str(report["version"]),
+        "state": report["state"],
+        "findings": findings,
+    }
+    if "next" in report:
+        data["next"] = STALE_NEXT
+    return Result(data, words=[*data, *findings, *(v for v in data.values() if isinstance(v, str))])
+
+
 def toolkit(context) -> list[ToolSpec]:
     from logos_question import phases, review
 
     from management.workspace import context as context_engine
     from management.workspace.data import critic
+    from management.workspace.exposure import OPEN
     from management.workspace.question import critic as question_critic
     from management.workspace.question import store
 
@@ -423,6 +453,8 @@ def toolkit(context) -> list[ToolSpec]:
         await _running_review(workspace)
         async with study_reads(app_state, workspace_id) as db:
             report = await review_report(db, workspace)
+        if workspace.kind == "data" and context.scope != OPEN:
+            return _data_feedback(report)
         return Result(report)
 
     @tool(
@@ -455,7 +487,11 @@ def toolkit(context) -> list[ToolSpec]:
         This tool records evidence and does not apply changes to data or to a research question.
         """
         if not also:
-            return await _recheck(review_id, version, index, verdict, evidence, reason, needs)
+            done = await _recheck(review_id, version, index, verdict, evidence, reason, needs)
+            if context.kind == "data" and context.scope != OPEN:
+                data = {key: str(value) for key, value in done.data.items()}
+                return Result(data, words=[*data, *data.values()])
+            return done
         recorded: list[dict[str, Any]] = []
         refused: dict[int, str] = {}
         first = FindingRecheck(
@@ -471,6 +507,17 @@ def toolkit(context) -> list[ToolSpec]:
                 refused[item.index] = str(error)
                 continue
             recorded.append(done.data)
+            # Only advance to the version committed by this call. Concurrent edits
+            # must still fail the expected-version check.
+            if context.kind == "data":
+                version = done.data["version"]
+        if context.kind == "data" and context.scope != OPEN:
+            saved = [json.dumps(item) for item in recorded]
+            rejected = [str(i) for i in refused]
+            return Result(
+                {"recorded": saved, "refused_indices": rejected, "version": str(version)},
+                words=["recorded", "refused_indices", "version", *saved, *rejected, str(version)],
+            )
         return Result(
             {"recorded": recorded, **({"refused": refused} if refused else {})},
             words=[*(r["verdict"] for r in recorded), *refused.values()],
@@ -503,7 +550,7 @@ def toolkit(context) -> list[ToolSpec]:
                     raise Refused(
                         "Cite findings or analyses from the assistant or the check library"
                     )
-                await critic.resolve(
+                resolved = await critic.resolve(
                     app_state,
                     workspace,
                     user_id,
@@ -513,6 +560,7 @@ def toolkit(context) -> list[ToolSpec]:
                     evidence=evidence,
                     expected=(review_id, version),
                 )
+                return Result({"index": index, "verdict": verdict, "version": resolved["version"]})
             else:
                 # read before the write: the manifest reads the documents
                 manifest = await context_engine.assemble(app_state, workspace_id)

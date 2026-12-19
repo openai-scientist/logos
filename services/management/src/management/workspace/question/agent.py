@@ -1872,6 +1872,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         the last link of a chain. ``form``: effect (a factor changes the outcome), performance
         (a model predicts at least this well), structure (the data holds these groups or this
         shape) or equivalence (two things differ by less than what matters).
+        For an effect, associate or compare question, do not use ``performance`` to mean one
+        treatment or learning method performs better: the handoff validator reserves it for
+        predictive models. Select a form that accurately describes the claim: ``effect`` for a
+        substantive directional difference, ``equivalence`` only for a bounded difference smaller
+        than a justified meaningful margin, or ``structure`` for a structural claim. A comparison
+        does not by itself establish causation; retain its original claim ceiling and limits.
+        If an existing hypothesis has the wrong form, propose a corrected new version using
+        ``replaces``; retain its statement, grounds, rival and uncertainty unless evidence justifies
+        a change. If no form faithfully describes it, explain the limitation rather than relabel it
+        just to pass the handoff validator.
         ``theory`` with ``theory_grounds`` (ids of kept cards with a
         checked quote), the ``mechanism`` here, and ``secondary`` predictions nobody looked at.
         ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the question's
@@ -2237,7 +2247,15 @@ def question_toolkit(context) -> list[ToolSpec]:
         current=True,
     )
     async def question_preview_handoff() -> Result:
-        """Preview the current package and get its basis for question_request_handoff."""
+        """Preview the current package and get its basis for question_request_handoff.
+
+        If a compare, effect or associate question is blocked because its hypotheses use
+        ``performance`` for a difference between methods rather than model prediction, inspect the
+        hypotheses and propose semantically faithful replacement versions with the appropriate
+        supported form. Preserve evidence and uncertainty; do not change the research question to
+        prediction just to pass validation. Recheck the review after material changes and follow
+        the normal approval and handoff gates. If no form fits, report the blocker instead.
+        """
         # repairs after the review go with the request's summary, which is still to be written
         return await handoff_preview("The summary comes with the request to hand on.")
 

@@ -60,7 +60,10 @@ class Rechecked:
     stale: list[str]
 
 
-def parse_seal(text: str) -> tuple[str, float, list[str]]:
+SealSpec = tuple[str, float, list[str]]
+
+
+def parse_seal(text: str) -> SealSpec:
     """``method[:fraction[:col,col]]``."""
     method, *rest = text.split(":")
     if method not in METHODS:
@@ -107,7 +110,7 @@ def check(
     *,
     outcome: str | None = None,
     positive: str | None = None,
-    seal_text: str | None = None,
+    seal_text: str | SealSpec | None = None,
     source: str | None = None,
     license: str | None = None,
     p: Params | None = None,
@@ -116,7 +119,7 @@ def check(
     roles: dict[str, str] | None = None,
     unreadable: Mapping[str, int] | None = None,
 ) -> Checked:
-    """``seal_text`` is ``method[:fraction[:col,col]]``, e.g. ``tail_by_order:0.2``; for
+    """``seal_text`` accepts a structured split or ``method[:fraction[:col,col]]``; for
     ``by_group`` and ``by_time`` with no columns, those of the recommendation. With
     ``allow_unsealed`` and no seal, the checks that read the outcome read every row, each read
     recorded as a ``Look`` (the seal is optional, by the Workspace's purpose). ``header``: whether
@@ -145,7 +148,7 @@ def _checked(
     *,
     outcome: str | None,
     positive: str | None,
-    seal_text: str | None,
+    seal_text: str | SealSpec | None,
     p: Params,
     allow_unsealed: bool,
     roles: dict[str, str] | None,
@@ -164,7 +167,7 @@ def _checked(
     # order, under any name, source or environment keep the seal first decided for them
     seal = seal_of(record, version, ingested.frame)
     if seal_text is not None:
-        method, fraction, columns = parse_seal(seal_text)
+        method, fraction, columns = parse_seal(seal_text) if isinstance(seal_text, str) else seal_text
         if not columns and method in ("by_group", "by_time"):
             columns = prof.recommendation.columns if prof.recommendation.method == method else []
         # a categorical outcome: the seal keeps its class shares on both sides, but for a cut by

@@ -7,12 +7,15 @@ from __future__ import annotations
 
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from logos_dataset.handoff import PHASES
 from logos_dataset.rebuild import table_from_bytes
+from logos_dataset.seal import SealError, confirmation_mask, seed_of
+from logos_dataset.study import SealSpec
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -36,7 +39,7 @@ from management.workspace.data.routes import submit_checks
 from management.workspace.data.tables import ParentUnreadable, collection_table, parent_table
 from management.workspace.intake import QuestionIntake
 from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import append_record, study_writes
 from management.workspace.run_scope import (
     data_floor,
     expected_data_floor,
@@ -65,6 +68,15 @@ class RunInput(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class RunSplit(BaseModel):
+    method: Literal["random", "tail_by_order", "by_time", "by_group"]
+    fraction: float = Field(default=0.2, ge=0.05, le=0.5)
+    column: str | None = Field(default=None, min_length=1)
+
+    def spec(self) -> SealSpec:
+        return self.method, self.fraction, [self.column] if self.column else []
+
+
 class RunStart(BaseModel):
     """What a Run is started for. ``title`` and ``purpose`` alone open a Run of any Workspace.
     A data Workspace also takes the data it works on and how far the core goes: the researcher
@@ -82,6 +94,7 @@ class RunStart(BaseModel):
         default=None, description="How the data will be used; needed to open the Workspace."
     )
     outcome: str | None = Field(default=None, max_length=200)
+    split: RunSplit | None = Field(default=None, description="Omit for a recommendation at Intake.")
     until: str | None = Field(
         default=None,
         description="The phase the work stops after (`intake` … `handoff`): the agent works "
@@ -97,6 +110,12 @@ class RunStart(BaseModel):
     question_link_id: str | None = Field(
         default=None, description="Accepted Data to Question link to use for this Run."
     )
+
+
+class GoalDecision(BaseModel):
+    seq: int = Field(gt=0)
+    action: Literal["update", "stop"]
+    purpose: str | None = Field(default=None, max_length=2000)
 
 
 class RunFinish(BaseModel):
@@ -173,6 +192,7 @@ async def start_run(
             "until": body.until,
             "aim": body.aim,
             "outcome": body.outcome,
+            "split": body.split.model_dump(exclude_none=True) if body.split else None,
             "mode": body.mode,
             "combination": chosen.report,
             "fresh_data": workspace.kind == "data" and bool(body.inputs),
@@ -232,7 +252,9 @@ async def start_run(
             work["opened"] = True
             if not body.defer_checks and not await _checked(db, workspace.id):
                 work["checks_job_id"] = await submit_checks(
-                    app_state, db, principal, workspace, revision.opened_from_version_id
+                    app_state, db, principal, workspace, revision.opened_from_version_id,
+                    outcome=body.outcome if body.split else None,
+                    split=body.split.spec() if body.split else None,
                 )
         if body.until and not body.defer_checks:
             session = await _session_for(
@@ -278,6 +300,7 @@ async def preview_run(
         {
             "datasets": chosen.described,
             "combination": chosen.report,
+            "split": body.split.model_dump(exclude_none=True) if body.split else None,
             "opens_workspace": chosen.primary is not None,
             "queues_checks": workspace.kind == "data" and not body.defer_checks,
             "starts_agent": bool(body.until) and not body.defer_checks,
@@ -323,7 +346,26 @@ async def _resolve(
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
         report = {}
-    rows = len(table_from_bytes(table))
+    frame = table_from_bytes(table)
+    if body.split:
+        split = body.split
+        if body.aim != "predict_or_test" or body.defer_checks:
+            raise APIError(422, "INVALID_SPLIT", "Choose Predict & seal with initial checks.")
+        if not body.outcome or body.outcome not in frame.columns:
+            raise APIError(422, "INVALID_SPLIT", "Choose a target column from this dataset.")
+        column = split.column
+        if (split.method in ("by_group", "by_time")) != bool(column):
+            raise APIError(422, "INVALID_SPLIT", "Only group and time splits require a column.")
+        if column and (column == body.outcome or column not in frame.columns):
+            raise APIError(422, "INVALID_SPLIT", "Choose a dataset column other than the target.")
+        try:
+            confirmation_mask(
+                frame, split.method, split.fraction, seed_of(sha256(table).hexdigest()),
+                [column] if column else [],
+            )
+        except SealError as exc:
+            raise APIError(422, "INVALID_SPLIT", str(exc)) from exc
+    rows = len(frame)
     report = {**report, "rows": rows, "layout": version.layout,
               "package_sha256": version.package_sha256}
     entry.update(layout=version.layout, package_sha256=version.package_sha256, rows=rows)
@@ -332,7 +374,7 @@ async def _resolve(
 
 
 def _primary(workspace: Workspace, body: RunStart) -> RunInput | None:
-    if (body.inputs or body.aim or body.until or body.defer_checks) and workspace.kind != "data":
+    if (body.inputs or body.aim or body.until or body.defer_checks or body.split) and workspace.kind != "data":
         raise APIError(422, "NOT_A_DATA_WORKSPACE", "Data options belong to a Data Workspace")
     if body.until is not None and body.until not in PHASE_KEYS:
         raise APIError(422, "UNKNOWN_PHASE", f"A phase is one of: {', '.join(PHASE_KEYS)}")
@@ -392,6 +434,11 @@ def _turn_text(run: runs.Run, body: RunStart) -> str:
         f'Run #{run.number:03d} "{body.title}" starts. Work from the current phase up to the '
         f'phase "{body.until}", as the Run\'s instructions say.'
     )
+    if body.split:
+        text += (
+            " The researcher already chose the holdout split. Wait for the initial checks to "
+            "finish and use the recorded seal. Do not ask for the split again."
+        )
     if body.purpose:
         text += f" The researcher's purpose for it: {body.purpose}"
     return text
@@ -413,6 +460,48 @@ async def _fail(app_state, workspace_id: UUID, run_id: str, session, principal, 
             writes, held, run_id, status="failed",
             reason=f"{code}: {message}".strip(": ")[:2000], actor_user_id=principal.user.id,
         )  # fmt: skip
+
+
+@router.post(
+    "/{project_id}/workspaces/{workspace_id}/runs/{run_id}/goal-review",
+    response_model=ApiResponse[dict[str, Any]],
+)
+async def resolve_goal(
+    project_id: UUID, workspace_id: UUID, run_id: str, body: GoalDecision, request: Request,
+    principal: Principal = Depends(require_active_csrf),
+) -> ApiResponse[dict[str, Any]]:
+    token = requested_run.set((workspace_id, run_id))
+    try:
+        async with study_writes(request.app.state, workspace_id) as db:
+            await _contributes(db, principal, project_id)
+            workspace = await _workspace(db, project_id, workspace_id)
+            if workspace.kind != "data":
+                raise APIError(409, "RUN_MISMATCH", "Select a data run.")
+            run = await runs.run_of(db, workspace_id, run_id)
+            await runs.ensure_finishable(db, workspace, run)
+            rows = await runs._records_between(db, workspace_id, run_id, run.start_seq, None)
+            review = runs.goal_review(rows)
+            if not review or review["seq"] != body.seq:
+                raise APIError(409, "GOAL_REVIEW_CHANGED", "The goal review has changed. Refresh this run.")
+            if body.action == "stop":
+                await runs.finish_run(
+                    db, workspace, run_id, status="stopped", actor_user_id=principal.user.id,
+                    reason="The research goal does not match the selected dataset.",
+                )
+            else:
+                goal = (body.purpose or "").strip()
+                if not goal or goal == (run.item()["purpose"] or "").strip():
+                    raise APIError(422, "GOAL_REQUIRED", "Enter a revised research goal.")
+                await append_record(
+                    db, workspace_id, kind="run.goal_updated",
+                    payload={"summary": "Research goal updated.", "purpose": goal,
+                             "review_seq": body.seq},
+                    actor_kind="user", actor_user_id=principal.user.id,
+                    object_kind=runs.RUN, object_id=run_id,
+                )
+        return ok({"action": body.action}, "Research goal updated" if body.action == "update" else "Run stopped")
+    finally:
+        requested_run.reset(token)
 
 
 @router.post(

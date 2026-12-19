@@ -188,6 +188,7 @@ class Publication(BaseModel):
 
 class PublishPreview(BaseModel):
     revision: int
+    publication_review: dict[str, Any]
     output_sha256: str | None
     integrity_errors: list[dict[str, Any]] = Field(
         description="Each refuses the publication: `code` and `message`."
@@ -641,9 +642,14 @@ async def preview_publication(
         request.app.state, db, principal, project_id, workspace_id, number, rebuild=False
     )
     seal = lifecycle.sealing(await lifecycle.core_items(db, workspace.id))
+    review = await critic.current_review(request.app.state, db, workspace)
+    gate = critic.publication_review(review, revision.purpose)
+    if await mode_of(db, workspace) == "guided":
+        gate["requires_restatement"] = True
     return ok(
         PublishPreview(
             revision=revision.number,
+            publication_review=gate,
             output_sha256=assessment.output_sha256,
             integrity_errors=assessment.errors,
             limitations=assessment.limitations,

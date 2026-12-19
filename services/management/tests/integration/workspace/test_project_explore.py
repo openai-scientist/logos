@@ -27,6 +27,7 @@ from tests.integration.workspace.test_workspace_formulator import (
     _explorer,
     _model,  # noqa: F401 - the autouse fixture
 )
+from tests.integration.workspace.test_workspace_run_contract import _done, _fresh, _runs
 
 
 @pytest.fixture(autouse=True)
@@ -468,6 +469,66 @@ async def test_a_version_sealed_in_one_workspace_gives_its_exploration_rows_and_
     assert step["part"] == "exploration" and step["with_outcome"] is True
     assert len(looks) == before + 1
     assert json.loads(looks[-1].payload["core"])["object"]["check"] == "explore_project"
+
+
+@pytest.mark.parametrize("archived,second_sealed", [(False, False), (True, False), (False, True)])
+async def test_explore_reads_the_seal_owner_with_concurrent_runs(harness, archived, second_sealed):
+    sent: list[dict] = []
+    _explorer(harness, sent, REPLY)
+    async with harness.client() as client:
+        s, ws, _, version = await _fresh(harness, client)
+        runs = []
+        for sealed in (True, second_sealed):
+            body = {
+                "title": "Explore ownership",
+                "inputs": [{"dataset_version_id": version}],
+                "aim": "predict_or_test" if sealed else "explore",
+            }
+            if sealed:
+                body.update(outcome="y", split={"method": "tail_by_order", "fraction": 0.2})
+            response = await client.post(_runs(s, ws), json=body, headers=s.headers)
+            assert response.status_code == 201, response.text
+            runs.append(response.json()["data"])
+            await _done(harness)
+        if archived:
+            stopped = await client.post(
+                f"{_runs(s, ws)}/{runs[0]['id']}/finish",
+                json={"status": "stopped", "reason": "Keep sealed evidence"},
+                headers=s.headers,
+            )
+            assert stopped.status_code == 200, stopped.text
+
+        before = await records(harness, ws["id"])
+        session = await _session(client, s, [version])
+        response = await client.get(_url(s, f"/sessions/{session['id']}/data"))
+        assert response.status_code == 200, response.text
+        (preview,) = response.json()["data"]
+        answer = await _ask(client, s, session, "Show city counts")
+        after = await records(harness, ws["id"])
+        added = [row for row in after if row.seq > max(row.seq for row in before)]
+
+        if second_sealed:
+            assert preview["error"] == "SEALED_IN_SEVERAL"
+            assert "multiple runs" in preview["error_message"]
+            assert answer.status_code == 409, answer.text
+            assert answer.json()["error"]["code"] == "SEALED_IN_SEVERAL"
+            assert not sent and not added
+            return
+
+        assert not preview.get("error"), preview
+        assert preview["part"] == "exploration"
+        assert 0 < preview["row_count"] < 400
+        assert all("y" not in row for row in preview["preview"])
+        assert answer.status_code == 201, answer.text
+        (read,) = answer.json()["data"]["tables"]
+        assert read["part"] == "exploration" and read["rows_read"] == preview["row_count"]
+        assert len(_frame(sent[0]["tables"][0])) == preview["row_count"]
+        if archived:
+            assert not added
+        else:
+            looks = [row for row in added if row.object_kind == "data.look"]
+            assert len(looks) == 2
+            assert all(row.run_id == runs[0]["id"] for row in added)
 
 
 async def test_an_unsealed_outcome_is_left_out_of_the_table(harness):

@@ -69,7 +69,7 @@ from logos_data.objects import (
     Verification,
     digest,
 )
-from logos_data.review import ReviewFinding, Severity
+from logos_data.review import ReviewFinding, Severity, split_review_work
 from logos_data.review import open_blockers as unmet_findings
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.numbers import unknown
@@ -152,12 +152,15 @@ class Critics:
     #: how many critiques of a Workspace failed one after another
     failures: dict[tuple[UUID, str, int], int] = field(default_factory=dict)
 
-    async def key(self, app_state, workspace_id: UUID) -> tuple[UUID, str, int]:
+    async def key_in(self, db, workspace_id: UUID) -> tuple[UUID, str, int]:
         from management.workspace.runs import open_run
 
+        run = await open_run(db, workspace_id)
+        return workspace_id, "" if run is None else run.id, await data_floor(db, workspace_id)
+
+    async def key(self, app_state, workspace_id: UUID) -> tuple[UUID, str, int]:
         async with study_reads(app_state, workspace_id) as db:
-            run = await open_run(db, workspace_id)
-            return workspace_id, "" if run is None else run.id, await data_floor(db, workspace_id)
+            return await self.key_in(db, workspace_id)
 
     async def task_for(self, app_state, workspace_id: UUID) -> asyncio.Task | None:
         return self.tasks.get(await self.key(app_state, workspace_id))
@@ -331,22 +334,57 @@ def open_blockers(
     )
 
 
-async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
-    """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
-    async with study_reads(app_state, workspace.id) as db:
-        found = await latest(db, workspace)
+def publication_review(review: dict | None, purpose: str) -> dict[str, Any]:
+    """A completed critique can still require evidence before a handoff."""
+    from management.workspace import final_review
+
+    report = (review or {}).get("critique") or {}
+    work = split_review_work(open_blockers(review, purpose, include_stale=True))
+    stale = (review or {}).get("state") == "stale"
+    repaired = any(
+        (decision := item.get("resolved") or {}).get("choice") == "fixed"
+        and decision.get("evidence")
+        for item in report.get("disagreements", [])
+    )
+    if (review or {}).get("state") == "running":
+        code = "REVIEW_RUNNING"
+    elif report.get("state") not in final_review.REVIEWED:
+        code = "REVIEW_REQUIRED"
+    elif work["pending_rechecks"]:
+        code = "REVIEW_RECHECK_REQUIRED"
+    elif work["open_blockers"]:
+        code = "REVIEW_BLOCKED"
+    elif stale and not repaired:
+        code = "REPAIRS_REQUIRED"
+    else:
+        code = None
+    return {
+        "code": code,
+        "pending_rechecks": len(work["pending_rechecks"]),
+        "open_blockers": len(work["open_blockers"]),
+        "requires_restatement": stale,
+    }
+
+
+async def current_review(app_state, db, workspace: Workspace) -> dict | None:
+    """Read the run's review without reacquiring the caller's workspace lock."""
     critics = critics_of(app_state)
-    scope = await critics.key(app_state, workspace.id)
+    scope = await critics.key_in(db, workspace.id)
     if scope in critics.tasks:
         return {"state": "running", "dataset_version": None, "limitations": []}
     if scope in critics.failed:
         return {
-            # failed again after a new start: the study goes on, and its label says so
             "state": "failed" if critics.failures.get(scope, 1) < 2 else "unavailable",
             "dataset_version": None,
             "limitations": [f"the critique failed ({critics.failed[scope]})"],
         }
-    return found
+    return await latest(db, workspace)
+
+
+async def state_of(app_state, workspace: Workspace) -> dict[str, Any] | None:
+    """What ``progress`` needs: the state (``running`` while one runs) and the limitations."""
+    async with study_reads(app_state, workspace.id) as db:
+        return await current_review(app_state, db, workspace)
 
 
 # ---- the critique -------------------------------------------------------------------------------
@@ -366,7 +404,8 @@ async def _refs(app_state, workspace_id: UUID, version: str | None) -> list[dict
     async with study_reads(app_state, workspace_id) as db:
         if version is not None:
             floor = await data_floor(db, workspace_id)
-            refs.append(objects.ref("data.datasetversion", data_id(version, workspace_id, floor), 1))
+            dataset_id = data_id(version, workspace_id, floor)
+            refs.append(objects.ref("data.datasetversion", dataset_id, 1))
         workspace = await db.get(Workspace, workspace_id)
         recipe = await recipe_id(db, workspace.id)
         if recipe is not None:
@@ -708,8 +747,10 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             return {
-                data_id(f.id, context.workspace_id, record.floor): {"n": int(f.counts.get("n", 0) or 0), "label": f.check,
-                            "group": f.kind, "column": (f.columns or [""])[0]}
+                data_id(f.id, context.workspace_id, record.floor): {
+                    "n": int(f.counts.get("n", 0) or 0),
+                    "label": f.check, "group": f.kind, "column": (f.columns or [""])[0],
+                }
                 for f in _library(record)
             }  # fmt: skip
 

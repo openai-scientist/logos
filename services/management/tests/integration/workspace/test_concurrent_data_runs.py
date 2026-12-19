@@ -1,7 +1,10 @@
 """Two active Data runs in one workspace retain independent inputs and work."""
 
+from uuid import UUID
+
+from management.workspace.record import hub_of
 from tests.helpers.datasets import upload_dataset
-from tests.integration.workspace.helpers import intake_of
+from tests.integration.workspace.helpers import intake_of, open_stream, records
 from tests.integration.workspace.test_workspace_multi_outcome import two_outcomes
 from tests.integration.workspace.test_workspace_run_contract import _done, _fresh, _runs
 
@@ -40,6 +43,12 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
             assert response.status_code == 201, response.text
             threads.append(response.json()["data"]["id"])
         for index, run in enumerate(runs):
+            preview = await read(run, "preview")
+            assert preview.status_code == 200, preview.text
+            sample = preview.json()["data"]
+            assert sample["version_id"] == (first_version, second_version)[index]
+            assert len(sample["rows"]) == 40
+            assert all(len(row) == len(sample["columns"]) for row in sample["rows"])
             response = await read(run, "threads")
             assert response.status_code == 200, response.text
             assert [item["id"] for item in response.json()["data"]] == [threads[index]]
@@ -67,10 +76,31 @@ async def test_concurrent_data_runs_keep_inputs_and_threads_isolated(harness):
         assert ended.status_code == 200, ended.text
         detail = f"{_runs(study, workspace)}/{runs[0]['id']}"
         before = (await client.get(detail)).json()["data"]
+        # Opening the second run must not replay the first run's phase changes.
+        events = f"{study.base}/{workspace['id']}/events?run_id={runs[1]['id']}"
+        expected = [
+            row.seq for row in await records(harness, workspace["id"]) if row.run_id == runs[1]["id"]
+        ]
+        assert expected
+        async with open_stream(harness, client, events) as (started, stream):
+            assert started["status"] == 200
+            for seq in expected:
+                assert (await stream.record())[0] == seq
+            assert (await stream.frame()).startswith("event: caught-up")
+            hub = hub_of(harness.app.state)
+            for run in runs:
+                hub.publish(UUID(workspace["id"]), ("delta", {"text": run["id"]}, run["id"]))
+            delta = await stream.frame()
+            assert "event: delta" in delta and runs[1]["id"] in delta
+        async with open_stream(harness, client, f"{events}&after={expected[-1]}") as (_, stream):
+            assert (await stream.frame()).startswith("retry:")
+            assert (await stream.frame()).startswith("event: caught-up")
         archived = await read(runs[0], "threads")
         assert archived.status_code == 200, archived.text
         assert [item["id"] for item in archived.json()["data"]] == [threads[0]]
-        paths = ("progress", "dictionary", "findings", "handoff", "steps", "patterns", "features")
+        paths = (
+            "progress", "preview", "dictionary", "findings", "handoff", "steps", "patterns", "features"
+        )
         for path in paths:
             response = await read(runs[0], path)
             assert response.status_code == 200, (path, response.text)
@@ -118,3 +148,20 @@ async def test_completed_data_studio_replays_published_run(harness):
         refused = await client.post(f"{base}/data/eda", params=params, headers=study.headers)
         assert refused.status_code == 409 and "RUN_MISMATCH" in refused.text
         assert (await client.get(detail)).json()["data"] == before
+
+
+async def test_preview_respects_seal_and_protected_columns(harness):
+    from management.datasets.preview import REDACTED
+    from tests.integration.workspace.test_workspace_runs import _published_run
+
+    async with harness.client() as client:
+        study, workspace, _, run = await _published_run(harness, client, sealed=True)
+        path = f"{study.base}/{workspace['id']}/data/preview"
+        response = await client.get(path, params={"run_id": run["id"]})
+        assert response.status_code == 200, response.text
+        sample = response.json()["data"]
+        assert len(sample["rows"]) == 40
+        for name in ("y", "y2"):
+            index = sample["columns"].index(name)
+            assert all(row[index] == REDACTED for row in sample["rows"])
+        assert "no-store" in response.headers["cache-control"]

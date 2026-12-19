@@ -68,6 +68,12 @@ def review_summary(record: Any, data: Any) -> dict[str, Any]:
     latest_handoffs = list(record.items(Handed))
     latest = latest_handoffs[-1] if latest_handoffs else None
     current = phases.handed_of(record)
+    published = None
+    if current is not None and latest is not None and current.id == latest.id:
+        try:
+            published = handoff.read_snapshot(current)
+        except handoff.HandoffRefused:
+            pass  # An unavailable or invalid snapshot cannot establish published readiness.
     ready = handoff.readiness(record, data)
     questions = phases.current_questions(record)
     chosen = [q for q in questions if q.main and q.chosen_by]
@@ -106,6 +112,8 @@ def review_summary(record: Any, data: Any) -> dict[str, Any]:
                 "document_available": latest.document is not None,
                 "basis_sha256": latest.basis_sha256,
                 "current": current is not None and current.id == latest.id,
+                "published_readiness": published.get("readiness") if published else None,
+                "published_critique_state": (published.get("critique") or {}).get("state") if published else None,
             },
         },
         "provenance": {

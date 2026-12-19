@@ -65,7 +65,7 @@ from logos_dataset.numbers import unknown
 from logos_dataset.profile import Profile, profile
 from logos_dataset.seal import SealGate, seed_of
 from logos_dataset.steps import StepRefused
-from logos_dataset.study import check, recheck
+from logos_dataset.study import SealSpec, check, recheck
 from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
@@ -153,7 +153,7 @@ def _check(
     *,
     outcome: str | None,
     positive: str | None,
-    seal_text: str | None,
+    seal_text: str | SealSpec | None,
     allow_unsealed: bool = False,
     dataset_name: str | None = None,
     unreadable: dict[str, int] | None = None,
@@ -212,6 +212,7 @@ def run_checks(
     outcome: str | None,
     positive: str | None,
     allow_unsealed: bool = False,
+    split: SealSpec | None = None,
     dataset_name: str | None = None,
     unreadable: dict[str, int] | None = None,
 ) -> dict[str, Any]:
@@ -230,7 +231,7 @@ def run_checks(
         source,
         outcome=outcome,
         positive=positive,
-        seal_text=None,
+        seal_text=split,
         allow_unsealed=allow_unsealed,
         dataset_name=dataset_name,
         unreadable=unreadable,
@@ -354,6 +355,32 @@ def dictionary(record: WorkspaceRecord) -> dict[str, Any]:
         "documents": [_document(d) for d in record.items(Document)],  # type: ignore[arg-type]
         "extracts": [dump(e) for e in extracts(record)],
     }
+
+
+def preview_rows(record: WorkspaceRecord) -> tuple[UUID, list[str], list[list[str]], bool]:
+    """Sample the run's input in sheet order, excluding sealed rows and protected values."""
+    import pandas as pd
+
+    from management.datasets.preview import PREVIEW_MAX_BYTES, REDACTED
+
+    work = cleaning(record)
+    source = work.version.source
+    if not source or not source.startswith(SOURCE_PREFIX):
+        raise CleaningError("The data version has no platform dataset")
+    version_id = UUID(source.removeprefix(SOURCE_PREFIX).partition("#")[0])
+    columns = list(work.frame.columns)
+    visible = work.exploration(work.frame.index.to_frame(index=True))
+    sample = work.frame.loc[visible.index[:40]].drop(columns=work.protected)
+    sample = sample.reindex(columns=columns, fill_value=REDACTED)
+    rows: list[list[str]] = []
+    remaining = PREVIEW_MAX_BYTES
+    for values in sample.itertuples(index=False, name=None):
+        row = ["" if pd.isna(value) else str(value) for value in values]
+        remaining -= sum(len(cell.encode()) + 1 for cell in row)
+        if remaining < 0:
+            break
+        rows.append(row)
+    return version_id, columns, rows, len(rows) < len(visible)
 
 
 def columns_view(record: WorkspaceRecord, levels: int, rows: int) -> dict[str, Any]:

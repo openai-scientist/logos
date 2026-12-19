@@ -44,6 +44,25 @@ and measure the input without creating a run. Its `datasets` contains the single
 `combination` includes the measured row count, layout and package hash (null for a file), along
 with the collection combination report. Invalid, unavailable or changed input is rejected.
 
+For `aim: "predict_or_test"`, omit `split` to leave the decision to Intake. To choose a split
+up front, send the same fields to preview and start. For example, this configuration keeps all
+rows for each customer together and requests a 20% holdout.
+
+```json
+{
+  "aim": "predict_or_test",
+  "outcome": "churn_next_30d",
+  "split": { "method": "by_group", "column": "customer_id", "fraction": 0.2 }
+}
+```
+
+Include the usual title and single input. Both `by_group` and `by_time` require a column other
+than the target. Omit the column for `random` or `tail_by_order`. The fraction defaults to
+0.2 and accepts 0.05 through 0.5. Whole groups and tied timestamps can change the actual count.
+Preview validates against the selected table and returns `split`. Start records `plan.split`.
+The initial checks job applies the seal before checking the outcome. Read the actual counts
+from `result.seal` when that job finishes. Manual splits require an outcome and initial checks.
+
 Set `defer_checks: true` to explicitly open the run and its recipe without queueing checks or
 starting an agent turn, even if `until` is provided. Select the returned run ID when sealing or
 later submitting checks. Without this option, checks are queued at start and an `until` value

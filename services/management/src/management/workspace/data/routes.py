@@ -15,21 +15,28 @@ from typing import Any, Literal
 from uuid import UUID
 
 import pandas as pd
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Request, Response, UploadFile
 from logos_contract.delimited import delimiter_of
 from logos_data.review import split_review_work
+from logos_dataset.study import SealSpec
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
+from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
+from management.datasets.personal_columns import stored_overrides
+from management.datasets.preview import mask
+from management.datasets.schemas import DatasetPreview
+from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
+from management.projects.settings_service import effective_section
 from management.workspace import runs, skill_context
 from management.workspace.data import critic, dossier, evidence, formulator, service
 from management.workspace.data.jobs import FINISHED, KNOWN, job_state, jobs_of, refusal
@@ -227,6 +234,7 @@ async def submit_checks(
     outcome: str | None = None,
     positive: Any = None,
     resource_name: str | None = None,
+    split: SealSpec | None = None,
 ) -> str:
     """Queue the check suite on a version of ``workspace``'s project; the job's id. Commits
     ``db``'s reads before queueing."""
@@ -310,7 +318,8 @@ async def submit_checks(
             chosen,
             outcome=outcome,
             positive=positive,
-            allow_unsealed=unsealed,
+            allow_unsealed=unsealed and split is None,
+            split=split,
             dataset_name=dataset_name,
             unreadable=unreadable,
         ),
@@ -336,6 +345,53 @@ async def declare_outcome(
     return ok(
         await _run(
             request, workspace, principal, lambda r: service.declare_outcome(r, body.outcome)
+        )
+    )
+
+
+@router.get("/preview", response_model=ApiResponse[DatasetPreview])
+async def read_run_preview(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[DatasetPreview]:
+    """Preview the selected run's input, including prepared versions and combined collections."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await require_dataset_reader(db, principal, project_id)
+    await db.commit()
+    version_id, columns, rows, truncated = await _run(
+        request, workspace, principal, service.preview_rows
+    )
+    version = await db.get(PlatformVersion, version_id)
+    dataset = None if version is None else await db.get(Dataset, version.dataset_id)
+    if dataset is None or dataset.project_id != project_id:
+        raise APIError(404, "NOT_FOUND", "Dataset version was not found")
+    settings = await effective_section(db, project_id, "data")
+    masking = bool(settings["pii"] and settings["mask"])
+    decided = await stored_overrides(db, dataset.id)
+    masked = mask(columns, rows, decided) if masking else None
+    record_audit(
+        db, actor_user_id=principal.user.id, action="data.delivered",
+        resource_type="dataset_version", resource_id=version_id, project_id=project_id,
+        details={"what": "dataset_preview", "dataset_id": str(dataset.id), "limit": 40},
+    )
+    await db.commit()
+    response.headers["Cache-Control"] = "private, no-store"
+    return ok(
+        DatasetPreview(
+            dataset_id=str(dataset.id),
+            version_id=str(version_id),
+            columns=columns,
+            rows=masked.rows if masked else rows,
+            truncated=truncated,
+            masking_applied=masking,
+            masked_cells=masked.masked_cells if masked else 0,
+            masking_available=masking,
+            detection_status="ready" if masking else "off",
+            classification_stored=bool(decided),
         )
     )
 
@@ -740,6 +796,21 @@ async def list_versions(
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
     return ok(await _run(request, workspace, principal, service.versions))
+
+
+@router.get("/compare", response_model=ApiResponse[dict[str, Any]])
+async def read_version_comparison(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    pair: Comparison = Depends(),
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Compare two clean version IDs from this run without creating a background job."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, lambda r: service.compare(r, pair.a, pair.b)))
 
 
 @router.post("/compare", status_code=202, response_model=ApiResponse[JobItem])
@@ -1148,6 +1219,7 @@ async def read_progress(
             principal,
             lambda r: {
                 **service.progress(r, published, critique),
+                "publication_review": critic.publication_review(critique, service.purpose_of(r)),
                 **split_review_work(
                     critic.open_blockers(critique, service.purpose_of(r), include_stale=True)
                 ),

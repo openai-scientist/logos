@@ -339,13 +339,11 @@ def record_item(row: StudyRecord) -> dict[str, Any]:
 
 
 async def records_after(
-    db: AsyncSession, workspace_id: UUID, after: int, limit: int
+    db: AsyncSession, workspace_id: UUID, after: int, limit: int, *, run_id: str | None = None
 ) -> list[StudyRecord]:
-    return list(
-        await db.scalars(
-            select(StudyRecord)
-            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq > after)
-            .order_by(StudyRecord.seq.asc())
-            .limit(limit)
-        )
+    query = select(StudyRecord).where(
+        StudyRecord.workspace_id == workspace_id, StudyRecord.seq > after
     )
+    if run_id is not None:
+        query = query.where(StudyRecord.run_id == run_id)
+    return list(await db.scalars(query.order_by(StudyRecord.seq.asc()).limit(limit)))

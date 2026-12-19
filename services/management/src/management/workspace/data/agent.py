@@ -1043,6 +1043,23 @@ def agent_toolkit(context) -> list[ToolSpec]:
             words=refused,
         )
 
+    @tool(
+        reads_outcome=False,
+        changes_data=False,
+        decision=False,
+        words=["next"],
+        title="Review the research goal",
+    )
+    async def data_review_goal(reason: str, suggestion: str) -> Result:
+        """When the pinned dataset conflicts with the goal, request a goal correction or stop.
+        Explain the mismatch and propose a short compatible goal using the recorded target.
+        Do not include row values. End the turn immediately after this request."""
+        if not reason.strip() or not suggestion.strip() or len(suggestion) > 2000:
+            raise Refused("Supply a reason and a proposed research goal of up to 2000 characters.")
+        await note("data.goal_review", "Research goal needs review.",
+                   reason=reason.strip()[:800], suggestion=suggestion.strip())
+        return Result({"next": "End this turn and wait for the researcher's choice."})
+
     # ---- the question -----------------------------------------------------------------------
 
     @tool(
@@ -1873,6 +1890,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         data_search_document,
         data_extract_from_document,
         ask_researcher,
+        data_review_goal,
         data_add_chart,
         data_outcome_chart,
         data_mine,

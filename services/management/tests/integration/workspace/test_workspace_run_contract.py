@@ -104,6 +104,52 @@ async def test_the_researcher_chooses_the_data_and_the_core_works_up_to_the_phas
         assert 'up to the phase "diagnose"' in s.model.calls[-1].system_instructions
 
 
+async def test_manual_split_previews_then_seals_during_initial_checks(harness: Harness):
+    async with harness.client() as client:
+        s, ws, _, version_id = await _fresh(harness, client)
+        split = {"method": "by_group", "column": "age", "fraction": 0.25}
+        body = {
+            "title": "Grouped holdout",
+            "inputs": [{"dataset_version_id": version_id}],
+            "aim": "predict_or_test",
+            "outcome": "y",
+            "split": split,
+        }
+        url = _runs(s, ws)
+        for change in (
+            {"aim": "explore"},
+            {"outcome": None},
+            {"defer_checks": True},
+            {"split": {"method": "by_time"}},
+            {"split": {**split, "column": "y"}},
+            {"split": {**split, "column": "absent"}},
+            {"split": {**split, "method": "random"}},
+            {"split": {**split, "fraction": 0.75}},
+        ):
+            for endpoint in (url + "/preview", url):
+                refused = await client.post(endpoint, json={**body, **change}, headers=s.headers)
+                assert refused.status_code == 422, refused.text
+        preview = await client.post(url + "/preview", json=body, headers=s.headers)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["data"]["split"] == split
+        assert (await client.get(url)).json()["data"] == []
+        started = await client.post(url, json=body, headers=s.headers)
+        assert started.status_code == 201, started.text
+        run = started.json()["data"]
+        assert run["plan"]["split"] == split
+        await _done(harness)
+        data = f"{s.base}/{ws['id']}/data"
+        params = {"run_id": run["id"]}
+        job = await client.get(f"{data}/jobs/{run['work']['checks_job_id']}", params=params)
+        assert job.json()["data"]["status"] == "finished", job.text
+        seal = job.json()["data"]["result"]["seal"]
+        assert seal["method"] == "by_group" and seal["columns"] == ["age"]
+        assert seal["fraction"] == 0.25 and 0 < seal["confirmation_rows"] < 400
+        progress = await client.get(f"{data}/progress", params=params)
+        phases = progress.json()["data"]["phases"]
+        assert next(p for p in phases if p["key"] == "intake")["sealed"]
+
+
 async def test_the_contract_is_checked_before_any_run_opens(harness: Harness):
     async with harness.client() as client:
         s, ws, dataset, version_id = await _fresh(harness, client)

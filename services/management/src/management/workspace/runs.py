@@ -94,6 +94,7 @@ class Run:
     started: StudyRecord
     finished: StudyRecord | None = None
     data: dict[str, Any] = field(default_factory=dict)
+    revised_goal: str | None = None
 
     @property
     def status(self) -> str:
@@ -120,7 +121,7 @@ class Run:
             "workspace_id": str(self.workspace_id),
             "number": self.number,
             "title": started.get("title"),
-            "purpose": started.get("purpose"),
+            "purpose": self.revised_goal or started.get("purpose"),
             "trigger": started.get("trigger"),
             "status": self.status,
             "started_at": self.started.created_at.isoformat(),
@@ -159,6 +160,8 @@ def _runs_of(rows: list[StudyRecord]) -> list[Run]:
             runs[str(row.object_id)] = Run(
                 str(row.object_id), row.workspace_id, int(data["number"]), row, data=data
             )
+        elif row.kind == "run.goal_updated" and row.run_id in runs:
+            runs[row.run_id].revised_goal = row.payload["purpose"]
         elif row.kind == FINISHED and str(row.object_id) in runs:
             runs[str(row.object_id)].finished = row
     return sorted(runs.values(), key=lambda r: r.number)
@@ -483,6 +486,12 @@ def instructions_for(run: Run | None) -> str | None:
         f"## The current Run\n\nThis work is Run #{run.number:03d} of this Workspace, titled "
         f'"{title}" (the title of the Run, not the name of the Workspace).'
     ]
+    if run.revised_goal:
+        lines.append(
+            "The researcher corrected the goal for the pinned dataset. This replaces earlier "
+            "goals and requests to switch datasets. Keep the existing seal and outcome. "
+            f"Current research goal: {run.revised_goal}"
+        )
     selection = run.data.get("question_intake")
     if selection:
         if selection["mode"] == "literature_only":
@@ -528,7 +537,7 @@ def instructions_for(run: Run | None) -> str | None:
             f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
             "next one: say what was done and what is left, and end the turn."
         )
-    return "\n\n".join(lines) if selection or link or conditions or until else None
+    return "\n\n".join(lines) if selection or link or conditions or until or run.revised_goal else None
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------
@@ -758,6 +767,37 @@ async def finish_run(
     return run
 
 
+def goal_review(rows: list[StudyRecord]) -> dict[str, Any] | None:
+    """Only a completed assistant turn can leave a goal decision for the researcher."""
+    end = next(
+        (r for r in reversed(rows) if r.kind in ("turn.started", "turn.finished")
+         and r.payload.get("role") == "assistant"), None
+    )
+    if end is None or end.kind != "turn.finished" or end.payload.get("status") != "done":
+        return None
+    last_reply = None
+    for row in reversed(rows):
+        if row.kind in ("run.goal_updated", "phase.entered", "run.finished"):
+            break
+        if row.kind == "data.goal_review":
+            return {"seq": row.seq, "reason": row.payload["reason"],
+                    "suggestion": row.payload["suggestion"]}
+        if row.kind == "turn.started" and row.payload.get("role") == "assistant":
+            break
+        if (row.kind == "message.done" and row.payload.get("role") == "assistant"
+                and row.payload.get("turn_id") == end.payload.get("turn_id") and not last_reply):
+            last_reply = row
+    # Older turns had no structured review. Only offer a choice for an explicit
+    # replacement request alongside a conflicting dataset. Never act on prose.
+    if last_reply:
+        text = str(last_reply.payload.get("text", "")).lower()
+        if ("dataset" in text and "upload or connect" in text
+                and ("still contains" in text or "do not match" in text or "remains blocked" in text)):
+            return {"seq": last_reply.seq, "reason": "The selected dataset does not match the research goal.",
+                    "suggestion": None}
+    return None
+
+
 async def detail(
     db: AsyncSession, workspace: Workspace, run_id: str, *, after: int = 0, limit: int = PAGE
 ) -> dict[str, Any]:
@@ -767,6 +807,8 @@ async def detail(
     rows = await _records_between(db, workspace.id, run.id, run.start_seq, run.end_seq)
     item = run.item()
     if run.finished is None:
+        if workspace.kind == "data":
+            item["goal_review"] = goal_review(rows)
         item["outputs"] = await described_outputs(db, rows)
         item["metrics"] = await metrics_of(db, rows, run.started.created_at, None)
         item["requested"] = await requested_of(db, workspace, run, rows)

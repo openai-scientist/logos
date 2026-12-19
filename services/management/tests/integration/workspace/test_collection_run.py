@@ -96,6 +96,11 @@ async def test_collection_run_uses_saved_combination(harness):
         job = await client.get(f"{data_url}/jobs/{run['work']['checks_job_id']}", params=params)
         assert job.json()["data"]["status"] == "finished", job.text
         assert job.json()["data"]["result"]["rows"] == 3
+        preview = await client.get(data_url + "/preview", params=params)
+        assert preview.status_code == 200, preview.text
+        sample = preview.json()["data"]
+        assert sample["version_id"] == version
+        assert [row[sample["columns"].index("label")] for row in sample["rows"]] == ["a", "b", "c"]
         for payload in (
             {"dataset_version_id": other_version},
             {"dataset_version_id": version, "resource_name": "main"},

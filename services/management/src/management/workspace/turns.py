@@ -69,7 +69,7 @@ from management.workspace.record import (
 from management.workspace.record import (
     object_id as record_object_id,
 )
-from management.workspace.run_scope import data_floor, selected_run_id
+from management.workspace.run_scope import data_floor, requested_run, selected_run_id
 from management.workspace.runs import instructions_for, open_run, turn_key
 from management.workspace.session_scope import session_is_current
 from management.workspace.skill_context import skill_source
@@ -795,6 +795,12 @@ def build_runtime(
             # The SDK restores interrupted approvals by their original tool name.
             tools.append(replace(handoff, name="data_request_publish"))
     instructions = INSTRUCTIONS
+    if workspace.kind == "data" and role == Role.ASSISTANT:
+        instructions += (
+            "\nIf the pinned dataset and research goal conflict, call data_review_goal once "
+            "and end the turn. Do not ask for a replacement upload or use ask_researcher for "
+            "this mismatch. Missing documentation alone is not a goal mismatch."
+        )
     kind = kinds.kind_of(workspace.kind)
     if kind.instructions and kit is kind.toolkit:
         instructions = f"{instructions}\n\n{kind.instructions}"
@@ -810,7 +816,16 @@ def build_runtime(
             "and its rivals, 2 to 4 in all, from the data and the literature together, each a "
             "different explanation and not another outcome of the same test. Give each "
             "an observable prediction and a way to distinguish it. Use literature and evidence "
-            "to revise the candidates as you learn."
+            "to revise the candidates as you learn. For a request to continue the study, after "
+            "drafting candidates or completing a tool, continue any independent work that the "
+            "current approvals, data constraints and budget allow; a draft alone is not a reason "
+            "to end the turn. Do not repeat a tool, decision or approval that made no progress. "
+            "When all remaining work needs a researcher decision or an external change, explain "
+            "the specific blocker, what has already been recorded, and the next action. Ask the "
+            "researcher only when there is a new decision they can make; do not ask them to "
+            "approve the same decision again or imply that an upstream request was delivered "
+            "unless you verified it. Preserve required approvals and never override a Data Card "
+            "constraint, the sealed holdout, or a decision to defer."
         )
     if in_run and role != Role.CRITIC and kind.review_gates_completion:
         from management.workspace import final_review
@@ -1032,12 +1047,14 @@ class Turns:
 
     async def _run(self, app_state, session_id, runtime: Runtime, workspace_id, events) -> None:
         hub = hub_of(app_state)
+        scope = requested_run.get()
+        run_id = scope[1] if scope and scope[0] == workspace_id else None
         error: str | None = None
         session = ended = None
         try:
             async for event in events:
                 if event["type"] == "message.delta":
-                    hub.publish(workspace_id, ("delta", event))
+                    hub.publish(workspace_id, ("delta", event, run_id))
         except Exception as exc:
             # the message of an exception may quote data: only its type is logged
             error = type(exc).__name__

@@ -45,6 +45,7 @@ from management.workspace.data import formulator
 from management.workspace.data.jobs import KNOWN, jobs_of, refusal
 from management.workspace.data.store import Actor
 from management.workspace.data.tables import ParentUnreadable, parent_table
+from management.workspace.run_scope import finished_run, requested_run, studio_read
 
 #: The check an exploration of the project is recorded under, as a Look in a Workspace's record.
 LOOK_CHECK = "explore_project"
@@ -482,8 +483,38 @@ async def _plain(
     return await run_in_threadpool(_unsealed, frame, hidden)
 
 
+def _seal_scope(holding: Holding) -> tuple[UUID, str | None]:
+    if len(holding.sealed_runs) != 1:
+        raise APIError(
+            409,
+            "SEALED_IN_SEVERAL",
+            "This version is sealed in multiple runs. Explore it inside the relevant workspace run "
+            "or choose another version.",
+        )
+    (scope,) = holding.sealed_runs
+    return scope
+
+
+async def _sealed_work(request, db, holding: Holding, work, user_id: UUID):
+    """Read through the run that owns the seal, never the workspace's implicit active run."""
+    workspace_id, run_id = _seal_scope(holding)
+    scope = (workspace_id, run_id or "")
+    archived = bool(run_id) and await finished_run(db, workspace_id, run_id)
+    run_token = requested_run.set(scope)
+    snapshot_token = studio_read.set(scope if archived else None)
+    try:
+        return await jobs_of(request.app.state).run(
+            request.app.state, workspace_id, work, Actor("user", user_id, None)
+        )
+    except KNOWN as error:
+        raise refusal(error) from error
+    finally:
+        studio_read.reset(snapshot_token)
+        requested_run.reset(run_token)
+
+
 async def _sealed(
-    request, workspace_id: UUID, version_id: UUID, user_id: UUID, *, hide_outcome: bool = False
+    request, db, holding: Holding, version_id: UUID, user_id: UUID, *, hide_outcome: bool = False
 ) -> formulator.Table:
     """The exploration rows of a version sealed in one Workspace, with a Look in its record."""
     wanted = str(version_id)
@@ -502,12 +533,7 @@ async def _sealed(
             frame = frame.drop(columns=[outcome])
         return formulator.Table(_parquet(frame), read.rows, list(frame.columns), read.part, False)
 
-    try:
-        return await jobs_of(request.app.state).run(
-            request.app.state, workspace_id, work, Actor("user", user_id, None)
-        )
-    except KNOWN as error:
-        raise refusal(error) from error
+    return await _sealed_work(request, db, holding, work, user_id)
 
 
 async def table_plan(db, project_id, versions, *, preview=False, selections=None):
@@ -515,7 +541,8 @@ async def table_plan(db, project_id, versions, *, preview=False, selections=None
     held = await holdings(db, project_id)
     entries = []
     for version, dataset in versions:
-        sealed = held.get(str(version.id), Holding()).sealed
+        holding = held.get(str(version.id), Holding())
+        sealed = holding.sealed
         if version.layout == "package" and sealed:
             raise APIError(
                 409, "PACKAGE_SEALED_UNSUPPORTED", "Sealed packages cannot be explored yet."
@@ -528,6 +555,8 @@ async def table_plan(db, project_id, versions, *, preview=False, selections=None
                 f"{len(sealed)} Workspaces ({', '.join(sorted(sealed.values()))}): explore it "
                 "inside one of them, or pick another version.",
             )
+        if len(holding.sealed_runs) > 1 and not preview:
+            _seal_scope(holding)
         if version.layout == "package":
             resources = await package_resources(db, version.id)
             tables = [r for r in resources if r.row_count is not None]
@@ -576,9 +605,8 @@ async def read_all(
         if resource is not None:
             reads.append(await _resource(request.app.state.file_store, resource, mine.outcomes))
         elif mine.sealed:
-            (workspace_id,) = mine.sealed
             reads.append(
-                await _sealed(request, workspace_id, version.id, user_id, hide_outcome=hide_outcome)
+                await _sealed(request, db, mine, version.id, user_id, hide_outcome=hide_outcome)
             )
         else:
             reads.append(await _plain(db, request.app.state.file_store, version, mine.outcomes))
@@ -693,8 +721,6 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
                 raise APIError(409, "SEALED_IN_SEVERAL", "Version is sealed in several workspaces")
             hidden = set(mine.outcomes)
             if mine.sealed:
-                (workspace_id,) = mine.sealed
-
                 def work(record):
                     if record.opened_from != str(version.id):
                         record.opened_from, record.outcome = str(version.id), None
@@ -703,12 +729,7 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
                     outcome = data_service.cleaning(record).outcome
                     return formulator.table(record, allow_unsealed=False, check=LOOK_CHECK), outcome
 
-                try:
-                    read, outcome = await jobs_of(request.app.state).run(
-                        request.app.state, workspace_id, work, Actor("user", user_id, None)
-                    )
-                except KNOWN as error:
-                    raise refusal(error) from error
+                read, outcome = await _sealed_work(request, db, mine, work, user_id)
                 if outcome:
                     hidden.add(outcome)
             elif resource is not None:
@@ -733,5 +754,6 @@ async def session_data(request, db, project_id, versions, user_id, selections=No
             )
         except APIError as error:
             item["error"] = error.code
+            item["error_message"] = error.message
         result.append(item)
     return result

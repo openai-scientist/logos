@@ -168,6 +168,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         """``code_rows`` of a preview as cells, with the names they hold: for each column a step
         empties, the rows with and without the code at each level of the column most tied to
         them, and that tie (Cramér's V)."""
+        if context.scope != OPEN:
+            return {}, []
         cells: dict[str, Any] = {}
         words = ["code_rows", "by", "cramers_v", "with_code", "without_code", "other_levels"]
         for column, shown in (seen.get("code_rows") or {}).items():
