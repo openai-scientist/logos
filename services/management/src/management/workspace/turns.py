@@ -69,12 +69,32 @@ from management.workspace.record import (
 from management.workspace.record import (
     object_id as record_object_id,
 )
-from management.workspace.run_scope import data_floor, requested_run, selected_run_id
+from management.workspace.run_scope import data_floor, finished_run, requested_run, selected_run_id
 from management.workspace.runs import instructions_for, open_run, turn_key
 from management.workspace.session_scope import session_is_current
 from management.workspace.skill_context import skill_source
 
 logger = logging.getLogger("management.workspace.turns")
+
+# Continue only the known independent literature work. A plan is agent-authored, so it is not
+# itself permission to run an arbitrary tool or override an approval.
+_AUTO_LITERATURE_TOOLS = frozenset({"question_screen_round", "question_review_work"})
+_AUTO_LITERATURE_PROMPT = (
+    "Continue the independent literature work in your recorded plan. Follow the existing "
+    "protocol and approvals. If further work requires a decision or new information, explain "
+    "the blocker and stop; do not repeat a decision or change the research objective."
+)
+
+
+def _independent_literature_work(steps: list[dict[str, Any]]) -> bool:
+    return any(
+        isinstance(step, dict)
+        and step.get("state") == "pending"
+        and step.get("needs_decision") is False
+        and step.get("tool") in _AUTO_LITERATURE_TOOLS
+        for step in steps
+    )
+
 
 #: What every agent of a Workspace is told, the one at work and the tutor alike.
 INSTRUCTIONS_COMMON = (
@@ -897,6 +917,11 @@ def build_runtime(
             tools += phase_service.toolkit(context)
         if phased is not None and not by_code:
             settle = phase_service.going_on(live_mode, phase, phased.keys[-1])
+        if workspace.kind == "question":
+            # another review round is the researcher's to start: say so once, not on every nudge
+            from management.workspace.question.settle import waiting_on_review
+
+            settle = waiting_on_review(app_state, workspace.id, settle)
 
     if workspace_questions and role != Role.CRITIC:
         # a question the researcher asked back about is asked again before the turn ends
@@ -1052,9 +1077,38 @@ class Turns:
         error: str | None = None
         session = ended = None
         try:
+            last_turn_id = None
             async for event in events:
+                last_turn_id = event.get("turn_id") or last_turn_id
                 if event["type"] == "message.delta":
                     hub.publish(workspace_id, ("delta", event, run_id))
+            if last_turn_id and await self._continue_literature(
+                app_state, session_id, runtime, workspace_id, run_id, last_turn_id
+            ):
+                next_id = str(uuid4())
+                # A distinct turn makes usage, approvals and the user's activity history auditable.
+                async with study_writes(app_state, workspace_id) as db:
+                    session = await db.scalar(
+                        select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+                    )
+                    if (
+                        session is None
+                        or session.status != "running"
+                        or session.turn_id != last_turn_id
+                        or not await session_is_current(db, workspace_id, session_id)
+                        or await finished_run(db, workspace_id, run_id)
+                    ):
+                        return
+                    await ensure_turn_allowed(
+                        app_state, db, (await db.get(Workspace, workspace_id)).project_id
+                    )
+                    session.turn_id = next_id
+                    running = self.running.get(session_id)
+                    if running is not None:
+                        running.turn_id = next_id
+                async for event in runtime.stream(_AUTO_LITERATURE_PROMPT, turn_id=next_id):
+                    if event["type"] == "message.delta":
+                        hub.publish(workspace_id, ("delta", event, run_id))
         except Exception as exc:
             # the message of an exception may quote data: only its type is logged
             error = type(exc).__name__
@@ -1065,9 +1119,11 @@ class Turns:
                 async with study_writes(app_state, workspace_id) as db:
                     session = await db.get(AgentSession, session_id)
                     workspace = await db.get(Workspace, workspace_id)
+                    running = self.running.get(session_id)
                     current = session is not None and await session_is_current(
                         db, workspace_id, session_id
                     )
+                    current = current and running is not None and session.turn_id == running.turn_id
                     ended = (
                         kinds.kind_of(workspace.kind).turn_ended if workspace and current else None
                     )
@@ -1098,6 +1154,73 @@ class Turns:
                     del self.running[session_id]
                 if ended is not None and session is not None and session.created_by is not None:
                     ended(app_state, workspace_id, session.created_by)
+
+    async def _continue_literature(
+        self,
+        app_state,
+        session_id: UUID,
+        runtime: Runtime,
+        workspace_id: UUID,
+        run_id: str | None,
+        turn_id: str,
+    ) -> bool:
+        """One bounded continuation for a productive, ungated HSW literature turn."""
+        outcome = runtime.outcome
+        if (
+            run_id is None
+            or runtime.role != Role.ASSISTANT
+            or runtime.mode == Mode.GUIDED
+            or outcome is None
+            or outcome.status != "done"
+            or outcome.state is not None
+            or outcome.pending
+        ):
+            return False
+        async with study_reads(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            session = await db.get(AgentSession, session_id)
+            if (
+                workspace is None
+                or workspace.kind != "question"
+                or session is None
+                or session.run_id != run_id
+                or session.status != "running"
+                or session.turn_id != turn_id
+                or await finished_run(db, workspace_id, run_id)
+            ):
+                return False
+            rows = (
+                await db.scalars(
+                    select(StudyRecord)
+                    .where(
+                        StudyRecord.workspace_id == workspace_id,
+                        StudyRecord.run_id == run_id,
+                        StudyRecord.kind.in_(("turn.started", "plan.updated", "object.committed")),
+                    )
+                    .order_by(StudyRecord.seq.desc())
+                    .limit(500)
+                )
+            ).all()
+        start = next(
+            (r for r in rows if r.kind == "turn.started" and r.payload.get("turn_id") == turn_id),
+            None,
+        )
+        if start is None:
+            return False
+        plan = next(
+            (r for r in rows if r.kind == "plan.updated" and r.payload.get("turn_id") == turn_id),
+            None,
+        )
+        made_progress = any(
+            r.seq > start.seq
+            and r.kind == "object.committed"
+            and (r.object_kind or "").startswith("question.")
+            and r.actor_label == f"{runtime.role}:{runtime.model_name}"
+            for r in rows
+        )
+        return bool(
+            plan and made_progress and _independent_literature_work(plan.payload.get("steps") or [])
+        )
 
     def set_mode(self, session_id: UUID, mode: Mode) -> bool:
         """The running turn of the session follows ``mode`` from its next tool call."""

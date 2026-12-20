@@ -898,6 +898,31 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
     return critic_note
 
 
+def _role_constraints(cleaning, stored) -> dict[str, dict[str, Any]]:
+    """The constraints the column roles hand on (an identifier or a unit is a forbidden
+    predictor), as the handoff document does, which the record holds no object for. Without
+    them the critic sees an identifier as still usable. ``confirmed`` false when only an agent
+    proposed the role."""
+    from logos_dataset.dictionary import role_meanings
+    from logos_dataset.handoff import _from_roles
+
+    have = {(cell["label"], cell["column"]) for cell in stored}
+    meant = role_meanings(cleaning.record, cleaning.version.id)
+    out: dict[str, dict[str, Any]] = {}
+    for kind, columns, _value, _based_on in _from_roles(cleaning):
+        column = ", ".join(columns)
+        if (kind, column) in have:
+            continue
+        confirmed = all(meant[c].confirmed_by for c in columns if c in meant)
+        out[f"role:{kind}:{column}"] = {
+            "n": 1,
+            "label": kind,
+            "column": column,
+            "group": "from role" + ("" if confirmed else " (proposed by agent)"),
+        }
+    return out
+
+
 def _assistant_tool(context, actor) -> ToolSpec:
     @tool(
         reads_outcome=False, changes_data=False, decision=False, title="Read the assistant's work"
@@ -905,7 +930,8 @@ def _assistant_tool(context, actor) -> ToolSpec:
     async def critic_assistant_work() -> Result:
         """The assistant's work, after your analysis is locked: its findings (added or
         rejected), its steps (with their state and every column they change), the constraints it
-        hands on (a column not known before the outcome is forbidden), the limitations it
+        hands on (a column not known before the outcome is forbidden, and so is one whose role is
+        identifier or unit: its group says "from role"), the limitations it
         carries (an unknown unit among them), its runs, the looks at the outcome and the latest
         verification label."""
         runs = await _runs(context.app_state, context.workspace_id)
@@ -928,6 +954,7 @@ def _assistant_tool(context, actor) -> ToolSpec:
                 c.id: {"n": 1, "label": c.kind, "column": ", ".join(c.columns)}  # type: ignore[attr-defined]
                 for c in record.items(Constraint)
             }
+            constraints.update(_role_constraints(work, constraints.values()))
             limitations = {
                 x.id: {"n": 1, "label": x.kind, "column": ", ".join(x.columns)}  # type: ignore[attr-defined]
                 for x in record.items(Limitation)

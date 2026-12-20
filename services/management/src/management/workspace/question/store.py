@@ -384,12 +384,22 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
 
 async def handoff_current(db: AsyncSession, workspace: Workspace, snapshot: Handed) -> bool:
     """Check whether an accepted or pending handoff still describes the current study."""
+    from management.workspace.run_scope import requested_run, studio_read
+
+    # The study a snapshot describes is the one of the Run that published it: read without that
+    # Run, a Workspace with several open Runs refuses the read and every handoff looks stale.
+    scope = (workspace.id, snapshot.run_id) if snapshot.run_id else None
+    tokens = (requested_run.set(scope), studio_read.set(scope)) if scope else None
     try:
         record = await load(db, workspace)
         if record.question_intake:
             await intake.check_documents(db, workspace.project_id, record.question_intake)
     except APIError:
         return False
+    finally:
+        if tokens is not None:
+            requested_run.reset(tokens[0])
+            studio_read.reset(tokens[1])
     current = handed_of(record)
     binding = record.data_handoff
     if binding is not None and snapshot.data_handoff and not snapshot.data_handoff.product_sha256:

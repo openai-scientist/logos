@@ -11,7 +11,7 @@ from management.core.sessions import get_principal_without_touch, require_active
 from management.workspace.models import Workspace
 from management.workspace.run_scope import finished_run, requested_run, selected_run_id, studio_read
 
-WORKSPACE_VIEWS = {"runs", "inputs", "skills", "exposures", "events"}
+WORKSPACE_VIEWS = {"runs", "inputs", "skills", "exposures", "events", "configuration"}
 
 
 async def bind_workspace_run(request: Request) -> AsyncIterator[None]:

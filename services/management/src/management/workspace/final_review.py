@@ -338,8 +338,9 @@ async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
 ONCE = (
     "The independent review of this question ran: record each finding with "
     "record_finding_recheck, citing what you checked; leave what stays open, and what is new "
-    "since the review, on the move card with why. The researcher decides whether to have it "
-    "reviewed again."
+    "since the review, on the move card with why. Another round is the researcher's to start, "
+    "with Re-run critique in the Critique screen: do not ask them whether to review again, and "
+    "do not retry this tool; say once that the review waits on Re-run critique."
 )
 
 
@@ -412,8 +413,9 @@ def toolkit(context) -> list[ToolSpec]:
         Run starts review when it reaches the review phase; if a review is running, wait for it.
         A question's review runs once: after it, record each finding with
         record_finding_recheck, citing what you checked; what stays open, and what you stated
-        after it (the report's ``new_since_review``), goes on the move card with why, and the
-        researcher decides whether to have it reviewed again."""
+        after it (the report's ``new_since_review``), goes on the move card with why. Another
+        round is the researcher's to start, with Re-run critique in the Critique screen; this
+        tool refuses it, and asking the researcher whether to review again does not start it."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
             reviewed = workspace.kind != "data" and _reviewed_once(await store.load(db, workspace))

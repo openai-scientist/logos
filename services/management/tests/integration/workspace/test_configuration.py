@@ -56,6 +56,43 @@ async def _run(client, s, ws, title="Review"):
     return made.json()["data"]
 
 
+async def test_question_run_applies_mode_before_the_agent_starts(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = await workspace(client, s, kind="question")
+        root = f"{s.base}/{ws['id']}"
+
+        async def start(title, **extra):
+            response = await client.post(
+                f"{root}/runs", headers=s.headers,
+                json={"title": title, "question_intake": {"mode": "literature_only"}, **extra},
+            )
+            assert response.status_code == 201, response.text
+            assert response.json()["data"]["work"]["session_id"] is None
+            return response.json()["data"]["id"]
+
+        # An explicit choice works without `until`, even with other runs open.
+        first = await start("First", mode="guided")
+        config = (await client.get(f"{root}/configuration", params={"run_id": first})).json()[
+            "data"
+        ]
+        assert _setting(config, "agent.mode")["value"] == "guided"
+        second = await start("Second", mode="auto")
+        config = (await client.get(f"{root}/configuration", params={"run_id": second})).json()[
+            "data"
+        ]
+        assert _setting(config, "agent.mode")["value"] == "auto"
+        unscoped = await client.get(f"{root}/configuration")
+        assert unscoped.status_code == 200, unscoped.text
+        assert _setting(unscoped.json()["data"], "agent.mode")["value"] == "auto"
+        # Omitting the mode continues to inherit the workspace setting.
+        third = await start("Third")
+        config = (await client.get(f"{root}/configuration", params={"run_id": third})).json()[
+            "data"
+        ]
+        assert _setting(config, "agent.mode")["value"] == "auto"
+
+
 async def test_the_nearest_scope_wins_and_a_choice_given_back_is_the_wider_scopes(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)

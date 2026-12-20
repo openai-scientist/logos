@@ -1943,10 +1943,65 @@ GO_ON = (
 )
 
 
+#: What the model is told, once per set of blockers, when it answered in the handoff while
+#: confirmed critique blockers stop publication: to clear what the record already shows instead of
+#: handing the researcher a change no tool or screen of theirs makes, which loops the run.
+BLOCKERS_OPEN = (
+    "Publication is blocked by open critique findings: {listed}. Do not end the turn by asking "
+    "the researcher to record a change in the workspace: they have no screen for it. For each "
+    "finding, check the evidence yourself (study_record, the handoff constraints: a column of "
+    "role identifier or unit is already handed on as a forbidden predictor). When it shows the "
+    "finding handled, record it as fixed with record_finding_recheck citing that evidence; "
+    "repair what a tool of yours can repair and record it. Ask the researcher only for a choice "
+    "or a fact they hold. If nothing can clear a finding, say which one and why, then end."
+)
+
+
+async def _blockers_text(app_state, workspace_id: UUID, actor: Actor) -> tuple[str, str] | None:
+    """The open confirmed blockers of the latest critique, listed, with a key of the set; None
+    when the version is published or nothing blocks it."""
+    from management.workspace.data import critic  # it imports this module
+
+    published, _ = await phase_inputs(app_state, workspace_id)
+    if published:
+        return None
+    purpose = await jobs_of(app_state).run(app_state, workspace_id, service.purpose_of, actor)
+    async with study_reads(app_state, workspace_id) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        review = None if workspace is None else await critic.latest(db, workspace)
+    blockers = critic.open_blockers(review, purpose, include_stale=True)
+    if not blockers:
+        return None
+    key = f"{review['object_id']}:{review['version']}:" + ",".join(
+        str(b["index"]) for b in blockers
+    )
+    listed = "; ".join(f"#{b['index']} {str(b['text'])[:240]}" for b in blockers)
+    return key, listed
+
+
 def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = None, phase=None):
     """What the model is told when it answered and a step or a feature it proposed has no
     request for the researcher: to ask for each now. In auto mode, before the handoff, to go on
-    (``GO_ON``). None when nothing is left to do in the turn."""
+    (``GO_ON``). In the handoff, once per set of open critique blockers, to clear them itself
+    (``BLOCKERS_OPEN``). None when nothing is left to do in the turn."""
+    told: set[str] = set()
+
+    async def blocked_handoff() -> str | None:
+        if phase is None:
+            return None
+        now = phase()
+        now = await now if inspect.isawaitable(now) else now
+        if now is None or now.key != "handoff":
+            return None
+        try:
+            found = await _blockers_text(app_state, workspace_id, actor)
+        except Exception:  # a nudge is advice: never fail the turn over it
+            logger.warning("reading the open critique blockers failed", exc_info=True)
+            return None
+        if found is None or found[0] in told:
+            return None
+        told.add(found[0])
+        return BLOCKERS_OPEN.format(listed=found[1])
 
     async def hanging() -> str | None:
         jobs = jobs_of(app_state)
@@ -1963,6 +2018,9 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
             if x.get("state") == "proposed"
         ]
         if not asks:
+            blocked = await blocked_handoff()
+            if blocked is not None:
+                return blocked
             if mode != "auto" or phase is None:
                 return None
             now = phase()

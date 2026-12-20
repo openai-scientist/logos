@@ -244,6 +244,11 @@ async def start_run(
         (workspace.id, made.start_seq) if workspace.kind == "data" and body.inputs else None
     )
     try:
+        # Question setup opens a run before starting its agent. Honour an explicit mode even
+        # when there is no initial turn, using the same shared workspace setting as Data.
+        if workspace.kind == "question" and body.mode is not None:
+            await choose_mode(db, app_state, workspace, body.mode, principal.user.id)
+            await db.commit()
         if workspace.kind == "data":
             revision, _, _ = await open_version(
                 app_state, db, principal, workspace, chosen.primary.dataset_version_id,
@@ -258,7 +263,8 @@ async def start_run(
                 )
         if body.until and not body.defer_checks:
             session = await _session_for(
-                db, app_state, workspace, principal, body.mode, fresh=bool(body.inputs)
+                db, app_state, workspace, principal,
+                None if workspace.kind == "question" else body.mode, fresh=bool(body.inputs)
             )
             runtime = await make_runtime(app_state, workspace, session, principal.user.id)
             session = await set_running(app_state, workspace.id, session.id, waiting=False)
