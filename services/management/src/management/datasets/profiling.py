@@ -288,6 +288,24 @@ async def enqueue_new_tables(db: AsyncSession, limit: int = 50) -> int:
                 )
             )
             queued += 1
+    # A check that failed because no original file held the table is tried again once the same
+    # content is uploaded anew: the new upload brings a file that can be read.
+    stale = await db.scalars(
+        select(TableCheck).where(
+            TableCheck.status == "failed",
+            TableCheck.error_kind == "intake_unreadable",
+            exists().where(
+                and_(
+                    DatasetVersion.kind == "intake",
+                    DatasetVersion.output_sha256 == TableCheck.table_sha256,
+                    DatasetVersion.created_at > TableCheck.started_at,
+                )
+            ),
+        )
+    )
+    for row in stale:
+        row.status, row.error_kind, row.attempts = "queued", None, 0
+        queued += 1
     await db.commit()
     return queued
 
