@@ -331,14 +331,18 @@ def create_app(
         from management.explore.names import poll_names_forever
 
         name_poller = asyncio.create_task(poll_names_forever(app.state))
+        from management.datasets import fact_store
         from management.datasets.profiling import profile_forever
 
+        # the core's table checks kept in the database, shared by upload and Survey
+        fact_store.install(app.state)
         # the upload checks of every new table, in the background (datasets/profiling.py)
         table_profiler = asyncio.create_task(profile_forever(app.state))
         try:
             yield
         finally:
             table_profiler.cancel()
+            fact_store.uninstall()
             name_poller.cancel()
             paper_poller.cancel()
             document_classifier.cancel()

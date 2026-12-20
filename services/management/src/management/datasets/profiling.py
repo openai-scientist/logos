@@ -59,10 +59,14 @@ def _suite_version() -> str:
     return SUITE_VERSION
 
 
+#: How the upload reads a table for the core checks; a change here computes them again.
+SUITE_READ = "as-workspace-intake"
+
+
 def _suite_params_hash() -> str:
     from logos_data.params import Params
 
-    return hashlib.sha256(Params().model_dump_json().encode()).hexdigest()
+    return hashlib.sha256((Params().model_dump_json() + SUITE_READ).encode()).hexdigest()
 
 
 def checker_key(check: str) -> tuple[str, str]:
@@ -212,12 +216,16 @@ def privacy_scan(intake) -> dict[str, Any]:
     return {"columns": found}
 
 
-def suite_findings(intake) -> dict[str, Any]:
+def suite_findings(intake, platform_version_id: str | None = None) -> dict[str, Any]:
     """The Data Workspace's checks with no role and no outcome, on the Intake's table: the same
     ``logos_dataset`` profile and table checks the Survey runs. No seal is decided and no outcome
-    is read: the outcome checks are recorded as skipped."""
+    is read: the outcome checks are recorded as skipped. With ``platform_version_id`` the table is
+    read as a Data Workspace reads that Intake (its source and file name), so the core gives the
+    same data version and the Survey finds these checks already kept (``fact_store``)."""
     from logos_data.record import MemoryRecord
     from logos_dataset.study import check
+
+    from management.workspace.data.store import SOURCE_PREFIX
 
     frame: pd.DataFrame = intake.frame
     if frame.size > SUITE_MAX_CELLS:
@@ -226,7 +234,10 @@ def suite_findings(intake) -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / TABLE_NAME
         path.write_bytes(intake.table_bytes())
-        checked = check(path, MemoryRecord(), header=True, unreadable=unreadable or None)
+        source = f"{SOURCE_PREFIX}{platform_version_id}" if platform_version_id else None
+        checked = check(
+            path, MemoryRecord(), header=True, unreadable=unreadable or None, source=source
+        )
     keep = ("check", "kind", "columns", "counts", "statistics", "status", "reason")
     findings = [
         {k: v for k, v in f.model_dump(mode="json").items() if k in keep}
@@ -306,8 +317,9 @@ async def _claim(db: AsyncSession) -> TableCheck | None:
 
 
 async def _intake_of(db: AsyncSession, store, table_sha256: str):
-    """The table built again from any original file that holds it, the newest first: the same
-    content uploaded in several projects is one table, and an older file may be gone."""
+    """The Intake version and its table built again from any original file that holds it, the
+    newest first: the same content uploaded in several projects is one table, and an older file
+    may be gone."""
     intakes = await db.scalars(
         select(DatasetVersion)
         .where(DatasetVersion.kind == "intake", DatasetVersion.output_sha256 == table_sha256)
@@ -318,7 +330,7 @@ async def _intake_of(db: AsyncSession, store, table_sha256: str):
         if original is None:
             continue
         try:
-            return await load_intake(store, original, intake)
+            return intake.id, await load_intake(store, original, intake)
         except IntakeBroken:
             continue
     raise IntakeBroken("no original file holding this table can be read")
@@ -328,6 +340,7 @@ async def _intake_of(db: AsyncSession, store, table_sha256: str):
 class _Loaded:
     table: str
     intake: Any
+    version_id: str
 
 
 async def run_once(state) -> int:
@@ -347,8 +360,11 @@ async def run_once(state) -> int:
         try:
             if loaded is None or loaded.table != table:
                 async with state.session_factory() as db:
-                    loaded = _Loaded(table, await _intake_of(db, state.file_store, table))
-            result = await asyncio.to_thread(RUNNERS[check], loaded.intake)
+                    version_id, intake = await _intake_of(db, state.file_store, table)
+                    loaded = _Loaded(table, intake, str(version_id))
+            # the core checks read the table as a Data Workspace reads this Intake
+            extra = (loaded.version_id,) if check == "suite" else ()
+            result = await asyncio.to_thread(RUNNERS[check], loaded.intake, *extra)
         except asyncio.CancelledError:
             raise
         except TableTooLarge:
