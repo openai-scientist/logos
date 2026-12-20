@@ -9,7 +9,13 @@ from management.access.service import require_project_access
 from management.core.errors import APIError
 from management.core.sessions import get_principal_without_touch, require_active_csrf
 from management.workspace.models import Workspace
-from management.workspace.run_scope import finished_run, requested_run, selected_run_id, studio_read
+from management.workspace.run_scope import (
+    asking_after,
+    finished_run,
+    requested_run,
+    selected_run_id,
+    studio_read,
+)
 
 WORKSPACE_VIEWS = {"runs", "inputs", "skills", "exposures", "events", "configuration"}
 
@@ -33,6 +39,8 @@ async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
 
     token = None
     read_token = None
+    ask_token = None
+    asks = request.method == "POST" and parts[index + 2 :] == ["ask"]
     try:
         async with request.app.state.session_factory() as db:
             principal = await get_principal_without_touch(request, db)
@@ -46,12 +54,18 @@ async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
             if run_id == "":
                 raise APIError(409, "RUN_MISMATCH", "Run id cannot be empty")
             token = requested_run.set((workspace_id, run_id) if run_id is not None else None)
-            if request.method == "GET" and run_id and await finished_run(db, workspace_id, run_id):
+            if (request.method == "GET" or asks) and run_id and await finished_run(
+                db, workspace_id, run_id
+            ):
                 read_token = studio_read.set((workspace_id, run_id))
+                if asks:
+                    ask_token = asking_after.set((workspace_id, run_id))
             selected = await selected_run_id(db, workspace_id)
             requested_run.set((workspace_id, selected or ""))
         yield
     finally:
+        if ask_token is not None:
+            asking_after.reset(ask_token)
         if read_token is not None:
             studio_read.reset(read_token)
         if token is not None:

@@ -22,6 +22,9 @@ expected_data_floor: ContextVar[tuple[UUID, int] | None] = ContextVar(
     "expected_data_floor", default=None
 )
 studio_read: ContextVar[tuple[UUID, str] | None] = ContextVar("studio_read", default=None)
+#: A question to the tutor about a finished Run: its turn is kept under that Run, and changes
+#: nothing of the research (the tutor has no tool that writes).
+asking_after: ContextVar[tuple[UUID, str] | None] = ContextVar("asking_after", default=None)
 
 
 async def finished_run(db: AsyncSession, workspace_id: UUID, run_id: str) -> bool:
@@ -40,7 +43,8 @@ async def _select_start(
 ) -> StudyRecord | None:
     requested = requested_run.get()
     explicit = requested[1] if requested and requested[0] == workspace_id else None
-    if explicit and not for_write and studio_read.get() == requested:
+    reading = studio_read.get() == requested and (not for_write or asking_after.get() == requested)
+    if explicit and reading:
         start = await db.scalar(
             select(StudyRecord).execution_options(include_all_runs=True).where(
                 StudyRecord.workspace_id == workspace_id,
