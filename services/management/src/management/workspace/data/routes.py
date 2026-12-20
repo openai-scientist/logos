@@ -532,12 +532,18 @@ async def decide_seal(
     outcome (``checks`` with ``outcome``, or ``outcome``): 409 OUTCOME_REQUIRED without one."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    if await _run(request, workspace, principal, service.declared_outcome) is None:
+    outcome = await _run(request, workspace, principal, service.declared_outcome)
+    if outcome is None:
         raise APIError(
             409,
             "OUTCOME_REQUIRED",
             "Choose the outcome column before sealing: the seal keeps part of its rows apart.",
         )
+    # the outcome's distribution may already have been seen in the upload profile: say so
+    from management.workspace.data.pre_seal import note_pre_seal_view
+
+    await note_pre_seal_view(request.app.state, db, workspace, str(outcome), principal.user.id)
+    await db.commit()
     return await _job(
         request,
         workspace,

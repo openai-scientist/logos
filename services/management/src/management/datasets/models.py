@@ -339,3 +339,24 @@ class TableCheck(Base):
     )
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     computed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DatasetProfileView(Base):
+    """Who saw what a column holds (its distribution or its common values) in a dataset
+    version's profile, and when first. The upload profile shows every column, the future outcome
+    among them, before any seal: a Data Workspace that later seals on that column says so."""
+
+    __tablename__ = "dataset_profile_views"
+    __table_args__ = (
+        UniqueConstraint("version_id", "column", "user_id", name="uq_dataset_profile_views"),
+        Index("ix_dataset_profile_views_dataset_column", "dataset_id", "column"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    dataset_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    version_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    column: Mapped[str] = mapped_column(String(255), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    first_viewed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )

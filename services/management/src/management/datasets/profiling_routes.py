@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +14,7 @@ from management.access.service import require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
-from management.datasets import profiling
+from management.datasets import profile_views, profiling
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.service import require_dataset_reader
@@ -126,3 +127,34 @@ async def retry_profile(
                 queued += 1
     await db.commit()
     return ok({"queued": queued})
+
+
+class ProfileViews(BaseModel):
+    columns: list[str] = Field(min_length=1, max_length=profile_views.MAX_COLUMNS)
+
+
+@router.post(
+    "/{dataset_id}/versions/{version_id}/profile/views",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="Record the columns whose distribution the reader saw in the profile",
+    description=(
+        "Called when the profile shows what columns hold (their distribution or common values). "
+        "A Data Workspace that later seals on one of these columns records that it was seen "
+        "before the seal. Only the first view of each column by each reader is kept."
+    ),
+)
+async def record_profile_views(
+    project_id: UUID,
+    dataset_id: UUID,
+    version_id: UUID,
+    body: ProfileViews,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    await require_dataset_reader(db, principal, project_id)
+    tables = await _tables(db, project_id, dataset_id, version_id)
+    recorded = 0
+    for table in tables:
+        recorded += await profile_views.record_views(db, table, principal.user.id, body.columns)
+    await db.commit()
+    return ok({"recorded": recorded})

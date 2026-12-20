@@ -86,12 +86,25 @@ async def holds_personal(db: AsyncSession, project_id: UUID, version: DatasetVer
     seen: DatasetVersion | None = version
     while seen is not None:
         scanned |= set(seen.personal_values or [])
+        if seen.output_sha256:
+            # the upload profile reads every cell of each column, not the first rows only
+            scanned |= await _profiled_personal(db, seen.output_sha256)
         parent = seen.parent_version_id
         seen = await db.get(DatasetVersion, parent) if parent is not None else None
     return any(
         decided.get(name, guess_personal_column(name) or name in scanned)
         for name in version.column_names or []
     )
+
+
+async def _profiled_personal(db: AsyncSession, table_sha256: str) -> set[str]:
+    """The columns the upload profile's personal-data scan found in a table, if it ran."""
+    from management.datasets import profiling
+
+    row = (await profiling.current_checks(db, table_sha256)).get("privacy")
+    if row is None or row.status != "done" or not row.result:
+        return set()
+    return set((row.result.get("columns") or {}).keys())
 
 
 def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:
