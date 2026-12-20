@@ -300,3 +300,42 @@ class DataUseGrant(Base):
     )
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     revoked_by_user_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
+class TableCheck(Base):
+    """One check of a table, computed once per table and kept for whoever reads that table next:
+    the upload's profile, and the Data Workspace's Survey. A table is named by its hash, so the
+    same content uploaded twice, or under another name, reads the same results. The key is the
+    table, the check and what its result depends on (the checker's version, its parameters, the
+    rows it reads and the roles it reads); a change of any of them is another row."""
+
+    __tablename__ = "table_checks"
+    __table_args__ = (
+        UniqueConstraint(
+            "table_sha256",
+            "check",
+            "checker_version",
+            "params_hash",
+            "row_scope",
+            "role_hash",
+            name="uq_table_checks_key",
+        ),
+        Index("ix_table_checks_status", "status"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    table_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    check: Mapped[str] = mapped_column(String(64), nullable=False)
+    checker_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    params_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="-")
+    row_scope: Mapped[str] = mapped_column(String(16), nullable=False, default="all")
+    role_hash: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="queued")
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSON)
+    error_kind: Mapped[str | None] = mapped_column(String(120))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    computed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

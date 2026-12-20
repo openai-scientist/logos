@@ -47,6 +47,7 @@ from management.core.telemetry import emit, set_sink
 from management.datasets.approval import router as dataset_approval_router
 from management.datasets.governance_router import router as data_governance_router
 from management.datasets.personal_columns import router as personal_columns_router
+from management.datasets.profiling_routes import router as dataset_profile_router
 from management.datasets.progress import ProgressRegistry
 from management.datasets.router import router as datasets_router
 from management.db.session import get_db
@@ -177,6 +178,7 @@ v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)
 v1_router.include_router(connections_router)
 v1_router.include_router(datasets_router)
+v1_router.include_router(dataset_profile_router)
 v1_router.include_router(dataset_approval_router)
 v1_router.include_router(personal_columns_router)
 v1_router.include_router(platform_inbox_router)
@@ -329,9 +331,14 @@ def create_app(
         from management.explore.names import poll_names_forever
 
         name_poller = asyncio.create_task(poll_names_forever(app.state))
+        from management.datasets.profiling import profile_forever
+
+        # the upload checks of every new table, in the background (datasets/profiling.py)
+        table_profiler = asyncio.create_task(profile_forever(app.state))
         try:
             yield
         finally:
+            table_profiler.cancel()
             name_poller.cancel()
             paper_poller.cancel()
             document_classifier.cancel()
