@@ -599,6 +599,22 @@ async def design_handoff(
     return ok([{"document": s.document, "sha256": s.document_sha256} for s in snapshots])
 
 
+@router.get("/handoff/{link_id}/draft")
+async def design_handoff_draft(
+    project_id: UUID,
+    workspace_id: UUID,
+    link_id: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """A draft of the design fields of each snapshot the link hands on, read from the handoff and
+    the Data Card it pins: suggestions to review, checked again when a design is made."""
+    from management.workspace.design import draft
+
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
+    return ok(await draft.drafts(db, workspace, link_id))
+
+
 @router.post("/handoff/{link_id}/input")
 async def export_design_input(
     project_id: UUID,
