@@ -9,6 +9,8 @@ import hashlib
 import json
 import tempfile
 from collections import Counter
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -642,18 +644,127 @@ def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
 AGENT_DECIDES = ("format", "value")
 
 
-def researcher_approves(record: WorkspaceRecord, step_id: str, mode: str) -> bool:
-    """Whether the step waits for the researcher: always in guided mode; otherwise a step that
-    drops or merges rows, touches the outcome, is written as code, or changes values on an
-    assumption."""
+@dataclass(frozen=True)
+class CleaningPolicy:
+    """How far the agent approves steps by itself beyond format and evidenced values, from the
+    Workspace's configuration (``cleaning.*``). The defaults keep both with the researcher."""
+
+    #: in auto mode, a change of values on an assumption (it keeps its limitation)
+    auto_assumption: bool = False
+    #: dropping or merging rows waits for the researcher in every mode
+    confirm_destructive: bool = True
+
+    @classmethod
+    def of(cls, values: Mapping[str, Any]) -> CleaningPolicy:
+        return cls(
+            auto_assumption=bool(values.get("cleaning.auto_assumption", False)),
+            confirm_destructive=bool(values.get("cleaning.confirm_destructive", True)),
+        )
+
+
+def researcher_approves(
+    record: WorkspaceRecord, step_id: str, mode: str, policy: CleaningPolicy | None = None
+) -> bool:
+    """Whether the step waits for the researcher: always in guided mode, and always for a step
+    written as code. Otherwise the agent approves a change of format or of values on evidence;
+    in auto mode, also what ``policy`` leaves to it (values on an assumption, rows dropped or
+    merged)."""
+    policy = policy or CleaningPolicy()
     if mode == "guided":
         return True
     step = next((s for s in cleaning(record).steps() if s.id == step_id), None)
     if step is None:
         return True  # refused when it runs: nothing to decide
-    if step.kind == "code" or step.step_class not in AGENT_DECIDES:
+    if step.kind == "code":
         return True
-    return step.step_class == "value" and step.basis == "assumption"
+    if step.step_class == "rows":
+        return not (mode == "auto" and not policy.confirm_destructive)
+    if step.step_class not in AGENT_DECIDES:
+        return True
+    if step.step_class == "value" and step.basis == "assumption":
+        return not (mode == "auto" and policy.auto_assumption)
+    return False
+
+
+#: What a step changes, from its id prefix in the record: the kinds of evidence a step cites.
+EVIDENCE_KINDS = {
+    "documentextract": "document",
+    "columnmeaning": "document",
+    "run": "computation",
+    "pattern": "computation",
+    "finding": "check",
+    "timinganswer": "source_answer",
+    "answer": "source_answer",
+    "datacontext": "context",
+}
+
+
+def _evidence_kinds(evidence: list[str]) -> list[str]:
+    kinds = {EVIDENCE_KINDS.get(ref.split("-", 1)[0].split("~", 1)[0], "other") for ref in evidence}
+    return sorted(kinds)
+
+
+def applied_of(
+    step: Any,
+    before: Any,
+    after: Any,
+    impact: Mapping[str, Any] | None,
+    *,
+    mode: str | None,
+    by_agent: bool,
+) -> dict[str, Any]:
+    """What ``step.applied`` keeps of one approved step (spec 9.5): the decision, who approved it
+    and in which mode, the evidence and its kinds, the parameters' hash, the table before and
+    after (their clean versions' hashes), the measured impact and the findings it was expected
+    to answer, whether it can be undone, and the limitation it carries."""
+    impact = dict(impact or {})
+    assumption = step.basis == "assumption"
+    return {
+        "summary": f"Applied {step.kind} on {', '.join(step.columns[:4]) or 'the table'}"
+        + (" on an assumption" if assumption else ""),
+        "step_id": step.id,
+        "kind": step.kind,
+        "step_class": step.step_class,
+        "columns": list(step.columns),
+        "findings": list(step.findings),
+        "reason": step.reason,
+        "proposed_by": step.proposed_by,
+        "approved_by": "agent" if by_agent else "researcher",
+        "reviewer": step.reviewer,
+        "mode": mode,
+        "basis": step.basis,
+        "evidence": list(step.evidence),
+        "evidence_kinds": _evidence_kinds(list(step.evidence)),
+        "params_sha256": hashlib.sha256(
+            json.dumps(step.params, sort_keys=True, default=str).encode()
+        ).hexdigest(),
+        "before": None if before is None else {"id": before.id, "sha256": before.tier2_sha256},
+        "after": None if after is None else {"id": after.id, "sha256": after.tier2_sha256},
+        "state": step.state,
+        "impact": {
+            k: impact[k]
+            for k in (
+                "rows_dropped",
+                "rows_added",
+                "rows_changed",
+                "cells_changed",
+                "cells_to_missing",
+                "outcome_touched",
+            )
+            if k in impact
+        },  # fmt: skip
+        # what the preview's suite expected the step to answer and to raise (checks, no values)
+        "predicted_findings": {
+            "gone": list((impact.get("findings") or {}).get("gone") or []),
+            "new": list((impact.get("findings") or {}).get("new") or []),
+        },
+        # every clean version is rebuilt from the original file and its recipe: a step undone
+        # (``undo``) leaves the table as it was before it
+        "reversible": True,
+        "limitation": "assumption-based: the change rests on no cited evidence"
+        if assumption
+        else None,
+    }
 
 
 def approve(
@@ -663,10 +774,17 @@ def approve(
     reason: str | None,
     *,
     by_agent: bool = False,
+    mode: str | None = None,
 ) -> dict[str, Any]:
     """Approve a step; the next revision's table is its parent's plus the approved steps.
-    ``by_agent``: the agent decided it, where the mode lets it (``researcher_approves``)."""
+    ``by_agent``: the agent decided it, where the mode lets it (``researcher_approves``). The
+    answer carries ``applied``: what ``step.applied`` keeps of it (``applied_of``)."""
     work = _revising(record)
+    before = work.head()
+    try:
+        impact = work.preview(step_id)  # measured once and kept: usually seen before approval
+    except Exception:  # an impact that cannot be measured leaves the approval as it is
+        impact = None
     review = work.approve(step_id, reviewer, reason, by_agent=by_agent)
     _revised(record, work, f"approved step {review.step.kind}")
     version = work.head() if review.step.state == "approved" else None
@@ -674,6 +792,7 @@ def approve(
         "step": _step(review.step),
         "version": dump(version),
         "constraint": dump(review.constraint),
+        "applied": applied_of(review.step, before, version, impact, mode=mode, by_agent=by_agent),
     }
 
 
@@ -722,6 +841,38 @@ def versions(record: WorkspaceRecord) -> list[dict[str, Any]]:
 
 def compare(record: WorkspaceRecord, a: str, b: str) -> dict[str, Any]:
     return cleaning(record).compare(core_id(a), core_id(b))
+
+
+def step_outcomes(record: WorkspaceRecord) -> dict[str, Any]:
+    """What the latest verification says of each approved step's findings: fixed, still present
+    or not checked again. ``{}`` before any verification. Read against the findings each
+    ``step.applied`` expected to answer, this is the predicted against the actual (spec 9.5)."""
+    from logos_data.objects import Verification
+
+    found = list(record.items(Verification))
+    if not found:
+        return {}
+    latest: Any = found[-1]
+    findings = next((c for c in latest.conditions if c.get("name") == "findings"), {})
+    fixed = set(findings.get("fixed_ids") or [])
+    unfixed = set(findings.get("errors_unfixed") or [])
+    unchecked = set(findings.get("not_rechecked") or [])
+    work = cleaning(record)
+    out: dict[str, Any] = {
+        "verification": latest.id,
+        "clean_version": latest.clean_version,
+        "steps": {},
+    }
+    for step in work.steps():
+        if step.state != "approved":
+            continue
+        answered = set(step.findings)
+        out["steps"][step.id] = {
+            "fixed": sorted(answered & fixed),
+            "still_present": sorted(answered & unfixed),
+            "not_rechecked": sorted(answered & unchecked),
+        }
+    return out
 
 
 def verify(record: WorkspaceRecord, version_id: str | None) -> dict[str, Any]:

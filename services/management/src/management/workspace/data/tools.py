@@ -18,6 +18,7 @@ from logos_dataset.seal import NotSealed
 
 from management.workspace import objects
 from management.workspace.data import service
+from management.workspace.data.applied import cleaning_policy, record_applied
 from management.workspace.data.store import data_id
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.exposure import OPEN
@@ -72,7 +73,8 @@ def data_toolkit(context) -> list[ToolSpec]:
     async def researcher_waits(params: dict[str, Any]) -> bool:
         """Whether this approval waits for the researcher (``service.researcher_approves``)."""
         step_id = str((params or {}).get("step_id") or "")
-        return bool(await run(lambda r: service.researcher_approves(r, step_id, mode)))
+        policy = await cleaning_policy(context.app_state, context.workspace_id)
+        return bool(await run(lambda r: service.researcher_approves(r, step_id, mode, policy)))
 
     async def run(work) -> Any:
         def scoped(record):
@@ -396,12 +398,20 @@ def data_toolkit(context) -> list[ToolSpec]:
         researcher. A step proposed after seeing the outcome needs a reason. A step that learns
         from the data never enters the clean version: it is handed on to be fitted in each
         fold."""
-        by_agent = not await run(lambda r: service.researcher_approves(r, step_id, mode))
+        policy = await cleaning_policy(context.app_state, context.workspace_id)
+        by_agent = not await run(lambda r: service.researcher_approves(r, step_id, mode, policy))
         done = await run(
             lambda r: service.approve(
-                r, step_id, by if by_agent else reviewer, reason or None, by_agent=by_agent
+                r, step_id, by if by_agent else reviewer, reason or None,
+                by_agent=by_agent, mode=mode,
             )
-        )
+        )  # fmt: skip
+        await record_applied(
+            context.app_state, context.workspace_id, done.get("applied"),
+            actor_kind="agent" if by_agent else "user",
+            actor_user_id=context.user_id,
+            actor_label=f"{context.role}:{context.model}" if by_agent else None,
+        )  # fmt: skip
         learns = int(done["step"]["locality"].get("local") is False)
         refs = []
         if done["version"]:

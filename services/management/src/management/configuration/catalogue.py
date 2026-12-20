@@ -105,6 +105,20 @@ CATALOGUE: Mapping[str, Setting] = {
             intent="autonomy",
         ),
         Setting(
+            "cleaning.auto_assumption", bool, False, "run",
+            "Agent applies value changes on an assumption in auto mode",
+            "In auto mode, the agent may apply a change of values that cites no evidence. The "
+            "change keeps an assumption-based limitation in the handoff. Off: it waits for you.",
+            intent="autonomy", kinds=("data",),
+        ),
+        Setting(
+            "cleaning.confirm_destructive", bool, True, "run",
+            "Dropping or merging rows waits for you",
+            "On: a step that drops or merges rows waits for your approval in every mode. Off: in "
+            "auto mode the agent may approve it, and it is recorded with its impact.",
+            intent="autonomy", kinds=("data",),
+        ),
+        Setting(
             "agent.explanation", Explanation, "standard", "now",
             "How much the agent explains",
             "brief: the result and what it rests on. standard: short reasons beside each step. "

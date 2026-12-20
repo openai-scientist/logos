@@ -37,6 +37,7 @@ from management.workspace import final_review, objects, runs
 from management.workspace import phases as phase_service
 from management.workspace.configuration import mode_of
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
+from management.workspace.data.applied import STEP_APPLIED, record_applied
 from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
 from management.workspace.models import StudyRecord, Workspace
@@ -505,9 +506,19 @@ async def approve_step(
     step that learns from other rows is handed on to the fold (`in_fold`, `learns`) and never
     enters the table; one proposed after seeing the outcome needs the reviewer's reason."""
     by = str(principal.user.id)
-    made = await _changed(
-        request, db, principal, project_id, workspace_id, number,
-        lambda r: service.approve(r, step_id, by, body.reason),
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    mode = await mode_of(db, workspace)
+    approved: dict[str, Any] = {}
+
+    def work(record):
+        done = service.approve(record, step_id, by, body.reason, mode=mode)
+        approved.update(done)
+        return done
+
+    made = await _changed(request, db, principal, project_id, workspace_id, number, work)
+    await record_applied(
+        request.app.state, workspace_id, approved.get("applied"),
+        actor_kind="user", actor_user_id=principal.user.id,
     )  # fmt: skip
     return ok(made, "Step approved")
 
@@ -619,6 +630,46 @@ async def _assessed(
         dataset, int(newest or 0) + 1, parent, len(lifecycle.recipe_of(revision.steps))
     )
     return workspace, revision, assessment, label
+
+
+@router.get(
+    "/workspaces/{workspace_id}/data/steps/applied",
+    response_model=ApiResponse[list[dict[str, Any]]],
+    summary="Each approved cleaning step with what was predicted and what verification found",
+)
+async def applied_steps(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The ``step.applied`` records of the Workspace, newest last, each with ``actual``: what the
+    latest verification says of the findings the step answered (``fixed``, ``still_present``,
+    ``not_rechecked``), or null before a verification or for a step since undone."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    rows = list(
+        await db.scalars(
+            select(StudyRecord)
+            .where(StudyRecord.workspace_id == workspace.id, StudyRecord.kind == STEP_APPLIED)
+            .order_by(StudyRecord.seq)
+        )
+    )
+    await db.commit()
+    outcomes = await _run(request, workspace, principal, service.step_outcomes)
+    by_step = (outcomes or {}).get("steps") or {}
+    items = []
+    for row in rows:
+        payload = dict(row.payload or {})
+        items.append(
+            {
+                **payload,
+                "recorded_at": row.created_at.isoformat() if row.created_at else None,
+                "actual": by_step.get(payload.get("step_id")),
+                "verification": (outcomes or {}).get("verification"),
+            }
+        )
+    return ok(items)
 
 
 @router.get(
