@@ -134,6 +134,18 @@ async def _governed(db, workspace_id) -> runs.Run | None:
     return await runs.open_run(db, workspace_id)
 
 
+async def rounds_of(app_state, db, workspace_id) -> dict[str, int] | None:
+    """The review rounds the open Run has used and may use; None outside a governed Run."""
+    run = await _governed(db, workspace_id)
+    if run is None:
+        return None
+    events = await _events(db, workspace_id, run)
+    return {
+        "used": _rounds_used(events),
+        "max": app_state.settings.workspace_final_review_max_rounds,
+    }
+
+
 async def rounds_available(app_state, db, workspace_id):
     run = await _governed(db, workspace_id)
     if run is None:

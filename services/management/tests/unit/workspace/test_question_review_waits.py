@@ -6,7 +6,7 @@ import pytest
 from management.workspace.question import settle as question_settle
 
 
-def _hook(monkeypatch, waits: bool, inner=None):
+def _hook(monkeypatch, waits, inner=None):
     async def review_waits(*_args):
         return waits
 
@@ -40,3 +40,12 @@ async def test_a_failed_check_does_not_break_the_turn(monkeypatch):
     hook = question_settle.waiting_on_review(None, None, lambda: "go on")
 
     assert await hook() == "go on"
+
+
+@pytest.mark.asyncio
+async def test_spent_rounds_are_told_how_to_finish(monkeypatch):
+    hook = _hook(monkeypatch, question_settle.ROUNDS_SPENT, inner=lambda: "go on")
+
+    assert await hook() == question_settle.ROUNDS_SPENT
+    assert "record_finding_recheck" in question_settle.ROUNDS_SPENT
+    assert await hook() is None

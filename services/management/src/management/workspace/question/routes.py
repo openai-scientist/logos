@@ -115,6 +115,8 @@ class HypothesisWritten(BaseModel):
     grounds: list[str] = Field(default_factory=list, max_length=50)
     rival: bool = False
     limits: list[str] = Field(default_factory=list, max_length=20)
+    #: The current hypothesis of the question this one is a new version of; it leaves the set.
+    replaces: str | None = Field(default=None, max_length=100)
 
 
 class FullText(BaseModel):
@@ -307,7 +309,12 @@ async def read_studio_summary(
             "review": studio_review.review_summary(record, data),
         }
 
-    return ok(await _run(request, workspace, principal, work))
+    summary = await _run(request, workspace, principal, work)
+    # how many review rounds the Run has left: once spent, it is completed with a restatement
+    summary["review"]["critique"]["rounds"] = await final_review.rounds_of(
+        request.app.state, db, workspace.id
+    )
+    return ok(summary)
 
 
 @router.get("/progress", response_model=Item)
@@ -552,6 +559,31 @@ async def write_hypothesis(
         made = proposals.new_hypothesis(
             record, data, question_id=question_id, proposed_by=_by(principal), **fields
         )
+        return _dump(made)
+
+    return ok(await _run(request, workspace, principal, work))
+
+
+class HypothesisWithdrawn(BaseModel):
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/hypotheses/{hypothesis_id}/withdraw", status_code=201, response_model=Item)
+async def withdraw_hypothesis(
+    project_id: UUID,
+    workspace_id: UUID,
+    hypothesis_id: str,
+    body: HypothesisWithdrawn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> Item:
+    """A person withdraws a current hypothesis (a draft they no longer hold, or one to write again
+    whole), with the reason; it stays on the record, out of the current set."""
+    workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
+
+    def work(record, data):
+        made = proposals.withdraw_hypothesis(record, hypothesis_id, body.reason, _by(principal))
         return _dump(made)
 
     return ok(await _run(request, workspace, principal, work))

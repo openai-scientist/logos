@@ -23,18 +23,33 @@ REVIEW_WAITS = (
     "that the review is out of date and waits on Re-run critique, then end the turn."
 )
 
+ROUNDS_SPENT = (
+    "The review rounds of this Run are spent and what the last review read has changed since: no "
+    "review runs again. Do not call run_final_review. For each finding of the last review that a "
+    "change since repaired, record it as fixed with record_finding_recheck, citing the evidence "
+    "(the id of the new or revised hypothesis when it is the repair). Then say in one short "
+    "message that the researcher completes the run with a summary of the fixes, or starts a new "
+    "run when a change repairs no finding, and end the turn."
+)
 
-async def review_waits(app_state, workspace_id: UUID) -> bool:
-    """Whether the study waits on the researcher's next review round: one ran, and is stale."""
+
+async def review_waits(app_state, workspace_id: UUID) -> str | None:
+    """What the agent is told while the study waits on the researcher: a review ran and is stale,
+    and either another round is the researcher's to start or no round is left; None otherwise."""
     from logos_question import phases
 
+    from management.workspace import final_review
     from management.workspace.question import store
 
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         record = await store.load(db, workspace)
-    found = phases.critique_of(record)
-    return found is not None and found.state == "done" and phases.critique_state(record) == "stale"
+        found = phases.critique_of(record)
+        if found is None or found.state != "done" or phases.critique_state(record) != "stale":
+            return None
+        rounds = await final_review.rounds_of(app_state, db, workspace_id)
+    spent = rounds is not None and rounds["used"] >= rounds["max"]
+    return ROUNDS_SPENT if spent else REVIEW_WAITS
 
 
 def waiting_on_review(app_state, workspace_id: UUID, settle=None):
@@ -53,7 +68,7 @@ def waiting_on_review(app_state, workspace_id: UUID, settle=None):
             if told:
                 return None
             told = True
-            return REVIEW_WAITS
+            return waits if isinstance(waits, str) else REVIEW_WAITS
         if settle is None:
             return None
         result = settle()
