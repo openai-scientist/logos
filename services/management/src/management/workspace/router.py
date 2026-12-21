@@ -434,7 +434,7 @@ async def list_sessions(
             session_item(row, mode)
             for row in rows
             if (row.design_id is None and row.role != Role.TUTOR)
-            or row.created_by == principal.user_id
+            or row.created_by == principal.user.id
         ]
     )
 
