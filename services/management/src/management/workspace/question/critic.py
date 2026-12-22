@@ -66,10 +66,12 @@ from logos_question.objects import (
 from management.core.errors import APIError
 from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
+from management.workspace.model_errors import ended, is_provider_error
 from management.workspace.models import Workspace
 from management.workspace.question import store
 from management.workspace.question.agent import READ_CHARS
 from management.workspace.question.literature import literature_of
+from management.workspace.readable import BY_ID, REVIEW_CHARS, fit_object
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.turns import (
     StudyRecordPort,
@@ -182,6 +184,13 @@ def _brief(record) -> dict[str, Any]:
     }
 
 
+#: What the reviewer is told when the study's work itself is larger than one read.
+LEFT_OUT = (
+    "The work is too large to read at once and the parts named here were left out: say in your "
+    "answer that the review did not cover them."
+)
+
+
 def _data_evidence(record) -> dict[str, Any]:
     """The items of the data handoff the work rests on, whole, so the reviewer checks each claim
     on its numbers: the grounds of the hypotheses, the refs of the candidates and the bases of
@@ -191,7 +200,7 @@ def _data_evidence(record) -> dict[str, Any]:
         *(r for c in hypothesis_candidates.view(record) for r in c.get("refs") or []),
         *(r for g in synthesis.gaps(record) for r in g.based_on),
     ]
-    return data_view.evidence_of(record, ids)
+    return fit_object(data_view.evidence_of(record, ids), rest=BY_ID)
 
 
 def _snapshot(record, blind: BlindReview, counted: list[Objection], agreement) -> dict[str, Any]:
@@ -272,7 +281,13 @@ async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, 
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
     # another round reads something new: the last one did not end, or what it read changed
-    changed = phases.critique_state(record) != "done" or bool(phases.beyond_review(record))
+    last = phases.critique_of(record)
+    changed = (
+        phases.critique_state(record) != "done"
+        or bool(phases.beyond_review(record))
+        # kept as done before a provider's error was told apart from an answer
+        or is_provider_error(last.text if last else None)
+    )
     return await final_review.review(
         app_state,
         workspace.id,
@@ -500,7 +515,7 @@ async def _ran(runtime: Runtime, text: str) -> tuple[str, str]:
         outcome = await runtime.run(text)
     except AgentsException as error:
         return f"an error of the model ({type(error).__name__})", ""
-    return outcome.status, outcome.output or ""
+    return ended(outcome)
 
 
 async def _save(app_state, workspace: Workspace, actor: Actor, made: Critique) -> dict[str, Any]:
@@ -755,7 +770,7 @@ def _compare_tools(
     async def question_critic_read() -> Result:
         """The assistant's questions, hypotheses, source cards, gaps, searches and flow, beside
         your blind analysis, what code counted from it and the agreement of the screening."""
-        return Result(snapshot)
+        return Result(fit_object(snapshot, REVIEW_CHARS, LEFT_OUT))
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a finding")
     async def question_critic_object(

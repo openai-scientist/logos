@@ -13,6 +13,9 @@ from typing import Any
 LEVELS = 30
 #: How much of one object goes into the context at once (characters of JSON, about 20k tokens).
 OBJECT_CHARS = 80_000
+#: How much of a whole study a reviewer reads at once (about 75k tokens): its work is one object,
+#: and a review that sees only a part of it is not a review of the study.
+REVIEW_CHARS = 300_000
 
 
 def short_levels(value: Any) -> Any:
@@ -29,11 +32,23 @@ def short_levels(value: Any) -> Any:
     return value
 
 
+#: How an agent with ``read_input`` reads what an object leaves out.
+BY_TOPIC = (
+    "This object is too large to read at once. Read a part of the pinned data publication by "
+    "topic (dictionary, profile, findings, analyses, patterns, transformations, candidates, "
+    "constraints, exposure), with query and cursor."
+)
+
+
 def chars(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, default=str))
 
 
-def fit_object(data: Any, limit: int = OBJECT_CHARS) -> Any:
+#: How a reader without ``read_input`` gets the rest of the items it asked for by id.
+BY_ID = "These items are too large to read at once: ask for fewer ids at a time."
+
+
+def fit_object(data: Any, limit: int = OBJECT_CHARS, rest: str = BY_TOPIC) -> Any:
     """``data`` within ``limit``: long level tables cut first, then the largest parts left out by
     name and size, so the reader knows what it did not see and asks for it by topic."""
     data = short_levels(data)
@@ -49,7 +64,7 @@ def fit_object(data: Any, limit: int = OBJECT_CHARS) -> Any:
                 kept[key] = value
                 room -= size
             elif not left_out and room > limit // 4 and isinstance(value, (dict, list)):
-                kept[key] = fit_object(value, room)
+                kept[key] = fit_object(value, room, rest)
                 room = 0
             else:
                 left_out[str(key)] = size
@@ -57,11 +72,7 @@ def fit_object(data: Any, limit: int = OBJECT_CHARS) -> Any:
             "whole": False,
             **kept,
             **({"left_out_characters": left_out} if left_out else {}),
-            "how_to_read_the_rest": (
-                "This object is too large to read at once. Read a part of the pinned data "
-                "publication by topic (dictionary, profile, findings, analyses, patterns, "
-                "transformations, candidates, constraints, exposure), with query and cursor."
-            ),
+            "how_to_read_the_rest": rest,
         }
     if isinstance(data, list):
         first: list[Any] = []

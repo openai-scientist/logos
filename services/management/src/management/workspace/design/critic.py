@@ -28,6 +28,7 @@ from logos_design.model import Protocol
 from management.core.errors import APIError
 from management.workspace.configuration import Critic, critic_of
 from management.workspace.design import guidance
+from management.workspace.model_errors import ended
 from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
@@ -114,7 +115,7 @@ async def _critic(app_state, workspace_id: UUID) -> Critic:
 def _finished(outcome) -> None:
     """A critic's turn cut short (the model provider did not answer) is not a review that found
     nothing: it is refused, and nothing is recorded or counted against the budget."""
-    if outcome is None or outcome.status != "done":
+    if outcome is None or ended(outcome)[0] != "done":
         raise APIError(
             503,
             "CRITIC_UNAVAILABLE",

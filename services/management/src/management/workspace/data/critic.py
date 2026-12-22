@@ -87,6 +87,7 @@ from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
 from management.workspace.data.store import WorkspaceRecord, data_id
 from management.workspace.data.tools import data_toolkit
+from management.workspace.model_errors import ended
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import (
     Actor,
@@ -571,7 +572,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     judged = await _judge(app_state, context, actor, work.differences)
     counts = await _counts(app_state, workspace_id, since)
     data = {
-        "state": "done" if blind_out.status == compared.status == "done" else "failed",
+        "state": "done" if ended(blind_out)[0] == ended(compared)[0] == "done" else "failed",
         "model": name,
         "dataset_version": version,
         "blind_analysis": blind_ref,

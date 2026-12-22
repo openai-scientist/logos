@@ -32,6 +32,7 @@ from pydantic import ValidationError
 from management.core.errors import APIError
 from management.workspace.configuration import model_of
 from management.workspace.design import guidance, service
+from management.workspace.model_errors import ended
 from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
@@ -179,7 +180,7 @@ def _checked(design, field: str, value: Any) -> dict[str, Any]:
 def _finished(outcome, who: str) -> None:
     """An agent's turn cut short (the model provider did not answer) is not a review that found
     nothing: it is refused, so the screen offers to ask again."""
-    if outcome is None or outcome.status != "done":
+    if outcome is None or ended(outcome)[0] != "done":
         raise APIError(
             503,
             "AGENTS_UNAVAILABLE",

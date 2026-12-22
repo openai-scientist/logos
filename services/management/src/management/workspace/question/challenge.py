@@ -21,9 +21,11 @@ from logos_question.objects import Challenge, ChallengeCheck, ChallengePoint, Ch
 from management.core.errors import APIError
 from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
+from management.workspace.model_errors import is_provider_error
 from management.workspace.models import Workspace
 from management.workspace.question import store
 from management.workspace.question.critic import _ran
+from management.workspace.readable import BY_ID, fit_object
 from management.workspace.record import Actor, study_reads, study_writes
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
@@ -112,7 +114,12 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             "hypotheses, first"
         )  # fmt: skip
     made = core.latest(record, stage)
-    if made is not None and made.state == "done" and sorted(made.on) == sorted(on):
+    if (
+        made is not None
+        and made.state == "done"
+        and not is_provider_error(made.text)
+        and sorted(made.on) == sorted(on)
+    ):
         return made.model_dump(mode="json")
     if why:
         return await _save(
@@ -135,7 +142,7 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     async def challenge_read_data(ids: list[str]) -> Result:
         """The data handoff's items (analyses, findings, patterns, looks, seal, limitations) by
         id, whole, with their numbers."""
-        return Result(data_view.evidence_of(record, list(ids)))
+        return Result(fit_object(data_view.evidence_of(record, list(ids)), rest=BY_ID))
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a point")
     async def challenge_point(on: str, text: str, evidence: list[str], change: str = "") -> Result:
@@ -302,7 +309,7 @@ async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, A
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read data items")
     async def challenge_read_data(ids: list[str]) -> Result:
         """The data handoff's items by id, whole, with their numbers."""
-        return Result(data_view.evidence_of(record, list(ids)))
+        return Result(fit_object(data_view.evidence_of(record, list(ids)), rest=BY_ID))
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Judge an answer")
     async def recheck_verdict(

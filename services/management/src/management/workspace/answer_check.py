@@ -45,6 +45,7 @@ from management.workspace.evidence import (
     ANSWER_UNCHECKED,
     ANSWER_UNSETTLED,
 )
+from management.workspace.model_errors import ended
 from management.workspace.models import StudyRecord
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
@@ -180,7 +181,8 @@ async def check(
     if concluded:
         return concluded
     # no conclusion: what it found it could not back, or it ended or stopped without one
-    return {"refused": refused, "said": outcome.output or "", "status": outcome.status}
+    status, said = ended(outcome)
+    return {"refused": refused, "said": said, "status": status}
 
 
 def checks_of(app_state) -> set[asyncio.Task]:
