@@ -69,7 +69,7 @@ from management.datasets.package import (
     workbook_rows,
 )
 from management.datasets.personal_columns import stored_overrides
-from management.datasets.preview import mask, read_rows
+from management.datasets.preview import mask, read_rows, table_rows
 from management.datasets.progress import registry_of
 from management.datasets.relations import (
     cached_relations,
@@ -1516,7 +1516,9 @@ async def patch_dataset_package(
         "Masking applies to previews only; a download is the file as uploaded, for those "
         "allowed to read raw data. Same access as a download. `reveal=true` skips the masking "
         "for this preview: whoever may download the file may see its values here, and the "
-        "audit event says the preview was unmasked."
+        "audit event says the preview was unmasked. For a package, `combined=true` gives the "
+        "rows of the table its files combine into, the one a Data run reads; without it, those of "
+        "the main file."
     ),
     responses=READ_ERRORS_403,
 )
@@ -1524,9 +1526,11 @@ async def preview_dataset_version(
     project_id: UUID,
     dataset_id: UUID,
     version_id: UUID,
+    request: Request,
     response: Response,
     limit: int = Query(default=100, ge=1, le=500),
     reveal: bool = Query(default=False, description="Show the original values, unmasked."),
+    combined: bool = Query(default=False, description="A package's combined table."),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
     store: FileStore = Depends(get_file_store),
@@ -1534,7 +1538,8 @@ async def preview_dataset_version(
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
     _require_original(version)
-    if version.layout == "package":
+    in_one = combined and version.layout == "package"
+    if version.layout == "package" and not in_one:
         resources = await package_resources(db, version.id)
         primary = next((item for item in resources if item.role == "primary"), None)
         if primary is None:
@@ -1554,7 +1559,15 @@ async def preview_dataset_version(
         result.data.resource = primary.name
         return result
     data = await effective_section(db, project_id, "data")
-    if not await store.exists(version.storage_key):
+    table = b""
+    if in_one:
+        from management.workspace.data.tables import ParentUnreadable, cached_parent
+
+        try:
+            table = await cached_parent(request.app.state, db, version)
+        except ParentUnreadable as error:
+            raise APIError(409, "PACKAGE_NO_TABLE", str(error)) from error
+    elif not await store.exists(version.storage_key):
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     available = bool(data["pii"] and data["mask"])
     # A reveal changes nothing when the project does not mask: the preview is raw anyway.
@@ -1570,11 +1583,16 @@ async def preview_dataset_version(
             "what": "dataset_preview",
             "dataset_id": str(dataset_id),
             "limit": limit,
+            **({"combined": True} if in_one else {}),
             **({"unmasked": True} if available and reveal else {}),
         },
     )
+    total = (version.combine_summary or {}).get("rows") if in_one else version.row_count
     await db.commit()
-    columns, rows = await read_rows(store, version.storage_key, limit)
+    if in_one:
+        columns, rows = await run_in_threadpool(table_rows, table, limit)
+    else:
+        columns, rows = await read_rows(store, version.storage_key, limit)
     decided = await stored_overrides(db, dataset_id)
     masked = mask(columns, rows, decided) if masking else None
     response.headers.update(NO_STORE)
@@ -1584,7 +1602,7 @@ async def preview_dataset_version(
             version_id=str(version_id),
             columns=columns,
             rows=masked.rows if masked else rows,
-            truncated=len(rows) < version.row_count,
+            truncated=len(rows) < (total or 0),
             masking_applied=masking,
             masked_cells=masked.masked_cells if masked else 0,
             masking_available=available,

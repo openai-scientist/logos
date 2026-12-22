@@ -28,9 +28,9 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 async def _tables(
     db: AsyncSession, project_id: UUID, dataset_id: UUID, version_id: UUID
-) -> list[DatasetVersion]:
-    """The Intakes a version reads as tables: those of an original file (one per sheet), or the
-    Intake itself."""
+) -> list[DatasetVersion | profiling.CombinedTable]:
+    """The tables a version is profiled as: the Intakes of an original file (one per sheet), the
+    Intake itself, or the one table a package's files combine into."""
     dataset = await db.get(Dataset, dataset_id)
     version = await db.get(DatasetVersion, version_id)
     if (
@@ -42,6 +42,9 @@ async def _tables(
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     if version.kind == "intake":
         return [version]
+    if version.layout == "package":
+        combined = profiling.combined_table(version)
+        return [combined] if combined is not None else []
     if version.kind != "original":
         return []
     return list(
@@ -62,7 +65,8 @@ async def _tables(
     response_model=ApiResponse[dict[str, Any]],
     summary="Read the profile of a dataset version",
     description=(
-        "Each table of the version (one per sheet of a workbook) with the state of its upload "
+        "Each table of the version (one per sheet of a workbook; for a package, the table its "
+        "files combine into) with the state of its upload "
         "checks and what is known so far: the statistics of each column, the columns that look "
         "personal, and the Data Workspace checks that need no role and no outcome. Checks run in "
         "the background after upload; poll until `status` is `ready` or `partial`. When the "

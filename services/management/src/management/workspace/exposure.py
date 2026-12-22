@@ -89,6 +89,8 @@ async def holds_personal(db: AsyncSession, project_id: UUID, version: DatasetVer
         if seen.output_sha256:
             # the upload profile reads every cell of each column, not the first rows only
             scanned |= await _profiled_personal(db, seen.output_sha256)
+        elif seen.package_sha256:
+            scanned |= await _profiled_personal(db, seen.package_sha256)
         parent = seen.parent_version_id
         seen = await db.get(DatasetVersion, parent) if parent is not None else None
     return any(

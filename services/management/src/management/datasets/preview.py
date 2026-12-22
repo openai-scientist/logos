@@ -24,6 +24,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
 
+import pandas as pd
 import pyreadstat
 from logos_contract.delimited import delimiter_of
 from logos_dataset.layers import column_names, encoding_of, read_arff
@@ -135,6 +136,16 @@ async def read_rows(store: FileStore, key: str, limit: int) -> tuple[list[str], 
                 async for chunk in chunks:
                     await asyncio.to_thread(target.write, chunk)
         return await asyncio.to_thread(_file_rows, path, extension, limit)
+
+
+def table_rows(table: bytes, limit: int) -> tuple[list[str], list[list[str]]]:
+    """The columns and first rows of a table the Platform built (parquet), as text cells."""
+    frame = pd.read_parquet(io.BytesIO(table)).head(limit).astype(object)
+    rows = [
+        ["" if pd.isna(v) else _cell(v) for v in row]
+        for row in frame.itertuples(index=False, name=None)
+    ]
+    return [str(name) for name in frame.columns], rows
 
 
 async def _head(store: FileStore, key: str) -> tuple[bytes, bool]:

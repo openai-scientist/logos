@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -19,12 +19,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetProfileView, DatasetVersion
 
+if TYPE_CHECKING:
+    from management.datasets.profiling import CombinedTable
+
 PRE_SEAL_VIEW = "data.pre_seal_view"
 MAX_COLUMNS = 500
 
 
 async def record_views(
-    db: AsyncSession, version: DatasetVersion, user_id: UUID, columns: Iterable[str]
+    db: AsyncSession,
+    version: DatasetVersion | CombinedTable,
+    user_id: UUID,
+    columns: Iterable[str],
 ) -> int:
     """Keep the first time ``user_id`` saw each of ``columns`` of ``version``; how many are new."""
     wanted = {c for c in columns if c in set(version.column_names or [])}

@@ -13,7 +13,12 @@ keeps each result in ``table_checks``:
 A check that fails leaves its own error and nothing else: the original file and the Intake stay.
 Nothing here changes a value of the table (no code is turned into a missing cell, no row is
 dropped): the profile only describes. The worker picks the checks up from the table, so a check
-left running by a restart is taken again."""
+left running by a restart is taken again.
+
+A package is profiled as the one table its files combine into, the table a Data run reads, and not
+file by file. That table has no Intake: its checks are kept under the package's own hash, which
+covers the files and how they combine, so a change of either is another table. A package whose
+files do not combine has no profile."""
 
 from __future__ import annotations
 
@@ -24,11 +29,14 @@ import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import numpy as np
 import pandas as pd
+from logos_dataset.intake import IntakeError, build_intake
 from sqlalchemy import and_, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -51,6 +59,39 @@ PRIVACY_SCAN_CELLS = 20_000
 TOP_VALUES = 10
 HISTOGRAM_BINS = 20
 TABLE_NAME = "table.parquet"
+
+
+@dataclass(frozen=True, slots=True)
+class CombinedTable:
+    """The table a package's files combine into, described as an Intake describes its own."""
+
+    id: UUID
+    dataset_id: UUID
+    row_count: int
+    column_names: list[str]
+    #: the package's hash: the table itself is built when it is read, and has no recorded hash
+    output_sha256: str
+    sheet: str = ""
+
+
+def combined_table(version: DatasetVersion) -> CombinedTable | None:
+    """The combined table of a package version; ``None`` when its files make no table."""
+    summary = version.combine_summary or {}
+    columns = summary.get("columns")
+    if (
+        version.layout != "package"
+        or not version.package_sha256
+        or summary.get("status") != "ok"
+        or not columns
+    ):
+        return None
+    return CombinedTable(
+        version.id,
+        version.dataset_id,
+        int(summary.get("rows") or 0),
+        [str(c) for c in columns],
+        version.package_sha256,
+    )
 
 
 def _suite_version() -> str:
@@ -257,37 +298,52 @@ RUNNERS = {"column_stats": column_stats, "privacy": privacy_scan, "suite": suite
 # ---- the worker ---------------------------------------------------------------------------------
 
 
+#: The tables a profile is kept for: the hash that names each, and which versions have one.
+_PROFILED = (
+    (DatasetVersion.output_sha256, (DatasetVersion.kind == "intake",)),
+    (
+        DatasetVersion.package_sha256,
+        (
+            DatasetVersion.layout == "package",
+            DatasetVersion.combine_summary["status"].as_string() == "ok",
+        ),
+    ),
+)
+
+
 async def enqueue_new_tables(db: AsyncSession, limit: int = 50) -> int:
-    """Queue every check of the current version for Intakes whose table has none yet."""
+    """Queue every check of the current version for the Intakes and the packages whose table has
+    none yet."""
     queued = 0
     for check in CHECK_ORDER:
         version, params = checker_key(check)
-        missing = await db.scalars(
-            select(DatasetVersion.output_sha256)
-            .where(
-                DatasetVersion.kind == "intake",
-                DatasetVersion.output_sha256.is_not(None),
-                ~exists().where(
-                    and_(
-                        TableCheck.table_sha256 == DatasetVersion.output_sha256,
-                        TableCheck.check == check,
-                        TableCheck.checker_version == version,
-                        TableCheck.params_hash == params,
-                        TableCheck.row_scope == "all",
-                        TableCheck.role_hash == "",
-                    )
-                ),
-            )
-            .distinct()
-            .limit(limit)
-        )
-        for table in missing:
-            db.add(
-                TableCheck(
-                    table_sha256=table, check=check, checker_version=version, params_hash=params
+        for table_hash, which in _PROFILED:
+            missing = await db.scalars(
+                select(table_hash)
+                .where(
+                    *which,
+                    table_hash.is_not(None),
+                    ~exists().where(
+                        and_(
+                            TableCheck.table_sha256 == table_hash,
+                            TableCheck.check == check,
+                            TableCheck.checker_version == version,
+                            TableCheck.params_hash == params,
+                            TableCheck.row_scope == "all",
+                            TableCheck.role_hash == "",
+                        )
+                    ),
                 )
+                .distinct()
+                .limit(limit)
             )
-            queued += 1
+            for table in missing:
+                db.add(
+                    TableCheck(
+                        table_sha256=table, check=check, checker_version=version, params_hash=params
+                    )
+                )
+                queued += 1
     # A check that failed because no original file held the table is tried again once the same
     # content is uploaded anew: the new upload brings a file that can be read.
     stale = await db.scalars(
@@ -354,6 +410,28 @@ async def _intake_of(db: AsyncSession, store, table_sha256: str):
     raise IntakeBroken("no original file holding this table can be read")
 
 
+async def _combined_of(db: AsyncSession, state, package_sha256: str):
+    """The newest package version of this hash and its combined table, read as an Intake reads a
+    typed file (``None`` when no package has it). The bytes are those a Data run reads, so the
+    core gives both the same data version."""
+    from management.workspace.data.tables import ParentUnreadable, cached_parent
+
+    version = await db.scalar(
+        select(DatasetVersion)
+        .where(DatasetVersion.layout == "package", DatasetVersion.package_sha256 == package_sha256)
+        .order_by(DatasetVersion.created_at.desc())
+        .limit(1)
+    )
+    if version is None:
+        return None
+    try:
+        table = await cached_parent(state, db, version)
+        intake = await asyncio.to_thread(partial(build_intake, table, TABLE_NAME, header=True))
+    except (ParentUnreadable, IntakeError) as error:
+        raise IntakeBroken("the combined table of this package cannot be read") from error
+    return version.id, intake
+
+
 @dataclass
 class _Loaded:
     table: str
@@ -378,7 +456,10 @@ async def run_once(state) -> int:
         try:
             if loaded is None or loaded.table != table:
                 async with state.session_factory() as db:
-                    version_id, intake = await _intake_of(db, state.file_store, table)
+                    found = await _combined_of(db, state, table)
+                    if found is None:
+                        found = await _intake_of(db, state.file_store, table)
+                    version_id, intake = found
                     loaded = _Loaded(table, intake, str(version_id))
             # the core checks read the table as a Data Workspace reads this Intake
             extra = (loaded.version_id,) if check == "suite" else ()
@@ -455,7 +536,7 @@ def personal_columns(
 
 
 def table_profile(
-    intake: DatasetVersion,
+    intake: DatasetVersion | CombinedTable,
     checks: dict[str, TableCheck],
     decided: dict[str, bool],
     *,
