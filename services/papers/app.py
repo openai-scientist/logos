@@ -452,11 +452,13 @@ def process_one() -> bool:
             "Excel archive exceeds safe expansion limits",
             "Invalid Excel file",
         }
-        message = (
-            str(exc)
-            if str(exc) in safe_errors
-            else f"Document indexing failed ({type(exc).__name__})"
-        )
+        if isinstance(exc, HTTPException):
+            # raised by this service with a reason meant for the reader (no key saved, no credits)
+            message = str(exc.detail)[:300]
+        elif str(exc) in safe_errors:
+            message = str(exc)
+        else:
+            message = f"Document indexing failed ({type(exc).__name__})"
         with connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
