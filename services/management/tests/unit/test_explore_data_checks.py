@@ -1,7 +1,14 @@
 import pandas as pd
 import pytest
 
-from management.explore.data_checks import DataResult, DataTable, preflight, verify
+from management.explore.data_checks import (
+    DataResult,
+    DataTable,
+    GuardResult,
+    compare_with_previous,
+    preflight,
+    verify,
+)
 
 
 def table(name, **columns):
@@ -407,3 +414,94 @@ def test_unrelated_and_filtered_comparison_is_not_silently_interpreted():
         checked = preflight(question, data, None)
         assert "comparison_column" not in checked.constraints
         assert checked.status == "unverified"
+
+
+def _orders_and_customers():
+    orders = pd.DataFrame({"order_id": ["o1", "o2"], "customer_id": ["c1", "c2"]})
+    customers = pd.DataFrame({"customer_id": ["c1", "c2"], "customer_state": ["SP", "RJ"]})
+    return [
+        DataTable("a", orders, {"name": "olist_orders_dataset"}),
+        DataTable("b", customers, {"name": "olist_customers_dataset"}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Join orders to customers using customer_id. Which customer states have the highest late "
+        "rates? Treat delivery on the estimated calendar date as on time.",
+        "Join the two tables, then show the late rate per customer state.",
+    ],
+)
+def test_a_stated_join_runs_as_unverified(question):
+    checked = preflight(question, _orders_and_customers(), None)
+    assert checked.status == "unverified"
+    assert checked.constraints["join"]["left_key"] == "customer_id"
+
+
+def test_a_third_table_does_not_hide_the_join():
+    items = DataTable(
+        "c", pd.DataFrame({"order_id": ["o1"], "price": [1.0]}), {"name": "olist_items"}
+    )
+    checked = preflight(
+        "Join orders to customers using customer_id and count states.",
+        [*_orders_and_customers(), items],
+        None,
+    )
+    assert (checked.constraints["join"]["left"], checked.constraints["join"]["right"]) == ("a", "b")
+
+
+def test_an_unsettled_join_asks_which_key():
+    tables = _orders_and_customers()
+    for table in tables:
+        table.frame["region"] = "x"
+    checked = preflight("Join the tables and show late rates.", tables, None)
+    assert checked.status == "blocked"
+    assert "customer_id" in checked.clarification and "region" in checked.clarification
+
+
+def test_a_join_already_made_in_the_one_table_is_not_asked_about():
+    joined = pd.DataFrame({"order_id": ["o1"], "customer_id": ["c1"], "customer_state": ["SP"]})
+    checked = preflight(
+        "Join orders to customers using customer_id and show late rates by state.",
+        [DataTable("a", joined, {"name": "olist"})],
+        None,
+    )
+    assert checked.status == "unverified"
+    assert checked.clarification is None
+
+
+def test_what_the_researcher_is_asked_is_in_english():
+    tables = _orders_and_customers()
+    for table in tables:
+        table.frame["region"] = "x"
+    for question in ("Join the tables and show late rates.", "Average profit"):
+        asked = preflight(question, tables, None).clarification
+        assert asked and asked.isascii()
+
+
+def _followed_up(rows, previous=None):
+    checked = GuardResult("pass")
+    compare_with_previous(
+        checked,
+        previous or [{"customer_state": "AL", "late_percentage": 21.41, "eligible_orders": 397}],
+        DataResult(pd.DataFrame(rows)),
+    )
+    return checked
+
+
+def test_a_follow_up_that_changes_a_number_says_so():
+    checked = _followed_up(
+        [{"customer_state": "AL", "late_percentage": 23.93, "eligible_orders": 397}]
+    )
+    assert checked.status == "unverified"
+    assert "late_percentage for AL is 23.93 here and 21.41 before" in checked.reasons[0]
+    assert "eligible_orders" not in checked.reasons[0]
+
+
+def test_a_follow_up_with_the_same_numbers_or_other_columns_is_quiet():
+    assert _followed_up([{"customer_state": "AL", "late_percentage": 21.41}]).status == "pass"
+    assert _followed_up([{"customer_state": "AL", "median_delay": 3.0}]).status == "pass"
+    assert _followed_up([{"late_percentage": 5.0}]).status == "pass"
+    repeated = [{"customer_state": "AL", "late_percentage": n} for n in (1.0, 2.0)]
+    assert _followed_up(repeated).status == "pass"

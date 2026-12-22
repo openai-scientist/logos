@@ -38,6 +38,7 @@ from management.explore import (
     reference_documents,
     reports,
     service,
+    suggested_questions,
     titles,
 )
 from management.explore.models import ProjectExploreSession, ProjectExploreStep
@@ -234,10 +235,8 @@ async def suggestions(
             if holding.sealed
             else [name for name in (version.column_names or []) if name not in holding.outcomes]
         )
-        if columns:
-            prompts.append(f"What patterns are present in {columns[0]} in {dataset.name}?")
-            prompts.append(f"How is {columns[0]} distributed in {dataset.name}?")
-            prompts.append(f"Are there unusual values in {columns[0]} in {dataset.name}?")
+        where = f" in {dataset.name}" if len(versions) + len(chosen) > 1 else ""
+        prompts += suggested_questions.for_table(columns, where)
     for _, file in chosen:
         profile = await db.get(PaperProfile, file.id)
         topics = profile.profile.get("topics", []) if profile else []
@@ -564,9 +563,10 @@ async def ask_in_session(
             await db.commit()
             return ok(service.step_item(step))
         before = None if parent is None or constraints else (parent.dialog, parent.rows or [])
-        engine_question = reference_documents.apply(
-            guard.engine_question(question, preflight.constraints, tables), reference_context
-        )
+        engine_question = guard.engine_question(question, preflight.constraints, tables)
+        if before is not None:
+            engine_question = guard.follow_up(engine_question, parent.question)
+        engine_question = reference_documents.apply(engine_question, reference_context)
         ask_progress.emit("synthesize", "Running data analysis")
         answer = await formulator.ask(
             request.app.state,
@@ -593,6 +593,8 @@ async def ask_in_session(
                 table["hidden_columns"] = hidden
         if answer.get("status") == "ok":
             checked = guard.verify(question, frames, answer, preflight.constraints)
+            if before is not None and checked.status != "blocked":
+                data_checks.compare_with_previous(checked, before[1], guard.result_data(answer))
             outcome = "answered" if checked.status != "blocked" else "insufficient_evidence"
             if checked.status == "blocked":
                 answer = {"status": "error", "message": "; ".join(checked.reasons)}

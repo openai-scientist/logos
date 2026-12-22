@@ -73,6 +73,63 @@ def _source_labels(table: DataTable) -> set[str]:
     return labels
 
 
+def _words(text: str) -> set[str]:
+    return {word for word in re.split(r"[^\w]+|_", text.casefold()) if len(word) > 2}
+
+
+def _named_join(text: str, tables: list[DataTable]) -> dict[str, Any] | None:
+    """The join a question states: the two tables it means and the key it names that both hold.
+
+    A key it does not name is used only when the two tables share exactly one column. Anything
+    else stays unresolved, so the researcher is asked."""
+    tokens = set(re.findall(r"\w+", text))
+    pair = tables
+    if len(tables) > 2:
+        # the key alone may settle which tables are meant; otherwise their names do
+        keyed = {
+            tuple(t.source_id for t in tables if key in t.frame.columns)
+            for key in tokens
+            if sum(key in t.frame.columns for t in tables) == 2
+        }
+        if len(keyed) == 1:
+            pair = [t for t in tables if t.source_id in next(iter(keyed))]
+        else:
+            labels = {t.source_id: _words(" ".join(_source_labels(t))) for t in tables}
+            shared = set.intersection(*labels.values())
+            pair = [t for t in tables if (labels[t.source_id] - shared) & tokens]
+    if len(pair) != 2:
+        return None
+    left, right = pair
+    both = [str(c) for c in left.frame.columns if c in right.frame.columns]
+    named = [c for c in both if c.casefold() in tokens]
+    keys = named or both
+    if len(keys) != 1:
+        return None
+    return {
+        "left": left.source_id,
+        "right": right.source_id,
+        "left_key": keys[0],
+        "right_key": keys[0],
+    }
+
+
+def _join_question(tables: list[DataTable]) -> str:
+    """What to ask when a join is not settled, with the columns that could be its key."""
+    shared = sorted(
+        {
+            str(c)
+            for i, a in enumerate(tables)
+            for b in tables[i + 1 :]
+            for c in a.frame.columns
+            if c in b.frame.columns
+        }
+    )
+    if not shared:
+        return "The selected tables share no column to join on. Which column of each table matches?"
+    names = ", ".join(shared[:8])
+    return f"Which two tables should be joined, and on which column? They share: {names}."
+
+
 def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]) -> None:
     """Resolve a deliberately small grammar, never invent relationships or definitions."""
     original = question.strip().rstrip("?.! ")
@@ -102,10 +159,15 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
     reverse = re.fullmatch(r"(.+?)\s+(trung bình|tổng)(?:\s+là bao nhiêu)?", text)
     if reverse:
         text = f"{reverse.group(2)} {reverse.group(1)}"
-    if re.search(r"\b(?:per|each)\s+(?:customer|client|user)\b|mỗi\s+khách\s+hàng", text):
+    if re.search(
+        r"\b(?:per|each)\s+(?:customer|client|user)\b(?!\s+(?:state|city|region|country|segment|group|type))"
+        r"|mỗi\s+khách\s+hàng",
+        text,
+    ):
         constraints.setdefault("operation", "mean_per_entity")
         return
-    if re.search(r"\bjoin\b|\bnối\b", text):
+    # one table has nothing left to join: a collection's files may already be combined into it
+    if len(tables) > 1 and re.search(r"\bjoin\b|\bnối\b", text):
         constraints.setdefault("source_mode", "join")
         raw_count = re.fullmatch(
             r"(?:count (?:the )?rows (?:in|after) (?:the )?raw inner join on|"
@@ -130,19 +192,9 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
                 return
         if re.search(r"\b(?:sum|total)\b|\btổng\b", text):
             constraints.setdefault("operation", "sum")
-        match = re.search(r"(?:\bon\b|theo(?: khóa)?)\s+[`\"]?([\w]+)[`\"]?", text)
-        if len(tables) == 2 and match:
-            key = match.group(1)
-            if all(key in table.frame.columns for table in tables):
-                constraints.setdefault(
-                    "join",
-                    {
-                        "left": tables[0].source_id,
-                        "right": tables[1].source_id,
-                        "left_key": key,
-                        "right_key": key,
-                    },
-                )
+        named = _named_join(text, tables)
+        if named:
+            constraints.setdefault("join", named)
         return
     if len(tables) > 1:
         compare = re.fullmatch(
@@ -256,8 +308,7 @@ def preflight(
             )
             if not exists or (not matches and not c.get("metric_confirmed")):
                 result.clarification = (
-                    "Which column represents the metric, or what is its definition? / "
-                    "Cột nào biểu thị chỉ số này, hoặc công thức là gì?"
+                    "Which column represents the metric, or what is its definition?"
                 )
                 _add(
                     result, "metric", "blocked", "The metric mapping needs an explicit definition."
@@ -271,10 +322,7 @@ def preflight(
             )
             for t in relevant
         ):
-            result.clarification = (
-                "Which column represents the metric, or what is its definition? / "
-                "Cột nào biểu thị chỉ số này, hoặc công thức là gì?"
-            )
+            result.clarification = "Which column represents the metric, or what is its definition?"
             _add(
                 result,
                 "metric",
@@ -298,8 +346,7 @@ def preflight(
             if len(matches) != 1:
                 result.clarification = (
                     "The requested column is missing from a selected source; "
-                    "which comparable column should be used? / "
-                    "Một nguồn thiếu cột được yêu cầu; nên dùng cột tương ứng nào?"
+                    "which comparable column should be used?"
                 )
                 _add(
                     result,
@@ -389,13 +436,12 @@ def preflight(
             or not join.get("left_key")
             or not join.get("right_key")
         ):
+            result.clarification = _join_question(tables)
             _add(result, "join", "blocked", "Join sources and keys must be specified explicitly.")
         else:
             _check_join(result, by_id[join["left"]], by_id[join["right"]], join)
     if c.get("operation") in {"ratio", "mean_per_entity"} and not c.get("denominator"):
-        result.clarification = (
-            "What population belongs in the denominator? / Mẫu số gồm những đối tượng nào?"
-        )
+        result.clarification = "What population belongs in the denominator?"
         _add(result, "denominator", "blocked", "The denominator population is not defined.")
     if not c.get("operation"):
         _add(result, "operation", "unverified", "The requested operation is not resolved.")
@@ -453,16 +499,11 @@ def _check_join(
         _add(result, "join_match", "pass", "All non-null join keys match.")
     many_many = any(ac.loc[k] > 1 and bc.loc[k] > 1 for k in common)
     if many_many and not spec.get("multiplicity_confirmed"):
-        result.clarification = (
-            "How should matching duplicate keys be handled? / Xử lý các khóa trùng như thế nào?"
-        )
+        result.clarification = "How should matching duplicate keys be handled?"
         _add(result, "join_cardinality", "blocked", "The join can multiply rows on both sides.")
     elif any(ac.loc[k] > 1 or bc.loc[k] > 1 for k in common):
         if result.constraints.get("operation") == "sum" and not spec.get("multiplicity_confirmed"):
-            result.clarification = (
-                "How should duplicated join contributions be counted? / "
-                "Tính các giá trị bị lặp sau khi nối như thế nào?"
-            )
+            result.clarification = "How should duplicated join contributions be counted?"
             _add(result, "join_cardinality", "blocked", "The join may multiply the requested sum.")
             return
         _add(
@@ -635,6 +676,47 @@ def verify(
             "The specified output could not be independently checked.",
         )
     return checked
+
+
+def compare_with_previous(
+    checked: GuardResult, previous: list[dict[str, Any]], result: DataResult
+) -> None:
+    """Say where a follow-up gives another number than the answer it follows, for the same column
+    and the same group. A narrower question may mean it to; a definition that slipped (a late
+    delivery by the hour, no longer by the day) looks the same, so the reader is told of both."""
+    if result.frame is None or not previous or result.frame.empty:
+        return
+    before, after = pd.DataFrame(previous), result.frame
+    shared = [c for c in after.columns if c in before.columns]
+    values = [
+        c
+        for c in shared
+        if all(
+            pd.api.types.is_numeric_dtype(f[c]) and not pd.api.types.is_bool_dtype(f[c])
+            for f in (before, after)
+        )
+    ]
+    keys = [c for c in shared if c not in values]
+    if not keys or not values or before.duplicated(keys).any() or after.duplicated(keys).any():
+        return
+    joined = after.merge(before, on=keys, suffixes=("", "__before"))
+    differing = []
+    for column in values:
+        for _, row in joined.iterrows():
+            now, then = row[column], row[f"{column}__before"]
+            if pd.notna(now) and pd.notna(then) and abs(now - then) > 1e-6 * max(1, abs(then)):
+                group = ", ".join(str(row[key]) for key in keys)
+                differing.append(f"{column} for {group} is {now:.6g} here and {then:.6g} before")
+                break
+    if differing:
+        _add(
+            checked,
+            "previous_answer",
+            "unverified",
+            "Some numbers differ from the previous answer ("
+            + "; ".join(differing[:3])
+            + "). Check that both use the same definition and rows before comparing them.",
+        )
 
 
 def _verify_comparison(checked: GuardResult, tables: list[DataTable], output: pd.DataFrame) -> None:

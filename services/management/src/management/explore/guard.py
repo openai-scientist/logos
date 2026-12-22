@@ -124,6 +124,18 @@ def engine_question(question, constraints, tables):
     return question
 
 
+def follow_up(question, parent_question):
+    """A follow-up as the engine reads it: what the earlier question settled stays settled."""
+    return (
+        f"{question}\n\nThis follows up on the question: {json.dumps(parent_question)}\n"
+        "Keep every definition and rule of the previous code that this question does not change: "
+        "the same rows and filters, the same formula, and the same treatment of dates (a "
+        "comparison made by calendar date stays by calendar date), of missing values and of "
+        "thresholds. Keep the names of columns that mean the same thing. If this question needs "
+        "another definition, use a different column name and say in the instruction what changed."
+    )
+
+
 def verify(question, frames, answer, constraints):
     checked = data_checks.verify(question, frames, result_data(answer), constraints)
     if constraints.get("source_mode") == "compare" and constraints.get("comparison_column"):
