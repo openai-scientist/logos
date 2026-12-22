@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from management.identity.models import User
 from management.research.models import ResearchRun
-from tests.helpers.datasets import CSV, save, upload_dataset
+from tests.helpers.datasets import CSV, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
@@ -134,7 +134,6 @@ async def test_dataset_access_follows_project_roles(harness: Harness) -> None:
             manager_client, manager, project["id"], "researcher@example.com", "researcher"
         )
         await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
-        await save(manager_client, manager, project["id"], "access", reviewers_see_data=True)
         base = f"{PROJECTS}/{project['id']}/datasets"
 
         uploaded = await upload_dataset(researcher_client, researcher, project["id"])
@@ -145,8 +144,8 @@ async def test_dataset_access_follows_project_roles(harness: Harness) -> None:
         denied = await upload_dataset(reviewer_client, reviewer, project["id"], name="Other")
         assert denied.status_code == 403
         assert denied.json()["error"]["code"] == "ROLE_REQUIRED"
-        assert (await reviewer_client.get(base)).status_code == 200
-        assert (await reviewer_client.get(download_url)).content == CSV
+        assert (await reviewer_client.get(base)).status_code == 403
+        assert (await researcher_client.get(download_url)).content == CSV
 
         assert (await outsider_client.get(base)).status_code == 404
         assert (await outsider_client.get(download_url)).status_code == 404

@@ -29,7 +29,7 @@ async def test_the_inbox_lists_invitations_and_requests_waiting_for_me(harness: 
         # Someone invited but not yet in the project.
         invite = await manager_client.post(
             f"{PROJECTS}/{pid}/members",
-            json={"email": "guest@example.com", "role": "reviewer"},
+            json={"email": "guest@example.com", "role": "researcher"},
             headers=mutation_headers(manager["csrf_token"]),
         )
         assert invite.status_code == 201, invite.text
@@ -38,7 +38,7 @@ async def test_the_inbox_lists_invitations_and_requests_waiting_for_me(harness: 
         assert guest_items["meta"]["pagination"]["total"] == 1
         item = guest_items["data"][0]
         assert (item["kind"], item["project_id"]) == ("project_invitation", pid)
-        assert item["data"]["role"] == "reviewer"
+        assert item["data"]["role"] == "researcher"
         assert item["data"]["expired"] is False
 
         # Nothing waits for the others.

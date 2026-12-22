@@ -522,28 +522,3 @@ async def apply_policy(
         details={"rules": rules, "stricter": stricter, "open_requests": applied},
     )
     return policy
-
-
-async def lock_needs_review(
-    db: AsyncSession, project_id: UUID, run_id: UUID, since: datetime | None
-) -> str | None:
-    """The policy version that asks for an independent review before the plan of this run is
-    locked, while no approved review of the run opened since the plan was finished (`since`)
-    proves it; None when the lock may go ahead. A review of an earlier state does not count."""
-    policy = await policy_in_force(db, project_id)
-    if policy is None or not policy.rules.get("review_before_lock"):
-        return None
-    reviews = await db.scalars(
-        select(ApprovalRequest.id).where(
-            ApprovalRequest.project_id == project_id,
-            ApprovalRequest.kind == "independent_review",
-            ApprovalRequest.subject_type == "research_run",
-            ApprovalRequest.subject_id == str(run_id),
-            ApprovalRequest.state == "approved",
-            *([ApprovalRequest.created_at >= since] if since else []),
-        )
-    )
-    for request_id in reviews.all():
-        if await approved(db, request_id):
-            return None
-    return policy.policy_version

@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
-from management.core.roles import ProjectRole
+from management.core.roles import GrantableRole, ProjectRole
 
 ProjectStatus = Literal[
     "draft", "data_ready", "researching", "needs_review", "completed", "archived"
@@ -76,7 +76,7 @@ class ProjectItem(BaseModel):
 
 class ProjectMemberCreate(BaseModel):
     email: EmailStr = Field(description="Email of a user who already has an account.")
-    role: ProjectRole
+    role: GrantableRole
 
 
 class ProjectOwnershipTransfer(BaseModel):
@@ -86,7 +86,7 @@ class ProjectOwnershipTransfer(BaseModel):
 
 
 class ProjectMemberRoleUpdate(BaseModel):
-    role: ProjectRole
+    role: GrantableRole
 
 
 class ProjectMemberItem(BaseModel):

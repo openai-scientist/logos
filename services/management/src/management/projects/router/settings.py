@@ -69,9 +69,9 @@ async def read_access_context(
     if rights.can_invite:
         access = rights.access
         invitation = InvitationDefaults(
-            default_role=access["default_role"],
+            default_role="researcher",
             allowed_roles=([ProjectRole.MANAGER] if rights.can_manage else [])
-            + [ProjectRole.RESEARCHER, ProjectRole.REVIEWER],
+            + [ProjectRole.RESEARCHER],
             allowed_domains=access["domains"],
             configured_expiry_days=access["expiry_days"],
             effective_ttl_hours=invite_ttl_hours(access, request.app.state.settings),

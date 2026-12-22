@@ -125,7 +125,7 @@ class ApprovalPolicy(Base):
 
     The configuration pushes it once per version (the unique key makes a second push a no-op);
     the source of truth stays the configuration version. `rules` holds what the policy asks:
-    `review_before_lock` (an approved independent review of the run before the plan is locked).
+    `review_before_lock` (a Design Workspace plan is locked only after an independent critique).
     """
 
     __tablename__ = "approval_policies"

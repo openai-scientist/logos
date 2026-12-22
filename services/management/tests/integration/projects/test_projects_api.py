@@ -86,7 +86,7 @@ async def test_project_roles_decide_who_can_read_and_manage(harness: Harness) ->
             await researcher_client.post(f"{url}/archive", headers=researcher_headers),
             await researcher_client.post(
                 f"{url}/members",
-                json={"email": "outsider@example.com", "role": "reviewer"},
+                json={"email": "outsider@example.com", "role": "researcher"},
                 headers=researcher_headers,
             ),
         ]
@@ -144,7 +144,7 @@ async def test_member_management_rules(harness: Harness) -> None:
         )
         duplicate = await manager_client.post(
             f"{url}/members",
-            json={"email": "colleague@example.com", "role": "reviewer"},
+            json={"email": "colleague@example.com", "role": "researcher"},
             headers=headers,
         )
         assert duplicate.status_code == 409

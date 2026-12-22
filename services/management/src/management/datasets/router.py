@@ -126,7 +126,7 @@ DATASET_ERRORS = {
     403: {
         "model": ErrorResponse,
         "description": "Project Manager or Researcher role is required (ROLE_REQUIRED), or a "
-        "Reviewer while `access.reviewers_see_data` is off (DATASET_ACCESS_DENIED)",
+        "Reviewer (DATASET_ACCESS_DENIED)",
     },
     404: {"model": ErrorResponse, "description": "The project or dataset was not found"},
     409: {"model": ErrorResponse, "description": "The project is archived or the name is taken"},
@@ -207,9 +207,9 @@ IMPORT_ERRORS = {
     response_model=ApiResponse[list[DatasetItem]],
     summary="List the project's datasets",
     description=(
-        "Each dataset comes with its newest version and its `approval`. Any project member can "
-        "read, except a "
-        "Reviewer while `access.reviewers_see_data` is off (403 DATASET_ACCESS_DENIED)."
+        "Each dataset comes with its newest version and its `approval`. Project Managers and "
+        "Researchers can read (403 DATASET_ACCESS_DENIED for a Reviewer of before that role "
+        "was retired)."
     ),
     responses=READ_ERRORS_403,
 )

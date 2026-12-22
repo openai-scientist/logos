@@ -58,7 +58,7 @@ from sqlalchemy import func, or_, select, text, update
 
 from management.access.service import ensure_writable_project, lock_project_scope
 from management.audit.service import record_audit
-from management.authority.service import digest_of, lock_needs_review
+from management.authority.service import digest_of
 from management.authority.service import record_decision as record_authority
 from management.core.engine_settings import stage_index
 from management.core.errors import APIError
@@ -1475,16 +1475,6 @@ async def accept_stage(
             "FORBIDDEN",
             "Locking the plan is the researcher's decision; it waits for them",
             reason="M05.LOCK_BY_PERSON",
-        )
-    if locks and (
-        policy := await lock_needs_review(db, run.project_id, run.id, stage_run.finished_at)
-    ):
-        raise APIError(
-            409,
-            "INVALID_STATE",
-            f"The project's approval policy ({policy}) asks for an approved independent review "
-            "of this run before its plan is locked",
-            reason="M05.REVIEW_REQUIRED",
         )
     if locks:
         # a plan that gave up its confirmation part is refused before anything changes when a

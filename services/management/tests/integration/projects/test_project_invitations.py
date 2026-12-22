@@ -180,23 +180,23 @@ async def test_who_can_be_invited_and_by_whom(harness: Harness) -> None:
         )
         assert code(unknown) == (404, "REGISTERED_USER_NOT_FOUND")
         member = await raw_invite(
-            manager_client, manager, project["id"], "researcher@example.com", "reviewer"
+            manager_client, manager, project["id"], "researcher@example.com", "researcher"
         )
         assert code(member) == (409, "MEMBERSHIP_EXISTS")
 
         # Members who do not manage the project, and people outside it, cannot invite.
         by_researcher = await raw_invite(
-            researcher_client, researcher, project["id"], "outsider@example.com", "reviewer"
+            researcher_client, researcher, project["id"], "outsider@example.com", "researcher"
         )
         assert by_researcher.status_code == 403
         by_outsider = await raw_invite(
-            outsider_client, outsider, project["id"], "outsider@example.com", "reviewer"
+            outsider_client, outsider, project["id"], "outsider@example.com", "researcher"
         )
         assert by_outsider.status_code == 404
         assert harness.emails.sent == []
 
         invited = await invite_member(
-            manager_client, manager, project["id"], "outsider@example.com", "reviewer"
+            manager_client, manager, project["id"], "outsider@example.com", "researcher"
         )
         twice = await raw_invite(
             manager_client, manager, project["id"], "outsider@example.com", "researcher"
@@ -229,7 +229,7 @@ async def test_who_can_be_invited_and_by_whom(harness: Harness) -> None:
         )
         assert archived.status_code == 200, archived.text
         late = await raw_invite(
-            manager_client, manager, project["id"], "pa@example.com", "reviewer"
+            manager_client, manager, project["id"], "pa@example.com", "researcher"
         )
         assert code(late) == (409, "PROJECT_ARCHIVED")
         assert len(harness.emails.sent) == 1
@@ -252,7 +252,7 @@ async def test_an_invitation_expires_and_only_then_can_be_sent_again(harness: Ha
             manager_client, manager, project["id"], "researcher@example.com", "researcher"
         )
         invited = await invite_member(
-            manager_client, manager, project["id"], "invitee@example.com", "reviewer"
+            manager_client, manager, project["id"], "invitee@example.com", "researcher"
         )
         harness.emails.sent.clear()
 

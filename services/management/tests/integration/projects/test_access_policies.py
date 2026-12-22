@@ -60,7 +60,7 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
         candidates = f"{PROJECTS}/{pid}/invite-candidates"
 
         # Managers only (the default).
-        assert code(await invite(researcher, res, pid, "a@example.com", "reviewer")) == (
+        assert code(await invite(researcher, res, pid, "a@example.com", "researcher")) == (
             403,
             "INVITE_NOT_ALLOWED",
         )
@@ -77,15 +77,19 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
             "invitation": None,
         }
 
-        await save(pm, manager, pid, "access", inviters="researchers", default_role="reviewer")
+        await save(pm, manager, pid, "access", inviters="researchers")
 
         assert (await researcher.get(candidates)).status_code == 200
-        sent = await invite(researcher, res, pid, "a@example.com", "reviewer")
+        sent = await invite(researcher, res, pid, "a@example.com", "researcher")
         assert sent.status_code == 201, sent.text
-        # The default role is only preselected: another allowed role may be sent.
-        assert (
-            await invite(researcher, res, pid, "b@example.com", "researcher")
-        ).status_code == 201
+        # The Reviewer role is retired: nobody gives it out, by invitation or by a role change.
+        assert (await invite(pm, manager, pid, "b@example.com", "reviewer")).status_code == 422
+        changed = await pm.put(
+            f"{PROJECTS}/{pid}/members/{sent.json()['data']['id']}",
+            json={"role": "reviewer"},
+            headers=mutation_headers(manager["csrf_token"]),
+        )
+        assert changed.status_code == 422
         assert code(await invite(researcher, res, pid, "c@example.com", "project_manager")) == (
             403,
             "INVITE_NOT_ALLOWED",
@@ -93,13 +97,12 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
         researcher_context = (await context(researcher, pid)).json()["data"]
         assert researcher_context["permissions"]["can_invite"] is True
         assert researcher_context["permissions"]["can_manage_members"] is False
-        assert researcher_context["invitation"]["default_role"] == "reviewer"
-        assert researcher_context["invitation"]["allowed_roles"] == ["researcher", "reviewer"]
+        assert researcher_context["invitation"]["default_role"] == "researcher"
+        assert researcher_context["invitation"]["allowed_roles"] == ["researcher"]
         manager_context = (await context(pm, pid)).json()["data"]
         assert manager_context["invitation"]["allowed_roles"] == [
             "project_manager",
             "researcher",
-            "reviewer",
         ]
 
         # Inviting is all a Researcher gains: settings, roles and removals stay with the PM.
@@ -119,12 +122,12 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
         ) == (403, "ROLE_REQUIRED")
 
         # Reviewers and outsiders never invite.
-        assert code(await invite(reviewer, rev, pid, "d@example.com", "reviewer")) == (
+        assert code(await invite(reviewer, rev, pid, "d@example.com", "researcher")) == (
             403,
             "INVITE_NOT_ALLOWED",
         )
         assert code(await reviewer.get(candidates)) == (403, "INVITE_NOT_ALLOWED")
-        assert code(await invite(outsider, out, pid, "d@example.com", "reviewer")) == (
+        assert code(await invite(outsider, out, pid, "d@example.com", "researcher")) == (
             404,
             "NOT_FOUND",
         )
@@ -132,7 +135,7 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
 
         # The setting saved back to managers applies to the very next request.
         await save(pm, manager, pid, "access", inviters="managers")
-        assert code(await invite(researcher, res, pid, "d@example.com", "reviewer")) == (
+        assert code(await invite(researcher, res, pid, "d@example.com", "researcher")) == (
             403,
             "INVITE_NOT_ALLOWED",
         )

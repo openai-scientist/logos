@@ -25,7 +25,7 @@ def xlsx(rows: list[list]) -> bytes:
 
 
 @pytest.mark.asyncio
-async def test_reviewers_lose_raw_data_while_the_setting_is_off(harness: Harness) -> None:
+async def test_a_reviewer_of_before_reads_no_raw_data(harness: Harness) -> None:
     async with (
         harness.client() as pm,
         harness.client() as researcher,
@@ -59,12 +59,6 @@ async def test_reviewers_lose_raw_data_while_the_setting_is_off(harness: Harness
             f"{item}/versions/{newer.json()['data']['id']}/download",
         ]
 
-        # Off by default: a Reviewer reads no raw data until the Project Manager allows it.
-        for url in reads:
-            assert code(await reviewer.get(url)) == (403, "DATASET_ACCESS_DENIED"), url
-        await save(pm, manager, pid, "access", reviewers_see_data=True)
-        assert [(await reviewer.get(url)).status_code for url in reads] == [200] * len(reads)
-        await save(pm, manager, pid, "access", reviewers_see_data=False)
         for url in reads:
             assert code(await reviewer.get(url)) == (403, "DATASET_ACCESS_DENIED"), url
         for client in (pm, researcher):
@@ -79,9 +73,6 @@ async def test_reviewers_lose_raw_data_while_the_setting_is_off(harness: Harness
         crossed = f"{PROJECTS}/{elsewhere['id']}/datasets/{dataset['id']}/versions/{first}/preview"
         assert code(await outsider.get(crossed)) == (404, "NOT_FOUND")
         assert code(await outsider.get(reads[4])) == (404, "NOT_FOUND")
-
-        await save(pm, manager, pid, "access", reviewers_see_data=True)
-        assert [(await reviewer.get(url)).status_code for url in reads] == [200] * len(reads)
 
 
 @pytest.mark.asyncio

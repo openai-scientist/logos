@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from logos_contract.language import DEFAULT_LANGUAGE, Language
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
+from management.core.roles import GrantableRole
+
 FileType = Literal["CSV", "Excel", "SPSS", "Stata", "Parquet", "JSON"]
 
 
@@ -48,12 +50,10 @@ def _domain(value: str) -> str:
 
 class AccessSettings(_Section):
     inviters: Literal["managers", "researchers"] = "managers"
-    default_role: Literal["researcher", "reviewer"] = "researcher"
     expiry_days: Literal["3", "7", "14", "30"] = "7"
     domains: Annotated[
         list[Annotated[str, AfterValidator(_domain)]], Field(max_length=50), AfterValidator(_unique)
     ] = []
-    reviewers_see_data: bool = False
 
 
 class RunsSettings(_Section):
@@ -63,8 +63,7 @@ class RunsSettings(_Section):
 
 
 class ReviewSettings(_Section):
-    #: A plan is locked only after an independent review: of the run in a research pipeline, by
-    #: the critique on another model in a Design Workspace.
+    #: A Design Workspace locks a plan only after its critique ran on another model.
     before_lock: bool = False
 
 
@@ -159,16 +158,14 @@ class AccessPermissions(BaseModel):
         description="May change roles, remove members, resend or cancel invitations."
     )
     can_manage_settings: bool
-    can_read_raw_datasets: bool = Field(
-        description="May list, preview and download datasets; follows `reviewers_see_data`."
-    )
+    can_read_raw_datasets: bool = Field(description="May list, preview and download datasets.")
 
 
 class InvitationDefaults(BaseModel):
-    default_role: Literal["researcher", "reviewer"] = Field(
+    default_role: Literal["researcher"] = Field(
         description="Preselect it in the invite dialog; any allowed role may still be sent."
     )
-    allowed_roles: list[Literal["project_manager", "researcher", "reviewer"]]
+    allowed_roles: list[GrantableRole]
     allowed_domains: list[str] = Field(description="Empty means any domain.")
     configured_expiry_days: Literal["3", "7", "14", "30"]
     effective_ttl_hours: int = Field(

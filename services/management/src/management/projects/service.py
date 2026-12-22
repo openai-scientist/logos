@@ -150,7 +150,7 @@ class ProjectAccess:
 
     @property
     def can_read_raw_data(self) -> bool:
-        return self.role != ProjectRole.REVIEWER or self.access["reviewers_see_data"]
+        return self.role != ProjectRole.REVIEWER
 
 
 async def project_access(
@@ -176,7 +176,7 @@ async def require_invite_access(
 
 
 def ensure_invitable_role(rights: ProjectAccess, role: str) -> None:
-    """A Researcher who may invite gives out Researcher or Reviewer, never Project Manager."""
+    """A Researcher who may invite gives out Researcher, never Project Manager."""
     if role == ProjectRole.MANAGER and not rights.can_manage:
         raise APIError(
             403, "INVITE_NOT_ALLOWED", "Only a Project Manager can invite a Project Manager"

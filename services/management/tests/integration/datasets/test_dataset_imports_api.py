@@ -21,7 +21,6 @@ from tests.helpers.datasets import (
     TABLE,
     import_dataset,
     import_version,
-    save,
     stored_files,
 )
 from tests.helpers.harness import ORIGIN, Harness
@@ -281,7 +280,6 @@ async def test_importing_follows_project_roles_and_stays_inside_the_project(
             manager_client, manager, project["id"], "researcher@example.com", "researcher"
         )
         await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
-        await save(manager_client, manager, project["id"], "access", reviewers_see_data=True)
         base = f"{PROJECTS}/{project['id']}/datasets"
 
         created = await import_dataset(researcher_client, researcher, project["id"], connection_id)
@@ -302,8 +300,8 @@ async def test_importing_follows_project_roles_and_stays_inside_the_project(
             ),
         ):
             assert failure(denied) == (403, "ROLE_REQUIRED", None)
-        # A Reviewer reads what was imported, source included.
-        seen = (await reviewer_client.get(f"{base}/{dataset['id']}")).json()["data"]
+        # A Researcher reads what was imported, source included.
+        seen = (await researcher_client.get(f"{base}/{dataset['id']}")).json()["data"]
         assert seen["latest_version"]["source"]["connection_id"] == connection_id
 
         for hidden in (

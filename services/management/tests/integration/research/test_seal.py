@@ -624,7 +624,7 @@ async def test_only_a_person_locks_the_plan_whatever_the_interaction_mode(env):
     assert len(await _seals(harness)) == 1
 
 
-async def test_a_review_before_lock_policy_holds_the_lock_and_tightens_open_requests(env):
+async def test_a_review_before_lock_policy_tightens_open_requests_and_never_holds_a_run(env):
     from tests.helpers.projects import add_member
 
     harness, client, session, project, version, fakes = env
@@ -659,7 +659,6 @@ async def test_a_review_before_lock_policy_holds_the_lock_and_tightens_open_requ
             headers=headers,
         )
         assert assigned.status_code == 201, assigned.text
-        review = assigned.json()["data"]
 
         async def open_policies():
             listed = (await client.get(f"{PROJECTS}/{pid}/approvals?state=open")).json()["data"]
@@ -676,18 +675,9 @@ async def test_a_review_before_lock_policy_holds_the_lock_and_tightens_open_requ
         tightened = f"project-v{read + 1}"
         assert await open_policies() == [tightened]
 
-        held = await client.post(f"{stage_url}/accept", json={}, headers=headers)
-        assert (held.status_code, held.json()["error"]["reason"]) == (409, "M05.REVIEW_REQUIRED")
-        assert await _seals(harness) == []
-
-        voted = await rc.post(
-            f"{PROJECTS}/{pid}/approvals/{review['approval_request_id']}/votes",
-            json={"outcome": "approve", "subject_digest": review["subject_digest"], "version": 2},
-            headers=mutation_headers(reviewer["csrf_token"]),
-        )
-        assert voted.status_code == 200, voted.text
+    # Nobody can be made a Reviewer any more, so a run's plan locks without one.
     accepted = await client.post(f"{stage_url}/accept", json={}, headers=headers)
-    assert accepted.status_code == 200, accepted.text  # the reviewed plan locks
+    assert accepted.status_code == 200, accepted.text
     assert len(await _seals(harness)) == 1
 
 

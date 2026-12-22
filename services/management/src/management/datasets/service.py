@@ -78,7 +78,7 @@ ACCEPTED_EXTENSIONS = [*DATA_TYPES, ".zip"]
 async def require_dataset_reader(
     db: AsyncSession, principal: Principal, project_id: UUID
 ) -> ProjectAccess:
-    """Any member, except a Reviewer while `access.reviewers_see_data` is off (403)."""
+    """Any member, except a Reviewer of before the role was retired (403)."""
     rights = await project_access(db, principal, project_id)
     if not rights.can_read_raw_data:
         raise APIError(

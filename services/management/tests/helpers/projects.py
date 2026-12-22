@@ -1,7 +1,10 @@
 from types import SimpleNamespace
+from uuid import UUID
 
 from httpx import AsyncClient
+from sqlalchemy import update
 
+from management.projects.models import ProjectMembership
 from tests.helpers.harness import ORIGIN
 from tests.helpers.identity import mutation_headers, sign_in
 
@@ -41,8 +44,13 @@ async def accept_invitation(client: AsyncClient, session: dict, membership_id: s
 async def add_member(
     client: AsyncClient, session: dict, project_id: str, email: str, role: str
 ) -> dict:
-    """Invite a registered user and accept as that user, in a browser of their own."""
-    invited = await invite_member(client, session, project_id, email, role)
+    """Invite a registered user and accept as that user, in a browser of their own.
+
+    The API no longer gives out `reviewer`: such a member is stored as one from before that."""
+    legacy = role == "reviewer"
+    invited = await invite_member(
+        client, session, project_id, email, "researcher" if legacy else role
+    )
     async with AsyncClient(transport=client._transport, base_url=ORIGIN) as invitee:
         # The emailed code is read from the fake sender behind this client's app.
         emails = SimpleNamespace(emails=client._transport.app.state.email_sender)
@@ -50,7 +58,15 @@ async def add_member(
         assert signed_in.status_code == 200, signed_in.text
         accepted = await accept_invitation(invitee, signed_in.json()["data"], invited["id"])
         assert accepted.status_code == 200, accepted.text
-    return {**invited, "status": "active"}
+    if legacy:
+        async with client._transport.app.state.session_factory() as db:
+            await db.execute(
+                update(ProjectMembership)
+                .where(ProjectMembership.id == UUID(invited["id"]))
+                .values(role_code=role)
+            )
+            await db.commit()
+    return {**invited, "role": role, "status": "active"}
 
 
 MISSING = "00000000-0000-0000-0000-000000000000"

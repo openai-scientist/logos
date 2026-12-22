@@ -321,7 +321,7 @@ async def test_actions_that_move_authority_or_delete_ask_for_a_recent_sign_in(
         ("POST", f"/api/v1/tenants/{some}/members", {"email": "x@example.com"}),
         ("PUT", f"/api/v1/tenants/{some}/members/{some}/role", {"role": "admin"}),
         ("POST", f"{project}/members", {"email": "x@example.com", "role": "researcher"}),
-        ("PUT", f"{project}/members/{some}", {"role": "reviewer"}),
+        ("PUT", f"{project}/members/{some}", {"role": "researcher"}),
         ("DELETE", f"{project}/members/{some}", None),
         ("POST", f"{project}/transfer-ownership", {"new_owner_user_id": some}),
         (
