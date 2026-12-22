@@ -89,6 +89,23 @@ async def require_dataset_reader(
     return rights
 
 
+def _data_bytes(version: DatasetVersion) -> int:
+    """A file's size, or a package's resource files summed."""
+    if version.layout != "package":
+        return version.size_bytes
+    resources = (version.descriptor or {}).get("resources", [])
+    sizes = [entry.get("bytes") for entry in resources if isinstance(entry, dict)]
+    return sum(size for size in sizes if isinstance(size, int)) or version.size_bytes
+
+
+def _table_columns(version: DatasetVersion) -> int:
+    """The columns of the table studies read: a package's combined table when it combines."""
+    combined = (version.combine_summary or {}).get("columns")
+    if version.layout == "package" and isinstance(combined, list) and combined:
+        return len(combined)
+    return len(version.column_names or [])
+
+
 def _version_item(version: DatasetVersion) -> DatasetVersionItem:
     return DatasetVersionItem(
         id=str(version.id),
@@ -103,6 +120,8 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         sha256=version.sha256,
         row_count=version.row_count,
         column_names=version.column_names,
+        data_bytes=_data_bytes(version),
+        table_columns=_table_columns(version),
         source_type=version.source_type,
         source=version.source_details,
         sheet=version.sheet or "",

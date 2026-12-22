@@ -22,6 +22,20 @@ class DatasetVersionItem(BaseModel):
     sha256: str = Field(description="SHA-256 of the stored file, as lowercase hex.")
     row_count: int = Field(description="Data rows, not counting the header row.")
     column_names: list[str]
+    data_bytes: int = Field(
+        default=0,
+        description=(
+            "Bytes of the data: a file version's size, a package's resource files summed "
+            "(`size_bytes` of a package is its descriptor's)."
+        ),
+    )
+    table_columns: int = Field(
+        default=0,
+        description=(
+            "Columns of the table studies read: a file's, or a package's combined table when it "
+            "combines (`column_names` of a package are its primary resource's)."
+        ),
+    )
     source_type: Literal["upload", "connection", "public"]
     sheet: str = Field(
         default="",
