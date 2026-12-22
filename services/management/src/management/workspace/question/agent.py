@@ -70,6 +70,7 @@ from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
 from management.workspace.question import expectations, store
 from management.workspace.question.literature import literature_of
+from management.workspace.readable import short_levels
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 from management.workspace.run_scope import requested_run, studio_read
 
@@ -85,6 +86,7 @@ def _pinned_data_scope(workspace_id, run_id):
     finally:
         studio_read.reset(snapshot)
         requested_run.reset(selected)
+
 
 #: the stances a card may take
 STANCES: tuple[str, ...] = Stance.__args__  # type: ignore[attr-defined]
@@ -129,6 +131,72 @@ SOURCES = (
     "question_read_fulltext, and your source cards: what the studies say, quoted",
     "this Workspace's record: the purpose, the decisions at the stops, the questions",
 )
+
+
+#: How much of the data handoff question_read_data sends whole (characters of JSON, about 15k
+#: tokens). A larger package goes as a map of its parts, and read_input gives each part in full.
+PACKAGE_CHARS = 60_000
+#: How many items of one part the map keeps by name.
+PACKAGE_ITEMS = 40
+
+
+def _brief(item: Any) -> Any:
+    """An item of the package by what names it: its id, kind, columns and a short description."""
+    if not isinstance(item, dict):
+        text = str(item)
+        return text if len(text) <= 200 else f"{text[:200]}…"
+    kept = {k: item[k] for k in ("id", "kind", "check", "columns", "status", "part") if k in item}
+    for k in ("description", "text", "rule", "command"):
+        if isinstance(item.get(k), str):
+            kept[k] = item[k] if len(item[k]) <= 200 else f"{item[k][:200]}…"
+            break
+    return kept
+
+
+def _part(items: list[Any]) -> dict[str, Any]:
+    """One part of the package: how many items, the first ones by name, how many were left out."""
+    part: dict[str, Any] = {
+        "count": len(items),
+        "items": [_brief(i) for i in items[:PACKAGE_ITEMS]],
+    }
+    if len(items) > PACKAGE_ITEMS:
+        part["left_out"] = len(items) - PACKAGE_ITEMS
+    return part
+
+
+def fit_package(package: dict[str, Any]) -> dict[str, Any]:
+    """The package whole when it fits the model; otherwise each part by its items' ids, columns
+    and counts, with how many were left out, so the agent reads the parts it needs in full."""
+    if len(json.dumps(package, default=str)) <= PACKAGE_CHARS:
+        return package
+    fitted: dict[str, Any] = {
+        "whole": False,
+        "how_to_read": (
+            "The data handoff is too large to send at once. Each part below names its items; "
+            "read_input with the data handoff's input ref and a topic (dictionary, findings, "
+            "patterns, analyses, constraints, transformations) gives them in full."
+        ),
+    }
+    for key, value in package.items():
+        if key == "findings_by_kind" and isinstance(value, dict):
+            fitted[key] = {kind: _part(items) for kind, items in value.items()}
+        elif key == "mined" and isinstance(value, dict):
+            fitted[key] = _part(
+                [f"{name}: {str(found)[:160]}" for name, found in sorted(value.items())]
+            )
+        elif isinstance(value, list):
+            fitted[key] = _part(value)
+        else:
+            fitted[key] = value
+    return fitted
+
+
+def fit_leads(leads: Any) -> Any:
+    """The leads whole when they fit; otherwise how many, and the first ones by id and text."""
+    if len(json.dumps(leads, default=str)) <= PACKAGE_CHARS // 2:
+        return leads
+    items = leads.items() if isinstance(leads, dict) else enumerate(leads)
+    return _part([f"{name}: {str(text)[:160]}" for name, text in items])
 
 
 #: How many papers a search shows at once; the rest are read page by page (question_read_papers).
@@ -980,12 +1048,16 @@ def question_toolkit(context) -> list[ToolSpec]:
                     k: len((record.facts or {}).get(k) or [])
                     for k in ("analyses", "findings", "patterns")
                 },
-                "leads": data_view.leads(record),
-                "leads_unused": data_view.unused_leads(record),
-                "package": data_view.package_map(record),
+                "leads": fit_leads(data_view.leads(record)),
+                "leads_unused": fit_leads(data_view.unused_leads(record)),
+                "package": fit_package(data_view.package_map(record)),
                 "package_parts_unopened": data_view.unopened_parts(record),
                 "issues": [
-                    {"kind": i.kind, "columns": list(i.columns), "counts": i.counts}
+                    {
+                        "kind": i.kind,
+                        "columns": list(i.columns),
+                        "counts": short_levels(i.counts),
+                    }
                     for i in data.issues
                 ],
                 "skipped_checks": sorted(data.skipped),

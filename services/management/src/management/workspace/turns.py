@@ -56,6 +56,7 @@ from management.workspace.data.sandbox import OPEN_INSTRUCTIONS as OPEN_SANDBOX_
 from management.workspace.data.sandbox import DataSandbox, data_sandbox
 from management.workspace.exposure import EXPOSURE, OPEN, STRICT, TOOL_FINISHED, exposure, scope_of
 from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.readable import OBJECT_CHARS, fit_object
 from management.workspace.record import (
     CAUSATION,
     CORRELATION,
@@ -558,22 +559,24 @@ def read_input_tool(context: WorkspaceContext) -> ToolSpec:
         """Read a context ref (doc:, record:, input:…@version) or an object ID. In HWS a pinned
         DSW publication opens with a compact overview. Read dictionary, profile, findings,
         analyses, patterns, transformations, candidates, constraints, or exposure by topic.
-        Query narrows the topic and cursor reads its next page. Use topic=publication to read the
-        entire pinned object. Use also to read additional refs, with errors returned for each
-        unavailable item."""
+        Query narrows the topic and cursor reads its next page. topic=publication gives the pinned
+        object itself; one too large to read at once names the parts it leaves out. Use also to
+        read additional refs, with errors returned for each unavailable item."""
         if not also:
             data, ref = await one(object_id, topic, query, cursor)
-            return Result(data, refs=[ref])
+            return Result(fit_object(data), refs=[ref])
         read: dict[str, Any] = {}
         refused: dict[str, str] = {}
         refs = []
-        for name in dict.fromkeys([object_id, *also]):
+        names = list(dict.fromkeys([object_id, *also]))
+        share = max(8_000, OBJECT_CHARS // len(names))
+        for name in names:
             try:
                 data, ref = await one(name, topic if name == object_id else None, query, cursor)
             except Refused as error:
                 refused[name] = str(error)
                 continue
-            read[name] = data
+            read[name] = fit_object(data, share)
             refs.append(ref)
         return Result(
             {"objects": read, **({"refused": refused} if refused else {})},

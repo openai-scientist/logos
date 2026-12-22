@@ -13,8 +13,10 @@ id with the Workspace's mark; the core line is kept in ``payload.core``.
 from __future__ import annotations
 
 import json
+from collections import OrderedDict
 from typing import Any
 from uuid import UUID
+from weakref import WeakKeyDictionary
 
 from logos_agent import Refused
 from logos_data.objects import PhaseEntered, PhaseSummary, Stored
@@ -39,6 +41,7 @@ from management.core.errors import APIError
 from management.workspace import intake, kinds, objects, products
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import creation
+from management.workspace.readable import short_levels
 from management.workspace.record import (
     CAUSATION,
     CORE,
@@ -102,6 +105,55 @@ class QuestionRecord(MemoryRecord):
         return objects.ref(object_kind(item), selected, 1)
 
 
+#: Published handoffs kept in memory, by the id of their record. A handoff carries the facts of the
+#: whole data stage (megabytes for a large table) and every read of a question Run needs it several
+#: times; decoding and hashing it each time took seconds. A record is never changed once written.
+_HANDOFFS_KEPT = 4
+_handoffs: OrderedDict[UUID, StudyRecord] = OrderedDict()
+_manifests: WeakKeyDictionary[StudyRecord, dict[str, Any] | None] = WeakKeyDictionary()
+
+
+async def pinned_record(
+    db: AsyncSession, study_id: UUID, object_id: str, version: int
+) -> StudyRecord | None:
+    """``objects.creation`` for a pinned object, with a data handoff read once. Which record it is
+    is asked of the database every time, under the Run the request reads; only its content is
+    kept. The row is shared and detached: it is read, never written."""
+    found = (
+        await db.execute(
+            select(StudyRecord.id, StudyRecord.object_kind)
+            .where(
+                StudyRecord.study_id == study_id,
+                StudyRecord.object_id == object_id,
+                StudyRecord.version == version,
+            )
+            .order_by(StudyRecord.created_at.asc(), StudyRecord.seq.asc())
+            .limit(1)
+        )
+    ).first()
+    if found is None:
+        return None
+    if found.object_kind == "data.handoff" and found.id in _handoffs:
+        _handoffs.move_to_end(found.id)
+        return _handoffs[found.id]
+    row = await creation(db, study_id, object_id, version)
+    if row is not None and row.object_kind == "data.handoff" and row not in db.dirty:
+        db.expunge(row)
+        _handoffs[row.id] = row
+        while len(_handoffs) > _HANDOFFS_KEPT:
+            _handoffs.popitem(last=False)
+    return row
+
+
+def verified(row: StudyRecord) -> dict[str, Any] | None:
+    """``products.verified``, once for a handoff kept in memory; anything else is checked anew."""
+    if _handoffs.get(row.id) is not row:
+        return products.verified(row)
+    if row not in _manifests:
+        _manifests[row] = products.verified(row)
+    return _manifests[row]
+
+
 async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | None:
     """The data Workspace the question stage reads: the one whose object this Workspace pinned
     (a data handoff accepted through a link), the latest pin first. With no such pin, the
@@ -114,7 +166,7 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
         source = await db.get(Workspace, pinned.source_workspace_id)
         if source is None or source.kind != "data":
             continue
-        made = await creation(db, workspace.project_id, pinned.object_id, pinned.version)
+        made = await pinned_record(db, workspace.project_id, pinned.object_id, pinned.version)
         if made is not None and made.object_kind == "data.handoff":
             return source
         if fallback is None:
@@ -141,7 +193,7 @@ async def pinned_at(db: AsyncSession, workspace: Workspace, data: Workspace) -> 
     for pinned in reversed(await intake.inputs(db, workspace)):
         if pinned.source_workspace_id != data.id:
             continue
-        made = await creation(db, workspace.project_id, pinned.object_id, pinned.version)
+        made = await pinned_record(db, workspace.project_id, pinned.object_id, pinned.version)
         if made is not None:
             return made.seq
     return None
@@ -153,7 +205,7 @@ async def _pinned_handoff(
     for pin in reversed(await intake.inputs(db, workspace)):
         if pin.source_workspace_id != data.id:
             continue
-        row = await creation(db, workspace.project_id, pin.object_id, pin.version)
+        row = await pinned_record(db, workspace.project_id, pin.object_id, pin.version)
         if row is not None and row.object_kind == "data.handoff":
             return row
     return None
@@ -168,7 +220,7 @@ async def package_facts(
     builds them as its record stands up to the pin (``WorkspaceKind.facts``)."""
     made = await _pinned_handoff(db, workspace, data)
     if made is not None:
-        manifest = products.verified(made)
+        manifest = verified(made)
         payload = made.payload.get("data") or {}
         frozen = payload.get("facts")
         contract = payload.get("research_contract", {})
@@ -248,7 +300,7 @@ async def load(
     run = await intake.current(db, workspace)
     data = await data_workspace(db, workspace)
     made = None if data is None else await _pinned_handoff(db, workspace, data)
-    manifest = products.verified(made) if made is not None else None
+    manifest = verified(made) if made is not None else None
     pin_reason = None
     if run is not None and run.data["question_intake"]["mode"] == "dsw":
         binding = run.data.get("question_data") or {}
@@ -323,7 +375,7 @@ def read_facts(record: QuestionRecord, topic: str, query: str | None, cursor: in
             }
             for c in facts.get("columns", [])
         ],
-        "findings": facts.get("findings", []),
+        "findings": short_levels(facts.get("findings", [])),
         "transformations": facts.get("transformations", []) + facts.get("features", []),
         "candidates": facts.get("candidates", []),
         "patterns": facts.get("patterns", []),
