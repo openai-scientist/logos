@@ -35,7 +35,14 @@ from logos_agent import (
     ToolSpec,
     tool,
 )
-from logos_agent.events import FINISHED, PLAN_UPDATED, TOOL_STARTED, TURN_FINISHED, USAGE
+from logos_agent.events import (
+    FINISHED,
+    PLAN_UPDATED,
+    TOOL_STARTED,
+    TURN_FINISHED,
+    TURN_STARTED,
+    USAGE,
+)
 from logos_agent.events import VERSION as EVENTS_VERSION
 from logos_agent.framing import RULE as OUTSIDE_TEXT
 from logos_contract.language import DEFAULT_LANGUAGE, language_rule
@@ -1248,6 +1255,71 @@ class Turns:
         await running.runtime.cancel()
         await asyncio.gather(running.task, return_exceptions=True)
         return True
+
+
+async def interrupt_stale(app_state) -> int:
+    """End the turns an earlier start of the service left ``running``: no process runs them, so
+    their sessions refused every message and could not be cancelled either. Each gets the end it
+    never wrote, and its session takes a message again (``continuation`` briefs the next turn on
+    what was done) or waits for the decision it waited for. Called once, before any turn starts."""
+    async with app_state.session_factory() as db:
+        stale = (
+            await db.execute(
+                select(AgentSession.id, AgentSession.workspace_id, AgentSession.run_id).where(
+                    AgentSession.status == "running"
+                )
+            )
+        ).all()
+    ended = 0
+    for session_id, workspace_id, run_id in stale:
+        token = requested_run.set((workspace_id, run_id) if run_id else None)
+        try:
+            async with app_state.session_factory() as db:
+                closed = run_id is not None and await finished_run(db, workspace_id, run_id)
+            if closed:  # a closed run takes no more records: only its session is let go
+                requested_run.set(None)
+            async with study_writes(app_state, workspace_id) as db:
+                session = await db.scalar(
+                    select(AgentSession).where(AgentSession.id == session_id).with_for_update()
+                )
+                if session is None or session.status != "running":
+                    continue
+                session.status = "idle" if session.run_state is None else "waiting_approval"
+                rows = await db.scalars(
+                    select(StudyRecord)
+                    .where(
+                        StudyRecord.workspace_id == workspace_id,
+                        StudyRecord.kind.in_((TURN_STARTED, TURN_FINISHED)),
+                    )
+                    .order_by(StudyRecord.seq.desc())
+                    .limit(50)
+                )
+                mine = [r for r in rows if r.payload.get("turn_id") == session.turn_id]
+                if not closed and mine and mine[0].kind == TURN_STARTED:
+                    started = mine[0].payload
+                    await append_record(
+                        db,
+                        workspace_id,
+                        kind=TURN_FINISHED,
+                        payload={
+                            "v": EVENTS_VERSION,
+                            "type": TURN_FINISHED,
+                            "summary": FINISHED["interrupted"],
+                            "turn_id": session.turn_id,
+                            "role": started.get("role"),
+                            "model": started.get("model"),
+                            "status": "interrupted",
+                        },
+                        actor_kind="agent",
+                        actor_user_id=session.created_by,
+                        actor_label=f"{started.get('role')}:{started.get('model')}",
+                    )
+            ended += 1
+        except Exception as exc:  # one Workspace must not keep the service from starting
+            logger.warning("a stale turn was not ended: %s", type(exc).__name__)
+        finally:
+            requested_run.reset(token)
+    return ended
 
 
 def _failed(runtime: Runtime, turn_id: str | None, error: str) -> dict[str, Any]:

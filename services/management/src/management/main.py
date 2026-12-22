@@ -312,8 +312,12 @@ def create_app(
         await seed_on_start(app_session_factory, app.state)
         await seed_profiles(app_session_factory, app.state.secret_box)
         from management.explore.reports import interrupt_stale
+        from management.workspace.turns import interrupt_stale as interrupt_stale_turns
 
         await interrupt_stale(app_session_factory)
+        # nor is a turn of the studios still running
+        if stopped := await interrupt_stale_turns(app.state):
+            logger.info("ended %s agent turns left by an earlier start", stopped)
         # the sandboxes an earlier start left are held by no turn of this one
         held = sandbox_registry()
         LIVE_SANDBOXES.on_open, LIVE_SANDBOXES.on_close = held.opened, held.closed
