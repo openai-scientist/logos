@@ -1868,10 +1868,16 @@ def question_toolkit(context) -> list[ToolSpec]:
         replaces: str = "",
         test_json: str = "",
     ) -> Result:
-        """Propose a hypothesis for a question whose family takes them (describe takes none), as
-        the last link of a chain. ``form``: effect (a factor changes the outcome), performance
-        (a model predicts at least this well), structure (the data holds these groups or this
-        shape) or equivalence (two things differ by less than what matters).
+        """Propose a hypothesis for a question, as the last link of a chain. Every question holds
+        2 to 4, a main one and its rivals, a describe question too: what the description will
+        show, and a rival predicting a different pattern on the same rows. A theory rests on a
+        kept card with a checked quote; when no card explains the claim, cite the kept card that
+        best frames it (how the records are made, what the measure means, what the domain is
+        known to show) and say in the limits that no general theory is stated. Never leave a
+        question with no hypothesis to go on: the handoff refuses it.
+        ``form``: effect (a factor changes the outcome), performance (a model predicts at least
+        this well), structure (the data holds these groups or this shape) or equivalence (two
+        things differ by less than what matters).
         For an effect, associate or compare question, do not use ``performance`` to mean one
         treatment or learning method performs better: the handoff validator reserves it for
         predictive models. Select a form that accurately describes the claim: ``effect`` for a
@@ -2096,8 +2102,10 @@ def question_toolkit(context) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Withdraw a hypothesis")
     async def question_withdraw_hypothesis(hypothesis_id: str, reason: str) -> Result:
         """Withdraw one of your current hypotheses: a duplicate, or a draft you no longer hold
-        (to change one you still hold, propose its new version with ``replaces``). ``reason``:
-        why, in one sentence. It stays on the record, out of the current set."""
+        (to change one you still hold, propose its new version with ``replaces``). A draft whose
+        chain is incomplete (no theory grounded in a checked card) is repaired with ``replaces``,
+        not withdrawn: a question needs 2 to 4 hypotheses to be handed off. ``reason``: why, in
+        one sentence. It stays on the record, out of the current set."""
         made, refs = await run(
             lambda r, d: proposals.withdraw_hypothesis(r, hypothesis_id, reason, by)
         )
@@ -2382,6 +2390,12 @@ def question_toolkit(context) -> list[ToolSpec]:
         rivals. ``kind``: self_answerable (refused: look it up), method (you choose, as the
         recommended option; it does not wait, the researcher may change it), fact or value
         (options with their consequences, one recommended: the one you would take).
+        Before a fact, read what the data stage's handoff and the documents already show; when
+        they show the answer (customer identifiers or small geographic groups make identification
+        possible; a Data Card limited to description bounds the claim), say so in
+        ``context.seen``, give that answer first and recommend it, so the researcher confirms
+        what the evidence shows instead of guessing, and the critic has nothing to ask again.
+        Offer "I don't know" only where the evidence leaves the answer open.
         ``scope``: what the question is about; ``blocks``: the tools that wait if it is put
         off; ``detail``: the
         question explained in plain words (what is asked, why it matters, what each option
