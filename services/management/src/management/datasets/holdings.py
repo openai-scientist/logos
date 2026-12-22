@@ -65,14 +65,19 @@ async def holdings(db: AsyncSession, project_id: UUID) -> dict[str, Holding]:
             if not source.startswith(SOURCE_PREFIX):
                 continue
             entry = held.setdefault(source.removeprefix(SOURCE_PREFIX).partition("#")[0], Holding())
-            sealed = any(
-                s.get("raw_sha256") == version["raw_sha256"]
-                or s.get("tier1_sha256") == version["tier1_sha256"]
+            decided = [
+                s
                 for s in seals.get(scope, [])
-            )
-            if sealed:
+                if s.get("raw_sha256") == version["raw_sha256"]
+                or s.get("tier1_sha256") == version["tier1_sha256"]
+            ]
+            if any(s.get("method") != "none" for s in decided):
                 entry.sealed[workspace_id] = names[workspace_id]
                 entry.sealed_runs.add(scope)
+                continue
+            if decided:
+                # the researcher settled that no rows are kept aside: nothing is sealed, and no
+                # seal is still to come that the outcome would have to wait for
                 continue
             for o in outcomes.get(scope, []):
                 if version["id"] in (o.get("based_on") or []) and o.get("columns"):
