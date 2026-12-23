@@ -706,6 +706,13 @@ async def resend_project_invitation(
         raise APIError(409, "INVITE_NOT_PENDING", "This user is already a project member")
     if user.status == UserStatus.SUSPENDED:
         raise APIError(409, "USER_SUSPENDED", "A suspended user cannot be invited")
+    if membership.role_code == ProjectRole.REVIEWER:
+        raise APIError(
+            409,
+            "INVALID_STATE",
+            "The Reviewer role is no longer used. Cancel this invitation and invite them again.",
+            reason="M02.ROLE_RETIRED",
+        )
     if not invite_expired(membership):
         raise APIError(
             409, "INVITE_STILL_VALID", "The invitation can be sent again once it has expired"

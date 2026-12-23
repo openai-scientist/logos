@@ -347,3 +347,63 @@ async def test_an_invitation_from_someone_who_lost_the_right_to_invite_is_void(
     async with harness.factory() as db:
         row = await db.get(ProjectMembership, UUID(invitation["id"]))
         assert row.status == "revoked"
+
+
+async def as_reviewer(harness: Harness, membership_id: str) -> None:
+    """A Reviewer invitation can no longer be made; this is one stored before the role retired."""
+    async with harness.factory() as db:
+        await db.execute(
+            update(ProjectMembership)
+            .where(ProjectMembership.id == UUID(membership_id))
+            .values(role_code="reviewer")
+        )
+        await db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [False, True])
+async def test_an_old_reviewer_invitation_cannot_be_accepted(
+    harness: Harness, expired: bool
+) -> None:
+    async with harness.client() as pm, harness.client() as guest:
+        manager = await login(harness, pm, uid="pm", email="pm@example.com")
+        invited = await login(harness, guest, uid="guest", email="guest@example.com")
+        project = await create_project(pm, manager)
+        invitation = await invite_member(
+            pm, manager, project["id"], "guest@example.com", "researcher"
+        )
+        await as_reviewer(harness, invitation["id"])
+        if expired:
+            await expire(harness, invitation["id"])
+            again = await resend(pm, manager, project["id"], invitation["id"])
+            assert code(again) == (409, "INVALID_STATE")
+            assert again.json()["error"]["reason"] == "M02.ROLE_RETIRED"
+
+        refused = await accept_invitation(guest, invited, invitation["id"])
+        assert code(refused) == (409, "INVALID_STATE")
+        assert refused.json()["error"]["reason"] == "M02.ROLE_RETIRED"
+        assert "Project Manager" in refused.json()["message"]
+        assert code(await guest.get(f"{PROJECTS}/{project['id']}")) == (404, "NOT_FOUND")
+        assert await invitations(guest) == []
+    async with harness.factory() as db:
+        row = await db.get(ProjectMembership, UUID(invitation["id"]))
+        assert row.status == "revoked"
+        audit = await db.scalar(
+            select(AuditEvent).where(AuditEvent.action == "project.invite_voided")
+        )
+        assert audit.details["reason"] == "role_retired"
+
+
+@pytest.mark.asyncio
+async def test_an_old_reviewer_invitation_can_still_be_declined(harness: Harness) -> None:
+    async with harness.client() as pm, harness.client() as guest:
+        manager = await login(harness, pm, uid="pm", email="pm@example.com")
+        invited = await login(harness, guest, uid="guest", email="guest@example.com")
+        project = await create_project(pm, manager)
+        invitation = await invite_member(
+            pm, manager, project["id"], "guest@example.com", "researcher"
+        )
+        await as_reviewer(harness, invitation["id"])
+
+        declined = await answer(guest, invited, invitation["id"], "decline")
+        assert declined.status_code == 200, declined.text

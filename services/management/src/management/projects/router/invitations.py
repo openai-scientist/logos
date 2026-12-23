@@ -166,11 +166,21 @@ async def accept_invitation(
     prefix: str = Depends(api_prefix),
 ) -> ApiResponse[InvitationItem]:
     membership, project, inviter = await _locked_invitation(db, principal, membership_id)
-    if invite_expired(membership):
+    # A retired role cannot be taken up, expired or not: sending it again is refused too.
+    retired = membership.role_code == ProjectRole.REVIEWER
+    if invite_expired(membership) and not retired:
         raise APIError(
             409, "INVITE_EXPIRED", "The invitation has expired; ask for it to be sent again"
         )
     ensure_writable_project(project)
+    if retired:
+        await _void(db, request, principal, membership, "role_retired")
+        raise APIError(
+            409,
+            "INVALID_STATE",
+            "The Reviewer role is no longer used. Ask a Project Manager to invite you again.",
+            reason="M02.ROLE_RETIRED",
+        )
     # Checked under the project lock, so a policy saved meanwhile is the one applied.
     domains = (await effective_section(db, project.id, "access"))["domains"]
     if not email_domain_allowed(principal.user.email, domains):
@@ -181,19 +191,7 @@ async def accept_invitation(
         )
     # The invitation stands only while the person who sent it may still send it (EC-06).
     if not await _inviter_may_invite(db, membership, project):
-        membership.status = "revoked"
-        record_audit(
-            db,
-            actor_user_id=principal.user.id,
-            action="project.invite_voided",
-            resource_type="project_membership",
-            resource_id=membership.id,
-            project_id=project.id,
-            request_id=getattr(request.state, "request_id", None),
-            details={"reason": "inviter_lost_authority"},
-        )
-        await _answer(db, principal, membership, "invite_declined")
-        await db.commit()
+        await _void(db, request, principal, membership, "inviter_lost_authority")
         raise APIError(
             409,
             "INVALID_STATE",
@@ -216,6 +214,29 @@ async def accept_invitation(
     )
     await _answer(db, principal, membership, "invite_accepted")
     return ok(item, "Invitation accepted")
+
+
+async def _void(
+    db: AsyncSession,
+    request: Request,
+    principal: Principal,
+    membership: ProjectMembership,
+    reason: str,
+) -> None:
+    """Close an invitation that can never be accepted. Committed, so it outlasts the refusal."""
+    membership.status = "revoked"
+    record_audit(
+        db,
+        actor_user_id=principal.user.id,
+        action="project.invite_voided",
+        resource_type="project_membership",
+        resource_id=membership.id,
+        project_id=membership.project_id,
+        request_id=getattr(request.state, "request_id", None),
+        details={"reason": reason},
+    )
+    await _answer(db, principal, membership, "invite_declined")
+    await db.commit()
 
 
 async def _inviter_may_invite(
