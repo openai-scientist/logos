@@ -46,8 +46,6 @@ def test_a_causal_graph_is_acyclic_and_rests_on_citable_cards():
     record = MemoryRecord()
     question = record.append(_question())
     assert _exit(record, "synthesis")["related"] is False
-    with pytest.raises(ValueError, match="draws no causal graph"):
-        framing.draw(record, _question("associate"), [{"cause": "a", "effect": "b"}], by=PERSON)
     with pytest.raises(ValueError, match="cycle"):
         framing.draw(record, question, [{"cause": "a", "effect": "b"},
                                         {"cause": "b", "effect": "a"}], by=PERSON)  # fmt: skip

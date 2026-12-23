@@ -46,7 +46,7 @@ STEP_FIELDS: dict[str, tuple[str, ...]] = {
     "S1": ("level", "population", "intercurrent", "outcome", "primary_metric", "groups"),
     "S2": ("variables", "features"),
     "S3": ("missing_mechanism",),
-    "S4": ("arms",),
+    "S4": ("arms", "feature_sets"),
     "S5": ("sesoi_basis",),
     "S6": (),
     "S7": ("subgroups",),

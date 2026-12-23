@@ -176,28 +176,6 @@ row_kfold_groups = "Rows of the same unit would sit on both sides of a split (L3
 prediction_schemes_inference = "This question does not need predictions on new rows."
 single_holdout_small = "Too few rows: one held-out part gives a very wide error band."
 
-# --- tests by scheme ---------------------------------------------------------------------------
-
-[tests]
-repeated_kfold = "corrected_resampled_t"
-group_kfold = "corrected_resampled_t"
-rolling_origin = "spread_over_origins"
-rolling_origin_grouped = "spread_over_origins"
-sealed_part = "paired_bootstrap_on_sealed"
-registered = "registered_method_ci"
-describe = "design_based_ci"
-cluster = "bootstrap_stability"
-explore = "fdr_screen"
-
-[tests.why]
-corrected_resampled_t = "Folds share training rows, so a plain t-test understates the variance; the corrected test (Nadeau and Bengio 2003) does not."
-spread_over_origins = "Few time origins: report the difference at each origin and its spread; the confirmation decides."
-paired_bootstrap_on_sealed = "One scoring of the sealed rows; the bootstrap of the paired difference gives its interval."
-registered_method_ci = "The interval of the estimate from the registered method."
-design_based_ci = "An interval that follows the sampling design and its weights (Lumley 2010)."
-bootstrap_stability = "Cluster-wise stability under resampling (Hennig 2007)."
-fdr_screen = "Many relations are looked at: the false discovery rate is controlled (Benjamini and Hochberg)."
-
 [multiplicity]
 confirmation = "holm"
 exploration = "benjamini_hochberg"
@@ -254,6 +232,7 @@ random_forest = "RandomForest"
 gradient_boosting = "HistGradientBoosting"
 gradient_boosting_lags = "HistGradientBoosting"
 naive_last_value = "LastValue"
+constant = "Dummy"
 svm = "SVC|SVR"
 knn = "KNeighbors"
 kmeans = "KMeans"
@@ -262,10 +241,14 @@ gaussian_mixture = "GaussianMixture"
 # The small random search (tuning_budget settings per configuration, inner folds).
 [search_spaces.logistic_regression]
 C = [0.01, 0.1, 1.0, 10.0, 100.0]
+# The forest's search: the share of columns tried at a split and the leaf size are what tuning
+# changes most (Probst, Wright & Boulesteix 2019); more trees only steady the forest. Measured in
+# the sandbox (2 CPUs) on 27,000 rows and 25 columns: 300 trees and every column at a split took
+# 1,216 s for one origin's search, past the dry run's clock with 5 origins; this one takes 88 s.
 [search_spaces.random_forest]
-n_estimators = [100, 300]
+n_estimators = [100]
 min_samples_leaf = [1, 5, 20]
-max_features = ["sqrt", 0.5, 1.0]
+max_features = ["sqrt", 0.3]
 [search_spaces.gradient_boosting]
 learning_rate = [0.03, 0.1, 0.3]
 max_leaf_nodes = [15, 31, 63]
@@ -612,14 +595,6 @@ interval = "95% percentile interval of the paired difference over bootstrap draw
 source = "Efron & Tibshirani 1993"
 executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
 
-[estimators.spread_over_origins]
-name = "Comparison of configurations over a few origins"
-model = "Each configuration fitted on the rows before each origin only, every step that learns fitted there"
-contrast = "The primary metric on the rows after each origin; the difference to the one it is compared with at each origin, and their mean"
-interval = "The lowest and highest difference over the origins: a spread, not an interval of confidence and no test"
-source = "Hyndman & Athanasopoulos 2021"
-executed_as = "The run function in the sandbox and the platform's scorer, checked in the dry run"
-
 # --- the tables of the report (STROBE; Gamble et al. 2017) ------------------------------------------
 
 [tables.characteristics_groups]
@@ -801,22 +776,9 @@ continuous = ["residuals"]
 "validation.screening" = ["none", "subset_first"]
 "analysis.multiplicity" = ["holm", "benjamini_hochberg", "bonferroni"]
 
-# the tests a scheme allows; a plain t-test on folds is never one of them
-[deviations.tests]
-repeated_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
-group_kfold = ["corrected_resampled_t", "bayesian_correlated_t"]
-rolling_origin = ["spread_over_origins"]
-rolling_origin_grouped = ["spread_over_origins"]
-sealed_part = ["paired_bootstrap_on_sealed", "registered_method_ci"]
-none = ["registered_method_ci", "design_based_ci"]
-none_blind = ["registered_method_ci", "design_based_ci"]
-bootstrap_stability = ["bootstrap_stability"]
-exploration_part = ["fdr_screen"]
-
 [deviations.why]
 range = "Outside the range the field accepts for this setting."
 value = "Not one of the values the standard accepts for this setting."
-test = "Folds share training rows: a plain t-test understates the variance (Nadeau and Bengio 2003; Bouckaert and Frank 2004). Only tests that account for it are allowed."
 multiplicity = "With more than one comparison at confirmation, a correction is required."
 screening = "Screening configurations on a subset chooses on the data: it is for exploration only, and every configuration screened out still counts."
 

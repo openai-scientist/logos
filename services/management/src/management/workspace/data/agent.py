@@ -663,8 +663,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
         checked: list[tuple[ClassifyItem, list[dict[str, Any]] | str]] = []
         for item in items:
             try:
-                if not item.reason.strip():
-                    raise Refused("a classification needs its reason")
                 evidence: list[dict[str, Any]] | str = await evidenced(item.evidence_json)
                 if item.status in ("unknown", "signal") and not _looked(evidence):
                     raise Refused(
@@ -1826,8 +1824,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
             publish_revision_as,
         )
 
-        if not summary.strip():
-            raise Refused("say what the version did and the limits it carries")
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
             latest = await latest_revision(db, workspace)
@@ -1941,6 +1937,22 @@ GO_ON = (
     "instructions list them) or propose the next phase. End it only to wait for the researcher "
     "or once publication is requested."
 )
+#: What the model is told in auto mode when it answered in the handoff phase and nothing is
+#: published: a refusal it read is work left, not the end of the walk.
+HANDOFF_ON = (
+    "Auto mode: the study is at the handoff and no version is published yet. Do not end the "
+    "turn: repair what refused the handoff, record each finding you rechecked with "
+    "record_finding_recheck, ask the researcher with ask_researcher what only they hold (a fact "
+    "about a column, a choice), then request the handoff again."
+)
+
+
+async def _published(app_state, workspace_id: UUID) -> bool:
+    """Whether the latest Working Revision of the Workspace is published."""
+    async with app_state.session_factory() as db:
+        workspace = await db.get(Workspace, workspace_id)
+        latest = await latest_revision(db, workspace)
+        return latest is None or bool(await published_from_recipe(db, workspace, latest.number))
 
 
 #: What the model is told, once per set of blockers, when it answered in the handoff while
@@ -1983,10 +1995,13 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
     """What the model is told when it answered and a step or a feature it proposed has no
     request for the researcher: to ask for each now. In auto mode, before the handoff, to go on
     (``GO_ON``). In the handoff, once per set of open critique blockers, to clear them itself
-    (``BLOCKERS_OPEN``). None when nothing is left to do in the turn."""
+    (``BLOCKERS_OPEN``); told once, the turn may end on them. In auto mode, with nothing blocking
+    and no version published, to go on with the handoff (``HANDOFF_ON``). None when nothing is
+    left to do in the turn."""
     told: set[str] = set()
 
     async def blocked_handoff() -> str | None:
+        """The nudge for a new set of blockers, "" for a set already told, None for none."""
         if phase is None:
             return None
         now = phase()
@@ -1998,8 +2013,10 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
         except Exception:  # a nudge is advice: never fail the turn over it
             logger.warning("reading the open critique blockers failed", exc_info=True)
             return None
-        if found is None or found[0] in told:
+        if found is None:
             return None
+        if found[0] in told:
+            return ""
         told.add(found[0])
         return BLOCKERS_OPEN.format(listed=found[1])
 
@@ -2020,12 +2037,16 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
         if not asks:
             blocked = await blocked_handoff()
             if blocked is not None:
-                return blocked
+                return blocked or None
             if mode != "auto" or phase is None:
                 return None
             now = phase()
             now = await now if inspect.isawaitable(now) else now
-            return None if now is None or now.key == "handoff" else GO_ON.format(phase=now.key)
+            if now is None:
+                return None
+            if now.key != "handoff":
+                return GO_ON.format(phase=now.key)
+            return None if await _published(app_state, workspace_id) else HANDOFF_ON
         return (
             "You proposed these and did not decide them: "
             + "; ".join(asks)

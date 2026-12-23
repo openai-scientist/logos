@@ -42,7 +42,6 @@ from logos_question.data_view import (
     unused_leads,
 )
 from logos_question.feasibility import (
-    TIME_ORDERED,
     confirm_on,
     feasibility,
     issues_for,
@@ -61,7 +60,6 @@ from logos_question.phases import (
     open_blockers,
     publication_basis,
     resolutions,
-    sensitive_of,
     stopped_of,
     unreviewed,
 )
@@ -281,19 +279,6 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
 _SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "part", "command")
 
 
-def testable(h: Any, question: Question) -> bool:
-    """A hypothesis design can test as handed, whatever its question's family: it says what would
-    refute it, and which way it goes (its prediction, or its test plan's direction); a structure
-    (groups, a shape) has no direction, and a rival says instead how its prediction differs."""
-    if not h.refuted_if.strip():
-        return False
-    return (
-        direction_of(h) is not None
-        or h.form == "structure"
-        or (h.rival and bool(h.rival_prediction.strip()))
-    )
-
-
 def _standing(
     record: StudyRecord, h: Any, where: str, data: DataView | None = None
 ) -> dict[str, Any]:
@@ -486,12 +471,9 @@ def _critique(record: StudyRecord) -> dict[str, Any] | None:
     }  # fmt: skip
 
 
-def _unsound(
-    record: StudyRecord, chosen: Question, mine: list[Any], data: DataView | None
-) -> list[str]:
+def _unsound(record: StudyRecord, mine: list[Any]) -> list[str]:
     """What the design stage must never receive, whoever decided to hand on: a claim resting on a
-    card whose quote code did not find, or a column known only after the outcome used to predict
-    or cause it. Everything else the review or the readiness finds is handed on as a limitation."""
+    card whose quote code did not find. Everything else is handed on as a limitation."""
     cards = {c.id: c for c in current_cards(record)}
     used: list[str] = []
     for h in mine:
@@ -503,15 +485,6 @@ def _unsound(
         f"{r}: cited, but the source is no longer eligible"
         for r in sorted(set(used) - cards.keys() - evidence_ids(record).keys())
     ]
-    if data is not None:
-        for role in TIME_ORDERED.get(chosen.family, ()):
-            columns = {*chosen.targets.get(role, [])}
-            columns |= {c for h in mine for c in h.columns.get(role, [])}
-            problems += [
-                f"{c}: known only after the outcome, it cannot be a {role} column"
-                for c in sorted(columns)
-                if data.known_before.get(c) is False
-            ]
     return problems
 
 
@@ -575,20 +548,12 @@ def readiness(
     mine = [h for h in hypotheses if main and h.question == main[0].id]
     found = critique_of(record)
     state = critique_state(record)
-    untestable = [
-        f"{h.id} says neither which way it goes nor what refutes it"
-        for h in mine
-        if not testable(h, main[0])
-    ]
     repaired = bool(repair_note and found and found.state == "done" and found.basis_sha256)
     unread = unreviewed(record)
-    sensitive = sensitive_of(record)
     conditions = [
         _condition("chosen", len(main) == 1, "the main question is chosen",
                    "no main question is chosen"),
-        _condition("testable", bool(mine) and not untestable,
-                   "design can test each hypothesis handed",
-                   "; ".join(untestable) or "no hypothesis is handed"),
+        _condition("testable", bool(mine), "a hypothesis is handed", "no hypothesis is handed"),
         _condition("critique", state == "done" or (repaired and not unread),
                    "review and repairs recorded" if repaired else "this version was reviewed",
                    "the independent review did not read what is handed: "
@@ -596,9 +561,6 @@ def readiness(
         _condition("data", getattr(record, "data_handoff", None) is not None,
                    "the data stage's package is pinned",
                    "no data stage's package is pinned: design reads the data from it"),
-        _condition("ethics", sensitive is False or ethics.reviewed(record),
-                   "the ethics checklist is looked at again, or the study is not sensitive",
-                   "the ethics checklist is not looked at again"),
     ]  # fmt: skip
     reached = all(c["holds"] for c in conditions)
     return {
@@ -669,31 +631,8 @@ def handoff(
         )
     chosen = main[0] if main else None
     mine = [h for h in hypotheses if chosen and h.question == chosen.id]
-    if chosen is not None:
-        protocol = review.protocol(record)
-        if protocol and protocol.staged:
-            kept = {c.paper for c in current_cards(record) if c.included and c.paper}
-            if owed := screening.outstanding(record, protocol, kept):
-                round_name, papers = owed
-                raise HandoffRefused(
-                    f"the {round_name} assessment is still open for {len(papers)} reports"
-                )
-            coverage = review_work.progress(record, limit=1)["coverage"]
-            if coverage.get("needs_comparison"):
-                raise HandoffRefused("Compare the checked findings from independent studies.")
-            if coverage["state"] == "pending":
-                raise HandoffRefused(
-                    "the evidence extraction or recheck is still open. Read the review work "
-                    "and capture checked findings, or record the assessed scope if no report "
-                    "can support a synthesis."
-                )
-        weak = [f"{h.id}: {p}" for h in mine for p in chain_problems(h)]
-        if (
-            problems := set_problems(chosen, hypotheses)
-            + weak
-            + _unsound(record, chosen, mine, data)
-        ):
-            raise HandoffRefused("; ".join(problems))
+    if chosen is not None and (problems := _unsound(record, mine)):
+        raise HandoffRefused("; ".join(problems))
     reasons = {
         d.subject: d.reason  # type: ignore[attr-defined]
         for d in record.items(Decision)

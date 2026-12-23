@@ -13,13 +13,17 @@ class _Jobs:
         return []  # no proposed step or feature waits
 
 
-def _hanging(monkeypatch, phase_key: str, found):
+def _hanging(monkeypatch, phase_key: str, found, published=False):
     monkeypatch.setattr(data_agent, "jobs_of", lambda _state: _Jobs())
 
     async def blockers(*_args):
         return found
 
+    async def is_published(*_args):
+        return published
+
     monkeypatch.setattr(data_agent, "_blockers_text", blockers)
+    monkeypatch.setattr(data_agent, "_published", is_published)
     phase = lambda: SimpleNamespace(key=phase_key)  # noqa: E731
     return data_agent.hanging_of(None, None, None, "auto", phase)
 
@@ -36,8 +40,9 @@ async def test_open_blockers_in_the_handoff_are_named_once(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_nothing_is_told_without_blockers(monkeypatch):
-    assert await _hanging(monkeypatch, "handoff", None)() is None
+async def test_without_blockers_only_an_unpublished_handoff_goes_on(monkeypatch):
+    assert await _hanging(monkeypatch, "handoff", None, published=True)() is None
+    assert await _hanging(monkeypatch, "handoff", None)() == data_agent.HANDOFF_ON
 
 
 @pytest.mark.asyncio

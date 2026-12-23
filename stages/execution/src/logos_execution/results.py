@@ -19,6 +19,7 @@ import hashlib
 import json
 from typing import Any, Literal
 
+from logos_design import comparisons
 from logos_design.model import Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,6 +27,8 @@ from logos_execution.evidence import Evidence, bootstrap, corrected_t, registere
 from logos_execution.plan import Part, pairs
 
 Kind = Literal["comparison", "estimate", "stability"]
+#: the arm of a guess: what average precision a model with no skill scores on the same rows
+GUESS = "guess"
 
 
 class _M(BaseModel):
@@ -55,6 +58,8 @@ class Arm(_M):
     #: the mean over the folds, or the one score on the sealed rows
     value: float
     folds: int
+    #: the score of each fold, in the order of the splits (empty: one score)
+    by_fold: list[float] = Field(default=[], exclude_if=lambda v: not v)
 
 
 class Result(_M):
@@ -105,16 +110,29 @@ def _differences(folds: dict[str, Any], compared: str, reference: str, metric: s
 def _arms(scores: dict[str, Any], metrics: list[str], names: dict[str, str]) -> list[Arm]:
     """Each model's score in the primary metric and in every secondary one the plan locked."""
     out = []
+    configs = scores.get("configs") or {}
     for metric in metrics:
-        for config, folds in (scores.get("configs") or {}).items():
+        for config, folds in configs.items():
             got = [float(f[metric]) for f in folds or [] if f.get(metric) is not None]
             if got:
                 out.append(
                     Arm(
                         config=config, name=names.get(config, config), metric=metric,
                         value=sum(got) / len(got), folds=len(got),
+                        by_fold=got if len(got) > 1 else [],
                     )
                 )  # fmt: skip
+    # every configuration scores the same rows: the share of positives is read from the first
+    first = next(iter(configs.values()), None) or []
+    shares = [float(f["prevalence"]) for f in first if f.get("prevalence") is not None]
+    if shares:
+        out.append(
+            Arm(
+                config=GUESS, name="a guess (the share of positives)", metric="prevalence",
+                value=sum(shares) / len(shares), folds=len(shares),
+                by_fold=shares if len(shares) > 1 else [],
+            )
+        )  # fmt: skip
     return out
 
 
@@ -133,7 +151,16 @@ def read(
     names = _models(protocol)
     items: list[Item] = []
     missing: list[str] = []
-    if qtype in ("describe", "compare_groups"):
+    # the test the plan locked reads the sealed rows; the development rows are read with the
+    # test that fits their resampling (the same table Design wrote the plan from)
+    sealed = part == "sealed"
+    test = protocol.analysis.test if sealed else comparisons.test_for(qtype, False)
+    if why := comparisons.misfit(test, qtype, sealed):
+        missing.append(why)
+        reads = None
+    else:
+        reads = comparisons.TESTS[test].reads
+    if reads == "estimate":
         values = (scores.get("estimate") or {}).get("values")
         estimate = facts.get("estimate") or {}
         if not values or not (scores.get("estimate") or {}).get("finite"):
@@ -157,7 +184,7 @@ def read(
                     ),
                 )
             )  # fmt: skip
-    elif qtype == "cluster":
+    elif reads == "stability":
         for config, folds in (scores.get("configs") or {}).items():
             got = [f["stability"] for f in folds or [] if f.get("stability") is not None]
             if not got:
@@ -170,12 +197,12 @@ def read(
                     evidence=spread(got),
                 )
             )  # fmt: skip
-    elif qtype == "explore":
+    elif reads == "screen":
         missing.append(
             "A screen of many relations is not computed by Execution yet: its relations stay "
             "leads for a later confirmation."
         )
-    elif part == "sealed":
+    elif reads == "sealed":
         for found in scores.get("paired") or []:
             if found is None:
                 continue
@@ -191,18 +218,16 @@ def read(
             scored = any(i.compared == c and i.reference == r for i in items)
             if not scored and not any(m.startswith(f"{c} against {r}") for m in missing):
                 missing.append(f"{c} against {r}: no prediction to score on the sealed rows.")
-    else:
+    elif reads == "folds":
         folds = scores.get("configs") or {}
-        rolling = protocol.validation.scheme.startswith("rolling")
         ratio = _ratio(facts)
         for c, r in pairs(protocol):
             diffs = _differences(folds, c, r, metric or "")
             if len(diffs) < 2:
                 missing.append(f"{c} against {r}: fewer than two folds have the metric.")
                 continue
-            evidence = spread(diffs) if rolling else corrected_t(diffs, ratio)
-            where = f"over {len(diffs)} {'origins' if rolling else 'folds'}"
-            items.append(_comparison(c, r, metric, names, evidence, where))
+            evidence = corrected_t(diffs, ratio)
+            items.append(_comparison(c, r, metric, names, evidence, f"over {len(diffs)} folds"))
     failed = [c.get("id") for c in facts.get("configs") or [] if c.get("error")]
     for config in failed:
         missing.append(f"{config} ({names.get(config, config)}) stopped with an error.")

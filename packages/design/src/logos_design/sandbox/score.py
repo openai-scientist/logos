@@ -96,6 +96,8 @@ def score_config(config, truth):
             y = None
         else:
             names = PLAN["metrics"]
+            if PLAN.get("own_methods") and PLAN["kind"] == "binary":
+                names = list(dict.fromkeys([*names, "average_precision", "roc_auc"]))
             y = truth.loc[part["row"].to_numpy(), "y"].to_numpy(dtype=float)
         for name in names:
             try:
@@ -107,6 +109,9 @@ def score_config(config, truth):
             except Exception as error:  # noqa: BLE001 - one metric fails: its name says why
                 values[name] = None
                 values[f"{name}.error"] = type(error).__name__
+        if PLAN["kind"] == "binary" and y is not None and len(y):
+            # the share of positives in the fold: what a guess scores in average precision
+            values["prevalence"] = float(np.nanmean(y))
         folds.append({"repeat": int(repeat), "fold": int(fold), "n": int(len(part)), **values})
     return folds
 

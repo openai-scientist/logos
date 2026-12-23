@@ -123,6 +123,31 @@ def _models(p: Protocol) -> bool:
     return any(c.role != "estimate" for c in p.matrix)
 
 
+def _by_fold(arms: list) -> list[str]:
+    """Average precision fold by fold beside the share of positives of each fold, which is what a
+    guess scores: where the share moves from fold to fold, a mean over the folds hides it."""
+    out: list[str] = []
+    for member, part in dict.fromkeys((m, p) for m, p, _ in arms):
+        mine = [a for m, p, a in arms if (m, p) == (member, part) and a.by_fold]
+        guess = next((a for a in mine if a.metric == "prevalence"), None)
+        models = [a for a in mine if a.metric == "average_precision"]
+        if guess is None or not models:
+            continue
+        rows = [
+            [str(i), _number(share), *(_number(a.by_fold[i - 1]) if i <= len(a.by_fold) else "—"
+                                       for a in models)]
+            for i, share in enumerate(guess.by_fold, 1)
+        ]  # fmt: skip
+        out += [
+            f"{member} on the {part} rows, fold by fold: the share of positives is what a guess "
+            "scores in average precision, so each model is read against its own fold's share.",
+            "",
+            _table(["Fold", "Share of positives", *(a.name for a in models)], rows),
+            "",
+        ]
+    return out
+
+
 def _fork_row(f: ForkReading) -> list[str]:
     if f.posterior is not None:
         p = f.posterior
@@ -217,6 +242,7 @@ def render(
             "",
         ]
     out += ["## 3. Results, read by the rules", ""]
+
     out.append(
         _table(
             [
@@ -226,7 +252,7 @@ def render(
                 "Independent units",
                 "Level",
                 "Estimate",
-                "95% interval",
+                "Interval",
                 "Conclusion",
                 "p (adjusted)",
                 "Adjusted",
@@ -240,6 +266,7 @@ def render(
                     LEVEL_TEXT.get(r.level, r.level),
                     _number(r.decision.estimate) if r.decision else "—",
                     f"[{_number(r.decision.interval[0])}, {_number(r.decision.interval[1])}]"
+                    + " 95%"
                     if r.decision
                     else "—",
                     _concluded(r),
@@ -254,15 +281,25 @@ def render(
             ),
         )  # fmt: skip
     )
+
+    # only the methods behind a result above: a sealed bootstrap is named once the sealed rows ran
+    def _ran(part: str) -> bool:
+        return any(
+            r.part == part and (p := protocols.get(r.design)) is not None and _models(p)
+            for r in readings
+        )
+
     intervals = "; ".join(
         text
         for asked, text in (
             (
-                any(_models(p) for p in protocols.values()),
+                _ran("development"),
                 "a t interval over the folds, corrected for their overlapping training sets "
-                "(Nadeau & Bengio 2003), on the development rows; where the rows are read in "
-                "order, the lowest and highest of the few origins, which is no test; a paired "
-                "bootstrap over the independent units on the sealed rows",
+                "(Nadeau & Bengio 2003), on the development rows",
+            ),
+            (
+                _ran("sealed"),
+                "a paired bootstrap over the independent units on the sealed rows",
             ),
             (
                 any(not _models(p) for p in protocols.values()),
@@ -275,8 +312,9 @@ def render(
     out += [
         "",
         "A confirmation is a claim the plan allowed; an exploration is a lead for a later "
-        f"study. The interval is the 95% interval before the family's adjustment ({intervals}). "
-        "The conclusion is read from the tests after the adjustment, not from the interval: in "
+        "study. The interval is the 95% interval before the family's adjustment"
+        + (f" ({intervals}). " if intervals else ". ")
+        + "The conclusion is read from the tests after the adjustment, not from the interval: in "
         "the rule's order, the first whose adjusted p-value is under the level (beyond the "
         "margin: the difference exceeds it; within the margin: both one-sided tests against "
         "-margin and +margin, each on the two-sided scale, Schuirmann 1987; better or worse than "
@@ -343,6 +381,7 @@ def render(
             ),
             "",
         ]
+        out += _by_fold(arms)
     forks = list(forks)
     if forks:
         out += [

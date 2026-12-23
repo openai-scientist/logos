@@ -77,14 +77,6 @@ def test_the_strategy_states_the_part_the_split_and_what_was_known():
     assert s.declared
 
 
-def test_a_confirmation_without_the_declaration_or_the_margin_source_is_blocked():
-    filled = _gpa(known_before=None, sesoi_basis=None, sesoi_source=None)
-    blocking = {p.code for p in filled.problems if p.blocking}
-    assert {"EX-ED-26", "EX-ED-27"} <= blocking
-    explored = _gpa(level="exploration", known_before=None, sesoi_basis=None)
-    assert not {"EX-ED-26", "EX-ED-27"} & {p.code for p in explored.problems if p.blocking}
-
-
 def test_if_then_rules_follow_the_question_type():
     groups = [x.id for x in _gpa().protocol.if_then]
     models = [x.id for x in fill(bank_question(), bank_data(), bank_decisions()).protocol.if_then]
@@ -200,3 +192,16 @@ def test_several_comparisons_say_how_their_tests_are_adjusted():
     assert p.analysis.comparisons > 1 and p.analysis.multiplicity == "holm"
     assert "Holm's method" in (p.analysis.rule.family or "")
     assert "imbalance:class_weight" in p.validation.learned_in_fold
+
+
+def test_a_limit_with_no_predictor_to_drop_stays_a_limitation_and_is_no_fork():
+    data = gpa_data(
+        limitations=[
+            DataLimit(id="L1", kind="finding", text="Rare class", columns=[gpa_data().outcome]),
+            DataLimit(id="L2", kind="criterion", text="Unit of observation unknown"),
+        ]
+    )
+    filled = fill(gpa_question(), data, gpa_decisions(), aggregates=AGG)
+    assert not [f for f in filled.protocol.forks if f.id.startswith("limit:")]
+    assert filled.protocol.strategy is not None
+    assert {x.id for x in filled.protocol.strategy.limitations} == {"L1", "L2"}

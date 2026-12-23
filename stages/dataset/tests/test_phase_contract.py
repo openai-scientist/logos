@@ -12,20 +12,9 @@ from logos_data.record import MemoryRecord
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.context import UNDERSTANDING, settle_context
 from logos_dataset.dictionary import declare_one_row_per_case, propose_meaning
-from logos_dataset.phases import PLAN
 from logos_dataset.study import check
 from tests.bank_like import bank_like
 from tests.phasing import change, progress
-
-
-def test_the_agent_can_classify_evidence_where_it_is_found_without_approving_a_recipe():
-    in_survey = PLAN.tools_refused("survey")
-    assert "data_classify_finding" not in in_survey
-    assert "data_reject_finding" not in in_survey
-    assert "data_approve_step" in in_survey
-    assert "data_request_handoff" in in_survey
-    # an answer of timing changes no data: it is recorded in Explore, with no way back
-    assert "data_settle_timing" not in PLAN.tools_refused("explore")
 
 
 def _study(tmp_path, frame, outcome=None, seal="random:0.2") -> Cleaning:
@@ -257,9 +246,27 @@ def test_a_move_refused_on_the_minimum_names_each_condition_with_its_state_and_r
     assert "(pass:" not in str(refused.value) and "(na:" not in str(refused.value)
 
 
-def test_final_review_is_available_when_the_run_reaches_review():
-    from logos_dataset.phases import PLAN
+def test_a_finding_on_a_column_a_step_rewrote_is_its_consequence_not_new(tmp_path, monkeypatch):
+    # 999 taken out as missing in pdays: what the checks find in pdays afterwards (its spread,
+    # its drift) comes from that step, and is carried as its consequence
+    from logos_data.objects import Finding
+    from logos_dataset import verify as module
 
-    assert "run_final_review" in PLAN.tools_refused("survey")
-    assert "run_final_review" not in PLAN.tools_refused("verify")
-    assert "read_review_feedback" not in PLAN.tools_refused("handoff")
+    cleaning = _study(tmp_path, bank_like(n=400), outcome="y")
+    code = next(f for f in cleaning.findings() if f.kind == "end_code")
+    cleaning.classify(code.id, "error", "999 is not a number of days", "a")
+    step = cleaning.propose("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
+                            findings=[code.id], reason="never contacted", by="agent:a")  # fmt: skip
+    cleaning.approve(step.id, "ana", "the codebook")
+    found = module.findings_of
+
+    def with_drift(table, *args):
+        drift = Finding(check="drift", check_version="1", kind="drift", columns=["pdays"],
+                        based_on=[cleaning.version.id])  # fmt: skip
+        return [*found(table, *args), drift]
+
+    monkeypatch.setattr(module, "findings_of", with_drift)
+    result = module.verify(cleaning, cleaning.head())
+    rerun = next(c for c in result.conditions if c["name"] == "rerun")
+    assert [c["columns"] for c in rerun["consequences"]] == [["pdays"]]
+    assert not [f for f in rerun["new_unhandled"] if "pdays" in f["columns"]]

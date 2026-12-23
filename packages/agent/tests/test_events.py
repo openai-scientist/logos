@@ -394,6 +394,22 @@ async def test_a_refusal_is_on_the_record_in_the_words_the_model_read():
     assert finished["refusal"] == "refused: no paper p9 in the searches"
 
 
+async def test_the_same_refusal_again_says_another_try_changes_nothing():
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Review")
+    def run_review(scope: str) -> str:
+        """Run the review."""
+        raise Refused("the review of this question ran")
+
+    calls = [[function_call("run_review", {"scope": "all"}, call_id=f"r{i}")] for i in range(3)]
+    model = ScriptedModel([*calls, [assistant_message("ok")]])
+    record = MemoryRecord()
+    await make(model, [run_review], record=record).run("review it")
+    first, second, third = (f["refusal"] for f in record.of_type("tool.finished"))
+    assert first == "refused: the review of this question ran"
+    assert "refusal 2 of run_review" in second and "will not change it" in second
+    assert "refusal 3 of run_review" in third
+
+
 async def test_a_failed_tool_leaves_its_error_type_and_where_it_was_raised_never_its_message(
     caplog,
 ):

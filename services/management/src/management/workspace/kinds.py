@@ -40,6 +40,8 @@ class WorkspaceKind:
     #: its phases, declared on the shared engine (``logos_data.phase_plan.PhasePlan``): the
     #: kernel reads its criteria, readiness and moves from it; None: the kind has none yet
     plan: Any = None
+    #: whether even a complete forward move waits for the researcher's approval
+    approve_phase_moves: bool = False
     #: what a Workspace downstream reads of this one when no package of it is frozen yet:
     #: ``facts(db, workspace, until)``, built by this kind (the target never reads its record)
     facts: Callable[..., Any] | None = None
@@ -77,6 +79,7 @@ class WorkspaceKind:
     #: of this one, in the transaction that opens it
     run_opened: Callable[..., Any] | None = None
     instructions: str = ""
+    session_instructions: str | None = None
     #: what code counted in the open Run of the work a researcher may say they expect:
     #: ``counted(db, workspace)``, by setting of the catalogue
     counted: Callable[..., Any] | None = None
@@ -101,6 +104,7 @@ async def _question_completion(*args):
 def registry() -> dict[str, WorkspaceKind]:
     """Every kind, by name. The adapters are read here, once, so the kernel imports no kind."""
     from logos_dataset.phases import PLAN as DATA_PLAN
+    from logos_design.phases import PLAN as DESIGN_PLAN
     from logos_execution.phases import PLAN as EXECUTION_PLAN
     from logos_question.phases import PLAN as QUESTION_PLAN
 
@@ -113,7 +117,11 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.service import stale_after_defaults as data_stale_after_defaults
     from management.workspace.data.store import facts_of as data_facts
     from management.workspace.data.tools import data_toolkit
+    from management.workspace.design.agent import DESIGN_AGENT_INSTRUCTIONS
+    from management.workspace.design.agent import phase_access as design_phases
     from management.workspace.design.assistant import phase_reader as design_phase
+    from management.workspace.design.initiative import received as design_received
+    from management.workspace.design.initiative import turn_ended as design_turn_ended
     from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
     from management.workspace.execution.agent import EXECUTION_INSTRUCTIONS
     from management.workspace.execution.agent import phase_access as execution_phases
@@ -187,8 +195,14 @@ def registry() -> dict[str, WorkspaceKind]:
             "design",
             design_toolkit,
             {"execution": "design.handed"},
+            plan=DESIGN_PLAN,
+            phases=design_phases,
+            approve_phase_moves=True,
             session_phase=design_phase,
-            instructions=DESIGN_INSTRUCTIONS,
+            received=design_received,
+            turn_ended=design_turn_ended,
+            instructions=DESIGN_AGENT_INSTRUCTIONS,
+            session_instructions=DESIGN_INSTRUCTIONS,
         ),
         WorkspaceKind(
             "execution",

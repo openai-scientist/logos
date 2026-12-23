@@ -250,8 +250,13 @@ async def append_record(
     """Append one record to a Workspace's part of the Study Record, in ``db``'s transaction.
     The correlation and causation come from the request or turn running (``CORRELATION``,
     ``CAUSATION``); a writer that decided on a state it read checks it first (``expect``)."""
+    # populate_existing: a Workspace already in the session must be read again under the lock,
+    # or its cached ``last_seq`` hands out a sequence another writer took meanwhile
     workspace = await db.scalar(
-        select(Workspace).where(Workspace.id == workspace_id).with_for_update()
+        select(Workspace)
+        .where(Workspace.id == workspace_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if workspace is None:
         raise LookupError("workspace not found")

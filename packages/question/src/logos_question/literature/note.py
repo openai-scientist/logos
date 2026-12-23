@@ -81,18 +81,6 @@ def note_paper(
     if line is None:
         raise ValueError(f"criterion is a line of the protocol: one of {sorted(lines)}")
     line = criterion if criterion in lines else line
-    if keep != line.startswith("include"):
-        raise ValueError(
-            f"{line} is an {'exclusion' if keep else 'inclusion'} line: a paper kept names an "
-            "include line, one set aside an exclude line"
-        )
-    if keep and read == "title":
-        raise ValueError("a paper is kept on its abstract or its full text, not its title")
-    if keep and not (findings or no_finding.strip()):
-        raise ValueError(
-            "say what the paper found (findings, each with its passage) or why it gives nothing "
-            "usable for the question (no_finding)"
-        )
     if not protocol.staged:
         return _carded(record, paper, keep, lines[line], reason, by, findings, stance, appraisal)
     rounds = screening.ROUNDS[: screening.ROUNDS.index(read) + 1]

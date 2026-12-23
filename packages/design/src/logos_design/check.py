@@ -17,6 +17,7 @@ import re
 from importlib import resources
 from typing import Any
 
+from logos_design import own
 from logos_design.model import ConfigRun, DryRun, Finding, LeakItem, Protocol
 from logos_design.problems import Problem
 from logos_design.runfn import NO_PREPROCESSING, configs, returns, tuned
@@ -85,36 +86,21 @@ def content_hash(protocol: Protocol) -> str:
 
 
 def plan_hash(protocol: Protocol, run_sha: str) -> str:
-    """What a dry run is valid for: the Protocol without the researcher's statement and the
-    results of B5 and B6, and the run function. What only says how a result is read (the
-    diagnosis, the margins read with it, the readings, the figures, the family, the parts of the
-    analysis plan derived from the decisions) changes no line the dry run runs."""
-    body = protocol.model_dump(
-        mode="json",
-        exclude={
-            "statement",
-            "dry_run",
-            "critique",
-            "run_function_sha256",
-            "limits",
-            "choices",
-            "diagnosis",
-            "margins",
-            "readings",
-            "figures",
-            "family",
-            "missing",
-            "balance",
-            "e_value",
-            "sample_size",
-            "subgroups",
-            "tables",
-            "estimator",
-        },  # fmt: skip
-    )
-    rule = body.get("analysis", {}).get("rule", {})
-    rule.pop("family", None)  # how the rule is read with the family, as the family itself
-    text = json.dumps(body, sort_keys=True, separators=(",", ":")) + run_sha
+    """What a dry run is valid for: what the sandbox is sent (the plan, the columns of the data
+    version, the run function) and the few parts its report reads beside them. A decision that
+    only says how a result is read or why (the margin, the level, the rule, the reasons, the
+    rivals, the forks, the diagnosis) changes no line the dry run runs, so it keeps its dry run;
+    the critic still reads every change (``content_hash``)."""
+    body = {
+        "plan": plan(protocol),
+        "columns": columns(protocol),
+        "data": protocol.data.model_dump(mode="json"),
+        "standard": protocol.standard,
+        "outcome": protocol.decisions.outcome,
+        "sensitivity": protocol.analysis.sensitivity,
+        "external": protocol.question.external,
+    }
+    text = json.dumps(body, sort_keys=True, separators=(",", ":"), default=str) + run_sha
     return sha256(text)
 
 
@@ -187,6 +173,7 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "features": list(protocol.features),
         "time_by": list(v.time_by),
         "group_by": list(v.group_by),
+        **({"own_methods": sorted(own.names(protocol))} if own.names(protocol) else {}),
         "scheme": v.scheme,
         "folds": v.folds,
         "repeats": v.repeats,
@@ -197,6 +184,7 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "limit_splits": twin_splits(protocol) if dry else None,
         "configs": [
             {"id": c.id, "model": c.model, "steps": c.steps, "arm": c.arm}
+            | ({"columns": list(c.columns)} if c.columns else {})
             for c in protocol.matrix
             if c.role != "estimate"
         ],
@@ -210,7 +198,7 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
 # ---- the run function read as text --------------------------------------------------------------
 
 
-def static(source: str) -> list[Problem]:
+def static(source: str, *, declared_methods: bool = False) -> list[Problem]:
     """What the text of a run function may not do: read files or the process, import the
     metrics, or lack ``build`` (EX-ED-24)."""
     try:
@@ -258,6 +246,8 @@ def static(source: str) -> list[Problem]:
                 message="The run function must define build(config_id, seed).",
             )
         )
+    if declared_methods or any(isinstance(n, ast.Name) and n.id == "OWN" for n in ast.walk(tree)):
+        problems += own.source_problems(tree)
     return problems
 
 
@@ -292,11 +282,26 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
         if record is None:
             wrong(config.id, "the run function did not build this configuration.")
             continue
+        if config.columns and record.get("columns") != config.columns:
+            wrong(config.id, "the model read other columns than the set the Protocol names.")
+        for message in own.runtime_problems(protocol, config, record):
+            wrong(config.id, message)
         structure = record.get("structure")
         if structure is None:
             continue  # it failed before it was built: a failed run, not a mismatch
         model = wanted[config.id]["model"]
         steps = config.steps
+        own_steps = {
+            f"own_{part.removeprefix('own:')}" for part in steps if part.startswith("own:")
+        }
+        if config.model.startswith("own:"):
+            own_steps.add("model")
+        built_structure = structure
+        structure = [
+            part
+            for part in structure
+            if not own_steps.intersection(part.get("path", "").split("/"))
+        ]
         if record.get("unfitted") is False:
             wrong(
                 config.id,
@@ -340,7 +345,7 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
                 if "class_weight" in steps
                 else "the model weights the classes; the Protocol does not.",
             )
-        searched = _has(structure, "SearchCV")
+        searched = _has(built_structure, "SearchCV")
         if tuned(protocol, config) != searched:
             wrong(
                 config.id,
@@ -350,7 +355,9 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
                 else "the pipeline tunes settings the Protocol leaves at their defaults.",
             )
         if searched:
-            inner = next((p["params"].get("cv") for p in structure if "cv" in p["params"]), None)
+            inner = next(
+                (p["params"].get("cv") for p in built_structure if "cv" in p["params"]), None
+            )
             scheme = protocol.validation.scheme
             need = (
                 "TimeSeriesSplit"
@@ -364,7 +371,7 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
                     f"{need} (level 1).",
                 )
         seed = record.get("seed")
-        for part in structure:
+        for part in built_structure:
             given = part["params"].get("random_state", "absent")
             if given != "absent" and given != seed:
                 wrong(
@@ -372,6 +379,15 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
                     f"{part['class']} is seeded with {given}, not with the run's seed {seed}.",
                 )
                 break
+    sets = [c for c in protocol.matrix if c.columns]
+    for before, after in zip(sets, sets[1:], strict=False):
+        if not set(before.columns) < set(after.columns):
+            wrong(after.id, f"its columns do not hold {before.id}'s and add to them.")
+        if (before.model, before.steps) != (after.model, after.steps):
+            wrong(after.id, f"it differs from {before.id} in more than its columns.")
+    for c in sets:
+        if not set(c.columns) <= set(protocol.features):
+            wrong(c.id, "it reads a column that is not among the design's features.")
     return problems
 
 
@@ -461,7 +477,7 @@ def leakage(
         c
         for c in protocol.features
         if (found := protocol.data.column(c)) is not None
-        and (found.forbidden or found.measured_after_outcome or found.timing_open)
+        and (found.forbidden or found.measured_after_outcome)
     ]
     outcome = protocol.decisions.outcome or protocol.data.outcome
     if bad or (outcome and outcome in facts.get("features", [])):
@@ -598,7 +614,7 @@ def report(
                     + ".",
                 )
             )
-    mismatch = static(run_source) + (
+    mismatch = static(run_source, declared_methods=bool(own.names(protocol))) + (
         alignment(protocol, facts, s) if returns(protocol) != "platform_method" else []
     )
     if returns(protocol) == "platform_method":
@@ -613,6 +629,7 @@ def report(
                 )
             )
     leak = leakage(protocol, facts, s, mismatch)
+    own_leaks = own.twin_problems(protocol, scores)
     hashes = (scores or {}).get("hashes", {})
     verified = all(hashes.get(name) == sha256(body) for name, body in sent.items())
     if scores is not None and not verified:
@@ -637,6 +654,10 @@ def report(
     else:
         status = "passed"
     over = estimate > base["budget_seconds"]
+    if own_leaks:
+        status = "leak"
+    if over and own.names(protocol):
+        status = "failed"
     ran = twin_splits(protocol)
     note = (
         f"Run on {facts.get('rows', 0)} development rows with the outcome shuffled: the scores "
@@ -649,7 +670,7 @@ def report(
     )
     findings = [
         Finding(code=p.code, field=p.field, message=p.message, blocking=p.blocking)
-        for p in problems + mismatch
+        for p in problems + mismatch + own_leaks
     ]
     if over:
         findings.append(
@@ -659,7 +680,7 @@ def report(
                 message=f"Execution is estimated at {estimate / 60:.0f} minutes, over the "
                 f"{base['budget_seconds'] / 60:.0f} minutes budget: compare fewer arms, or "
                 "submit with a reason for the Project Manager to decide.",
-                blocking=False,
+                blocking=bool(own.names(protocol)),
             )
         )
     return DryRun(

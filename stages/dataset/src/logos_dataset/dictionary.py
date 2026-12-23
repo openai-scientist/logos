@@ -133,8 +133,6 @@ def _decoded(data: bytes) -> str:
 def extract_text(filename: str, data: bytes) -> str:
     """The text of a TXT, Markdown, HTML or PDF file; refused, with why, when there is none."""
     suffix = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if suffix not in SUFFIXES:
-        raise CleaningError(f"a document is one of {', '.join(SUFFIXES)}")
     if suffix == ".pdf":
         try:
             pages = PdfReader(io.BytesIO(data)).pages
@@ -293,8 +291,6 @@ SEAL_MIXES_PERIODS = "seal_mixes_periods"
 def declare_unit_unknown(cleaning: Cleaning, reason: str) -> Limitation:
     """Someone settled that what one row is cannot be established from the data or its sources:
     the understanding goes on, and every stage after reads that rows may repeat one case."""
-    if not reason.strip():
-        raise CleaningError("say why the unit cannot be established")
     known = [x for x in cleaning.limitations() if x.kind == UNIT_UNKNOWN]
     if known:
         return known[-1]
@@ -317,8 +313,6 @@ def declare_time_order(
     quoted from them). A seal by order keeps the order without saying where it comes from, so its
     constraint does not stand for this one. A random seal made before it now mixes periods: that
     limitation is written too."""
-    if not reason.strip():
-        raise CleaningError("say where the time order comes from")
     value: dict[str, Any] = {"reason": reason.strip(), "by": by}
     if evidence:
         value["evidence"] = [dict(e) for e in evidence]

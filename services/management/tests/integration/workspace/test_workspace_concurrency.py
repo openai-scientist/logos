@@ -7,6 +7,7 @@ under the Workspaces on it. Skipped without ``PLATFORM_POSTGRES_TEST_URL``."""
 import asyncio
 import json
 import logging
+import re
 from collections import Counter
 from types import SimpleNamespace
 
@@ -23,6 +24,7 @@ from tests.integration.db.test_postgres_invariants import postgres_harness  # no
 from tests.integration.workspace.helpers import (
     add_step,
     agent_session,
+    at_phase,
     approve_step,
     intake_of,
     phases_url,
@@ -42,6 +44,7 @@ class PerWorkspace(ScriptedModel):
     def __init__(self) -> None:
         super().__init__()
         self.scripts: dict[str, ScriptedModel] = {}
+        self.approved: set[str] = set()
 
     def script(self, name: str) -> None:
         # a later turn of the same Workspace asks for another feature: the same one is refused
@@ -72,6 +75,16 @@ class PerWorkspace(ScriptedModel):
 
     async def stream_response(self, system_instructions, input, *args, **kwargs):
         model = self._of(input)
+        # the runtime does not let a turn end on a proposal left undecided: it names the call,
+        # the model makes it once, and after the researcher's decision it answers
+        if not model._steps:
+            asked = re.findall(r"data_approve_feature\(feature_id=([\w-]+)\)", str(input))
+            new = [a for a in asked if a not in self.approved]
+            if new:
+                self.approved.add(new[-1])
+                model.enqueue([function_call("data_approve_feature", {"feature_id": new[-1]},
+                                             call_id=f"approve-{new[-1]}")])
+            model.enqueue([assistant_message("done")])
         async for event in model.stream_response(system_instructions, input, *args, **kwargs):
             yield event
 
@@ -141,24 +154,38 @@ async def _turn(harness, client, s, ws: dict, name: str) -> None:
     )
     assert started.status_code == 202, started.text
     turn_id = started.json()["data"]["turn_id"]
+    answered: set[str] = set()
     async with asyncio.timeout(120):
         while True:
-            ended = [
-                r.payload
-                for r in await records(harness, ws["id"])
-                if r.kind == "turn.finished" and r.payload.get("turn_id") == turn_id
-            ]
-            if ended:
+            rows = await records(harness, ws["id"])
+            ended = [r.payload for r in rows
+                     if r.kind == "turn.finished" and r.payload.get("turn_id") == turn_id]  # fmt: skip
+            if ended and ended[-1]["status"] == "waiting_approval":
+                # a proposed feature waits for the researcher in every mode: approve it as the
+                # screen does, and the turn goes on
+                pending = [r.payload["call_id"] for r in rows
+                           if r.kind == "approval.requested" and r.payload.get("turn_id") == turn_id
+                           and r.payload["call_id"] not in answered]  # fmt: skip
+                if pending:
+                    answered.update(pending)
+                    answer = await client.post(
+                        f"{s.base}/{ws['id']}/sessions/{session['id']}/approvals",
+                        json={"decisions": [{"call_id": c, "approve": True} for c in pending]},
+                        headers=s.headers,
+                    )
+                    assert answer.status_code == 202, answer.text
+            elif ended:
                 break
             await asyncio.sleep(0.05)
-    assert ended[0]["status"] == "done", ended[0]
+    assert ended[-1]["status"] == "done", ended[-1]
     tools = [
         r.payload["status"]
         for r in await records(harness, ws["id"])
         if r.kind == "tool.finished" and r.payload.get("turn_id") == turn_id
     ]
     said = [r.payload for r in await records(harness, ws["id"]) if r.kind == "tool.finished"]
-    assert tools == ["ran"] * 3, said[-3:]
+    # the three calls, and the approval when the feature was new to the Workspace
+    assert tools[:3] == ["ran"] * 3 and set(tools) == {"ran"}, said[-4:]
 
 
 async def _open(client, s, ws: dict, version_id: str) -> None:
@@ -170,12 +197,20 @@ async def _open(client, s, ws: dict, version_id: str) -> None:
     assert answer.status_code == 201, answer.text
 
 
+async def _ready(client, s, ws: dict, version_id: str) -> None:
+    """The checks and the seal: what a Workspace needs before it can verify and publish."""
+    base = f"{s.base}/{ws['id']}/data"
+    await _job(client, base, "checks", dataset_version_id=version_id, outcome="y", positive="yes")
+    await _job(client, base, "seal", method="tail_by_order", fraction=0.2)
+
+
 async def _work(harness, client, s, ws: dict, version_id: str, name: str) -> None:
     """The checks, the seal, a turn of the agent, one step proposed and approved, and the reads
     the screen makes."""
     base = f"{s.base}/{ws['id']}/data"
     await _job(client, base, "checks", dataset_version_id=version_id, outcome="y", positive="yes")
     await _job(client, base, "seal", method="tail_by_order", fraction=0.2)
+    await at_phase(harness, ws["id"], "treat")  # a feature is the work of Treat
     await _turn(harness, client, s, ws, name)
     proposed = await add_step(
         harness, client, s, ws, kind="to_missing", columns=["pdays"],
@@ -325,8 +360,10 @@ async def test_workspaces_on_one_version_are_told_when_it_is_superseded_or_withd
                        dataset_version_id=newest["id"], outcome="y", positive="yes")  # fmt: skip
             await _job(client, f"{s.base}/{ws['id']}/data", "seal",
                        method="tail_by_order", fraction=0.2)  # fmt: skip
+            await at_phase(harness, ws["id"], "treat")
         again = await workspace(client, s, name="again")
         await _open(client, s, again, newest["id"])
+        await _ready(client, s, again, newest["id"])
         _, _, third = await asyncio.gather(
             _turn(harness, client, s, c, "gamma"),
             _turn(harness, client, s, d, "delta"),
@@ -364,11 +401,13 @@ async def test_a_withdrawal_while_a_publication_supersedes_the_same_version_hold
         dataset, intake = await _version(client, s, 3, "raced")
         first = await workspace(client, s, name="first")
         await _open(client, s, first, intake)
+        await _ready(client, s, first, intake)
         v1 = await _publish(harness, client, s, first)
         on_it, newer = [await workspace(client, s, name=n) for n in ("on_it", "newer")]
         await _open(client, s, on_it, v1["id"])
         # a sibling of v1, not its child: no foreign key holds v1 while v2 is written
         await _open(client, s, newer, intake)
+        await _ready(client, s, newer, intake)
 
         telling = lifecycle.tell
         arrived: list[asyncio.Event] = [asyncio.Event(), asyncio.Event()]

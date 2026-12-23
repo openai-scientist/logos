@@ -9,13 +9,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from typing import Any
 
 from logos_design.model import Protocol
 from logos_design.problems import Problem, blocking
-
-_NUMBER = re.compile(r"-?\d+(?:[.,]\d+)?")
 
 
 def lock_hash(protocol: Protocol) -> str:
@@ -24,53 +21,17 @@ def lock_hash(protocol: Protocol) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _mentions_number(text: str, number: float) -> bool:
-    for found in _NUMBER.findall(text):
-        try:
-            if abs(float(found.replace(",", ".")) - number) < 1e-9:
-                return True
-        except ValueError:
-            continue
-    return False
-
-
 def statement_problems(protocol: Protocol) -> list[Problem]:
-    """The researcher's statement must say when they will conclude what: it names the primary
-    metric and the smallest difference, or says there is none."""
-    text = (protocol.statement or "").strip()
-    if len(text) < 30:
-        return [
-            Problem(
-                code="BR-ED-11",
-                field="statement",
-                message="Write in your own words when you will conclude what (at least one "
-                "sentence): 'I will conclude … if …; I will report it as inconclusive if …'.",
-            )
-        ]
-    problems = []
-    metric = protocol.analysis.primary_metric
-    if (
-        metric
-        and metric.replace("_", " ") not in text.lower().replace("_", " ")
-        and metric not in text
-    ):
-        problems.append(
-            Problem(
-                code="BR-ED-11",
-                field="statement",
-                message=f"Name the primary metric ({metric.replace('_', ' ')}) in your statement.",
-            )
+    """A statement of when the study will conclude what must exist; the agent may draft it."""
+    if (protocol.statement or "").strip():
+        return []
+    return [
+        Problem(
+            code="BR-ED-11",
+            field="statement",
+            message="Write when you will conclude what: 'I will conclude … if …'.",
         )
-    sesoi = protocol.decisions.sesoi
-    if sesoi is not None and not _mentions_number(text, sesoi):
-        problems.append(
-            Problem(
-                code="BR-ED-11",
-                field="statement",
-                message=f"Name the smallest difference that matters ({sesoi:g}) in your statement.",
-            )
-        )
-    return problems
+    ]
 
 
 def submit_problems(

@@ -56,17 +56,13 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         assert chosen.json()["data"]["main"] is True
 
         owed = await client.get(f"{base}/handoff")
-        assert owed.status_code == 422 and "2 to 4 hypotheses" in owed.text, owed.text
+        assert owed.status_code == 200 and "holds no hypothesis" in owed.text, owed.text
 
         # the phases go in order, each once its minimum holds
         skip = await client.post(
             phases_url, json={"to": "literature", "summary": "framed"}, headers=s.headers
         )
         assert skip.status_code == 422 and "goes on to" in skip.text, skip.text
-        early = await client.post(
-            phases_url, json={"to": "question", "summary": "framed"}, headers=s.headers
-        )
-        assert early.status_code == 422 and "its minimum is open" in early.text, early.text
         for stop, choice in (("goal", "decide where to call"), ("sensitive", "no")):
             said = await client.post(
                 f"{base}/decisions", json={"stop": stop, "subject": "study", "choice": choice},
@@ -192,9 +188,6 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
             "family": "effect",
             "targets": {"exposure": ["pdays"], "outcome": ["y"]},
         }
-        # the domain is not confirmed: only describe, explore or structure questions
-        refused = await post("/questions", effect, status=422)
-        assert refused is None
         await post("/purpose", {"use": "decide where to call", "if_a": "call", "if_b": "Call"})
         frame = await phase("context")
         assert frame["warnings"] and frame["purpose"]["same_action"] is True
@@ -286,10 +279,6 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         assert by_id[read["id"]]["verification"] == "verified"
         assert by_id[hypothesis["id"]]["type"] == "inference"
         assert registry["counts"]["by_type"]["literature"] == 1
-        # a question holds 2 to 4 hypotheses: one alone does not stand
-        assert {e["key"]: e["met"] for e in (await phase("hypothesis"))["exit"]}[
-            "standing"
-        ] is False
         await post("/hypotheses", {**body, "statement": "Recency only marks clients who were "
                                    "already keen: it adds nothing once past campaigns are held",
                                    "rival": True, "chain": chain,

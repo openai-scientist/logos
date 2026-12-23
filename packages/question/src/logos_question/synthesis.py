@@ -106,8 +106,6 @@ def extract(
     if source is None:
         selection = decisions[(paper_id, eligible)]
         criterion = screening.criteria(protocol)[selection.criterion]
-        if criterion not in protocol.include:
-            raise ValueError("Confirm the eligibility decision with an inclusion criterion.")
         source = review.screen(
             record,
             cards.card(

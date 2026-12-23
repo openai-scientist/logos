@@ -128,12 +128,23 @@ class Outcome(_Doc):
     horizon: str | None = Field(default=None, description="When the outcome is read")
 
 
+class ColumnSet(_Doc):
+    """One set of columns of a comparison of nested sets (``Decisions.feature_sets``)."""
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    label: str = Field(min_length=1, max_length=80)
+    columns: list[str] = Field(min_length=1)
+
+
 class Contrast(_Doc):
     """What is compared: two groups, models or arms of one factor, components of a pipeline."""
 
-    kind: Literal["groups", "models", "arms", "components", "none"]
+    kind: Literal["groups", "models", "arms", "components", "feature_sets", "none"]
     groups: Groups | None = None
     arms: list[str] = Field(default=[], description="Arms of the standard, such as model:svm")
+    sets: list[ColumnSet] = Field(
+        default=[], description="Nested sets of columns one model reads, smallest first"
+    )
     text: str = Field(min_length=3, description="The comparison in plain words")
 
 
@@ -533,7 +544,7 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
     words (the population, the events, what they knew) go into the decisions; the hypothesis
     stage's suggestions (the smallest difference, a metric not offered) stay proposals the
     researcher uses or not (BR-ED-15)."""
-    from logos_design.model import Decisions, VariableAnswer
+    from logos_design.model import Decisions, FeatureSet, VariableAnswer
 
     h = doc.hypothesis(hid)
     assert h is not None
@@ -563,6 +574,9 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
         primary_metric=metric,
         groups=h.contrast.groups,
         arms=list(h.contrast.arms),
+        feature_sets=[FeatureSet(**c.model_dump()) for c in h.contrast.sets]
+        if h.contrast.kind == "feature_sets"
+        else [],
         variables=variables if h.question_type == "compare_groups" else [],
         population=h.population.text,
         intercurrent=list(h.intercurrent),

@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_design import dag as causal
+from logos_design import own
 from logos_design.model import (
     Ceiling,
     Config,
@@ -111,12 +112,26 @@ def estimand(
                 f"{', '.join(adjust_for)} (as if both groups had the population's distribution of "
                 "them), with its 95% interval"
             )
+    elif d.feature_sets and any(c.columns for c in matrix):
+        model = next(c.model for c in matrix if c.columns)
+        shown: list[str] = []
+        before: list[str] = []
+        for f in d.feature_sets:
+            added = [c for c in f.columns if c not in before]
+            shown.append(f"{f.label} ({'+ ' if before else ''}{', '.join(added)})")
+            before = f.columns
+        exposure = f"The columns {model.replace('_', ' ')} reads: " + "; ".join(shown)
+        contrast = (
+            "Each set minus the one before it, on the same folds; the smallest minus the "
+            "constant baseline"
+        )
+        summary = _folds_summary(metric, validation)
     elif qtype == "ablation":
         exposure = "Each component of the full pipeline, removed one at a time"
         contrast = "The pipeline without the component minus the full pipeline"
         summary = _folds_summary(metric, validation)
     elif qtype == "compare_methods":
-        arms = [a.label if (a := s.arm(x)) else x for x in d.arms]
+        arms = [a.label if (a := own.arm(d, s, x)) else x for x in d.arms]
         exposure = "The arms compared: " + (", ".join(arms) if arms else "none chosen yet")
         contrast = "Each pair of arms, on the same folds"
         summary = _folds_summary(metric, validation)
@@ -183,11 +198,6 @@ def _folds_summary(metric: str | None, v: Validation) -> str:
             "models fitted on every development row, with a paired bootstrap interval. The "
             f"differences over the {planned} development folds are a lead read before it; the "
             "two are never combined"
-        )
-    if v.scheme.startswith("rolling"):
-        return (
-            f"The difference in {metric or 'the metric'} at each of {planned} origins, its mean "
-            "and its spread over them, which is no test"
         )
     return (
         f"The mean over {planned} test folds of the difference in {metric or 'the metric'}, with "
@@ -299,15 +309,6 @@ def variables(
                 if name in validation.group_by
                 else "Orders the rows in time: the past trains, the future tests.",
             )
-        elif c.timing_open and question.question_type in PREDICTIVE:
-            row = VariableRow(
-                column=name,
-                use="excluded",
-                timing="open",
-                by="data_stage",
-                ground="The data stage could not say when it was measured: left out until that "
-                "is answered.",
-            )
         else:
             row = VariableRow(
                 column=name,
@@ -371,7 +372,15 @@ def split_text(v: Validation) -> str:
             f"{v.folds}-fold cross-validation by {', '.join(v.group_by)}: a unit stays on one side"
         )
     if s.startswith("rolling"):
-        return f"{v.origins} rolling origins in time order by {', '.join(v.time_by)}"
+        # with no time column, the data stage's rule to keep the order is the order of the file
+        order = f"by {', '.join(v.time_by)}" if v.time_by else "of the rows in the file"
+        text = f"{v.origins} rolling origins in time order {order}"
+        if v.tuning != "none":
+            text += (
+                "; settings are tuned only on the rows before each origin, on inner splits in "
+                "the same order, so no test row is seen before it is scored"
+            )
+        return text
     if s == "sealed_part":
         return "One estimate on the sealed rows, read once"
     if s == "none_blind":
@@ -415,18 +424,16 @@ def forks(
             )
         )
     for x in data.limitations:
-        cols = [c for c in x.columns if c in used]
-        if x.columns and not cols:
+        # a fork drops the predictors the limit is on; a limit with no such column (on the
+        # outcome, the rows or the study) names no change to run and stays a limitation
+        cols = [c for c in x.columns if c in used and c != data.outcome]
+        if not cols:
             continue
         found.append(
             Fork(
                 id=f"limit:{x.id}",
                 name=f"Without the limit {x.id}",
-                change=(
-                    f"Repeat the main analysis without {', '.join(cols)}."
-                    if cols
-                    else "Repeat the main analysis with this limit handled the other way."
-                ),
+                change=f"Repeat the main analysis without {', '.join(cols)}.",
                 why=f"The data stage kept a limit on these data: {x.text}",
                 source="limitation",
             )
@@ -473,11 +480,7 @@ def rivals(question: QuestionFacts, data: DataFacts) -> tuple[list[Rival], list[
     # open: adjusting for an outcome's descendant, or restricting on it, cannot tell a rival apart
     # (Kapoor & Narayanan 2023; Tennant et al. 2021). A negative control outcome is read as an
     # outcome, so it only needs to exist.
-    names = {
-        c.name
-        for c in data.columns
-        if not (c.forbidden or c.measured_after_outcome or c.timing_open)
-    }
+    names = {c.name for c in data.columns if not (c.forbidden or c.measured_after_outcome)}
     outcomes = {c.name for c in data.columns}
     specs = (question.hypothesis or {}).get("rivals") or [
         {"statement": r, "check": {"kind": "none"}} for r in question.rivals

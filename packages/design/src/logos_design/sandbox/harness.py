@@ -248,6 +248,53 @@ def predicted(est, X):
     return np.asarray(est.predict(X), dtype=float)
 
 
+def own_pipeline(runfn, config, estimator, seed):
+    """Verify declared factories and their actual place in the unfitted pipeline."""
+    from joblib import hash as parameter_hash
+    from sklearn.pipeline import Pipeline
+
+    ids = [x[4:] for x in (config["model"], *config["steps"]) if x.startswith("own:")]
+    checks = {}
+    root = estimator.estimator if hasattr(estimator, "cv") else estimator
+    for ident in ids:
+        issues = checks[ident] = []
+        factory = getattr(runfn, "OWN", {}).get(ident)
+        if not callable(factory):
+            issues.append("no factory in OWN")
+            continue
+        generated = factory(seed)
+        if fitted(generated):
+            issues.append("the factory came fitted at build")
+        params = generated.get_params(deep=True)
+        if parameter_hash(params) != parameter_hash(factory(seed).get_params(deep=True)):
+            issues.append("unstable parameters when built twice with the same seed")
+        alternate = factory(seed + 1).get_params(deep=True)
+        seeded = [key for key in params if key.split("__")[-1] == "random_state"]
+        if any(params[key] != seed or alternate.get(key) != seed + 1 for key in seeded):
+            issues.append("the factory did not propagate the supplied random seed")
+        if not isinstance(root, Pipeline):
+            issues.append("the method is not in the fold Pipeline")
+            continue
+        is_model = config["model"] == "own:" + ident
+        part = root.steps[-1][1] if is_model else root.named_steps.get("own_" + ident)
+        if type(part).__name__ == "InFoldSMOTE":
+            part = part.estimator
+        if type(part) is not type(generated) or (
+            parameter_hash(part.get_params(deep=True)) != parameter_hash(params)
+        ):
+            issues.append("the fold Pipeline does not contain the declared factory's estimator")
+        elif fitted(part):
+            issues.append("the actual fold step was already fitted")
+    return checks
+
+
+def _fit(estimator, X, y, units):
+    if units is not None and hasattr(estimator, "cv"):
+        estimator.fit(X, y, groups=units)
+    else:
+        estimator.fit(X, y)
+
+
 def run_models(y, frame, out):
     import importlib.util
 
@@ -267,23 +314,30 @@ def run_models(y, frame, out):
     out["features"] = list(frame.columns)
     for config in PLAN["configs"]:
         record = {"id": config["id"], "folds": 0, "seconds": 0.0}
+        # a configuration of a comparison of sets of columns reads its own set only
+        X = frame[config["columns"]] if config.get("columns") else frame
+        record["columns"] = list(X.columns)
         rows = []
         for repeat, fold, seed, train, test in every:
             try:
+                tick = time.perf_counter()
                 est = runfn.build(config["id"], seed)
                 if "structure" not in record:
                     record["unfitted"] = not fitted(est)
                     record["structure"] = describe(est)
                     record["seed"] = seed
-                tick = time.perf_counter()
+                if PLAN.get("own_methods"):
+                    checks = record.setdefault("own", {})
+                    for ident, issues in own_pipeline(runfn, config, est, seed).items():
+                        checks.setdefault(ident, []).extend(issues)
                 if PLAN["question_type"] == "cluster":
-                    a = est.fit(frame.iloc[train]).predict(frame)
+                    a = est.fit(X.iloc[train]).predict(X)
                     est2 = runfn.build(config["id"], seed)
-                    b = est2.fit(frame.iloc[test]).predict(frame)
+                    b = est2.fit(X.iloc[test]).predict(X)
                     rows.append(
                         pd.DataFrame(
                             {
-                                "row": np.arange(len(frame)),
+                                "row": np.arange(len(X)),
                                 "repeat": repeat,
                                 "fold": fold,
                                 "value": a,
@@ -293,19 +347,30 @@ def run_models(y, frame, out):
                     )
                 else:
                     keep = ~np.isnan(y[train])
-                    fit_x, fit_y = frame.iloc[train[keep]], y[train[keep]]
+                    fit_x, fit_y = X.iloc[train[keep]], y[train[keep]]
                     if PLAN["kind"] == "binary":
                         fit_y = fit_y.astype(int)
-                    if units is not None and hasattr(est, "cv"):
-                        est.fit(fit_x, fit_y, groups=units.iloc[train[keep]].to_numpy())
-                    else:
-                        est.fit(fit_x, fit_y)
+                    fit_units = units.iloc[train[keep]].to_numpy() if units is not None else None
+                    _fit(est, fit_x, fit_y, fit_units)
                     test = test[~np.isnan(y[test])]
-                    value = predicted(est, frame.iloc[test])
+                    value = predicted(est, X.iloc[test])
                     rows.append(
                         pd.DataFrame({"row": test, "repeat": repeat, "fold": fold, "value": value})
                     )
                 record["seconds"] += time.perf_counter() - tick
+                if (
+                    PLAN.get("mode") == "dry"
+                    and PLAN["question_type"] != "cluster"
+                    and record.get("own")
+                    and not record["folds"]
+                ):
+                    again = runfn.build(config["id"], seed)
+                    targets = y[train[keep]].astype(fit_y.dtype)
+                    _fit(again, X.iloc[train[keep]], targets, fit_units)
+                    replayed = predicted(again, X.iloc[test])
+                    if not np.allclose(value, replayed, rtol=1e-10, atol=1e-12):
+                        for issues in record["own"].values():
+                            issues.append("the same seed did not reproduce the twin predictions")
                 record["folds"] += 1
             except Exception as error:  # noqa: BLE001 - one configuration fails, the rest run
                 record["error"] = {"error": type(error).__name__, "where": where(error)}

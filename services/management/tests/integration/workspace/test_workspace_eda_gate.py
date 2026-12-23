@@ -82,13 +82,6 @@ async def test_no_route_names_a_relation_to_the_outcome_before_a_prediction(harn
         waiting = data["handoff/questions"]
         assert waiting and all(q["withheld"] and q["column"] is None for q in waiting)
         assert data["handoff"]["open_questions"] == []
-        timing = next(
-            c
-            for x in data["progress"]["readiness"]["levels"]
-            for c in x["conditions"]
-            if c["name"] == "timing_answered"
-        )
-        assert f"{len(waiting)} timing questions open" in timing["why"]
 
         opened = await client.post(
             f"{base}/eda/outcome", json={"expected": ["duration"]}, headers=s.headers

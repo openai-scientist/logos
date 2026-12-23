@@ -18,9 +18,8 @@ from logos_question import (
 )
 from logos_question.data_view import DataView, evidence_ids, package_ids
 from logos_question.falsification import PAIRS, falsification, pair
-from logos_question.families import HYPOTHESES
 from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question
-from logos_question.phases import THREATENED, current_hypotheses, current_questions
+from logos_question.phases import current_hypotheses, current_questions
 
 
 def questions(record: StudyRecord) -> list[Question]:
@@ -241,11 +240,6 @@ def name_threats(
     rivals: list[str],
 ) -> Question:
     """What else could explain the answer of a question (``threats``) and the rival theories."""
-    question = find(record, question_id)
-    if question.family not in THREATENED:
-        raise ValueError(f"a {question.family} question has no rival explanation to name")
-    if not threats and not rivals:
-        raise ValueError("name at least one threat or rival")
     return revise_question(record, data, question_id, threats=threats, rivals=rivals)
 
 
@@ -326,7 +320,6 @@ def new_hypothesis(
     unit, so no one words the refutation to fit; without one, the writer states it.
     ``replaces``: the id of a current hypothesis of the question this one is a new version of."""
     question = find(record, question_id)
-    most = HYPOTHESES[question.family][1]
     held = [h for h in hypotheses(record) if h.question == question_id]
     replaced = None
     if replaces := fields.pop("replaces", None):
@@ -337,19 +330,8 @@ def new_hypothesis(
                 f"replace one of {[h.id for h in held]}"
             )
         held = [h for h in held if h.id != replaces]
-    if len(held) >= most:
-        raise ValueError(
-            f"a {question.family} question holds at most {most} hypotheses: "
-            f"revise one of {[h.id for h in held]} with replaces instead of adding another"
-        )
     if candidate := fields.pop("candidate", None):
         fields = _grown_from(record, question_id, candidate, fields)
-    chain = fields.get("chain")
-    if isinstance(chain, dict) and not str(chain.get("theory", "")).strip() and not candidate:
-        raise ValueError(
-            "state the theory the hypothesis comes from, or grow it from an exploratory "
-            "candidate of the question (candidate_id)"
-        )
     if not str(fields.get("statement") or "").strip():
         raise ValueError("a hypothesis states what it expects (statement)")
     grounds = list(fields.pop("grounds", None) or [])

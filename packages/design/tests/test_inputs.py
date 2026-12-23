@@ -182,7 +182,7 @@ def test_a_valid_adjustment_set_holds_against_the_diagram():
     assert not any(p.code == "EX-ED-30" for p in filled.problems)
 
 
-def test_an_adjustment_that_leaves_a_backdoor_open_is_blocked_at_confirmation():
+def test_an_adjustment_that_leaves_a_backdoor_open_is_reported():
     _, question, data, decisions, _ = _design(gpa_input())
     without = [v for v in decisions.variables if v.column != "nganh"]
     filled = fill(
@@ -194,7 +194,7 @@ def test_an_adjustment_that_leaves_a_backdoor_open_is_blocked_at_confirmation():
     check = filled.protocol.dag_check
     assert check is not None and not check.valid
     found = [p for p in filled.problems if p.code == "EX-ED-30"]
-    assert found and found[0].blocking and "nganh" in check.problems[0]
+    assert found and "nganh" in check.problems[0]
 
 
 def test_a_rival_with_a_check_becomes_a_robustness_fork():
@@ -308,3 +308,19 @@ def test_the_question_stage_validates_against_this_schema():
 
     copy_path = Path(__file__).parents[2] / "question/src/logos_question/design-input.schema.json"
     assert json.loads(copy_path.read_text(encoding="utf-8")) == schema()
+
+
+def test_a_contrast_of_nested_sets_of_columns_starts_the_design_with_them():
+    sets = [
+        {"id": "set_1", "label": "Work", "columns": ["gio_lam"]},
+        {"id": "set_2", "label": "Work and income", "columns": ["gio_lam", "thu_nhap_gd"]},
+    ]
+    contrast = {"kind": "feature_sets", "text": "each set against the smaller", "sets": sets}
+    parsed = DesignInput.model_validate(gpa_input(contrast=contrast))
+    decisions, _ = prefilled(parsed, "H1", ["mean_difference"])
+    assert [(f.id, f.columns) for f in decisions.feature_sets] == [
+        ("set_1", ["gio_lam"]),
+        ("set_2", ["gio_lam", "thu_nhap_gd"]),
+    ]
+    plain, _ = prefilled(DesignInput.model_validate(gpa_input()), "H1", ["mean_difference"])
+    assert plain.feature_sets == []

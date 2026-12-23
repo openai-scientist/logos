@@ -228,6 +228,15 @@ class Intercurrent(_Strict):
     note: str = Field(default="", max_length=400)
 
 
+class FeatureSet(_Strict):
+    """One set of columns a model reads, in a comparison of nested sets: each set holds the one
+    before it and adds columns, the same model and steps reading each."""
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    label: str = Field(min_length=1, max_length=80)
+    columns: list[str] = Field(min_length=1)
+
+
 class ForkOff(_Strict):
     """A robustness check the researcher leaves out, with the reason."""
 
@@ -245,6 +254,16 @@ class SubgroupAnswer(_Strict):
     column: str = Field(min_length=1, max_length=120)
     reason: str = Field(min_length=3, max_length=600)
     direction: str = Field(default="", max_length=300)
+
+
+class OwnMethod(_Strict):
+    """One declared model or in-fold step outside the standard."""
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    kind: Literal["model", "step"]
+    label: str = Field(min_length=1, max_length=120)
+    learns: bool
+    why: str = Field(min_length=3, max_length=2000)
 
 
 class Decisions(_Strict):
@@ -275,16 +294,23 @@ class Decisions(_Strict):
     forecast: float | None = Field(default=None, ge=0.01, le=0.99, exclude_if=_none)
     # step 7: the robustness checks the researcher leaves out
     forks_off: list[ForkOff] = Field(default=[], exclude_if=_empty)
+    #: a comparison of methods over nested sets of columns, smallest first (one model)
+    feature_sets: list[FeatureSet] = Field(default=[], exclude_if=_empty)
     #: Why values are missing, as the researcher reads it (Sterne et al. 2009), with the reason.
     missing_mechanism: MissingMechanism | None = Field(default=None, exclude_if=_none)
     missing_reason: str | None = Field(default=None, max_length=1200, exclude_if=_none)
     #: Subgroups declared before any result (at most three), each with its reason and direction.
     subgroups: list[SubgroupAnswer] = Field(default=[], max_length=3, exclude_if=_empty)
 
+    own_methods: list[OwnMethod] = Field(default=[], exclude_if=_empty)
+    own_method_confirmations: dict[str, str] = Field(default={}, exclude_if=_empty)
+
     @model_validator(mode="after")
     def _sesoi_or_unknown(self) -> Decisions:
         if self.sesoi is not None and self.sesoi_unknown:
             raise ValueError("a smallest difference and 'I don't know' cannot both be given")
+        if len({m.id for m in self.own_methods}) != len(self.own_methods):
+            raise ValueError("each own method needs a unique ID")
         return self
 
 
@@ -318,6 +344,8 @@ class Config(_Strict):
     steps: list[str] = []
     arm: str | None = None
     role: Literal["baseline", "compared", "reference", "estimate"]
+    #: the columns this configuration reads, of ``Protocol.features``; none: every one
+    columns: list[str] = Field(default=[], exclude_if=_empty)
 
 
 class Validation(_Strict):

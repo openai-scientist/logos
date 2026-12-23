@@ -42,7 +42,6 @@ def test_missing_values_are_counted_and_the_mechanism_is_asked_above_five_percen
     assert m is not None and m.largest == 0.12 and m.rows[0].column == "thu_nhap_gd"
     assert m.primary == "complete_case"  # what the registered method runs
     assert m.sensitivity and m.limit  # filled values run beside it; the limit is stated
-    assert _codes(found)["EX-ED-33"] is True  # blocking at confirmation
     assert any(r.id == "missing_limit" for r in found.protocol.readings)
 
 
@@ -142,7 +141,6 @@ def test_more_parameters_need_more_rows_and_too_few_rows_are_named():
     assert many.parameters > few.parameters and many.required > few.required
     short = _bank(50)
     assert not short.protocol.sample_size.enough
-    assert "EX-ED-35" in _codes(short)
     assert any(r.id == "sample_short" for r in short.protocol.readings)
 
 

@@ -4,26 +4,18 @@
   data lacks (no data, an unknown domain, a readiness of exploration). Each lowering says why. A
   causal claim needs an ``effect`` question and either a quoted random assignment or a causal
   diagram a person with the expertise reviewed.
-- **Roles**: a question fills the roles of its family with columns of the data version.
 - **Look**: a hypothesis is ``after`` when the ledger holds a look at any of its columns; it is
   computed, so it cannot be declared ``before``.
-- **Hypotheses**: as many as the family allows; when there are any, exactly one is not a rival.
-- **Chain**: a hypothesis is the last link of a chain of reasoning: a theory with a checked
-  source, a mechanism, and a prediction code can refute on a pair of columns. Without the chain
-  it is a question, not a hypothesis. A rival says how its prediction differs.
+- **Hypotheses**: at least one when the family tests something.
 - **Meaning**: a chosen question changed in what it asks needs a person's decision.
 """
 
 from __future__ import annotations
 
 from logos_question.data_view import DataView
-from logos_question.falsification import PAIRS
 from logos_question.families import (
     CEILING,
-    FORMS,
     HYPOTHESES,
-    REQUIRED_ROLES,
-    WITHOUT_DOMAIN,
     weaker,
 )
 from logos_question.objects import Decision, Hypothesis, Question
@@ -82,29 +74,12 @@ def question_problems(question: Question, data: DataView | None) -> list[str]:
 
 
 def type_problems(question: Question, data: DataView | None) -> list[str]:
-    """What the question's type asks of the data and the data does not give: the columns of the
-    roles its family needs, columns the data version has, a domain known for any family that
-    reads meaning into columns, and no column the data stage found to be the unit in a role."""
+    """What the data does not give: every column the question names is in the data version."""
     problems = []
     if data is not None and data.version is not None:
-        for role in REQUIRED_ROLES[question.family]:
-            if not question.targets.get(role):
-                problems.append(f"a {question.family} question names the {role} column(s)")
         named = {c for cols in question.targets.values() for c in cols}
         if unknown := sorted(named - data.columns):
             problems.append(f"these columns are not in the data version: {unknown}")
-        units = {c for c, role in data.roles.items() if role == UNIT_ROLE}
-        for role, cols in question.targets.items():
-            if wrong := sorted(units & set(cols)):
-                problems.append(
-                    f"{wrong} is the unit the data stage found (rows of one unit belong "
-                    f"together), not a {role}: say it in the question's unit and split by it"
-                )
-        if not data.domain_known and question.family not in WITHOUT_DOMAIN:
-            problems.append(
-                "the domain is not known: only describe, explore or structure questions until "
-                "a person confirms it"
-            )
     return problems
 
 
@@ -193,56 +168,21 @@ def against_pilot(hypothesis: Hypothesis) -> list[str]:
 
 
 def chain_problems(hypothesis: Hypothesis) -> list[str]:
-    """What the hypothesis's chain of reasoning lacks; empty when every link is there."""
+    """What the hypothesis's chain of reasoning lacks, handed on as a limitation."""
     chain, problems = hypothesis.chain, []
     if chain is None:
-        problems.append(
-            "no chain of reasoning (theory -> mechanism -> prediction): without it this is a "
-            "question, not a hypothesis"
-        )
+        problems.append("no chain of reasoning (theory -> mechanism -> prediction)")
     elif not chain.theory_grounds:
         problems.append("the theory cites no kept card with a checked quote")
-    if hypothesis.rival and not hypothesis.rival_prediction.strip():
-        problems.append("a rival says how its prediction differs from the main hypothesis")
-    return problems
-
-
-def hypothesis_problems(hypothesis: Hypothesis, data: DataView | None) -> list[str]:
-    """What keeps ``hypothesis`` from standing: its chain, and its label must be its looks'."""
-    problems = chain_problems(hypothesis)
-    if hypothesis.form not in FORMS:
-        problems.append(f"the form is one of {list(FORMS)}, not {hypothesis.form!r}")
-    if not labelled(hypothesis, data):
-        problems.append(
-            f"the look is {hypothesis.look} (looks {hypothesis.looked}), not as the ledger has it"
-        )
     return problems
 
 
 def set_problems(question: Question, hypotheses: list[Hypothesis]) -> list[str]:
-    """Whether the hypotheses of ``question`` are as many as its family allows."""
+    """Whether ``question`` holds at least one hypothesis, the one thing its family tests."""
     mine = [h for h in hypotheses if h.question == question.id]
-    least, most = HYPOTHESES[question.family]
-    problems = []
-    if not least <= len(mine) <= most:
-        where = f": propose them on {question.id} ({question.text[:120]!r})" * (len(mine) < least)
-        problems.append(
-            f"a {question.family} question holds {least} to {most} hypotheses, not {len(mine)}"
-            + where
-        )
-    if question.family in PAIRS and (scored := [h.id for h in mine if h.form == "performance"]):
-        problems.append(
-            f"{scored} predict how well a model does: that answers a predict question (target, "
-            f"predictors), not a {question.family} question of its columns; propose the "
-            "question as predict and choose it"
-        )
-    if mine and sum(not h.rival for h in mine) != 1:
-        problems.append(
-            "one hypothesis is the main one; the others are rivals: "
-            f"{[(h.id, 'rival' if h.rival else 'main') for h in mine]}; revise one with replaces "
-            "(rival true or false), or withdraw a duplicate with question_withdraw_hypothesis"
-        )
-    return problems
+    if len(mine) < HYPOTHESES[question.family][0]:
+        return [f"a {question.family} question holds no hypothesis: propose one on {question.id}"]
+    return []
 
 
 def corrected(decisions: list[Decision]) -> set[str]:

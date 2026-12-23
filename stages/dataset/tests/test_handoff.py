@@ -67,6 +67,25 @@ def test_a_column_known_after_the_outcome_is_handed_on_as_forbidden(tmp_path):
     assert "forbidden_column" not in _kinds(handoff.handoff(cleaning))
 
 
+def test_open_timing_questions_are_handed_on_as_a_limitation_that_names_their_columns(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    _related_finding(cleaning, "duration")
+
+    def limit(document):
+        return [x for x in document["limitations"] if x["kind"] == handoff.TIMING_OPEN]
+
+    before = handoff.handoff(cleaning)
+    assert handoff.schema_errors(before) == []
+    [carried] = limit(before)
+    assert carried["columns"] == [q["column"] for q in before["open_questions"]]
+    assert "duration" in carried["columns"] and "duration" in carried["text"]
+
+    for q in handoff.timing_questions(cleaning):
+        handoff.answer_timing(cleaning, q["column"], q["column"] != "duration", "documented", "an")
+    assert limit(handoff.handoff(cleaning)) == []
+
+
 def test_answers_and_views_are_refused_when_they_break_the_rules(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
@@ -276,13 +295,6 @@ def test_relations_to_the_outcome_are_withheld_until_a_prediction_opens_the_char
     assert "duration" not in text and finding.id not in text and "p = " not in text
     document = handoff.handoff(cleaning, gated=True)
     assert document["open_questions"] == []
-    timing = next(
-        c
-        for x in document["readiness"]["levels"]
-        for c in x["conditions"]
-        if c["name"] == "timing_answered"
-    )
-    assert timing["holds"] is False and str(len(hidden)) in timing["why"]
     assert finding.id not in json.dumps(document)
 
     _open_the_chart(cleaning, ["duration"])

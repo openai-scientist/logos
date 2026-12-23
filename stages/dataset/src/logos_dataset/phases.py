@@ -1,6 +1,5 @@
 """The phases of the data Workspace, eight of the work and the handoff, on the phase engine
-every kind shares, done in order: each marks its minimum (``MINIMUM``) and the agent tools that
-do its work (``TOOLS``).
+every kind shares, done in order: each marks its minimum (``MINIMUM``).
 
 The criteria are the data core's own (``handoff.EXITS``, read by ``handoff._rows``): this module
 declares them on ``logos_data.phase_plan`` with what each phase is worth, who does what in it,
@@ -134,67 +133,25 @@ HINTS: dict[str, str] = {
     "published": "Publish a version made from this recipe.",
 }
 
-#: The exit conditions each phase cannot be left forward without (``Exit.minimum``): the
-#: phases are done in order, and these hold before the next one opens.
+#: The exit conditions each phase cannot be left forward without (``Exit.minimum``): the phases
+#: are done in order, and each leaves only with the work that gives it its value; every other
+#: condition is carried as a limitation.
 MINIMUM: dict[str, tuple[str, ...]] = {
     "choose": ("data_version",),
-    "intake": ("layer_read", "seal_decided", "order_read"),
-    "understand": (
-        "columns_read",
-        "unit_settled",
-        "context_settled",
-        "outcome_decided",
-        "timing_read",
-    ),
-    "survey": ("checks_ran", "coverage"),
+    "intake": ("layer_read", "seal_decided"),
+    "understand": ("columns_read", "unit_settled", "outcome_decided"),
+    "survey": ("checks_ran",),
     "diagnose": ("classified",),
     "treat": ("decided", "none_pending", "rebuilt"),
-    "explore": ("patterns_checked", "patterns_assessed", "metric_settled"),
+    "explore": ("patterns_checked",),
     "verify": ("verified", "critique"),
     "handoff": ("published",),
 }
-#: The agent tools that write each phase's outputs and decisions (``Phase.tools``): refused while
-#: the study is in another phase, so the record is made in order. Looking, reading and computing
-#: are never refused: the columns, the documents, the findings, the EDA, a Skill, the sandbox,
-#: mining, a look at the outcome, the multiverse, the verification each stay open in every phase,
-#: and each look is recorded in the look ledger and lowers the claim when it is early.
-TOOLS: dict[str, tuple[str, ...]] = {
-    "choose": ("data_choose", "data_intake"),
-    # the order of the rows decides which seal fits, so it may be settled here already
-    "intake": ("data_seal", "data_declare_time_order"),
-    "understand": (
-        "data_propose_meaning", "data_extract_from_document", "data_settle_context",
-        "data_confirm_role", "data_settle_timing", "data_declare_one_row_per_case",
-        "data_declare_unit_unknown", "data_declare_time_order", "data_declare_no_outcome",
-        "data_declare_positive_class",
-    ),
-    "survey": ("data_add_finding", "data_add_range_check"),
-    "diagnose": ("data_add_finding", "data_reject_finding", "data_classify_finding"),
-    "treat": (
-        "data_propose_step", "data_propose_text_structure", "data_propose_code_step",
-        "data_approve_step", "data_reject_step", "data_keep_as_is", "data_propose_params",
-        "data_propose_feature", "data_propose_outcome_feature", "data_approve_feature",
-        "data_reject_feature",
-    ),
-    "explore": ("data_add_pattern", "data_add_chart", "data_settle_metric"),
-    # what the verification finds again is classified, rejected or kept where it is found: none of
-    # these changes the recipe, so the study does not go back through Diagnose and Treat for it
-    "verify": (
-        "data_classify_finding", "data_reject_finding", "data_keep_as_is", "run_final_review",
-    ),
-    # a timing question still open is answered before the handoff, or carried as a limitation
-    "handoff": ("data_settle_timing", "data_request_handoff", "run_final_review"),
-}  # fmt: skip
 
 PLAN = PhasePlan(
     name="data",
     # a Workspace that holds a data version starts at its intake; before, at choosing one
     start=lambda record: WITH_DATA if any(True for _ in record.items(DatasetVersion)) else FIRST,
-    # a decision that changes no data is recorded where it is found: an answer of timing found in
-    # Explore does not send the study back through Understand, Survey, Diagnose and Treat
-    cross_phase_tools=frozenset(
-        {"data_classify_finding", "data_reject_finding", "data_settle_timing"}
-    ),
     phases=tuple(
         Phase(
             key,
@@ -213,7 +170,6 @@ PLAN = PhasePlan(
                 )
                 for k, text in EXITS[key]
             ),
-            tools=TOOLS[key],
         )
         for key, name in PHASES
     ),

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_design import comparisons
 from logos_design.model import Protocol
 from logos_design.standard import Standard, load
 
@@ -20,6 +21,7 @@ STEP_OF = {
     "variables": "B1",
     "features": "B1",
     "arms": "B2",
+    "feature_sets": "B2",
     "matrix": "B2",
     "validation": "B3",
     "analysis.test": "B4",
@@ -53,6 +55,7 @@ NINE_STEP_OF = {
     "validation": "S3",
     "strategy": "S3",
     "arms": "S4",
+    "feature_sets": "S4",
     "matrix": "S4",
     "analysis.test": "S4",
     "analysis.multiplicity": "S4",
@@ -113,7 +116,7 @@ def why(protocol: Protocol | None, field: str, standard: Standard | None = None)
     if field.startswith("validation"):
         texts.append(s.scheme_why(protocol.validation.scheme, protocol.data.file_order_only()))
     if field.startswith("analysis.test"):
-        texts.append(s.test_why(a.test))
+        texts.append(comparisons.TESTS[a.test].why if a.test in comparisons.TESTS else "")
     if field.startswith("analysis.sensitivity") or field == "sensitivity":
         texts += [f"{x.replace('_', ' ')}: {s.sensitivity_why(x)}" for x in a.sensitivity]
     if field.startswith("analysis.rule"):
@@ -126,7 +129,7 @@ def why(protocol: Protocol | None, field: str, standard: Standard | None = None)
         texts.append(s.data.get("sesoi_bases", {}).get(protocol.decisions.sesoi_basis, ""))
     if field.startswith("estimand") and protocol.estimand is not None:
         texts.append(s.data.get("claims", {}).get(protocol.estimand.claim, ""))
-    if field.startswith("matrix") or field == "arms":
+    if field.startswith("matrix") or field in ("arms", "feature_sets"):
         texts.append(s.models["why"]["baseline"])
         texts.append(s.models["why"]["menu"])
     out["standard"] = [t for t in texts if t]

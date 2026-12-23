@@ -280,8 +280,6 @@ def settle_metric(
     profile = class_profile(cleaning)
     if profile is None:
         raise CleaningError("the outcome has no classes measured: there is nothing to score")
-    if not (metric.strip() and baseline.strip() and reason.strip()):
-        raise CleaningError("settling the score needs the metric, the baseline and the reason")
     rarest = min(profile.statistics["shares"].items(), key=lambda item: item[1])
     return cleaning.add_limitation(
         CLASS_METRIC,

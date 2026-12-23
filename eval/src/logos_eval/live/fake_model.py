@@ -106,8 +106,74 @@ AGENT_CHECKS = (
 )
 
 
+def _design_script(body: dict[str, Any]) -> Script | None:
+    """Use the chain's draft ID to script a Design turn through its real approval tools."""
+    offered = {t["function"]["name"] for t in body.get("tools") or [] if t.get("function")}
+    if "design_decide" not in offered:
+        return None
+    messages = " ".join(str(m.get("content") or "") for m in body.get("messages") or [])
+    draft = re.search(r"Design the experiment for (\S+) from the approved", messages)
+    if draft is None:
+        return None
+    design_id = draft[1]
+
+    def decision(field, value, why):
+        return (
+            "design_decide",
+            {"design_id": design_id, "field": field, "value_json": json.dumps(value),
+             "why_text": why, "refs": []},
+        )  # fmt: skip
+
+    def move(to, *left):
+        return (
+            "propose_phase_change",
+            {"to": to, "summary": f"Review the evidence and move to {to}.",
+             "open_reasons": [{"key": key, "why": "The synthetic case left this evidence open."}
+                              for key in left]},
+        )  # fmt: skip
+
+    def ask(stop, labels):
+        return (
+            "ask_researcher",
+            {"kind": "value", "stop": stop, "subject": design_id,
+             "question": f"What is your choice for {stop}?",
+             "context": {"seen": "The approved Question input and the draft protocol.",
+                         "refs": [design_id]},
+             "explanation": "You own this decision.",
+             "options": [{"label": choice, "consequence": consequence, "recommended": index == 0}
+                         for index, (choice, consequence) in enumerate(labels)]},
+        )  # fmt: skip
+
+    return (
+        ("design_read", {"design_id": design_id}),
+        decision(
+            "population",
+            "Eligible records at the prediction time, before the outcome.",
+            "The estimand follows the target cohort in the pinned Question.",
+        ),
+        move("analysis", "estimand", "columns"),
+        decision(
+            "primary_metric", "average_precision", "The synthetic binary outcome is uncommon."
+        ),
+        move("decision", "rows", "configs"),
+        ask(
+            "sesoi", [("unknown", "Read the interval."), ("delegate", "Review a proposed margin.")]
+        ),
+        ask("level", [("exploration", "Report leads."), ("confirmation", "Test a locked claim.")]),
+        move("robustness", "rule", "ceiling"),
+        decision("subgroups", [], "No extra subgroups are warranted by the synthetic question."),
+        move("dry_run", "sensitivity"),
+        ("design_dry_run", {"design_id": design_id}),
+        ("design_dry_run_wait", {"design_id": design_id}),
+        move("lock"),
+        ("design_critique", {"design_id": design_id}),
+        ask("lock", [("ready", "Open the Design screen to lock."), ("wait", "Keep the draft.")]),
+    )
+
+
 def next_call(body: dict[str, Any], script: Script) -> tuple[str, str, dict[str, Any]] | None:
     """The next scripted call of a request, as (call id, tool, arguments); None: answer."""
+    script = _design_script(body) or script
     made = [
         int(call["id"].removeprefix(CALL))
         for message in body.get("messages") or []

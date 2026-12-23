@@ -107,6 +107,31 @@ def test_the_chart_of_a_column_follows_its_kind(tmp_path):
     assert "unknown" in kinds["job"].explanation.see
 
 
+def test_a_long_tail_or_a_rare_level_keeps_its_chart_with_no_cell_under_the_rule(tmp_path):
+    """The publishing rule blanks a count of 1 to min_cell - 1 rows, which drops the chart: the
+    tail bins, the rare values and a small "other" are merged or left out before."""
+    from logos_contract.disclosure import small_cells
+
+    frame = _table()
+    n = len(frame)
+    frame["campaign"] = np.r_[np.ones(n - 6), [9, 14, 20, 27, 33, 41]]  # 1 row per tail value
+    frame["previous"] = np.r_[np.zeros(n - 4), [1, 1, 2, 7]].astype(int)  # few values, rare ones
+    frame["pdays"] = np.r_[np.full(n - 3, 999.0), [3.0, 6.0, 12.0]]  # a heavy tail of 3 rows
+    frame["default"] = np.r_[["no"] * (n - 3), ["yes"] * 3]  # one level of 3 rows
+    checked, _, _ = _checked(tmp_path, frame=frame)
+    view = checked.profile.view
+    story = eda.story(checked.profile, checked.findings)
+    specs = [
+        *(eda.column_item(view, c, checked.findings).spec for c in
+          ("campaign", "previous", "pdays", "default")),
+        *_specs(story),
+    ]  # fmt: skip
+    min_cell = Params().min_cell
+    for spec in specs:
+        assert spec is not None
+        assert small_cells(charts.data_values(spec), min_cell) == []
+
+
 def test_the_chart_of_the_outcome_is_refused_before_the_seal(tmp_path):
     checked, record, gate = _checked(tmp_path)
     with pytest.raises(NotSealed):

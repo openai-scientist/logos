@@ -65,11 +65,7 @@ def test_a_note_that_does_not_hold_writes_nothing_and_says_why():
     record = _record()
     before = len(list(record.items()))
     wrong = PaperFinding(quote="a passage not in the paper", claim="x", direction="null")
-    for kw, why in (
-        (dict(keep=True, criterion="exclude_1"), "include line"),
-        (dict(keep=True, criterion="include_1"), "no_finding"),
-        (dict(keep=True, criterion="nope"), "line of the protocol"),
-    ):
+    for kw, why in ((dict(keep=True, criterion="nope"), "line of the protocol"),):
         with pytest.raises(ValueError, match=why):
             note_paper(record, paper_id="p3", read="abstract", reason="r", by=BY, **kw)
     assert len(list(record.items())) == before

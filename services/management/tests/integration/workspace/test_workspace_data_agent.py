@@ -210,9 +210,6 @@ async def test_data_agent_asks_to_hand_off_with_the_phase_tool_name(harness: Har
             [function_call("data_request_handoff", {"revision": 1, "summary": "Checked data."},
                            call_id="handoff")],
         ])  # fmt: skip
-        phases = await client.get(f"{w.s.base}/{w.ws['id']}/phases")
-        assert phases.status_code == 200, phases.text
-        handoff = next(p for p in phases.json()["data"]["phases"] if p["key"] == "handoff")
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         requests = [
             row.payload
@@ -220,8 +217,6 @@ async def test_data_agent_asks_to_hand_off_with_the_phase_tool_name(harness: Har
             if row.kind == "approval.requested" and row.payload.get("call_id") == "handoff"
         ]
         assert [card["tool"] for card in requests] == ["data_request_handoff"]
-        assert requests[0]["tool"] in handoff["tools"]
-        assert "data_request_publish" not in handoff["tools"]
 
 
 async def test_several_objects_are_read_in_one_call_and_each_findings_detail_comes_with_them(

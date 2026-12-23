@@ -289,8 +289,6 @@ async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, A
     found = core.latest(record)
     if found is None or found.state != "done" or not found.points:
         raise APIError(409, "NOTHING_TO_RECHECK", "No challenge with points: ask for one first")
-    if left := core.unanswered(record, found):
-        raise APIError(409, "NOTHING_TO_RECHECK", f"Answer every point first: {left} are open")
     answered = core.answered_now(record, found)
     if why:
         return await _save(app_state, workspace, actor, ChallengeCheck(

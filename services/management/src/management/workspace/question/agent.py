@@ -206,16 +206,6 @@ READ_CHARS = 30_000
 #: How many places of a word in a full text one read shows.
 PLACES = 25
 #: How long one run of the agent's code on the exploration rows may take.
-CODE_SECONDS = 300
-#: Runs a step of the notebook after the steps it continues, in one namespace: the earlier ones are
-#: run again (what is kept is the whole code, so any step is made anew from the rows alone) and
-#: only what the new step prints comes back.
-STEPS = """import contextlib, io
-space = {"__name__": "__main__"}
-with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-    exec(compile(open("earlier.py", encoding="utf-8").read(), "earlier.py", "exec"), space)
-exec(compile(open("step.py", encoding="utf-8").read(), "step.py", "exec"), space)
-"""
 
 
 async def _pdf_text(data: bytes) -> str:
@@ -530,8 +520,6 @@ def question_toolkit(context) -> list[ToolSpec]:
             chosen = proposals.find(record, str(arguments.get("question_id", "")))
         except ValueError as error:
             return str(error)
-        if chosen.source == "agent" and not chosen.done_when.strip():
-            return "say first when the question is answered (question_propose, replaces, done_when)"
         # the researcher chooses among every open question: the card says of each why it is not the
         # one proposed. One open question alone is a valid state, never a reason to invent another
         others = {q.id: q for q in proposals.questions(record) if q.id != chosen.id}
@@ -541,13 +529,6 @@ def question_toolkit(context) -> list[ToolSpec]:
             return f"weighed: {error}"
         if unknown := [w.question_id for w in weighed if w.question_id not in others]:
             return f"{unknown} are not other open questions: one of {sorted(others)}"
-        said = {w.question_id for w in weighed if w.why_not.strip()}
-        if silent := [f"{k} ({q.text[:120]})" for k, q in others.items() if k not in said]:
-            return (
-                "say for each other open question what it would teach and why it is not the main "
-                "one (weighed), or take back one you no longer hold (question_withdraw): "
-                + "; ".join(silent)
-            )
         return None
 
     @tool(
@@ -765,7 +746,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         ``exploration.parquet`` in the working directory holds ``columns`` (those this step and
         the ones it continues read, no other) and the outcome, after the data stage's approved
         steps, in the rows' order; pandas, scikit-learn, scipy and statsmodels are there, no
-        network, five minutes for a step with those before it. Keep the design the study would
+        network, five minutes for a step with those before it: a step that runs to the limit is
+        lost, so start a resampling or a search small (a hundred draws, a few settings), read
+        how long it took, and grow it only when the answer needs it. Keep the design the study would
         use: later rows tested on a model fit on earlier ones when the order matters,
         transformations fit inside the training fold. Leave out a column known only after the
         outcome. Print one JSON object on the last line, every number under its name.
@@ -775,11 +758,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         which question, candidate or challenge point it informs. Each run is a look: a hypothesis
         on these columns is stated after looking, stays exploratory and is confirmed only on the
         rows held out, which no code here reads. The run's id grounds a candidate or hypothesis."""
-        from logos_agent.sandbox import feedback, judge
+        from logos_agent.sandbox import feedback
         from logos_data.objects import Look
         from logos_dataset.runs import add_run
 
-        from management.workspace import kinds, sandbox
+        from management.workspace import kinds, notebook, sandbox
         from management.workspace.exposure import OPEN, scope_of
         from management.workspace.record import parse
 
@@ -836,18 +819,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             return Result({"run_id": before.id, "output": before.output,
                            "note": "already ran: this is the result of the same code"})  # fmt: skip
         started = time.monotonic()
-        printed = await sandbox.run_code(
-            found,
-            {
-                "exploration.parquet": given["table"],
-                "earlier.py": earlier.encode("utf-8"),
-                "step.py": code.encode("utf-8"),
-                "run.py": STEPS.encode("utf-8"),
-            },
-            "run.py",
-            CODE_SECONDS,
-        )
-        done = judge(printed, whole, policy, frozenset(given["words"]))
+        done = await notebook.run_step(sandbox, found, given, earlier, code, policy)
 
         def keep(record, _data):
             made = add_run(
@@ -877,7 +849,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             # what the step took of its time, the steps it continues replayed with it: size the
             # next one to what is left, or start afresh
             "seconds": round(time.monotonic() - started),
-            "limit_seconds": CODE_SECONDS,
+            "limit_seconds": notebook.CODE_SECONDS,
         }
         return Result(out, refs=refs, words=_strings(out))
 
@@ -1103,8 +1075,6 @@ def question_toolkit(context) -> list[ToolSpec]:
             if record.data_handoff is None:
                 raise Refused("No verified Data publication is bound to this Run.")
             answer = store.read_facts(record, topic, query, 0)
-            if answer["status"] != "missing":
-                raise Refused("The pinned publication has entries for this topic. Read them first.")
             return record.append(
                 Decision(
                     stop=REQUEST_BACK,
@@ -1879,7 +1849,7 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Give plausible answers to an open question, the main one above all.
 
-        Give the leading answer and its rivals, 2 to 4 in all, built from the data handoff and the
+        Give the leading answer and its rivals, 1 to 4 in all, built from the data handoff and the
         literature together; when the evidence leaves fewer real rivals, say which rival is weakest
         and why rather than pad. Candidates differ in what explains the result and rest on
         different parts of the evidence: "A wins", "B wins" and "no difference" are the outcomes of
@@ -2452,7 +2422,9 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Ask the researcher at a stop of the stage, in plain words for someone new to research:
         ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
-        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group), ethics (one
+        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group; read the data
+        handoff first and name what it holds, such as personal, financial or demographic columns,
+        recommending the answer they support), ethics (one
         of the five checklist items as ``subject``: purpose, identify, harm, overreach,
         transparency), ethics_review (the checklist again before the handoff), attribute (a
         column nobody can change, as ``subject``), timing (whether a column is known before the

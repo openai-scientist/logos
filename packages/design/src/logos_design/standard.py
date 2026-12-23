@@ -74,12 +74,6 @@ class Standard:
     def locked_why(self, key: str) -> str:
         return self.data["schemes"]["locked"][key]
 
-    def test(self, key: str) -> str:
-        return self.data["tests"][key]
-
-    def test_why(self, test: str) -> str:
-        return self.data["tests"]["why"][test]
-
     def multiplicity(self, level: str) -> str:
         return self.data["multiplicity"][level]
 
@@ -128,10 +122,6 @@ class Standard:
                 return f"{why['range']} ({low} to {high})"
         if field in rules.get("values", {}) and value not in rules["values"][field]:
             return f"{why['value']} ({', '.join(rules['values'][field])})"
-        if field == "analysis.test":
-            allowed = rules.get("tests", {}).get(scheme, [])
-            if value not in allowed:
-                return f"{why['test']} Allowed here: {', '.join(allowed) or 'none'}."
         return None
 
     def step(self, step: str) -> dict[str, Any]:

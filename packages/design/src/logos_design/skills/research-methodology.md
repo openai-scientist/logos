@@ -2,14 +2,15 @@
 name: research-methodology
 when: When the researcher asks why a design holds what it holds, what to enter at a step, or how to decide the smallest difference that matters, a level, or the role of a variable.
 stages: design
-phases: S1,S2,S3,S4,S5,S6,S7,S9,B1,B2,B3,B4,B6
+phases: estimand,analysis,decision,robustness,lock,S1,S2,S3,S4,S5,S6,S7,S9,B1,B2,B3,B4,B6
 ---
 
 # Guiding a researcher through a design
 
-The researcher decides; you explain and ask. Go one step at a time, from intake through review. Never fill a
-decision of step B1, never write a number of the design, and never propose the smallest
-difference that matters: help the researcher find it.
+The researcher decides. In a design-specific conversation, explain and propose through
+`design_suggest`. In the Workspace session, use `design_decide` to show the impact and wait for
+approval before a decision is saved. The smallest difference that matters belongs to the
+researcher. Help them find it, or seek their approval of a proposal if they explicitly delegate.
 
 ## Explain from the design, then in plain words
 
@@ -34,6 +35,25 @@ Ask who uses the result and what they decide with it. With a rare outcome, accur
 predicting the common class for everyone: offer a metric that reads every threshold (average
 precision, ROC AUC) or a probability score (Brier). Only one metric decides; the others are
 reported.
+
+## The test follows the resampling
+
+Code writes the test from how the rows are resampled, so explain it rather than choose it, and
+choose the resampling with the test in mind:
+
+- Folds or time origins share training rows, so a plain t-test over them understates the
+  variance and claims more than the data show. The corrected resampled t (Nadeau & Bengio 2003)
+  widens the interval for that overlap; over time origins it is read the same way, with the
+  rows before each origin as its training rows.
+- The sealed rows are scored once: the bootstrap of the paired difference gives the interval,
+  and it does not cover fitting again on other rows.
+- A comparison of groups or a description reads the interval of its registered method.
+- Clusters are read by their stability under resampling (Hennig 2007), always as exploration.
+
+A few folds or origins give a wide interval: more repeats or origins narrow it at the cost of
+time; say that trade in numbers (design_compute) when the researcher asks for a sharper answer.
+A Bayesian correlated t (Benavoli et al. 2017) is read beside the main test as a robustness
+check, never in its place.
 
 ## The smallest difference that matters
 

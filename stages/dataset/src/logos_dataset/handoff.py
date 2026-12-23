@@ -61,7 +61,7 @@ from logos_data.reads import current as newest
 from logos_data.reads import lineage
 from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
-from logos_dataset.decisions import decisions, same_code
+from logos_dataset.decisions import CLASS_METRIC, decisions, same_code
 from logos_dataset.dictionary import (
     SEAL_MIXES_PERIODS,
     confirmed_roles,
@@ -725,7 +725,7 @@ def _verification(cleaning: Cleaning, version: CleanVersion) -> Verification | N
     return found[-1] if found else None  # type: ignore[return-value]
 
 
-#: A code the recipe takes out as missing for a reason not known: what it stood for is a limit of
+#: Cells the recipe takes out as missing for a reason not known: why they are missing is a limit of
 #: its columns that the next stage reads.
 CODE_MEANING_UNKNOWN = "code_meaning_unknown"
 
@@ -733,6 +733,9 @@ CODE_MEANING_UNKNOWN = "code_meaning_unknown"
 #: A step applied on an assumption (it cites no evidence): what it assumed is a limit of its
 #: columns, however it was approved.
 TREATED_ON_ASSUMPTION = "treated_on_assumption"
+#: The limit a version published with timing questions still open carries: the stages after
+#: this one leave those columns out of every model until they are answered.
+TIMING_OPEN = "timing_open"
 
 
 def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[str, Any]]:
@@ -754,6 +757,31 @@ def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[s
     return unknown_codes(version) + assumed
 
 
+def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, Any]]:
+    """The limitation the open timing questions carry: a version can be published with them, and
+    the design uses each such column on the assumption that it is known before the outcome."""
+    columns = [
+        q["column"]
+        for q in timing_questions(cleaning, gated=gated)
+        if q["answer"] is None and not q["withheld"] and q.get("column")
+    ]
+    if not columns:
+        return []
+    return [
+        {
+            "id": f"{TIMING_OPEN}-{cleaning.head().id}",
+            "kind": TIMING_OPEN,
+            "text": f"when {len(columns)} columns are measured is not settled: the design uses "
+            f"them on the assumption that they are known before the outcome: {', '.join(columns)}",
+            "columns": columns,
+        }
+    ]
+
+
+def _listed(values: list[Any] | None) -> str:
+    return ", ".join(map(str, values or []))
+
+
 def unknown_codes(version: CleanVersion) -> list[dict[str, Any]]:
     """The limitation each ``to_missing`` step of ``version``'s recipe carries when its reason is
     ``unknown``: worked out from the step, so it holds exactly while the step does."""
@@ -761,8 +789,9 @@ def unknown_codes(version: CleanVersion) -> list[dict[str, Any]]:
         {
             "id": f"{CODE_MEANING_UNKNOWN}-{entry['step']}",
             "kind": CODE_MEANING_UNKNOWN,
-            "text": f"what {', '.join(map(str, entry['params'].get('values') or []))} stood for in "
-            f"{', '.join(entry['columns'])} is not known: taken out as missing",
+            "text": f"why the cells holding {_listed(entry['params'].get('values'))} in "
+            f"{', '.join(entry['columns'])} are missing is not known: taken out as missing, "
+            "with a flag beside each column",
             "columns": list(entry["columns"]),
         }
         for entry in version.recipe
@@ -864,7 +893,6 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
     """The levels the clean version reaches, each by its conditions; those of analysis by the
     Workspace's ``purpose``."""
     checked = _verification(cleaning, version)
-    open_questions = [q for q in timing_questions(cleaning) if q["answer"] is None]
     seal = cleaning.seal
     # the check of the relation to the outcome, run after the seal (or with no seal, in a
     # Workspace that goes without one: on every row, so exploration only)
@@ -958,14 +986,6 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
                     else "leakage is not checked: no analysis rests on columns that may leak",
                 },
                 phases_met,
-                {
-                    "name": "timing_answered",
-                    "holds": not open_questions,
-                    "why": "every timing question is answered"
-                    if not open_questions
-                    else f"{len(open_questions)} timing questions open"
-                    + ("" if outcome_open(cleaning) else f", {WITHHELD}"),
-                },
             ],
         },
         {
@@ -1028,7 +1048,8 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
             "why": x.text,
         }
         for x in cleaning.limitations()
-        if x.columns and x.kind != UNITS_SPLIT
+        # how the outcome is scored is a choice of analysis, not a flaw of its values
+        if x.columns and x.kind not in (UNITS_SPLIT, CLASS_METRIC)
     ] + [
         {
             "columns": x["columns"],
@@ -1216,7 +1237,8 @@ def handoff(cleaning: Cleaning, *, gated: bool = False, purpose: str = PREDICT) 
             {"id": x.id, "kind": x.kind, "text": x.text, "columns": list(x.columns)}
             for x in cleaning.limitations()
         ]
-        + recipe_limitations(cleaning, version),
+        + recipe_limitations(cleaning, version)
+        + timing_open(cleaning, gated=gated),
         "decisions": decisions(cleaning),
         "verification": None
         if checked is None
@@ -1664,7 +1686,8 @@ def _rows(
                     if not unassessed
                     else _criterion(
                         "unknown",
-                        f"{len(unassessed)} patterns still pending in the candidate registry",
+                        f"{len(unassessed)} patterns still pending in the candidate registry: "
+                        + ", ".join(p.id for p in unassessed[:12]),
                         patterns=[p.id for p in unassessed],
                     )
                 ),  # fmt: skip

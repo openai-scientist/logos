@@ -64,8 +64,8 @@ def test_proposed_values_refuse_free_form_objects():
 
 
 def test_every_tool_the_phases_name_is_given_to_the_data_agent():
-    """A phase that asks for a tool (in its tools or in what its exit says to do) the agent was
-    never given cannot be left: the agent can only say the tool is missing."""
+    """A phase that asks for a tool (in what its exit says to do) the agent was never given cannot
+    be left: the agent can only say the tool is missing."""
     import re
 
     from logos_dataset import phases
@@ -79,6 +79,5 @@ def test_every_tool_the_phases_name_is_given_to_the_data_agent():
     )  # fmt: skip
     specs = [*data_toolkit(context), *agent_toolkit(context), *final_review.toolkit(context)]
     given = {spec.name for spec in specs} | {"data_load_outcome"}  # the sandbox's own
-    named = {name for names in phases.TOOLS.values() for name in names}
-    named |= {n for text in phases.HINTS.values() for n in re.findall(r"\bdata_\w+", text)}
+    named = {n for text in phases.HINTS.values() for n in re.findall(r"\bdata_\w+", text)}
     assert named - given == set()

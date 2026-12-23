@@ -157,6 +157,24 @@ def _tally(labels: pd.Series, p: Params | None = None) -> tuple[list[tuple[str, 
     return [*kept, (OTHER, sum(v for _, v in levels) - sum(v for _, v in kept))], rest
 
 
+def _merged(groups: list[dict[str, Any]], p: Params | None = None) -> list[dict[str, Any]]:
+    """Adjacent bins merged until none holds 1 to ``p.min_cell - 1`` rows: a bin that small
+    would tell of those rows, and the publishing rule blanks it, so the chart would be dropped.
+    Each bin has ``start``, ``end`` and ``count``; a merged one spans them (the tails merge
+    inward), so the chart stays and its shape is kept where the rows are."""
+    p = p or Params()
+    out: list[dict[str, Any]] = []
+    for g in groups:
+        if out and 0 < out[-1]["count"] < p.min_cell:
+            out[-1] = {**out[-1], "end": g["end"], "count": out[-1]["count"] + g["count"]}
+        else:
+            out.append(dict(g))
+    while len(out) > 1 and 0 < out[-1]["count"] < p.min_cell:
+        last = out.pop()
+        out[-1] = {**out[-1], "end": last["end"], "count": out[-1]["count"] + last["count"]}
+    return out
+
+
 def _too_few(hidden: int, what: str, p: Params | None = None) -> list[str]:
     """The note on the groups or cells of fewer than ``p.min_cell`` rows left out of a chart:
     their statistics would tell of those few rows."""
@@ -273,7 +291,8 @@ def _item(
 def _structure(profile: Profile, findings: list[Finding]) -> Item:
     view = profile.view
     roles = Counter(view.roles[c] for c in view.features)
-    records = [{"label": r, "count": k} for r, k in roles.most_common()]
+    # a tally of columns, not of rows: its own key, so the rule on small counts of rows passes it
+    records = [{"label": r, "value": k} for r, k in roles.most_common()]
     rows, width = view.raw.shape
     notes = [f"outcome set aside: {view.outcome}"] if view.outcome else []
     units = [
@@ -292,6 +311,7 @@ def _structure(profile: Profile, findings: list[Finding]) -> Item:
         layer="structure",
         label_title="kind of column",
         value_title="columns",
+        value="value",
         notes=notes,
     )
     kinds = ", ".join(f"{k} {r}" for r, k in roles.most_common())
@@ -328,8 +348,19 @@ def _numeric_item(
     distinct = np.unique(x)
     if len(distinct) <= p.value_bars:
         values, counts = np.unique(x, return_counts=True)
-        pairs = zip(values, counts, strict=True)
-        records = [{"label": f"{v:g}", "count": int(c)} for v, c in pairs]
+        spans = _merged(
+            [{"start": v, "end": v, "count": int(c)} for v, c in zip(values, counts, strict=True)],
+            p,
+        )
+        records = [
+            {
+                "label": f"{g['start']:g}" if g["start"] == g["end"]
+                else f"{g['start']:g}–{g['end']:g}",
+                "count": g["count"],
+            }
+            for g in spans
+            if g["count"] == 0 or g["count"] >= p.min_cell
+        ]  # fmt: skip
         title = f"{column}: rows at each value"
         spec = charts.bars(
             title, records, n=n, part="all", layer="columns", label_title=column, notes=notes
@@ -351,10 +382,14 @@ def _numeric_item(
     log = _uses_log(x)
     edges = _edges(x, log, p)
     hist = np.histogram(x, edges)[0]
-    bins = [
-        {"start": float(a), "end": float(b), "count": int(c)}
-        for a, b, c in zip(edges[:-1], edges[1:], hist, strict=True)
-    ]
+    bins = _merged(
+        [
+            {"start": float(a), "end": float(b), "count": int(c)}
+            for a, b, c in zip(edges[:-1], edges[1:], hist, strict=True)
+        ],
+        p,
+    )
+    bins = [b for b in bins if b["count"] == 0 or b["count"] >= p.min_cell]
     box, beyond = _box(x)
     zeros = int((x == 0).sum())
     if zeros and not log:
@@ -389,6 +424,10 @@ def _level_item(view: View, column: str, findings: list[Finding], p: Params | No
     p = p or Params()
     labels = _labels(view, column)
     levels, merged = _tally(labels, p)
+    # a bar of fewer than ``p.min_cell`` rows would tell of those rows: counted, not drawn
+    hidden = sum(1 for _, v in levels if v < p.min_cell)
+    levels = [(k, v) for k, v in levels if v >= p.min_cell] or levels
+    notes = _too_few(hidden, "level", p) if hidden and len(levels) else []
     found = _on(findings, column)
     n = len(view.raw)
     binary = view.roles[column] == "binary"
@@ -405,12 +444,20 @@ def _level_item(view: View, column: str, findings: list[Finding], p: Params | No
             value="share",
             value_title="share of rows",
             fmt=".0%",
+            notes=notes,
         )
     else:
         records = [{"label": k, "count": v} for k, v in levels]
         title = f"{column}: rows at each level"
         spec = charts.bars(
-            title, records, n=n, part="all", layer="columns", label_title=column, merged=merged
+            title,
+            records,
+            n=n,
+            part="all",
+            layer="columns",
+            label_title=column,
+            merged=merged,
+            notes=notes,
         )
     top, top_n = levels[0]
     see = (
@@ -838,8 +885,9 @@ def _multivariate(view: View, findings: list[Finding], p: Params | None = None) 
         {"x0": xe[i], "x1": xe[i + 1], "y0": ye[j], "y1": ye[j + 1], "count": int(grid[i, j])}
         for i in range(p.chart_grid)
         for j in range(p.chart_grid)
-        if grid[i, j] > 0
+        if grid[i, j] >= p.min_cell
     ]
+    notes = [*notes, *_too_few(int(((grid > 0) & (grid < p.min_cell)).sum()), "cell", p)]
     title = "The rows on the first two directions"
     spec = charts.count_grid(
         title,

@@ -103,6 +103,8 @@ AFTER_SEEING = "proposed after seeing the outcome"
 NO_OUTCOME = "no_outcome"
 #: The kind of the limitation a decision to keep a finding's columns as they are writes.
 KEPT_AS_IS = "kept_as_is"
+#: Findings about whole rows: the columns they list say how the rows were compared.
+ROW_FINDINGS = frozenset({"exact_duplicates", "multivariate_outlier"})
 #: The limitation of an outcome declared after code ran on a table that held it.
 LATE_OUTCOME = "outcome_read_before_declared"
 LATE_LOOK = "late_outcome"
@@ -343,8 +345,6 @@ class Cleaning:
 
     def classify(self, finding_id: str, status: Status, reason: str, by: str) -> Finding:
         """A new version of the finding with ``status`` (error, signal or unknown) and why."""
-        if not reason.strip():
-            raise CleaningError("a classification needs a reason")
         old = self.finding(finding_id)
         if old.source == "rejected":
             raise CleaningError("this finding was rejected")
@@ -549,10 +549,11 @@ class Cleaning:
         """The decision to leave what a finding names as it is, with why (a code that the
         analysis must read as a code, a rare value that is real): no step, and a limitation of
         its columns that the handoff carries, so the next stage knows what it holds."""
-        if not reason.strip():
-            raise CleaningError("keeping a finding as it is needs the reason")
         finding = self.finding(finding_id)
-        columns = [c for c in finding.columns[:1] if c in self.frame.columns]
+        # a finding on whole rows (duplicates, outliers across columns) limits the table, not
+        # the first column it happens to list
+        named = [] if finding.kind in ROW_FINDINGS else finding.columns[:1]
+        columns = [c for c in named if c in self.frame.columns]
         # who decided stays in the record: the text goes on a published label, with no user id
         return self.add_limitation(
             KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is: "

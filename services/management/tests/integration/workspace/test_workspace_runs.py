@@ -1108,6 +1108,7 @@ async def test_a_question_handed_on_reaches_the_design_workspace_once_the_manage
         assert exported.json()["error"]["code"] == "INPUT_INCOMPLETE"
         assert "target_run_id" not in accepted.json()["data"]["response"]
         assert target_runs == []
+        await settle(harness)  # the Design turn the accepted package starts ends before teardown
 
 
 async def _transfer(client, s, source, target, run, conditions=()):

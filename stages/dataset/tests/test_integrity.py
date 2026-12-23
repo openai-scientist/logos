@@ -600,3 +600,19 @@ def test_a_seal_by_order_that_leaves_a_unit_on_both_sides_is_a_limitation(tmp_pa
     assert "patient" in limited.columns
     state = handoff.readiness(cleaning, _clean_verdict(cleaning))
     assert _condition(state, "confirmation", "units_kept_together")["holds"] is False
+
+
+def test_a_column_that_only_marks_when_a_row_came_does_not_separate_within_a_block():
+    # the outcome's rate rises over the file; "rate" follows the period only, "score" the row
+    from logos_dataset.suite import _within_order
+
+    rng = np.random.default_rng(3)
+    n = 5000
+    period = np.repeat(np.arange(5), n // 5)
+    y = pd.Series(np.where(rng.random(n) < 0.05 + 0.1 * period, "yes", "no"))
+    score = pd.Series(rng.normal(size=n) + (y == "yes") * 1.0)
+    rate = pd.Series(period + rng.normal(scale=0.01, size=n))
+    marks = _within_order(rate, True, y, "binary", "yes", 20)
+    real = _within_order(score, True, y, "binary", "yes", 20)
+    assert marks["blocks"] == 5 and marks["median"] < 0.56
+    assert real["median"] > 0.7

@@ -45,9 +45,10 @@ REQUIRED_ROLES: dict[str, tuple[str, ...]] = {
 }
 
 #: The fewest and the most hypotheses a question of the family holds: one main hypothesis and
-#: one to three rivals with a different prediction, in the shape the question takes (what a
-#: description will show, which method does better, which structure holds, an effect).
-CANDIDATES = (2, 4)
+#: up to three rivals with a different prediction, in the shape the question takes (what a
+#: description will show, which method does better, which structure holds, an effect). No rival
+#: is padded in when the evidence leaves none.
+CANDIDATES = (1, 4)
 HYPOTHESES: dict[str, tuple[int, int]] = {
     family: CANDIDATES
     for family in (

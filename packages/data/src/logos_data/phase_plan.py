@@ -311,7 +311,9 @@ class PhasePlan:
         condition past the minimum not met is carried to the handoff as a limitation."""
         if not summary.strip():
             raise ValueError("a change of phase needs a summary of what was done")
-        plan = self.change(progress, to, reasons, self.added(record))
+        # a phase done once and come back to holds its work already: it is not empty-handed
+        again = any(s.phase == self.current(record) for s in self.summaries(record))
+        plan = self.change(progress, to, reasons, None if again else self.added(record))
         reason = (reason or "").strip() or None
         if plan["back"] and reason is None:
             raise ValueError("going back to an earlier phase needs a reason")
@@ -491,10 +493,12 @@ class PhasePlan:
         listed = "; ".join(_open(now, minimum=True))
         if not self.open_with_reasons:
             raise ValueError(f"{now['name']} is not done: its minimum is open: {listed}")
-        if held := [c["key"] for c in opened if c["integrity"]]:
+        if held := [c for c in opened if c["integrity"]]:
+            # each says what to do, from the evidence the condition reads: never a bare key
             raise ValueError(
-                f"{now['name']} is not done: an integrity condition cannot be left open: "
-                + ", ".join(held)
+                f"{now['name']} is not done: an integrity condition cannot be left open, so do "
+                "its work on the current version first: "
+                + "; ".join(f"{c['key']}: {c['text']} ({c['state']}: {c['why']})" for c in held)
             )
         if missing := [c for c in opened if not str(reasons.get(c["key"], "")).strip()]:
             raise ValueError(

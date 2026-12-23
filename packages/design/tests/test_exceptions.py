@@ -51,24 +51,22 @@ def test_ex03_a_question_needing_an_outcome_without_one():
     assert "EX-ED-03" in codes(filled)
 
 
-def test_ex04_forbidden_and_open_timing_columns_are_refused():
+def test_ex04_forbidden_columns_are_refused():
     data = gpa_data(
         columns=[
             *gpa_data().columns,
             ColumnFact(name="hoc_bong", forbidden=True),
-            ColumnFact(name="ky_thi", timing_open=True),
         ]
     )
     decisions = gpa_decisions(
         variables=[
             *gpa_decisions().variables,
             {"column": "hoc_bong", "before": "yes", "changed_by_exposure": "no"},
-            {"column": "ky_thi", "before": "yes", "changed_by_exposure": "no"},
         ]
     )
     filled = fill(gpa_question(), data, decisions)
     ex04 = [p for p in filled.problems if p.code == "EX-ED-04"]
-    assert len(ex04) == 2 and all(p.blocking for p in ex04)
+    assert len(ex04) == 1 and all(p.blocking for p in ex04)
 
 
 def test_ex05_accuracy_is_locked_with_its_reason():
@@ -123,18 +121,10 @@ def test_ex08_i_dont_know_gives_a_sign_only_rule_and_a_limit():
     assert apply(filled.protocol.analysis.rule, 0.001, 0.002) == "better_size_unclear"
 
 
-def test_br04_a_missing_sesoi_blocks():
-    filled = fill(bank_question(), bank_data(), bank_decisions(sesoi=None))
-    assert "BR-ED-04" in codes(filled)
-
-
-def test_ex09_too_little_precision_blocks_a_confirmation_only():
+def test_ex09_too_little_precision_is_a_warning():
     agg = Aggregates(n_a=30, n_b=30, sd=0.6)
     confirm = fill(gpa_question(), gpa_data(), gpa_decisions(), aggregates=agg)
-    ex09 = next(p for p in confirm.problems if p.code == "EX-ED-09")
-    assert ex09.blocking is True
-    explore = fill(gpa_question(), gpa_data(), gpa_decisions(level="exploration"), aggregates=agg)
-    assert next(p for p in explore.problems if p.code == "EX-ED-09").blocking is False
+    assert next(p for p in confirm.problems if p.code == "EX-ED-09").blocking is False
 
 
 def test_ex10_time_and_groups_together_split_by_time_keeping_units_whole():
@@ -154,7 +144,7 @@ def test_ex10_time_and_groups_together_split_by_time_keeping_units_whole():
 def test_ex11_too_few_rows_is_exploration_only():
     filled = fill(gpa_question(), gpa_data(rows=40), gpa_decisions())
     assert filled.protocol.level == "exploration"
-    assert next(p for p in filled.problems if p.code == "EX-ED-11").blocking is True
+    assert next(p for p in filled.problems if p.code == "EX-ED-11").blocking is False
 
 
 def test_ex17_sealed_rows_held_by_another_locked_design():
@@ -242,8 +232,6 @@ def test_clustering_stays_exploration_and_needs_a_stability_target():
     decisions = Decisions(
         level="exploration", primary_metric="stability", features=["gio_lam", "gio_tu_hoc"]
     )
-    filled = fill(question, gpa_data(), decisions)
-    assert any(p.field == "target" for p in filled.problems)
     ok = fill(question, gpa_data(), decisions.model_copy(update={"target": 0.75}))
     assert ok.protocol.validation.scheme == "bootstrap_stability"
     assert ok.protocol.analysis.rule.template == "stability"
@@ -292,3 +280,16 @@ def test_ex03_an_outcome_without_a_declared_positive_class():
     problem = next(p for p in filled.problems if p.code == "EX-ED-03")
     assert "positive class" in problem.message
     assert not any(p.field == "primary_metric" for p in filled.problems)
+
+
+def test_a_rolling_split_names_its_order_and_where_tuning_looks():
+    from logos_design.model import Validation
+    from logos_design.parts import split_text
+
+    by_file = split_text(Validation(scheme="rolling_origin", origins=5, tuning="tuning:defaults"))
+    assert "by \n" not in by_file + "\n" and "of the rows in the file" in by_file
+    assert "tuned only on the rows before each origin" in by_file
+    by_day = split_text(
+        Validation(scheme="rolling_origin", origins=5, time_by=["day"], tuning="none")
+    )
+    assert by_day == "5 rolling origins in time order by day"

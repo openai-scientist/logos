@@ -19,7 +19,6 @@ from logos_design.problems import Problem
 NOT_INDEPENDENT = (
     "Not reviewed independently: no model of another family was available for the critique."
 )
-MIN_REASON = 20
 
 
 def _plain(value: Any) -> str:
@@ -225,10 +224,6 @@ def resolve(items: list[CritiqueItem], answers: dict[str, dict[str, Any]]) -> li
 
 def answer_problems(item: CritiqueItem, resolution: str, reason: str | None) -> list[Problem]:
     """Whether this answer may be given to this item."""
-    if item.verdict == "pass":
-        return [
-            Problem(code="BR-ED-11", field=item.id, message="This item passed: nothing to answer.")
-        ]
     if resolution == "limit" and item.blocking:
         return [
             Problem(
@@ -236,23 +231,6 @@ def answer_problems(item: CritiqueItem, resolution: str, reason: str | None) -> 
                 field=item.id,
                 message="This item breaks a level 1 rule: fix it; it cannot be accepted as a "
                 "limit.",
-            )
-        ]
-    if resolution == "limit" and len((reason or "").strip()) < MIN_REASON:
-        return [
-            Problem(
-                code="BR-ED-10",
-                field=item.id,
-                message=f"Say in at least {MIN_REASON} characters why you accept it as a limit.",
-            )
-        ]
-    if item.source == "code" and resolution == "fixed":
-        return [
-            Problem(
-                code="BR-ED-11",
-                field=item.id,
-                message="Code re-reads this item on every change: change the design and it "
-                "passes by itself, or accept it as a limit.",
             )
         ]
     return []
@@ -310,15 +288,6 @@ def critique_problems(critique: Critique | None, *, required: bool) -> list[Prob
                     code="EX-ED-14",
                     field=item.id,
                     message=f"Blocking ({item.ref}): {item.text} Fix it at its step.",
-                )
-            )
-        elif item.resolution is None:
-            problems.append(
-                Problem(
-                    code="BR-ED-11",
-                    field=item.id,
-                    message=f"Answer this critique item ({item.ref}): fix it, or accept it as a "
-                    "limit with a reason.",
                 )
             )
     return problems

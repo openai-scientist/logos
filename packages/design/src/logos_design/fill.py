@@ -12,7 +12,8 @@ from dataclasses import dataclass, field
 from itertools import combinations
 from typing import Any
 
-from logos_design import decide, parts, precision, reading, rules, science
+from logos_design import comparisons as tests
+from logos_design import decide, own, parts, precision, reading, rules, science
 from logos_design import diagnosis as diagnose
 from logos_design.ceiling import ceiling as compute_ceiling
 from logos_design.ceiling import check_pinnable
@@ -46,7 +47,6 @@ DEVIABLE = (
     "validation.tuning",
     "validation.screening",
     "analysis.multiplicity",
-    "analysis.test",
 )
 #: Level 1: never changed, whatever the reason (EX-ED-19).
 FIXED = (
@@ -119,6 +119,8 @@ def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[s
     question, not an identifier, a unit, a time or a weight)."""
     if question.question_type not in (*PREDICTIVE, "cluster"):
         return []
+    if d.feature_sets:
+        return list(dict.fromkeys(c for f in d.feature_sets for c in f.columns))
     if d.features:
         return list(dict.fromkeys(d.features))
     if question.question_type == "cluster":
@@ -129,7 +131,7 @@ def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[s
         for c in data.columns
         if c.name != outcome
         and c.role in PREDICTOR_ROLES
-        and not (c.forbidden or c.measured_after_outcome or c.timing_open)
+        and not (c.forbidden or c.measured_after_outcome)
     ]
 
 
@@ -195,25 +197,40 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
     baseline = _baseline_model(data, s)
     if qtype == "ablation":
         return _ablation_matrix(d, s)
+    if d.feature_sets and qtype in FEATURE_SET_TYPES:
+        return _feature_set_matrix(d, baseline)
+    if qtype == "predict" and d.arms:
+        return _model_arms(d, s, baseline)
     if qtype == "predict":
         configs = [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
-        for model in s.models["menu"]:
+        for model in [
+            *s.models["menu"],
+            *(f"own:{m.id}" for m in d.own_methods if m.kind == "model"),
+        ]:
             configs.append(
-                Config(id=f"C{len(configs) + 1}", model=model, steps=_steps(model), role="compared")
+                Config(
+                    id=f"C{len(configs) + 1}",
+                    model=model,
+                    role="compared",
+                    steps=[
+                        *_steps(model),
+                        *(f"own:{m.id}" for m in d.own_methods if m.kind == "step"),
+                    ],
+                )
             )
         return configs
     # compare_methods: the arms are levels of one factor
-    arms = [a for a in (s.arm(x) for x in d.arms) if a is not None]
+    arms = [a for a in (own.arm(d, s, x) for x in d.arms) if a is not None]
     if not arms:
         return [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
     factor = arms[0].factor
     if factor == "model":
         configs = []
-        models = [a.id.split(":", 1)[1] for a in arms]
+        models = [a.id.removeprefix("model:") for a in arms]
         if baseline not in models:
             configs.append(Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline"))
         for arm in arms:
-            model = arm.id.split(":", 1)[1]
+            model = arm.id.removeprefix("model:")
             configs.append(
                 Config(
                     id=f"C{len(configs) + 1}",
@@ -224,6 +241,19 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
                 )
             )
         return configs
+    if factor == "own_step":
+        return [
+            Config(
+                id=f"C{i}",
+                model=baseline,
+                steps=_steps(
+                    baseline, None if a.id == "own_step:none" else a.id.removeprefix("step:")
+                ),
+                arm=a.id,
+                role="baseline" if a.id == "own_step:none" else "compared",
+            )
+            for i, a in enumerate(arms, 1)
+        ]
     default = DEFAULT_LEVEL.get(factor)
     configs = []
     for model, default_role in ((baseline, "baseline"), (s.models["reference"], "reference")):
@@ -239,6 +269,50 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
                     role=default_role if level == default else "compared",
                 )
             )
+    return configs
+
+
+def _model_arms(d: Decisions, s: Standard, baseline: str) -> list[Config]:
+    """A prediction that names the models it compares runs those models only: the constant
+    first when named (each model is read against it), else the first one named."""
+    arms = [a for a in (own.arm(d, s, x) for x in d.arms) if a is not None and a.factor == "model"]
+    models = list(dict.fromkeys(a.id.removeprefix("model:") for a in arms)) or [baseline]
+    if "constant" in models:
+        models = ["constant", *(m for m in models if m != "constant")]
+    return [
+        Config(
+            id=f"C{i}",
+            model=m,
+            steps=[] if m == "constant" else _steps(m),
+            arm=f"model:{m}",
+            role="baseline" if i == 1 else "compared",
+        )
+        for i, m in enumerate(models, 1)
+    ]
+
+
+#: The questions a comparison of nested sets of columns answers.
+FEATURE_SET_TYPES = ("predict", "compare_methods")
+
+
+def _feature_set_matrix(d: Decisions, model: str) -> list[Config]:
+    """The constant baseline, then one model of the standard's baseline reading each set of
+    columns, smallest first: each set is compared with the one before it, the smallest with the
+    constant baseline."""
+    model = next((f"own:{m.id}" for m in d.own_methods if m.kind == "model"), model)
+    common = [f"own:{m.id}" for m in d.own_methods if m.kind == "step"]
+    configs = [Config(id="C1", model="constant", role="baseline")]
+    for f in d.feature_sets:
+        configs.append(
+            Config(
+                id=f"C{len(configs) + 1}",
+                model=model,
+                steps=[*_steps(model), *common],
+                arm=f"features:{f.id}",
+                columns=list(f.columns),
+                role="compared",
+            )
+        )
     return configs
 
 
@@ -268,6 +342,8 @@ def _ablation_matrix(d: Decisions, s: Standard) -> list[Config]:
 
 def _comparisons(question: QuestionFacts, d: Decisions, matrix: list[Config]) -> int:
     qtype = question.question_type
+    if d.feature_sets and qtype in FEATURE_SET_TYPES:
+        return len(d.feature_sets)
     if qtype == "compare_groups":
         return 1
     if qtype in ("predict", "forecast", "ablation"):
@@ -306,7 +382,7 @@ def _validation(
     learned = ["impute_missing", "encode_categories", "scale_numeric"]
     learned += [f"learn_in_fold:{c}" for r in data.constrained("learn_in_fold") for c in r.columns]
     for arm_id in d.arms:
-        arm = s.arm(arm_id)
+        arm = own.arm(d, s, arm_id)
         if arm is not None and arm.learns:
             learned.append(arm_id)
     tuning = defaults["tuning"]
@@ -413,32 +489,24 @@ def sides(question: QuestionFacts, d: Decisions, s: Standard) -> tuple[str, str]
     qtype = question.question_type
     if qtype == "compare_groups" and d.groups is not None:
         compared, reference = d.groups.a_label, d.groups.b_label
+    elif d.feature_sets and qtype in FEATURE_SET_TYPES:
+        compared = "Each set of columns (against the set before it)"
+        reference = "the set before it (the smallest: the constant baseline)"
     elif qtype == "ablation":
         # the difference is each pipeline without a component minus the full pipeline: "worse"
         # says the component matters
         compared = "Each pipeline without one component (against the full pipeline)"
         reference = "the full pipeline"
     elif qtype == "compare_methods" and len(d.arms) >= 2:
-        labels = [a.label for a in (s.arm(x) for x in d.arms) if a is not None]
+        labels = [a.label if (a := own.arm(d, s, name)) else name for name in d.arms]
         compared, reference = labels[-1], labels[0]
     else:
         compared, reference = "the model", "the baseline"
     return compared, reference
 
 
-def _test(question: QuestionFacts, v: Validation, s: Standard) -> str:
-    qtype = question.question_type
-    if qtype == "compare_groups":
-        return s.test("registered")
-    if qtype == "describe":
-        return s.test("describe")
-    if qtype == "cluster":
-        return s.test("cluster")
-    if qtype == "explore":
-        return s.test("explore")
-    if v.sealed:
-        return s.test("sealed_part")
-    return s.test(v.scheme)
+def _test(question: QuestionFacts, v: Validation) -> str:
+    return tests.test_for(question.question_type, v.sealed)
 
 
 def _precision(
@@ -576,6 +644,20 @@ def fill(
         else [],
         sealed_held_by_other=sealed_held_by_other,
     )
+    if decisions.own_methods:
+        unconfirmed = [
+            m.label for m in decisions.own_methods if m.id not in decisions.own_method_confirmations
+        ]
+        if unconfirmed:
+            ceil = ceil.model_copy(
+                update={
+                    "level": "exploration",
+                    "reasons": [
+                        *ceil.reasons,
+                        "Researcher confirmation required for: " + ", ".join(unconfirmed) + ".",
+                    ],
+                }
+            )
     level = decisions.level
     limits: list[str] = []
     if qtype in ("explore", "cluster") and level == "confirmation":
@@ -595,7 +677,7 @@ def fill(
                 field="level",
                 message=f"Only {data.rows} rows: below {s.defaults['min_rows']}, a design is an "
                 "exploration only.",
-                blocking=level == "confirmation",
+                blocking=False,
             )
         )
         level = "exploration"
@@ -612,6 +694,18 @@ def fill(
         limits.append(f"Unclear variables left out of the main analysis: {', '.join(unclear)}.")
     if decisions.sesoi_unknown:
         limits.append("No smallest difference that matters: the result gives an interval only.")
+    held_back = [
+        c.name
+        for c in data.columns
+        if c.timing_open
+        and not (c.forbidden or c.measured_after_outcome)
+        and c.name != (decisions.outcome or data.outcome)
+    ]
+    if held_back and qtype in PREDICTIVE:
+        limits.append(
+            f"{len(held_back)} columns are used on the assumption that they are known before the "
+            f"outcome, which the data stage did not confirm: {', '.join(held_back)}."
+        )
 
     matrix = _matrix(question, data, decisions, s)
     validation, choices = _validation(question, data, decisions, s, ceil, level)
@@ -619,7 +713,7 @@ def fill(
     multiplicity = "none_needed" if comparisons <= 1 else s.multiplicity(level)
     if qtype == "explore":
         multiplicity = "benjamini_hochberg"
-    test = _test(question, validation, s)
+    test = _test(question, validation)
     sensitivity = s.sensitivity(qtype, level)
     if qtype == "compare_groups" and not unclear and "with_unclear_variables" in sensitivity:
         sensitivity.remove("with_unclear_variables")
@@ -662,7 +756,9 @@ def fill(
             else "The researcher answered 'I don't know'.",
         ),
         *choices,
-        Choice(field="analysis.test", value=test, set_by="standard", why=s.test_why(test)),
+        Choice(
+            field="analysis.test", value=test, set_by="standard", why=tests.TESTS[test].why
+        ),
         Choice(
             field="analysis.multiplicity",
             value=multiplicity,
@@ -703,7 +799,7 @@ def fill(
                 field="precision",
                 message=found.note
                 + " Choose: move to exploration, compare fewer arms, or ask for more data.",
-                blocking=level == "confirmation",
+                blocking=False,
             )
         )
 
@@ -801,26 +897,10 @@ def fill(
                 field="variables",
                 message="The adjustment set does not hold against the hypothesis's causal "
                 "diagram: " + dag_found.problems[0],
-                blocking=level == "confirmation",
+                blocking=False,
             )
         )
     if nine:
-        problems += _nine_step_problems(qtype, level, decisions, found_diagnosis)
-        if (
-            family is not None
-            and family.combine == "separate"
-            and not (family_reason or "").strip()
-        ):
-            problems.append(
-                Problem(
-                    code="EX-ED-32",
-                    field="family",
-                    message="Reading the hypotheses of the family as separate questions, with no "
-                    "correction across them, needs a reason: say why no claim is made from the "
-                    "family as a whole.",
-                    blocking=level == "confirmation",
-                )
-            )
         if found_diagnosis.adequate is False:
             problems.append(
                 Problem(
@@ -1078,18 +1158,6 @@ def _science(
         uses.setdefault(c, "feature")
     problems: list[Problem] = []
     missing = science.missing_plan(question, data, d, uses, agg.missing if agg else None, s)
-    if science.needs_mechanism(missing, s):
-        problems.append(
-            Problem(
-                code="EX-ED-33",
-                field="missing_mechanism",
-                message=f"{missing.largest:.0%} of a column the plan reads is missing: say why "
-                "values are missing (completely at random, at random given other columns, or "
-                "because of the missing value itself), so the plan can say what its result "
-                "rests on.",
-                blocking=confirming,
-            )
-        )
     found_balance = science.balance(question, adjust_for, agg.balance if agg else None, s)
     if found_balance is not None and found_balance.verdict == "severe":
         problems.append(
@@ -1113,15 +1181,6 @@ def _science(
         baseline,
         s,
     )
-    if size is not None and not size.enough:
-        problems.append(
-            Problem(
-                code="EX-ED-35",
-                field="sample_size",
-                message=size.text,
-                blocking=confirming and qtype == "predict",
-            )
-        )
     known = {c.name: c for c in data.columns}
     for g in d.subgroups:
         col = known.get(g.column)
@@ -1132,8 +1191,6 @@ def _science(
             bad = "is the outcome"
         elif col.forbidden or col.measured_after_outcome:
             bad = "is measured after time zero or may not be used"
-        elif col.timing_open:
-            bad = "has an open question on when it is measured"
         if bad:
             problems.append(
                 Problem(
@@ -1172,46 +1229,6 @@ def _science(
         "estimator": science.estimator(question, data, d, adjust_for, analysis.test, s),
     }
     return found, problems
-
-
-def _nine_step_problems(qtype: str, level: str, d: Decisions, found: Diagnosis) -> list[Problem]:
-    """What the nine steps ask of a confirmation: what the researcher knew of the data (step 3)
-    and where the smallest difference comes from (step 5). At exploration they are warnings."""
-    confirming = level == "confirmation"
-    out: list[Problem] = []
-    if not (d.known_before and d.known_before.strip()):
-        out.append(
-            Problem(
-                code="EX-ED-26",
-                field="known_before",
-                message="Say what you knew of these data before this plan (papers, reports, "
-                "tables you saw), or that you knew nothing else: a confirmation on existing data "
-                "needs it (Van den Akker et al. 2021).",
-                blocking=confirming,
-            )
-        )
-    if d.sesoi is not None and d.sesoi_basis is None:
-        out.append(
-            Problem(
-                code="EX-ED-27",
-                field="sesoi_basis",
-                message="Say where the smallest difference comes from: a published effect, what "
-                "a user would act on, what the data can detect, or a named convention (Lakens, "
-                "Scheel & Isager 2018).",
-                blocking=confirming,
-            )
-        )
-    if confirming and qtype in PREDICTIVE and found.method == "pending":
-        out.append(
-            Problem(
-                code="EX-ED-28",
-                field="diagnosis",
-                message="Run the diagnosis before submitting a confirmation: it tells whether "
-                "the design can detect the smallest difference that matters.",
-                blocking=False,
-            )
-        )
-    return out
 
 
 def _execution(qtype: str, level: str, s: Standard) -> ExecutionContract:

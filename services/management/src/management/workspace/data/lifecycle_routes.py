@@ -183,7 +183,7 @@ class Publication(BaseModel):
         default=None,
         max_length=8000,
         description="In the researcher's own words: what this version did and what limits it "
-        "still has. Required when the Workspace works in guided mode.",
+        "still has. Optional.",
     )
 
 
@@ -782,10 +782,6 @@ async def prepare_completion(
         raise APIError(422, "REVISION_REQUIRED", "Select the revision to finish")
     lifecycle.ensure_latest(await lifecycle.latest_revision(db, workspace), revision)
     restatement = (restatement or "").strip()
-    if not restatement and await guided(app_state, workspace_id):
-        raise APIError(
-            422, "RESTATEMENT_REQUIRED", "Explain the changes and limits of this revision"
-        )
     _, assessed_revision, assessment, _ = await _assessed(
         app_state, db, principal, project_id, workspace_id, revision, rebuild=True
     )
@@ -854,18 +850,10 @@ async def publish_revision_as(
 ) -> DatasetVersion:
     """Publish revision ``number`` as ``principal``: what the publish route does, and what an
     approved request of the agent does (the researcher who approved is the publisher). 409
-    ``PUBLISH_BLOCKED`` on an integrity error; 422 ``RESTATEMENT_REQUIRED`` in guided mode with
-    no restatement."""
+    ``PUBLISH_BLOCKED`` on an integrity error."""
     opened = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     # the Verify phase is read on the latest revision: only that one is published
     lifecycle.ensure_latest(await lifecycle.latest_revision(db, opened), number)
-    if not restatement and await guided(app_state, workspace_id):
-        raise APIError(
-            422,
-            "RESTATEMENT_REQUIRED",
-            "In guided mode, say in your own words what this version did and what limits it "
-            "still has before publishing it",
-        )
     workspace, revision, assessment, _ = await _assessed(
         app_state, db, principal, project_id, workspace_id, number, rebuild=True
     )
@@ -918,12 +906,6 @@ async def reviewed_terms(writes, held, record, restatement: str | None):
         raise APIError(409, "REVIEW_REQUIRED", "Complete an independent final review")
     changed = review["state"] == "stale"
     findings = review["critique"].get("disagreements", [])
-    verified_repairs = any(
-        (decision := finding.get("resolved") or {}).get("choice") == "fixed"
-        and decision.get("evidence")
-        for finding in findings
-    )
-    final_review.require_repairs(changed, restatement, verified_repairs)
     final_review.require_clear(
         critic.open_blockers(review, service.purpose_of(record), include_stale=True)
     )
@@ -974,9 +956,8 @@ async def publish_revision(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
-    """In guided mode the researcher first says in their own words what this version did and
-    what limits it still has (`restatement`, 422 `RESTATEMENT_REQUIRED` without it; optional in
-    the other modes, never graded); it goes into the Study Record for the instructor.
+    """The researcher may say in their own words what this version did and what limits it still
+    has (`restatement`, optional, never graded); it goes into the Study Record.
     The Platform reads the parent again, applies the recipe in a new process and lists the
     integrity errors: any of them refuses the publication (409). Without one: a `published`
     version with its direct parent, recipe, `output_sha256`, frozen table and quality label; the

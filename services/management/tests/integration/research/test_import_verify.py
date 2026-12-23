@@ -142,9 +142,8 @@ async def test_the_published_digest_and_the_stored_object_digest_stay_apart(pipe
 
 
 async def test_a_workbook_is_verified_against_the_bytes_that_arrived(pipeline):
-    """An Excel workbook is stored as the CSV of its first sheet, so the stored object's own hash
-    describes converted content and could never equal what the repository published. The digest
-    therefore has to be taken while the download streams, not from the stored file."""
+    """An Excel workbook is stored whole, as it arrived, so the published digest is checked
+    against those bytes and the stored object's hash is the same value."""
     harness, db, run, stage, _ = pipeline
     workbook = _xlsx()
     _serve(harness, workbook)
@@ -159,9 +158,7 @@ async def test_a_workbook_is_verified_against_the_bytes_that_arrived(pipeline):
     assert response.status_code == 200, response.text
     version = await _version(db)
     assert version.source_details["checksum_state"] == "verified"
-    # Proof the two are genuinely different values, so the test would catch a hash of the stored
-    # object being compared by mistake.
-    assert version.sha256 != version.source_details["published_sha256"]
+    assert version.sha256 == version.source_details["published_sha256"]
 
 
 def _xlsx() -> bytes:

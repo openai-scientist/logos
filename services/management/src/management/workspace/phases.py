@@ -245,6 +245,8 @@ def toolkit(context) -> list[ToolSpec]:
     async def approved_by_researcher(arguments) -> bool:
         """Whether the move needs the researcher: back, or forward with a condition left open.
         A move forward that leaves nothing open is the agent's, done at once and told."""
+        if kinds.kind_of(context.kind).approve_phase_moves:
+            return True
         given = arguments.get("open_reasons") or []
         try:
             plan = await preview(

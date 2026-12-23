@@ -5,6 +5,7 @@ screen can show them all at once. Code never fills a decision: a missing one is 
 
 from __future__ import annotations
 
+from logos_design import own
 from logos_design.model import DataFacts, Decisions, QuestionFacts, Role, VariableAnswer
 from logos_design.problems import Problem
 from logos_design.standard import Standard
@@ -51,16 +52,6 @@ def _usable(data: DataFacts, column: str, field: str) -> list[Problem]:
                 code="EX-ED-04",
                 field=field,
                 message=f"{column} is measured after the outcome: using it would leak the answer.",
-            )
-        ]
-    if found.timing_open:
-        return [
-            Problem(
-                code="EX-ED-04",
-                field=field,
-                message=f"Whether {column} is known before the outcome is still an open question "
-                "in the data stage. Ask the data stage (request 'xin dữ liệu') or use another "
-                "column.",
             )
         ]
     return []
@@ -115,7 +106,7 @@ def check(
 ) -> list[Problem]:
     """Every problem of the decisions as they stand."""
     qtype = question.question_type
-    problems: list[Problem] = []
+    problems: list[Problem] = own.plan_problems(decisions, qtype)
 
     if qtype in NEEDS_OUTCOME or qtype == "describe":
         if data.outcome is None and decisions.outcome is None:
@@ -168,16 +159,6 @@ def check(
     elif qtype != "explore":
         problems += metric_problems(question, data, decisions, standard)
 
-    needs_sesoi = qtype in ("compare_groups", "predict", "compare_methods", "ablation", "forecast")
-    if needs_sesoi and decisions.sesoi is None and not decisions.sesoi_unknown:
-        problems.append(
-            Problem(
-                code="BR-ED-04",
-                field="sesoi",
-                message="Enter the smallest difference that matters, in the unit of the "
-                "outcome or metric, or answer 'I don't know'.",
-            )
-        )
     if decisions.sesoi_unknown:
         problems.append(
             Problem(
@@ -189,14 +170,6 @@ def check(
                 blocking=False,
             )
         )
-
-    if qtype in ("describe", "cluster") and decisions.target is None:
-        what = (
-            "the precision you need"
-            if qtype == "describe"
-            else "the stability a cluster must reach"
-        )
-        problems.append(Problem(code="BR-ED-04", field="target", message=f"Enter {what}."))
 
     if qtype == "compare_groups":
         if decisions.groups is None:
@@ -210,8 +183,19 @@ def check(
         for answer in decisions.variables:
             problems += _usable(data, answer.column, "variables")
 
-    if qtype == "compare_methods":
+    if decisions.feature_sets:
+        problems += _feature_set_problems(data, decisions, qtype)
+    elif qtype == "compare_methods" or (qtype == "predict" and decisions.arms):
         problems += _arm_problems(data, decisions, standard)
+        resolved = [own.arm(decisions, standard, a) for a in decisions.arms]
+        if qtype == "predict" and any(a and a.factor != "model" for a in resolved):
+            problems.append(
+                Problem(
+                    code="BR-ED-03",
+                    field="arms",
+                    message="A prediction compares models: name the models as arms.",
+                )
+            )
 
     if qtype == "ablation":
         problems += _ablation_problems(data, decisions, standard)
@@ -247,6 +231,36 @@ def check(
                 )
             )
     return problems
+
+
+def _feature_set_problems(data: DataFacts, decisions: Decisions, qtype: str) -> list[Problem]:
+    """Nested sets of columns, one model reading each: two sets at least, each holding the one
+    before it and adding to it, every column usable, and no other factor varied beside them."""
+    from logos_design.fill import FEATURE_SET_TYPES
+
+    def problem(message: str) -> Problem:
+        return Problem(code="BR-ED-03", field="feature_sets", message=message)
+
+    if qtype not in FEATURE_SET_TYPES:
+        return [
+            problem("Sets of columns are compared only by a prediction or a method comparison.")
+        ]
+    sets = decisions.feature_sets
+    found: list[Problem] = []
+    if len(sets) < 2:
+        found.append(problem("Name at least two sets of columns, the smaller one first."))
+    if len({f.id for f in sets}) < len(sets):
+        found.append(problem("Each set of columns needs its own id."))
+    for before, after in zip(sets, sets[1:], strict=False):
+        if not set(before.columns) < set(after.columns):
+            found.append(
+                problem(f"{after.label} must hold every column of {before.label} and add one.")
+            )
+    if decisions.arms:
+        found.append(problem("Compare sets of columns or arms, not both: one factor at a time."))
+    for column in dict.fromkeys(c for f in sets for c in f.columns):
+        found += _usable(data, column, "feature_sets")
+    return found
 
 
 def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
@@ -296,16 +310,27 @@ def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard
 
 
 def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
-    arms = [standard.arm(a) for a in decisions.arms]
+    arms = [own.arm(decisions, standard, a) for a in decisions.arms]
     unknown = [a for a, found in zip(decisions.arms, arms, strict=True) if found is None]
+    offered = "Arms of the standard: constant (the share of positives or the mean), " + ", ".join(
+        a.id for a in standard.arms()
+    )
     if unknown:
         return [
-            Problem(code="BR-ED-03", field="arms", message=f"Unknown arms: {', '.join(unknown)}.")
+            Problem(
+                code="BR-ED-03",
+                field="arms",
+                message=f"Unknown arms: {', '.join(unknown)}. {offered}.",
+            )
         ]
     known = [a for a in arms if a is not None]
     if len(known) < 2:
         return [
-            Problem(code="BR-ED-03", field="arms", message="Choose at least two arms to compare.")
+            Problem(
+                code="BR-ED-03",
+                field="arms",
+                message=f"Choose at least two arms to compare. {offered}.",
+            )
         ]
     factors = {a.factor for a in known}
     if len(factors) > 1:

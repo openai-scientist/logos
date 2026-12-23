@@ -95,6 +95,13 @@ from .tracing import local_tracing
 logger = logging.getLogger("logos_agent.runtime")
 
 BUDGET_SPENT = "refused: the budget of this turn is spent; stop and report what you have"
+#: what follows a refusal the turn already had for the same call: a third try changes nothing
+REFUSED_AGAIN = (
+    "\n\nThis is refusal {n} of {tool} for this same reason in this turn: calling it again "
+    "will not change it. Do what the refusal says, with the tools it names (move to the phase "
+    "that holds them when they belong to another), ask the researcher, or end the turn saying "
+    "what stands in the way."
+)
 REJECTED = "rejected: the researcher declined this call; it did not run"
 CANCELLED = "cancelled: the researcher cancelled this turn; the call did not run"
 EVIDENCE = "evidence"  # the argument of a value change that names its Findings
@@ -724,6 +731,8 @@ class _Turn:
     paused: set[str] = field(default_factory=set)  # calls held for the budget, by call id
     # calls whose preview refused them, with the reason: no card is asked, the call is refused
     unpreviewable: dict[str, str] = field(default_factory=dict)
+    # how often each tool was refused for the same reason in the turn
+    refusals: dict[tuple[str, str], int] = field(default_factory=dict)
     titles: list[str] = field(default_factory=list)
     thoughts: list[Any] = field(default_factory=list)  # reasoning items of the call under way
 
@@ -1882,6 +1891,11 @@ class Runtime:
             refs: Iterable[Mapping[str, Any]] = (),
             extra: Mapping[str, Any] | None = None,
         ) -> str:
+            if status == "refused" and text not in (CANCELLED, BUDGET_SPENT):
+                key = (spec.name, text)
+                turn.refusals[key] = seen = turn.refusals.get(key, 0) + 1
+                if seen >= 2:
+                    text += REFUSED_AGAIN.format(n=seen, tool=spec.name)
             duration = round((time.monotonic() - started) * 1000)
             discarded = turn.cancelled
             event = {

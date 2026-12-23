@@ -542,7 +542,8 @@ async def test_a_pdf_of_the_project_goes_to_the_dataset_stage_as_its_documentati
     downloaded = await client.get(path, headers=key)
     assert downloaded.status_code == 200 and downloaded.content == b"%PDF-1.7 x"
 
-    other = await _project_file(client, session, project, filename="notes.pdf")
+    # other bytes: a file of the same bytes is the same project file, not a second one
+    other = await _project_file(client, session, project, "notes.pdf", b"%PDF-1.7 other")
     unnamed = path.replace(codebook["id"], other["id"])
     assert (await client.get(unnamed, headers=key)).status_code == 404
     other_stage = path.replace("/dataset/files/", "/hypothesis/files/")
