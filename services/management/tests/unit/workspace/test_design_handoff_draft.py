@@ -61,3 +61,43 @@ def test_direction_and_horizon_are_read_from_words():
     assert draft._direction("lower GPA with more work", "explore") == "decrease"
     assert draft._direction(None, "explore") == "none"
     assert draft._horizon("score") is None
+
+
+def test_the_prediction_shown_is_the_one_the_design_input_uses():
+    test = {"supports": "RMSE falls by one point", "direction": "lower"}
+    assert draft._prediction({"prediction": "AUC improves", "test": test}) == "AUC improves"
+    assert draft._prediction({"prediction": None, "test": test}) == "RMSE falls by one point"
+    assert draft._prediction({"test": None}) is None
+
+
+def test_the_lower_end_of_an_interval_is_not_a_direction():
+    text = "For the ranking, the lower paired AUC confidence bound exceeds 0.05"
+    assert draft._direction(text, "predict") == "increase"
+    assert draft._direction("The upper bound stays below; the error is lower", "x") == "decrease"
+
+
+def _handed(hid, statement, predictors):
+    return {"id": hid, "statement": statement, "columns": {"predictors": predictors}}
+
+
+def test_the_baseline_is_read_from_what_the_statement_compares_with():
+    block = ["contract_type", "active_days_last_30d", "support_tickets_last_30d"]
+    churn = "The engagement and support block improves ranking over contract alone by 0.05 AUC."
+    grades = "Adding weekly study hours to attendance and pretest predicts final scores."
+    assert draft._named_baseline(_handed("h", churn, block)) == ["contract_type"]
+    assert draft._named_baseline(
+        _handed("h", grades, ["study_hours", "attendance", "pretest_score"])
+    ) == ["attendance", "pretest_score"]
+    assert draft._named_baseline(_handed("h", "Support predicts churn.", block)) == []
+    # naming every column says nothing of what is new
+    assert draft._named_baseline(_handed("h", churn, ["contract_type"])) == []
+
+
+def test_a_rival_hypothesis_takes_the_baseline_of_the_one_that_names_it():
+    columns = ["contract_type", "sessions"]
+    named = _handed("a", "Sessions improve ranking over contract alone.", columns)
+    rival = _handed("b", "Sessions add nothing because they overlap.", columns)
+    other = _handed("c", "Sessions add nothing.", ["sessions", "region"])
+    document = {"question": {"family": "predict"}, "hypotheses": [named, rival, other]}
+    assert draft._baselines(document) == {"a": ["contract_type"], "b": ["contract_type"], "c": []}
+    assert draft._baselines({**document, "question": {"family": "compare"}}) == {}

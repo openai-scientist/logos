@@ -52,6 +52,7 @@ async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[d
     out = []
     for snapshot in snapshots:
         document = read_snapshot(snapshot)
+        baselines = _baselines(document)
         out.append(
             {
                 "sha256": snapshot.document_sha256,
@@ -60,14 +61,79 @@ async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[d
                         "id": h["id"],
                         "statement": h.get("statement"),
                         "look": h.get("look"),
-                        "prediction": h.get("prediction"),
+                        "prediction": _prediction(h),
                         "refuted_if": h.get("refuted_if"),
+                        "predictors": _predictors(h),
+                        "baseline": baselines.get(h["id"], []),
                     }
                     for h in document.get("hypotheses") or []
                 ],
                 "fields": await draft_fields(db, workspace, snapshot, document),
             }
         )
+    return out
+
+
+def _prediction(h: dict[str, Any]) -> str | None:
+    """The prediction ``design_input.build`` falls back to, so the researcher reviews that one."""
+    test = h.get("test") or {}
+    return h.get("prediction") or test.get("supports") or test.get("direction") or None
+
+
+def _predictors(h: dict[str, Any]) -> list[str]:
+    columns = h.get("columns") or {}
+    return list(columns.get("predictors") or columns.get("x") or [])
+
+
+#: the words after which a statement names what the new columns are compared with
+_AGAINST = re.compile(
+    r"\b(?:over|beyond|on top of|against|versus|vs\.?|than|compared (?:with|to))\s+(.+)"
+    r"|\badd(?:ing|s|ed)?\b.+?\bto\s+(.+)",
+    re.IGNORECASE,
+)
+#: where that part of the statement ends
+_ENDS = re.compile(
+    r"[,;:.](?:\s|$)|\b(?:by|predicts?|improves?|raises?|lowers?|reduces?|with|in|on|for|because)\b",
+    re.IGNORECASE,
+)
+#: parts of a column name that say nothing of what the column is
+_COMMON = frozenset("last next days type rate count total number score value flag level".split())
+
+
+def _named_baseline(h: dict[str, Any]) -> list[str]:
+    """The predictors the statement names as already there ("... over contract alone"), so the
+    researcher starts from the comparison the hypothesis makes. Empty when it names none, or all."""
+    predictors = _predictors(h)
+    found = _AGAINST.search(str(h.get("statement") or ""))
+    if not found:
+        return []
+    words = set(re.findall(r"[a-z]+", _ENDS.split(found[1] or found[2])[0].lower()))
+    named = [
+        column
+        for column in predictors
+        if any(
+            len(part) >= 4 and part not in _COMMON and part in words
+            for part in re.findall(r"[a-z]+", column.lower())
+        )
+    ]
+    return named if len(named) < len(predictors) else []
+
+
+def _baselines(document: dict[str, Any]) -> dict[str, list[str]]:
+    """Each hypothesis's baseline columns. Rival hypotheses over the same columns make the same
+    comparison, so one that does not name it takes what the others name when they agree."""
+    if (document.get("question") or {}).get("family") != "predict":
+        return {}
+    hypotheses = document.get("hypotheses") or []
+    named = {h["id"]: _named_baseline(h) for h in hypotheses}
+    out = {}
+    for h in hypotheses:
+        same = {
+            tuple(named[o["id"]])
+            for o in hypotheses
+            if named[o["id"]] and set(_predictors(o)) == set(_predictors(h))
+        }
+        out[h["id"]] = named[h["id"]] or (list(same.pop()) if len(same) == 1 else [])
     return out
 
 
@@ -207,7 +273,7 @@ def _hypothesis(
     named = columns.get(OUTCOME_ROLE.get(family or ""), []) if family else []
     outcome = (named[0] if named else None) or contract.get("outcome")
     question_type = QUESTION_TYPE.get(family or "", "explore")
-    predictors = columns.get("predictors") or columns.get("x") or []
+    predictors = _predictors(h)
     if question_type == "predict":
         contrast = {
             "kind": "models",
@@ -229,8 +295,7 @@ def _hypothesis(
         origin = {"kind": "literature"}
     else:
         origin = {"kind": "theory"}
-    test = h.get("test") or {}
-    prediction = h.get("prediction") or test.get("supports") or test.get("direction")
+    prediction = _prediction(h)
     spec: dict[str, Any] = {
         "id": h["id"],
         "question_type": question_type,
@@ -264,8 +329,13 @@ def _horizon(column: str) -> str | None:
 
 
 def _direction(prediction: Any, question_type: str) -> str:
-    text = str(prediction or "").lower()
-    if re.search(r"(>|increase|higher|improv|raise|gain|better)", text):
+    # "the lower confidence bound" names an end of an interval, not a direction
+    text = re.sub(
+        r"\b(?:lower|upper)\b(?=(?:\W+\w+){0,4}?\W+(?:bound|limit|end)\b)",
+        "",
+        str(prediction or "").lower(),
+    )
+    if re.search(r"(>|increase|higher|improv|raise|gain|better|exceed|above)", text):
         return "increase"
     if re.search(r"(<|decrease|lower|reduc|declin|worse|drop)", text):
         return "decrease"
