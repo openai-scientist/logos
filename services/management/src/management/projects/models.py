@@ -19,6 +19,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
 
+#: The project's readable name in its address (``projects.slugs``), unique in its tenant.
+SLUG_MAX = 60
+SLUG_UNIQUE = "uq_projects_tenant_slug"
+
 
 class Project(Base):
     __tablename__ = "projects"
@@ -27,6 +31,7 @@ class Project(Base):
             "status IN ('draft', 'data_ready', 'researching', 'needs_review', 'completed')",
             name="ck_projects_status",
         ),
+        UniqueConstraint("tenant_id", "slug", name=SLUG_UNIQUE),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -38,6 +43,8 @@ class Project(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(160), nullable=False)
+    #: Set when the project is created and kept through renames, so shared links keep working.
+    slug: Mapped[str] = mapped_column(String(SLUG_MAX), nullable=False)
     description: Mapped[str | None] = mapped_column(Text)
     domain: Mapped[str | None] = mapped_column(String(160))
     objective: Mapped[str | None] = mapped_column(Text)

@@ -39,6 +39,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
             active_project = Project(
                 id=uuid4(),
                 name="Active study",
+                slug="active-study",
                 owner_user_id=admin.id,
                 tenant_id=admin.tenant_id,
                 status="researching",
@@ -47,6 +48,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
             completed_project = Project(
                 id=uuid4(),
                 name="Completed study",
+                slug="completed-study",
                 owner_user_id=admin.id,
                 tenant_id=admin.tenant_id,
                 status="completed",
@@ -55,6 +57,7 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
             archived_project = Project(
                 id=uuid4(),
                 name="Archived study",
+                slug="archived-study",
                 owner_user_id=admin.id,
                 tenant_id=admin.tenant_id,
                 status="researching",

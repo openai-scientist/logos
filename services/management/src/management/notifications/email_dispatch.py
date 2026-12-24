@@ -145,7 +145,7 @@ async def _message(
     subject, text, html = project_notice(
         row.kind,
         recipient_name=user.display_name or user.email,
-        project_url=f"{app_url.rstrip('/')}/projects/{project.id}" if app_url else None,
+        project_url=f"{app_url.rstrip('/')}/projects/{project.slug}" if app_url else None,
     )
     return user.email, subject, text, html
 

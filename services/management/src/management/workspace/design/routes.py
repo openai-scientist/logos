@@ -216,6 +216,19 @@ def _question_key(design: Design) -> str:
     return f"{design.question.object_id}:{design.question.version}"
 
 
+def _hypothesis_label(design: Design) -> str | None:
+    """"H1": the hypothesis's own short id, or its place in the input document; None when typed
+    in by hand. The same rule the design's page shows."""
+    hid = (design.question.hypothesis or {}).get("id")
+    if not isinstance(hid, str) or not hid:
+        return None
+    if len(hid) <= 8:
+        return hid
+    family = design.question.family
+    ids = [] if family is None else [m.id for m in family.members]
+    return f"H{ids.index(hid) + 1}" if hid in ids else None
+
+
 def _ensure_editable(design: Design) -> None:
     if design.status not in service.EDITABLE:
         raise APIError(
@@ -968,6 +981,7 @@ async def list_designs(
                 "version": design.latest["version"],
                 "created_by": design.created_by,
                 "question": {"key": _question_key(design), "text": design.question.text},
+                "hypothesis": _hypothesis_label(design),
                 "level": None if made is None else made.protocol.level,
                 "runs": None if made is None else len(made.protocol.matrix),
                 "locked_hash": None if design.committed is None else design.committed.get("hash"),

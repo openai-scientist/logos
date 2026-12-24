@@ -50,6 +50,7 @@ async def get_project_run(db: AsyncSession, project_id: UUID, run_id: UUID) -> R
 def _project_item(project: Project, membership: ProjectMembership) -> ProjectItem:
     return ProjectItem(
         id=str(project.id),
+        slug=project.slug,
         name=project.name,
         description=project.description,
         domain=project.domain,

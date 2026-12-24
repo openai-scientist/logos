@@ -73,6 +73,7 @@ from management.projects.service import (
     require_invite_access,
 )
 from management.projects.settings_service import invite_ttl_hours
+from management.projects.slugs import add_with_slug, project_id_for_slug
 from management.research.models import ResearchRun, active_run_filter
 from management.workspace.provision import provision
 
@@ -162,8 +163,7 @@ async def create_project(
         status="draft",
         owner_user_id=principal.user.id,
     )
-    db.add(project)
-    await db.flush()
+    await add_with_slug(db, project)
     membership = ProjectMembership(
         project_id=project.id,
         user_id=principal.user.id,
@@ -196,6 +196,24 @@ async def create_project(
     )
     await db.flush()
     return ok(_project_item(project, membership), "Project created")
+
+
+@router.get(
+    "/by-slug/{slug}",
+    response_model=ApiResponse[ProjectItem],
+    summary="Get a project by the name in its address",
+    responses={404: PROJECT_ERRORS[404]},
+)
+async def get_project_by_slug(
+    slug: str,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[ProjectItem]:
+    project_id = await project_id_for_slug(db, principal, slug)
+    if project_id is None:
+        raise APIError(404, "NOT_FOUND", "Project was not found")
+    project, membership = await require_project_access(db, principal, project_id)
+    return ok(_project_item(project, membership))
 
 
 @router.get(

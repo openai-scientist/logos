@@ -62,6 +62,7 @@ class ProjectPatch(BaseModel):
 
 class ProjectItem(BaseModel):
     id: str
+    slug: str = Field(description="The project's name in its address; a rename keeps it.")
     name: str
     description: str | None
     domain: str | None

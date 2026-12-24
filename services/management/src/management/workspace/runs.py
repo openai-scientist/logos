@@ -844,8 +844,16 @@ async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, 
     """Every Run of every Workspace of the project, the latest first."""
     workspaces = {
         w.id: w
-        for w in await db.scalars(select(Workspace).where(Workspace.project_id == project_id))
+        for w in await db.scalars(
+            select(Workspace)
+            .where(Workspace.project_id == project_id)
+            .order_by(Workspace.created_at, Workspace.id)
+        )
     }
+    # Run numbers count per Workspace, so only the first of each stage may name a Run by number.
+    primary: dict[str, UUID] = {}
+    for w in workspaces.values():
+        primary.setdefault(w.kind, w.id)
     rows = await db.scalars(
         select(StudyRecord)
         .where(StudyRecord.study_id == project_id, StudyRecord.object_kind == RUN)
@@ -862,7 +870,9 @@ async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, 
             items.append(
                 {**run.item(), "workspace": {"id": str(workspace_id),
                                              "kind": None if w is None else w.kind,
-                                             "name": None if w is None else w.name}}
+                                             "name": None if w is None else w.name,
+                                             "primary": w is not None
+                                             and primary[w.kind] == workspace_id}}
             )  # fmt: skip
     return sorted(items, key=lambda i: i["started_at"], reverse=True)
 
