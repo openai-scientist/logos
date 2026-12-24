@@ -774,6 +774,13 @@ async def update_project_member_role(
         raise APIError(
             409, "LAST_PROJECT_MANAGER", "The last Project Manager role cannot be removed"
         )
+    # The owner stays a Project Manager: only transferring the project changes that.
+    if membership.user_id == project.owner_user_id and body.role != ProjectRole.MANAGER:
+        raise APIError(
+            409,
+            "OWNER_ROLE_PROTECTED",
+            "Transfer the project to another member before changing its owner's role",
+        )
     before = membership.role_code
     membership.role_code = body.role
     await db.flush()

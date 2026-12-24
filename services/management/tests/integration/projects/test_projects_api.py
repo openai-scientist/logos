@@ -186,6 +186,24 @@ async def test_member_management_rules(harness: Harness) -> None:
         assert owner_leave.status_code == 409
         assert owner_leave.json()["error"]["code"] == "OWNER_CANNOT_BE_REMOVED"
 
+        # The owner's role is not anyone's to change, the second Project Manager's included.
+        second = await login(
+            harness, colleague_client, uid="colleague", email="colleague@example.com"
+        )
+        for client, session in ((manager_client, manager), (colleague_client, second)):
+            refused = await client.put(
+                f"{url}/members/{own_membership['id']}",
+                json={"role": "researcher"},
+                headers=mutation_headers(session["csrf_token"]),
+            )
+            assert code(refused) == (409, "OWNER_ROLE_PROTECTED")
+        # The owner can take the Project Manager role back from the other one.
+        demoted = await manager_client.put(
+            f"{url}/members/{again['id']}", json={"role": "researcher"}, headers=headers
+        )
+        assert demoted.status_code == 200, demoted.text
+        assert demoted.json()["data"]["role"] == "researcher"
+
 
 @pytest.mark.asyncio
 async def test_archived_project_is_read_only_and_restorable(harness: Harness) -> None:
