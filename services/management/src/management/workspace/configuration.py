@@ -23,6 +23,7 @@ from management.configuration.catalogue import CATALOGUE, EXPECTATIONS
 from management.configuration.resolve import effective
 from management.configuration.store import digest_of
 from management.core.errors import APIError
+from management.workspace.model_errors import watched_client
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -213,7 +214,10 @@ async def model_of(app_state, workspace_id: UUID, role: Role) -> AgentModel | No
         await ensure_api(config)
     except ConfigError as error:
         raise APIError(503, "AGENT_UNAVAILABLE", str(error)) from error
-    return AgentModel(build_model(config), config.model_settings())
+    refusals: dict[str, float | None] = {}
+    model = build_model(config, http_client=watched_client(refusals))
+    model.refusals = refusals  # read by ``model_errors.busy_error``
+    return AgentModel(model, config.model_settings())
 
 
 async def agent_model(app_state, workspace_id: UUID, role: Role) -> AgentModel:

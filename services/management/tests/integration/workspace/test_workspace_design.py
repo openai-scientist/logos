@@ -11,14 +11,16 @@ import json
 import sys
 from uuid import UUID
 
+import httpx2
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
-from logos_agent import Role
+from logos_agent import AgentConfig, Role, build_model
 from sqlalchemy import select
 
 from management.research.models import BudgetAccount
 from management.workspace.design.routes import settle_reviews
 from management.workspace.design.run import design_jobs
+from management.workspace.model_errors import watched_client
 from management.workspace.models import StudyRecord
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -2083,3 +2085,34 @@ async def test_a_project_asking_for_review_before_lock_refuses_an_unreviewed_pla
         assert relaxed.status_code == 200, relaxed.text
         approved = await client.post(f"{url}/approve", headers=s.headers)
         assert approved.status_code == 200, approved.text
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_a_busy_model_provider_is_said_with_when_to_try_again(harness: Harness, status: int):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, _, url, _ = await _decided(harness, client, s)
+        calls = []
+
+        def provider(request: httpx2.Request) -> httpx2.Response:
+            calls.append(request)
+            return httpx2.Response(status, headers={"retry-after": "180"}, json={})
+
+        refusals: dict = {}
+        critic = build_model(
+            AgentConfig(base_url="http://provider.test/v1", model="critic-model", api_key="k"),
+            http_client=watched_client(refusals, transport=httpx2.MockTransport(provider)),
+        )
+        critic.refusals = refusals
+        assistant = s.model
+        harness.app.state.workspace_models = lambda role: (
+            critic if role == Role.CRITIC else assistant
+        )
+        done = await client.post(f"{url}/critique", headers=s.headers)
+        assert done.status_code == 503, done.text
+        assert done.headers["retry-after"] == "180"
+        assert done.json()["error"]["code"] == "AI_SERVICE_BUSY"
+        assert done.json()["message"] == "The AI service is busy. Try again in about 3 minutes."
+        assert len(calls) == 1
+        stored = (await client.get(url)).json()["data"]["protocol"]["critique"]
+        assert stored["model"] is None  # nothing was recorded

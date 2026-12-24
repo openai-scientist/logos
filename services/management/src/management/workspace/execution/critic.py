@@ -16,12 +16,14 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+import openai
 from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, tool
 from logos_execution.contents import literature, papers_of, review_rounds
 
 from management.workspace.configuration import critic_of
 from management.workspace.execution import service
 from management.workspace.execution.initiative import stage_of
+from management.workspace.model_errors import busy_error
 from management.workspace.models import Workspace
 from management.workspace.question.critic import _ran
 from management.workspace.record import Actor, append_record, study_reads, study_writes
@@ -160,17 +162,23 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         budget=budget_of(context),
         skills=await skill_source(app_state, workspace, actor, platform_only=True),
     )
-    status, output = await _ran(runtime, "Review the results before they are packaged.")
-    for _ in range(RETRIES):
-        # the model provider went away mid-review: what was noted stands, the review goes on
-        if status != "interrupted":
-            break
-        noted = "; ".join(f"[{p['on']}] {p['text'][:200]}" for p in points) or "nothing yet"
-        status, output = await _ran(
-            runtime,
-            "Your review was cut off by the model provider. You had noted: "
-            f"{noted}. Read the work again and note only what is left.",
-        )
+    try:
+        status, output = await _ran(runtime, "Review the results before they are packaged.")
+        for _ in range(RETRIES):
+            # the model provider went away mid-review: what was noted stands, the review goes on
+            if status != "interrupted":
+                break
+            noted = "; ".join(f"[{p['on']}] {p['text'][:200]}" for p in points) or "nothing yet"
+            status, output = await _ran(
+                runtime,
+                "Your review was cut off by the model provider. You had noted: "
+                f"{noted}. Read the work again and note only what is left.",
+            )
+    except openai.RateLimitError as error:
+        # a rate limit fails the request: it says so, and when to assemble again
+        if (busy := busy_error(model)) is not None:
+            raise busy from error
+        raise
     if status == "done" and not read:
         status = "no reading of the work"
     if status != "done":

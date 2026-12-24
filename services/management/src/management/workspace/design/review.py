@@ -32,7 +32,7 @@ from pydantic import ValidationError
 from management.core.errors import APIError
 from management.workspace.configuration import model_of
 from management.workspace.design import guidance, service
-from management.workspace.model_errors import ended
+from management.workspace.model_errors import ended, run_or_busy
 from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
@@ -293,7 +293,10 @@ async def review_step(
         name=f"design-methodologist-{step}",
         model_settings=stage_settings,
     )
-    _finished(await methodologist.run(text, turn_id=method_guidance.turn_id), "methodologist")
+    _finished(
+        await run_or_busy(methodologist, stage, text, turn_id=method_guidance.turn_id),
+        "methodologist",
+    )
     review_skills = {"methodologist": method_guidance.skills}
 
     independent = review is not None and _name(review) != _name(stage)
@@ -347,7 +350,9 @@ async def review_step(
             name=f"design-skeptic-{step}",
             model_settings=review_settings,
         )
-        _finished(await skeptic.run(read, turn_id=skeptic_guidance.turn_id), "skeptic")
+        _finished(
+            await run_or_busy(skeptic, review, read, turn_id=skeptic_guidance.turn_id), "skeptic"
+        )
         review_skills["skeptic"] = skeptic_guidance.skills
 
     return {

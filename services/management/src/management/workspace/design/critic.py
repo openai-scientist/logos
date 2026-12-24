@@ -28,7 +28,7 @@ from logos_design.model import Protocol
 from management.core.errors import APIError
 from management.workspace.configuration import Critic, critic_of
 from management.workspace.design import guidance
-from management.workspace.model_errors import ended
+from management.workspace.model_errors import ended, run_or_busy
 from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
@@ -199,7 +199,9 @@ async def run_critic(
         model_settings=reviewer.settings,
     )
     # the design's id opens the text, so the screen finds this design's critic among the turns
-    out = await runtime.run(f"[design {design_id}]\n" + text, turn_id=reviewed.turn_id)
+    out = await run_or_busy(
+        runtime, critic, f"[design {design_id}]\n" + text, turn_id=reviewed.turn_id
+    )
     _finished(out)
     return {
         "items": notes,
@@ -295,7 +297,9 @@ async def verify_fixes(
         indent=1,
     )
     _finished(
-        await runtime.run(
+        await run_or_busy(
+            runtime,
+            critic,
             f"[design {design_id}]\nFixes to check:\n{listed}\n\n" + protocol_text(protocol),
             turn_id=reviewed.turn_id,
         )
