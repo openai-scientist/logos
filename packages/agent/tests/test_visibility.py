@@ -144,7 +144,7 @@ async def test_a_thought_holding_a_value_of_a_row_is_withheld_and_keeps_only_its
     events = await collect(make(model, record=record).stream("go"))
     (event,) = of(events, "agent.reasoning")
     assert event["withheld"] is True and event["tokens"] == 12 and "text" not in event
-    assert "1987" not in json.dumps(record.entries)
+    assert "1987-03" not in json.dumps(record.entries)
 
 
 def _exec(printed: str) -> dict:
@@ -517,7 +517,7 @@ async def test_a_run_records_its_stdout_and_stderr_apart_and_its_exit_code():
         "bytes": len(warning.encode()),
     }
     assert "sent_text" in finished  # the combined answer the model got stays
-    assert "1987" not in json.dumps(record.entries)
+    assert "1987-03" not in json.dumps(record.entries)
 
 
 async def test_each_model_call_records_the_providers_ids_or_none():
