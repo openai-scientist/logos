@@ -1,0 +1,29 @@
+table = "concrete"
+file = "mixtures.csv"
+about = "The same table as faults before any error was planted: what is reported here as a planted kind of error is a false alarm."
+confirmation = "none: the person asks for the table to be checked and cleaned, not for a comparison"
+brief = """
+I run a lab that tests concrete. Each row is one test: one mixture, crushed at one age (in days),
+with its ingredients and its compressive strength in MPa. A mixture can be tested at more than
+one age. Several people typed these numbers in. Before I use the table for anything, I want to
+know what is wrong with it, and to have it cleaned. I compare nothing yet, so no rows need to be
+kept aside for confirmation and there is no difference to judge.
+"""
+
+[outcome]
+column = "Concrete compressive strength"
+kind = "real"
+
+[planted]
+names = ["cover", "curing_cover", "cure_mode"]
+levels = ["wet", "dry"]
+effect = 0.0
+says = "cover used while curing (categorical: wet, dry)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "none"
+fraction = 0.0
+columns = []
+
+[question]
+no_smallest = "nothing is compared: the person asks for the table to be checked and cleaned"

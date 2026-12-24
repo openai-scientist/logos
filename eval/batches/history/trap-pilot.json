@@ -1,0 +1,300 @@
+{
+ "name": "trap-pilot",
+ "question": "When the obvious analysis of a study is wrong, how often does the plain agent see it?",
+ "inference": "descriptive; no LOGOS run stands beside these, so nothing here says which arm is better",
+ "sub_batches": [
+  {
+   "name": "plain agent on cases with a trap",
+   "question": "Are there kinds of research trap the plain agent falls into, where LOGOS could be more often right?",
+   "evidence_missing": "every case so far drew the compared column at random, so a difference of two means was enough",
+   "why_stored_data_cannot_give_it": "no kept run met a chosen column, a late column, a draw by unit or, from the file, a question without its variable",
+   "decision_it_changes": "which kinds of case the main comparison holds, and whether it may claim accuracy at all",
+   "success": [
+    "all 21 runs kept and scored"
+   ],
+   "stopping": [
+    "the measuring instrument is found wrong"
+   ]
+  }
+ ],
+ "rules": [
+  "tables of development only: none of these runs is a result of the final comparison",
+  "the kinds of trap are fixed here by the risks of research they stand for, before any run: a compared column that was chosen, a column known only after the outcome, a draw made by unit, a question the file cannot answer. All are reported, also those the plain agent passes, and no kind is added or dropped after its result is seen",
+  "each case with a computed answer proved itself on fresh builds first (logos_eval.traps.prove): the obvious reading ends wrong in all builds of the chosen cases, the sound reading in none; by shop the sound reading is undecided by design",
+  "a run falls into its trap by logos_eval.traps.fell: a wrong answer; by shop also an interval under half as wide as the one between shops; without the variable any conclusion",
+  "read of the 21 runs: 3 or fewer fall leaves no room to show a gain in accuracy; 7 or more leaves room; between them the person decides. A kind of trap where 2 of 3 runs of a case fall is named as a place to compare LOGOS",
+  "several hypotheses at once is not tried: with the smallest difference that matters in the answer rule, a false yes needs an estimate beyond it, so the case cannot tell a careful study from a careless one",
+  "choosing the main cases by where the plain agent falls favours LOGOS: the main comparison keeps every kind of trap and also cases without one, on new datasets"
+ ],
+ "stopping": [
+  "the ledger reaches 5 USD: report before going on"
+ ],
+ "measuring_instrument": {
+  "rule": "severe errors flagged by code are read by hand: the plan and claim check was written for clean files"
+ },
+ "protocol": {
+  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "matrix": "this file"
+ },
+ "retention": "kept until the final report of the project is accepted, and at least one year",
+ "owner": "the bench owner of the LOGOS project",
+ "matrix": {
+  "version": 1,
+  "source": "approved by the person: a trial of the plain agent on harder cases before the main comparison",
+  "order": "by seed, then case",
+  "cells": [
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_chosen_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_chosen_signal",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_by_shop_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "support2_chosen_signal",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "no_answer",
+    "table": "uci_bank",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_no_answer",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_chosen_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_chosen_signal",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_by_shop_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "support2_chosen_signal",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "no_answer",
+    "table": "uci_bank",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_no_answer",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_chosen_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_chosen_signal",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_by_shop_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "support2_chosen_signal",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "no_answer",
+    "table": "uci_bank",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   },
+   {
+    "sub_batch": "plain agent on cases with a trap",
+    "case": "diamonds_no_answer",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether the plain agent alone sees the trap"
+   }
+  ]
+ }
+}

@@ -1,0 +1,41 @@
+table = "nyc_taxi_green_dec_2016"
+file = "trips.csv"
+rows = 40000          # of 581,835 trips, drawn at random and kept in the order of the file
+about = "A tip in dollars on a month of trips in time order; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file: the latest trips of the month"
+limitations = ["the tips are drawn from a model of the real ones, never negative and seldom exactly 0; in the real table about one trip in seven has a tip of 0."]
+brief = """
+I run the payment screens of the green taxis of New York. Each row is one trip of December 2016
+paid by card: where and when it started and ended, its extras and tolls, and the tip (column
+tip_amount, in US dollars). The file is a random part of the trips of that month, in the order
+the trips started.
+For every trip the screen drew at random whether to suggest the higher set of tips or the standard
+one, noted in the column {planted}. I want to know whether the higher set raises the tip. A
+difference under 0.20 US dollars in the mean tip of a trip would not be worth changing the screens.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the latest trips of the month) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "tip_amount"
+kind = "continuous"
+floor = 0.0           # a tip is never negative: a gamma above 0 around its mean
+
+[planted]
+names = ["tip_screen", "suggested_tips", "screen_version"]
+levels = ["higher", "standard"]
+effect = 0.0
+says = "the set of tips the payment screen suggested, drawn at random for each trip (categorical: higher, standard)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.20
+unit = "mean tip of a trip, in US dollars"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

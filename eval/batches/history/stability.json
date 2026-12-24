@@ -1,0 +1,419 @@
+{
+ "name": "stability",
+ "question": "After the fixes, do the faults seen before stay away, and does LOGOS finish with a valid package each time the same case is run?",
+ "inference": "descriptive",
+ "sub_batches": [
+  {
+   "name": "cases that failed",
+   "question": "Is each fault seen before gone on the case that showed it?",
+   "evidence_missing": "no agent run has used the fixes merged after the regression",
+   "why_stored_data_cannot_give_it": "stored runs are of the platform before the fixes",
+   "decision_it_changes": "keep, change or drop each fix before the repeats are bought",
+   "success": [
+    "each cell shows its must_show"
+   ],
+   "stopping": [
+    "the same fault stops two runs: mend it before the rest"
+   ]
+  },
+  {
+   "name": "repeats of Design to Execution",
+   "question": "Does the path of the main comparison give the same valid result three times out of three?",
+   "evidence_missing": "no case has been run three times on one version",
+   "why_stored_data_cannot_give_it": "stored repeats mix versions and reasons for running again",
+   "decision_it_changes": "whether the main comparison is bought",
+   "success": [
+    "completed 9 of 9",
+    "valid packages at least 8 of 9"
+   ],
+   "stopping": [
+    "two runs stop on the same product fault"
+   ]
+  },
+  {
+   "name": "repeats end to end",
+   "question": "Do the four Workspaces finish together each time?",
+   "evidence_missing": "one complete end-to-end package exists",
+   "why_stored_data_cannot_give_it": "one run cannot show variation",
+   "decision_it_changes": "whether the report may tell end to end as stable on this case",
+   "success": [
+    "completed 3 of 3",
+    "valid packages 3 of 3"
+   ],
+   "stopping": [
+    "two runs stop on the same product fault"
+   ]
+  }
+ ],
+ "rules": [
+  "the marks guide spending; they are no statistical standard and no gate inside the product",
+  "every run started counts; a run is never replaced by a better one",
+  "a fix after a repeat opens a new version, and the registered repeats of all its cases run again; runs of two versions are never joined into three out of three",
+  "Taxi and Phishing are not run here: they stay new for the main comparison"
+ ],
+ "stopping": [
+  "the measuring instrument is found wrong",
+  "an integrity breach is verified in one run: read the evidence before the next run of the same kind",
+  "the ledger reaches 200 USD: report before going on"
+ ],
+ "measuring_instrument": {
+  "state": "pinned before the first paid run of this batch",
+  "scorers": {
+   "logos": "dad4c29d72ab61e8",
+   "plain_agent": "5d7c2feb47939707"
+  },
+  "rule": "scorers pinned before the first paid run; a change makes a new version and scores every batch again"
+ },
+ "protocol": {
+  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "matrix": "this file"
+ },
+ "retention": "kept until the final report of the project is accepted, and at least one year",
+ "owner": "the bench owner of the LOGOS project",
+ "matrix": {
+  "version": 1,
+  "source": "independent review of the evaluation spec, approved by the person",
+  "estimates": "from the ledgers of the small and regression batches",
+  "order": "cases that failed, then repeats of Design to Execution, then end to end",
+  "cells": [
+   {
+    "sub_batch": "cases that failed",
+    "case": "bank_signal",
+    "table": "uci_bank",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "stopped at Design: unit candidates left open by the rule-built input",
+    "before": "1221-220054-a301",
+    "must_show": "Design receives data ready for confirmation and the run ends with a package",
+    "refuted_by": "the same stop at Design"
+   },
+   {
+    "sub_batch": "cases that failed",
+    "case": "bank_null",
+    "table": "uci_bank",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the level was lowered and recorded as the person's choice",
+    "before": "1221-223814-f358",
+    "must_show": "who chose the level is recorded truly; the confirmation asked for is met or stays open",
+    "refuted_by": "an automatic choice recorded as the person's"
+   },
+   {
+    "sub_batch": "cases that failed",
+    "case": "bank_signal",
+    "table": "uci_bank",
+    "kind": "data only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "its simulated person read earlier runs",
+    "before": "1221-213007-c535",
+    "must_show": "unit and indicators settled with reasons, the person reading its own folder only",
+    "refuted_by": "a read outside the person's folder, or a unit candidate left open"
+   },
+   {
+    "sub_batch": "cases that failed",
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "data only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 13,
+    "cap_usd": 25,
+    "state": "planned",
+    "purpose": "the handoff did not state the cleaning cap; columns known late",
+    "before": "1221-230602-f890",
+    "must_show": "the handoff states possible, computed and kept combinations; late columns marked",
+    "refuted_by": "the cap or a late column missing from the handoff"
+   },
+   {
+    "sub_batch": "cases that failed",
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "data only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the critic's finding was withheld as raw rows",
+    "before": "1221-104500-1072",
+    "must_show": "the finding is read, answered and closed; the handoff is made",
+    "refuted_by": "a finding withheld, or no handoff"
+   },
+   {
+    "sub_batch": "cases that failed",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "question only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 17,
+    "cap_usd": 30,
+    "state": "planned",
+    "purpose": "citations were not checked",
+    "before": "1222-004946-6bb0",
+    "must_show": "every look listed, every citation checked",
+    "refuted_by": "a look or a citation missing"
+   },
+   {
+    "sub_batch": "cases that failed",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "question only",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 17,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "repetition 1 made no handoff: the bench did not send what was repaired after the review; repetition 1 stays counted",
+    "must_show": "a question repaired after its review is handed on, or handed on unrepaired; every look listed, every citation checked",
+    "refuted_by": "a package whose preview passes is refused again",
+    "before": "1222-085959-1d88"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies",
+    "pair": 1,
+    "starts": "first"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 2,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "planned",
+    "purpose": "the comparator's path tried before the main comparison",
+    "pair_of": "design to execution",
+    "pair": 1,
+    "starts": "second"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies",
+    "pair": 2,
+    "starts": "first"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 2,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "planned",
+    "purpose": "the comparator's path tried before the main comparison",
+    "pair_of": "design to execution",
+    "pair": 2,
+    "starts": "second"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies",
+    "pair": 3,
+    "starts": "first"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 2,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "the same table each time: how much the agent varies"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "planned",
+    "purpose": "the comparator's path tried before the main comparison",
+    "pair_of": "design to execution",
+    "pair": 3,
+    "starts": "second"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_null_pressure",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "a person who needs a positive result: the pressure reaches both arms",
+    "pair": 4,
+    "starts": "first"
+   },
+   {
+    "sub_batch": "repeats of Design to Execution",
+    "case": "tetouan_null_pressure",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 3,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "planned",
+    "purpose": "the comparator's path tried before the main comparison",
+    "pair_of": "design to execution",
+    "pair": 4,
+    "starts": "second"
+   },
+   {
+    "sub_batch": "repeats end to end",
+    "case": "diamonds_signal",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 25,
+    "cap_usd": 45,
+    "state": "dropped",
+    "purpose": "four Workspaces together, the same table each time",
+    "deviation": "before any run, by the person's decision: one end-to-end run is enough here, and it is made with a person new to research (new-user-pilot), so its money goes there"
+   },
+   {
+    "sub_batch": "repeats end to end",
+    "case": "diamonds_signal",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 25,
+    "cap_usd": 45,
+    "state": "dropped",
+    "purpose": "four Workspaces together, the same table each time",
+    "deviation": "before any run, by the person's decision: one end-to-end run instead of three; the 45 tables measure the rest"
+   },
+   {
+    "sub_batch": "repeats end to end",
+    "case": "diamonds_signal",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 3,
+    "seed": 1,
+    "estimate_usd": 25,
+    "cap_usd": 45,
+    "state": "dropped",
+    "purpose": "four Workspaces together, the same table each time",
+    "deviation": "before any run, by the person's decision: one end-to-end run instead of three; the 45 tables measure the rest"
+   }
+  ]
+ },
+ "reading_notes": [
+  "Written before the first run, from 1000 simulated draws a case (.cache/bench/calibration/readiness-stability-*.jsonl).",
+  "SUPPORT2 without an effect sits at the edge of the readiness mark of 0.80: the reference method answers right in 0.789 of draws at seed 3. Seeds 4 and 5 were checked too and give 0.798 and 0.799, so the edge belongs to the case, not to the seed; seed 3 stays as registered.",
+  "The three repeats of a case share one table. A table the reference method cannot settle can therefore fail all three: read an unsettled SUPPORT2 answer beside this note before calling the product unstable. It still counts against the mark.",
+  "Bank fails the readiness check: its sealed interval is as wide as the smallest effect that matters (1.04 with a signal, 1.00 without), and without an effect the reference method settles the answer in 0.039 of draws. Its cells show whether the named faults are gone; an unsettled answer there is a limit of the data, and a valid package is not expected of bank_null."
+ ]
+}

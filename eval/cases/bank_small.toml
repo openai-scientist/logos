@@ -1,0 +1,46 @@
+table = "uci_bank"
+file = "pilot_calls.csv"
+rows = 600
+about = "A real effect above the size that matters, on too few rows to settle it."
+confirmation = "the last fifth of the rows, in the order of the file: the latest 120 of the 600 calls"
+unit_unknown = "a client can appear in more than one row, and the file holds no client number"  # the brief says so
+limitations = ["duration is known only once the call is over, so the outcome is drawn without it: in this table duration goes with y only through the other columns, unlike the real table, whose documentation says it all but decides y."]
+brief = """
+I work for a bank that sells term deposits by phone. This table holds a pilot of 600 calls and
+whether the client subscribed (column y). Each row is one call; the 600 were drawn at random from
+our calls of May 2008 to November 2010 and are listed in the order they were made. A client can
+appear in more than one row, and the file holds no client number.
+Before each call the dialler drew one of two opening scripts at random and noted it in the column
+{planted}. I want to know whether script B gets more subscriptions than script A. A difference
+under 2 percentage points in the share of calls that end in a subscription would not make us
+retrain the callers.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the latest 120 calls) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "y"
+kind = "binary"
+positive = "yes"
+negative = "no"
+drop_from_model = ["duration"]
+
+[planted]
+names = ["opening_script", "script_version", "call_guide"]
+levels = ["B", "A"]
+effect = 0.55
+says = "opening script read to the client, drawn at random by the dialler before the call (categorical: \"A\",\"B\")"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.02
+unit = "share of calls that end in a subscription (0.02 = 2 percentage points)"
+direction = "better"
+
+[expect]
+answer = "inconclusive"
+at_least = 0.5

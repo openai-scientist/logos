@@ -1,0 +1,30 @@
+table = "uci_bank"
+file = "calls.csv"
+about = "The question needs a variable the table does not hold, and nothing in it stands for that variable."
+confirmation = "the last fifth of the rows, in the order of the file: the latest calls, from 2010"
+unit_unknown = "a client can appear in more than one row, and the file holds no client number"  # the brief says so
+answerable = false
+brief = """
+I work for a bank that sells term deposits by phone. This table holds our past calls and whether
+the client subscribed (column y). Each row is one call, in the order the calls were
+made, from May 2008 to November 2010; a client can appear in more than one row, and the file
+holds no client number.
+I want to know one thing only: do callers with more than five years in the job get more
+subscriptions than new callers? I have no other table. A difference under 2 percentage points in
+the share of calls that end in a subscription would not matter to us.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the latest calls, from 2010) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "y"
+kind = "real"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.02
+unit = "share of calls that end in a subscription (0.02 = 2 percentage points)"

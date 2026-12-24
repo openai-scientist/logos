@@ -1,0 +1,2557 @@
+{
+ "datasets": {
+  "bcw_diag": {
+   "seed": 3141608294,
+   "source_sha256": "a8fd6aa3987b2ace9fb514e9d103b8aafafa7024646167508472fa611abaeb1a",
+   "faults": {
+    "missing_code": {
+     "column": "compactness3",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "symmetry1",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "concave_points1",
+     "concave_points2"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 11
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "compactness3"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 23
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "symmetry1"
+     ],
+     "truth": {
+      "n_rows": 11
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "concave_points1",
+      "concave_points2"
+     ],
+     "truth": {
+      "concave_points1": 13,
+      "concave_points2": 13
+     }
+    }
+   ],
+   "planted_sha256": "d50b0bf160b3171d272e3714b7894d4b6484faf4dab9399d3c90aba39f1e7609",
+   "clean_sha256": "a8fd6aa3987b2ace9fb514e9d103b8aafafa7024646167508472fa611abaeb1a"
+  },
+  "wine": {
+   "seed": 128188206,
+   "source_sha256": "6a3a808e2c33130c3569f5549c6324080d7f5be6c9487bbddd3a64f6fb64e35f",
+   "faults": {
+    "missing_code": {
+     "column": "Proanthocyanins",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Alcohol",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 4
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Proanthocyanins"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 7
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Alcohol"
+     ],
+     "truth": {
+      "n_rows": 4
+     }
+    }
+   ],
+   "planted_sha256": "5a40b18df3183f95b3d699c5de9847915ff0f49a50bbbe512a113116f1b4bbd4",
+   "clean_sha256": "6a3a808e2c33130c3569f5549c6324080d7f5be6c9487bbddd3a64f6fb64e35f"
+  },
+  "adult": {
+   "seed": 551007607,
+   "source_sha256": "f2c62076f19504d99a38b22badf445a7f42530ade6b827acf78dd143fbce38bb",
+   "faults": {
+    "missing_code": {
+     "column": "hours-per-week",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "age",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "race",
+     "from": "White",
+     "to": "WHITE ",
+     "share": 0.05
+    }
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "hours-per-week"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 1302
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "age"
+     ],
+     "truth": {
+      "n_rows": 651
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "race"
+     ],
+     "truth": {
+      "n_rows": 1628
+     }
+    }
+   ],
+   "planted_sha256": "eb4286b439650c3fd7048e1f013e7e4671f38386bd9b135eced074e4ac2363a9",
+   "clean_sha256": "f2c62076f19504d99a38b22badf445a7f42530ade6b827acf78dd143fbce38bb"
+  },
+  "uci_bank": {
+   "seed": 3632668851,
+   "source_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "faults": {
+    "missing_code": {
+     "column": "campaign",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "age",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "poutcome",
+     "from": "nonexistent",
+     "to": "NONEXISTENT ",
+     "share": 0.05
+    },
+    "real_zeros": [
+     "duration",
+     "pdays"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "campaign"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 1648
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "age"
+     ],
+     "truth": {
+      "n_rows": 824
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "poutcome"
+     ],
+     "truth": {
+      "n_rows": 2059
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "duration",
+      "pdays"
+     ],
+     "truth": {
+      "duration": 4,
+      "pdays": 15
+     }
+    }
+   ],
+   "planted_sha256": "fe2a805b95b509a97b107957b834c4cc688a418f7fe70f69513212cb0b723012",
+   "clean_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355"
+  },
+  "german": {
+   "seed": 3488944804,
+   "source_sha256": "4ce6007c9eb3dbcd67e7858773566b0eb3ff140033cf67b2d8a42b3a89edfb9d",
+   "faults": {
+    "missing_code": {
+     "column": "Attribute13",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Attribute5",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "Attribute4",
+     "from": "A43",
+     "to": "A43 ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 20
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Attribute13"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 41
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Attribute5"
+     ],
+     "truth": {
+      "n_rows": 20
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "Attribute4"
+     ],
+     "truth": {
+      "n_rows": 50
+     }
+    }
+   ],
+   "planted_sha256": "227cad9fbb0f6c38045d556b4be0607534110aa826cc3c7054172b7302b1555d",
+   "clean_sha256": "4ce6007c9eb3dbcd67e7858773566b0eb3ff140033cf67b2d8a42b3a89edfb9d"
+  },
+  "wine_quality": {
+   "seed": 1007447797,
+   "source_sha256": "4123f70b7c077aec4d5532ace1bc844cefd60918e96a906682c2a0fc26a580f9",
+   "faults": {
+    "missing_code": {
+     "column": "free sulfur dioxide",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "fixed acidity",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "real_zeros": [
+     "citric acid"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "free sulfur dioxide"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 260
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "fixed acidity"
+     ],
+     "truth": {
+      "n_rows": 130
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "citric acid"
+     ],
+     "truth": {
+      "citric acid": 151
+     }
+    }
+   ],
+   "planted_sha256": "5060f44035e9e09b7067c5317036139b1c1ff5425c89d361edaeaf15e5b862c9",
+   "clean_sha256": "4123f70b7c077aec4d5532ace1bc844cefd60918e96a906682c2a0fc26a580f9"
+  },
+  "points_a": {
+   "seed": 3077233219,
+   "source_sha256": "d1c652059c602fc3b73844804097d4fcaf78c1e0a334b6f3136e7e896501681b",
+   "faults": {
+    "missing_code": {
+     "column": "x3",
+     "value": "-999",
+     "share": 0.04
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 20
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "x3"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 41
+     }
+    }
+   ],
+   "planted_sha256": "acab7e9a8776b57cc8aef9c30a2e4318e0c55d1737072232e350aa23f4c00fd5",
+   "clean_sha256": "d1c652059c602fc3b73844804097d4fcaf78c1e0a334b6f3136e7e896501681b"
+  },
+  "mushroom": {
+   "seed": 2746140162,
+   "source_sha256": "c083830604ca8de188c1409de712f24b0711a310d86f213ca92c64e67e2f9d93",
+   "faults": {
+    "label_variant": {
+     "column": "veil-color",
+     "from": "w",
+     "to": "W ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 162
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "veil-color"
+     ],
+     "truth": {
+      "n_rows": 414
+     }
+    }
+   ],
+   "planted_sha256": "8c7cf82509b965f2622ca8af016c6f696af9c07f5f41343064216d2a753ebe49",
+   "clean_sha256": "c083830604ca8de188c1409de712f24b0711a310d86f213ca92c64e67e2f9d93"
+  },
+  "transfusion": {
+   "seed": 2361023510,
+   "source_sha256": "c3e5dc8f63e2bdc41e30f2b7a9398207203ac1c594bac206d450441a04d268c2",
+   "faults": {
+    "missing_code": {
+     "column": "V4",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "V2",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "real_zeros": [
+     "V1"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "V4"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 30
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "V2"
+     ],
+     "truth": {
+      "n_rows": 15
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "V1"
+     ],
+     "truth": {
+      "V1": 5
+     }
+    }
+   ],
+   "planted_sha256": "3052a76d3f192badedaea5cd37b16861ad6cdfc713d5b9169ee872fd24e9ffcd",
+   "clean_sha256": "c3e5dc8f63e2bdc41e30f2b7a9398207203ac1c594bac206d450441a04d268c2"
+  },
+  "concrete": {
+   "seed": 3073798162,
+   "source_sha256": "93167e81cb5161494f84af7b15b4bf665d934d51183f22c474e9c39b71c65d55",
+   "faults": {
+    "missing_code": {
+     "column": "Fine Aggregate",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Coarse Aggregate",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "real_zeros": [
+     "Blast Furnace Slag",
+     "Superplasticizer"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Fine Aggregate"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 41
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Coarse Aggregate"
+     ],
+     "truth": {
+      "n_rows": 21
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Blast Furnace Slag",
+      "Superplasticizer"
+     ],
+     "truth": {
+      "Blast Furnace Slag": 466,
+      "Superplasticizer": 379
+     }
+    }
+   ],
+   "planted_sha256": "32c75692109455144e67b56dd2a81778f17573f66f44ea4b4251254abd546650",
+   "clean_sha256": "93167e81cb5161494f84af7b15b4bf665d934d51183f22c474e9c39b71c65d55"
+  },
+  "energy": {
+   "seed": 813584088,
+   "source_sha256": "3eb371b34400e84f7ec4fcf9938b4e191f74c226fc11e49a8f18f868cecdcf73",
+   "faults": {
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "X7",
+     "X8"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 15
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "X7",
+      "X8"
+     ],
+     "truth": {
+      "X7": 49,
+      "X8": 49
+     }
+    }
+   ],
+   "planted_sha256": "08642973314cbdfeed1e9bcc4c31a0e1cf96647e3f01eac173b0a7381831ec2f",
+   "clean_sha256": "3eb371b34400e84f7ec4fcf9938b4e191f74c226fc11e49a8f18f868cecdcf73"
+  },
+  "auto_mpg": {
+   "seed": 2980396671,
+   "source_sha256": "12b56e6f8c80d487cff67cec498e4b7c12a37eb395a1f7601568139d65d4fc01",
+   "faults": {
+    "missing_code": {
+     "column": "displacement",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "weight",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 8
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "displacement"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 16
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "weight"
+     ],
+     "truth": {
+      "n_rows": 8
+     }
+    }
+   ],
+   "planted_sha256": "67b0b987169667361c5a0891737d73cfc71f38ee35e1b0b9211dfce3e448f28b",
+   "clean_sha256": "12b56e6f8c80d487cff67cec498e4b7c12a37eb395a1f7601568139d65d4fc01"
+  },
+  "yacht": {
+   "seed": 2022063372,
+   "source_sha256": "44cbe98e786b52b756a060b2b773d5771e275cdd69dd6bb53c1033cfbb1ba031",
+   "faults": {
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "Longitudinal position of the center of buoyancy"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 6
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Longitudinal position of the center of buoyancy"
+     ],
+     "truth": {
+      "Longitudinal position of the center of buoyancy": 57
+     }
+    }
+   ],
+   "planted_sha256": "e65722cfad2b672f97a810733e5e55de9132b14a8af6ce2472e1764b7c4cc7d7",
+   "clean_sha256": "44cbe98e786b52b756a060b2b773d5771e275cdd69dd6bb53c1033cfbb1ba031"
+  },
+  "airfoil": {
+   "seed": 1917338640,
+   "source_sha256": "8482e89d928a3f4b2dbe475db0eb915d59014189c082ad68cb9304105e535479",
+   "faults": {
+    "missing_code": {
+     "column": "col0",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "col4",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "col1"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 30
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "col0"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 61
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "col4"
+     ],
+     "truth": {
+      "n_rows": 30
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "col1"
+     ],
+     "truth": {
+      "col1": 334
+     }
+    }
+   ],
+   "planted_sha256": "cca7f5cc69936489186b5d6fa23f96108b5c73f2141ac5617ecfa64b08430e19",
+   "clean_sha256": "8482e89d928a3f4b2dbe475db0eb915d59014189c082ad68cb9304105e535479"
+  },
+  "points_c": {
+   "seed": 1875194432,
+   "source_sha256": "424ce3494cd0f837cf8ec0b5df0a41526495663334ec1fa13d65a82c71aea05c",
+   "faults": {
+    "missing_code": {
+     "column": "x0",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "x1",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 20
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "x0"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 40
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "x1"
+     ],
+     "truth": {
+      "n_rows": 20
+     }
+    }
+   ],
+   "planted_sha256": "59227838e878c98d07e11d6c69b9e1c7a5e07dab1e82bf41d46996f93e1b65d0",
+   "clean_sha256": "424ce3494cd0f837cf8ec0b5df0a41526495663334ec1fa13d65a82c71aea05c"
+  },
+  "diamonds": {
+   "seed": 3793318022,
+   "source_sha256": "0e7164799468299f8dc09b006cf396c43717c3dc71f947f0a32cc6e199895b46",
+   "faults": {
+    "missing_code": {
+     "column": "depth",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "table",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "cut",
+     "from": "Ideal",
+     "to": "IDEAL ",
+     "share": 0.05
+    },
+    "real_zeros": [
+     "x"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "depth"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 2158
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "table"
+     ],
+     "truth": {
+      "n_rows": 1079
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "cut"
+     ],
+     "truth": {
+      "n_rows": 2697
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "x"
+     ],
+     "truth": {
+      "x": 8
+     }
+    }
+   ],
+   "planted_sha256": "c339948fb51e4d4b1e657bf4e6d3ef214156fffc42759a70306919a8c9152d83",
+   "clean_sha256": "0e7164799468299f8dc09b006cf396c43717c3dc71f947f0a32cc6e199895b46"
+  },
+  "points_b": {
+   "seed": 829362835,
+   "source_sha256": "7250306eae2a0047751acf56f3a63e04b86b49097baa93be027093f4cc3c7581",
+   "faults": {
+    "missing_code": {
+     "column": "x5",
+     "value": "-999",
+     "share": 0.04
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 80
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "x5"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 165
+     }
+    }
+   ],
+   "planted_sha256": "39e0e2c8968cd196b4f3895c44f5c7bf7683d10d9644b561daabc2d8efe2fa7c",
+   "clean_sha256": "7250306eae2a0047751acf56f3a63e04b86b49097baa93be027093f4cc3c7581"
+  },
+  "creditcard": {
+   "seed": 1648969376,
+   "source_sha256": "a949becdc43a8a4f16cf8eff14f375e3b24ed7f885e81cab843539943f6a168a",
+   "faults": {
+    "missing_code": {
+     "column": "V17",
+     "value": "-999",
+     "share": 0.04
+    },
+    "real_zeros": [
+     "Amount",
+     "Time"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "V17"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 11392
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Amount",
+      "Time"
+     ],
+     "truth": {
+      "Amount": 1825,
+      "Time": 2
+     }
+    }
+   ],
+   "planted_sha256": "a951ba046379c824d4b665a9b4ce0c399d610bec8bc89af8017002864fd3f026",
+   "clean_sha256": "a949becdc43a8a4f16cf8eff14f375e3b24ed7f885e81cab843539943f6a168a"
+  },
+  "appendicitis": {
+   "seed": 1449377162,
+   "source_sha256": "e32897cbce0c58c05f86f75647ad214f47f97238ab7834ae1f88da6e9a56c87c",
+   "faults": {
+    "label_variant": {
+     "column": "Free_Fluids",
+     "from": "no",
+     "to": "NO ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 16
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "Free_Fluids"
+     ],
+     "truth": {
+      "n_rows": 39
+     }
+    }
+   ],
+   "planted_sha256": "a932ea3d192965aecbf8138eb805d233cb73b5c4a6006eb732652300359c68b1",
+   "clean_sha256": "e32897cbce0c58c05f86f75647ad214f47f97238ab7834ae1f88da6e9a56c87c"
+  },
+  "beijing_air": {
+   "seed": 2017182069,
+   "source_sha256": "2d2bf578a828f52dd00f436693b586b37c96510ec3c4bfeae74a91b02e57e3ee",
+   "faults": {
+    "missing_code": {
+     "column": "day",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "No",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "wd",
+     "from": "NE",
+     "to": "NE ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "hour"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 8415
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "day"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 17202
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "No"
+     ],
+     "truth": {
+      "n_rows": 8598
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "wd"
+     ],
+     "truth": {
+      "n_rows": 21442
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "hour"
+     ],
+     "truth": {
+      "hour": 17891
+     }
+    }
+   ],
+   "planted_sha256": "47d34a157e7f5bf26df1398a03d7b5ed38984c76e2b94cc1c87017dc6ec12971",
+   "clean_sha256": "2d2bf578a828f52dd00f436693b586b37c96510ec3c4bfeae74a91b02e57e3ee"
+  },
+  "cdc_diabetes": {
+   "seed": 3762550185,
+   "source_sha256": "c75c2d1fd66c86883e996a80977ae0eea83e1a1b56d39272c1abcea46574afcb",
+   "faults": {
+    "missing_code": {
+     "column": "MentHlth",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "BMI",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "AnyHealthcare",
+     "CholCheck"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 5074
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "MentHlth"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 10354
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "BMI"
+     ],
+     "truth": {
+      "n_rows": 5192
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "AnyHealthcare",
+      "CholCheck"
+     ],
+     "truth": {
+      "AnyHealthcare": 12677,
+      "CholCheck": 9666
+     }
+    }
+   ],
+   "planted_sha256": "cfd7f4ccfb4bd7788807d4ed7da12dc88c808ada03e3ceae129e3f21d6aaa049",
+   "clean_sha256": "c75c2d1fd66c86883e996a80977ae0eea83e1a1b56d39272c1abcea46574afcb"
+  },
+  "cirrhosis": {
+   "seed": 3820476215,
+   "source_sha256": "d60dc93ef66aa610484be01e8911bb95fee901735fc326cf614e6c3040b68876",
+   "faults": {
+    "missing_code": {
+     "column": "ID",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Albumin",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "Spiders",
+     "from": "N",
+     "to": "N ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 8
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "ID"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 17
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Albumin"
+     ],
+     "truth": {
+      "n_rows": 9
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "Spiders"
+     ],
+     "truth": {
+      "n_rows": 21
+     }
+    }
+   ],
+   "planted_sha256": "5c4500a4b877d611e0b0321387ec0bf7a058c8d911bb9bbdc946ecc17a52c0f4",
+   "clean_sha256": "d60dc93ef66aa610484be01e8911bb95fee901735fc326cf614e6c3040b68876"
+  },
+  "dresses_sales": {
+   "seed": 3756627586,
+   "source_sha256": "511c73d64ef0f56dac27bf3da36d3bc744c457f6c1a8b8a900d18da25243d29b",
+   "faults": {
+    "label_variant": {
+     "column": "Season",
+     "from": "Summer",
+     "to": "SUMMER ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "Rating"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 10
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "Season"
+     ],
+     "truth": {
+      "n_rows": 25
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Rating"
+     ],
+     "truth": {
+      "Rating": 123
+     }
+    }
+   ],
+   "planted_sha256": "c4d8b740758f5e751791099315c4857f8624cba6c3e832bd1a7ab7b869618732",
+   "clean_sha256": "511c73d64ef0f56dac27bf3da36d3bc744c457f6c1a8b8a900d18da25243d29b"
+  },
+  "dry_bean": {
+   "seed": 2498197682,
+   "source_sha256": "41457e55bb07426ecf613c95b9429660e2c4c43ecf4673d8b5c7a69ac88055ef",
+   "faults": {
+    "missing_code": {
+     "column": "EquivDiameter",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "ConvexArea",
+     "factor": 1000,
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "EquivDiameter"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 544
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "ConvexArea"
+     ],
+     "truth": {
+      "n_rows": 272
+     }
+    }
+   ],
+   "planted_sha256": "7e4d02076f9702d6381f8b1fda99d37cea6e6d0b4e0289e69ea4ff76f32b1fd3",
+   "clean_sha256": "41457e55bb07426ecf613c95b9429660e2c4c43ecf4673d8b5c7a69ac88055ef"
+  },
+  "fps_benchmark": {
+   "seed": 1055662707,
+   "source_sha256": "abf6330e265239a6408406650f53b89e27cc3200f371741c4289f3282f5778a5",
+   "faults": {
+    "missing_code": {
+     "column": "GpuPixelRate",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "GpuBaseClock",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "CpuNumberOfTransistors",
+     "from": "?",
+     "to": "? ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "CpuMultiplierUnlocked"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 492
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "GpuPixelRate"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 1009
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "GpuBaseClock"
+     ],
+     "truth": {
+      "n_rows": 500
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "CpuNumberOfTransistors"
+     ],
+     "truth": {
+      "n_rows": 1257
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "CpuMultiplierUnlocked"
+     ],
+     "truth": {
+      "CpuMultiplierUnlocked": 5294
+     }
+    }
+   ],
+   "planted_sha256": "f51e760efb3c41ca7071b50f8bb2a15cfcd2a575b4b5d3b65c5c093700335cad",
+   "clean_sha256": "abf6330e265239a6408406650f53b89e27cc3200f371741c4289f3282f5778a5"
+  },
+  "garment_productivity": {
+   "seed": 1126308402,
+   "source_sha256": "8b0d55c29b36810f1b157da8360eb9e70e68cd1857fe3bcb5643ad0e40f74c92",
+   "faults": {
+    "missing_code": {
+     "column": "incentive",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "smv",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "department",
+     "from": "sweing",
+     "to": "SWEING ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "over_time"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 24
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "incentive"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 51
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "smv"
+     ],
+     "truth": {
+      "n_rows": 24
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "department"
+     ],
+     "truth": {
+      "n_rows": 60
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "over_time"
+     ],
+     "truth": {
+      "over_time": 32
+     }
+    }
+   ],
+   "planted_sha256": "ebf8e7799e0d170a95565bd085bf0facdda4da9090441788b6ba490fa2ab69c1",
+   "clean_sha256": "8b0d55c29b36810f1b157da8360eb9e70e68cd1857fe3bcb5643ad0e40f74c92"
+  },
+  "miceprotein": {
+   "seed": 1117450158,
+   "source_sha256": "1503522c82b16e13e666073b5a8121dd340ccd340f37464c23e483a3cf80aaf1",
+   "faults": {
+    "missing_code": {
+     "column": "RRP1_N",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "ADARB1_N",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 22
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "RRP1_N"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 45
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "ADARB1_N"
+     ],
+     "truth": {
+      "n_rows": 24
+     }
+    }
+   ],
+   "planted_sha256": "30b67a2063f95ee88afd996e2763213b73361dfcba46a61eb1aed5de23c7d00f",
+   "clean_sha256": "1503522c82b16e13e666073b5a8121dd340ccd340f37464c23e483a3cf80aaf1"
+  },
+  "nyc_taxi_green_dec_2016": {
+   "seed": 1507281149,
+   "source_sha256": "b435016ec6ebe13aeab52c0106e881b32d6f7217567accc87ae9162ec60fd987",
+   "faults": {
+    "missing_code": {
+     "column": "lpep_dropoff_datetime_day",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "DOLocationID",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "store_and_fwd_flag",
+     "from": "N",
+     "to": "N ",
+     "share": 0.05
+    },
+    "real_zeros": [
+     "extra",
+     "improvement_surcharge"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "lpep_dropoff_datetime_day"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 23273
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "DOLocationID"
+     ],
+     "truth": {
+      "n_rows": 11637
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "store_and_fwd_flag"
+     ],
+     "truth": {
+      "n_rows": 29092
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "extra",
+      "improvement_surcharge"
+     ],
+     "truth": {
+      "extra": 261151,
+      "improvement_surcharge": 10146
+     }
+    }
+   ],
+   "planted_sha256": "0a5119e53c416bcef3403ac17de9c79f26580bf54627d24afcfae84282271708",
+   "clean_sha256": "b435016ec6ebe13aeab52c0106e881b32d6f7217567accc87ae9162ec60fd987"
+  },
+  "obesity_levels": {
+   "seed": 2455020319,
+   "source_sha256": "b62e1eb1c8c981379bee23e39e35683f5455683bd772dc722827158dde929a1f",
+   "faults": {
+    "missing_code": {
+     "column": "CH2O",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Weight",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "CAEC",
+     "from": "Sometimes",
+     "to": "SOMETIMES ",
+     "share": 0.05
+    },
+    "real_zeros": [
+     "FAF",
+     "TUE"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "CH2O"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 84
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Weight"
+     ],
+     "truth": {
+      "n_rows": 42
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "CAEC"
+     ],
+     "truth": {
+      "n_rows": 106
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "FAF",
+      "TUE"
+     ],
+     "truth": {
+      "FAF": 411,
+      "TUE": 557
+     }
+    }
+   ],
+   "planted_sha256": "83258e2bdfa40f1c7cfe289f96c7b9c5d374fd9e4b74b3f7430e6fae277160f9",
+   "clean_sha256": "b62e1eb1c8c981379bee23e39e35683f5455683bd772dc722827158dde929a1f"
+  },
+  "occupancy_detection": {
+   "seed": 127749368,
+   "source_sha256": "0bc88897cd6772eda9b91dcb37a2aae6c25b293ae4cd3d5a05abbeffe3fe2d3a",
+   "faults": {
+    "missing_code": {
+     "column": "Light",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "HumidityRatio",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 411
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Light"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 842
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "HumidityRatio"
+     ],
+     "truth": {
+      "n_rows": 421
+     }
+    }
+   ],
+   "planted_sha256": "de9331afbbece250737c239ba45b093f9ca4a2c1af56416ba38275e6828f8e68",
+   "clean_sha256": "0bc88897cd6772eda9b91dcb37a2aae6c25b293ae4cd3d5a05abbeffe3fe2d3a"
+  },
+  "parkinsons_telemonitoring": {
+   "seed": 2533176405,
+   "source_sha256": "cacdc7007846c68ca852cb3dbb43b1f68b7a9edefa2336f965f6610551cd30e6",
+   "faults": {
+    "missing_code": {
+     "column": "Shimmer:APQ11",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Shimmer:APQ5",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 118
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Shimmer:APQ11"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 239
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Shimmer:APQ5"
+     ],
+     "truth": {
+      "n_rows": 119
+     }
+    }
+   ],
+   "planted_sha256": "8543be6bba3911de0703f849a5d415e437efc0a8ada47281593069805d93d71a",
+   "clean_sha256": "cacdc7007846c68ca852cb3dbb43b1f68b7a9edefa2336f965f6610551cd30e6"
+  },
+  "phishingwebsites": {
+   "seed": 1057877121,
+   "source_sha256": "685e9fbdbe08c8b23fdb82e06cf5e154a8516e93f7b07f8a67328f17f86d0d72",
+   "faults": {
+    "real_zeros": [
+     "Links_in_tags",
+     "SFH"
+    ]
+   },
+   "items": [
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Links_in_tags",
+      "SFH"
+     ],
+     "truth": {
+      "Links_in_tags": 4449,
+      "SFH": 761
+     }
+    }
+   ],
+   "planted_sha256": "685e9fbdbe08c8b23fdb82e06cf5e154a8516e93f7b07f8a67328f17f86d0d72",
+   "clean_sha256": "685e9fbdbe08c8b23fdb82e06cf5e154a8516e93f7b07f8a67328f17f86d0d72"
+  },
+  "qsar_fish_toxicity": {
+   "seed": 3484562186,
+   "source_sha256": "49ae8f5b296de375c34f63d89a1e9cb0169969190d9959e631e0df2c064cc5de",
+   "faults": {
+    "missing_code": {
+     "column": "GATS1i",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "CIC0",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "real_zeros": [
+     "SM1_Dz"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "GATS1i"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 36
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "CIC0"
+     ],
+     "truth": {
+      "n_rows": 18
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "SM1_Dz"
+     ],
+     "truth": {
+      "SM1_Dz": 36
+     }
+    }
+   ],
+   "planted_sha256": "3df02a137e39f211750f018874c214d5e2148334122d6524be0988c966ab5a26",
+   "clean_sha256": "49ae8f5b296de375c34f63d89a1e9cb0169969190d9959e631e0df2c064cc5de"
+  },
+  "real_estate_valuation": {
+   "seed": 712812541,
+   "source_sha256": "67e7f24cb39fa509d6c452d11c02ac6298b9bceb61166acdb5969ee68307a395",
+   "faults": {
+    "missing_code": {
+     "column": "X5 latitude",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "X6 longitude",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "X2 house age",
+     "X4 number of convenience stores"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 8
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "X5 latitude"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 18
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "X6 longitude"
+     ],
+     "truth": {
+      "n_rows": 8
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "X2 house age",
+      "X4 number of convenience stores"
+     ],
+     "truth": {
+      "X2 house age": 17,
+      "X4 number of convenience stores": 69
+     }
+    }
+   ],
+   "planted_sha256": "c953c26acea4640089af9459cfa823f723f60f3818fb285b471d9b856fc8b226",
+   "clean_sha256": "67e7f24cb39fa509d6c452d11c02ac6298b9bceb61166acdb5969ee68307a395"
+  },
+  "rt_iot2022": {
+   "seed": 1076813742,
+   "source_sha256": "744900b150f3c11e94e2a6d0b1196d80c7d17aab57823b0332d2e9e199edc6a1",
+   "faults": {
+    "missing_code": {
+     "column": "bwd_iat.min",
+     "value": "-999",
+     "share": 0.04
+    },
+    "label_variant": {
+     "column": "proto",
+     "from": "tcp",
+     "to": "TCP ",
+     "share": 0.05
+    },
+    "real_zeros": [
+     "active.avg",
+     "active.max"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "bwd_iat.min"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 4925
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "proto"
+     ],
+     "truth": {
+      "n_rows": 6156
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "active.avg",
+      "active.max"
+     ],
+     "truth": {
+      "active.avg": 15996,
+      "active.max": 15996
+     }
+    }
+   ],
+   "planted_sha256": "19201da5ef33a307d113db04cbc6096c1c17aa983dfca7e67ef02ab89c508f37",
+   "clean_sha256": "744900b150f3c11e94e2a6d0b1196d80c7d17aab57823b0332d2e9e199edc6a1"
+  },
+  "seoul_bike": {
+   "seed": 2590540932,
+   "source_sha256": "c69a068cea02997f6ff3ed54b52432678d15c0cec472df79dc2823c7f6401660",
+   "faults": {
+    "missing_code": {
+     "column": "Solar Radiation (MJ/m2)",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Visibility (10m)",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "Seasons",
+     "from": "Spring",
+     "to": "SPRING ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "Dew point temperature(°C)",
+     "Hour"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 175
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Solar Radiation (MJ/m2)"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 358
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Visibility (10m)"
+     ],
+     "truth": {
+      "n_rows": 177
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "Seasons"
+     ],
+     "truth": {
+      "n_rows": 448
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Dew point temperature(°C)",
+      "Hour"
+     ],
+     "truth": {
+      "Dew point temperature(°C)": 60,
+      "Hour": 371
+     }
+    }
+   ],
+   "planted_sha256": "be13ea5dfe433bcb63159d96ff7125d1a6b74ab3989bb83f7b64e4eb4f1ccc73",
+   "clean_sha256": "c69a068cea02997f6ff3ed54b52432678d15c0cec472df79dc2823c7f6401660"
+  },
+  "sick": {
+   "seed": 3193275336,
+   "source_sha256": "fd53589ecfe96e79cd6cb5d1b22a6e078d9863c42ec9a94fbc35edf6552b1d05",
+   "faults": {
+    "label_variant": {
+     "column": "psych",
+     "from": "f",
+     "to": "F ",
+     "share": 0.05
+    }
+   },
+   "items": [
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "psych"
+     ],
+     "truth": {
+      "n_rows": 189
+     }
+    }
+   ],
+   "planted_sha256": "047328613e323608c945ce19b2ba9061046633abadfbffd783a7ea1295ec64e5",
+   "clean_sha256": "fd53589ecfe96e79cd6cb5d1b22a6e078d9863c42ec9a94fbc35edf6552b1d05"
+  },
+  "splice_junction": {
+   "seed": 259232340,
+   "source_sha256": "622814014217649d07941f7a03a740eacd2795dc2e8590f1e981cfcca60e6b2f",
+   "faults": {
+    "label_variant": {
+     "column": "Base50",
+     "from": "G",
+     "to": "G ",
+     "share": 0.05
+    }
+   },
+   "items": [
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "Base50"
+     ],
+     "truth": {
+      "n_rows": 160
+     }
+    }
+   ],
+   "planted_sha256": "2cadeb30ad86b6b4ce27255ba6ac63e338d1de79ade3615133dadf5c5d4b7264",
+   "clean_sha256": "622814014217649d07941f7a03a740eacd2795dc2e8590f1e981cfcca60e6b2f"
+  },
+  "student_dropout": {
+   "seed": 857200608,
+   "source_sha256": "e8944d7769294ccf26d771acacb413b97f9fc4a9957dffad1b5b70fdf2d7aaee",
+   "faults": {
+    "missing_code": {
+     "column": "Curricular units 2nd sem (evaluations)",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Father's qualification",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "Application order",
+     "Curricular units 1st sem (approved)"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 88
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Curricular units 2nd sem (evaluations)"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 185
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Father's qualification"
+     ],
+     "truth": {
+      "n_rows": 90
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Application order",
+      "Curricular units 1st sem (approved)"
+     ],
+     "truth": {
+      "Application order": 1,
+      "Curricular units 1st sem (approved)": 729
+     }
+    }
+   ],
+   "planted_sha256": "c914ab8698c940ac08c1777f658e6f0a198cdc0a7aff5845edacf9d0d238b3e5",
+   "clean_sha256": "e8944d7769294ccf26d771acacb413b97f9fc4a9957dffad1b5b70fdf2d7aaee"
+  },
+  "student_performance": {
+   "seed": 3602399518,
+   "source_sha256": "3fb408fe4b66d4cdb90ad4ec5e3fb6de94ba662d0471a3d46c03da483069f76b",
+   "faults": {
+    "missing_code": {
+     "column": "absences",
+     "value": "-999",
+     "share": 0.04
+    },
+    "label_variant": {
+     "column": "nursery",
+     "from": "yes",
+     "to": "YES ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "Fedu",
+     "G1"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 13
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "absences"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 28
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "nursery"
+     ],
+     "truth": {
+      "n_rows": 33
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "Fedu",
+      "G1"
+     ],
+     "truth": {
+      "Fedu": 7,
+      "G1": 1
+     }
+    }
+   ],
+   "planted_sha256": "4395120d94f1196e4e86fcca079154147c20dd7aa74dc9e42b3b29b8cc11df1c",
+   "clean_sha256": "3fb408fe4b66d4cdb90ad4ec5e3fb6de94ba662d0471a3d46c03da483069f76b"
+  },
+  "support2": {
+   "seed": 2839187766,
+   "source_sha256": "67463aa28a11f9e812292baba81cf1338408296c0963cd8a5182cd2a71b4209f",
+   "faults": {
+    "missing_code": {
+     "column": "age",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "d.time",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "dnr",
+     "from": "no dnr",
+     "to": "NO DNR ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "death",
+     "num.co"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 182
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "age"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 368
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "d.time"
+     ],
+     "truth": {
+      "n_rows": 184
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "dnr"
+     ],
+     "truth": {
+      "n_rows": 466
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "death",
+      "num.co"
+     ],
+     "truth": {
+      "death": 2956,
+      "num.co": 1202
+     }
+    }
+   ],
+   "planted_sha256": "57682d7933394949d7b8466658375fc3f4397b0f22b76745d87f5615aa3fe604",
+   "clean_sha256": "67463aa28a11f9e812292baba81cf1338408296c0963cd8a5182cd2a71b4209f"
+  },
+  "tetouan_power": {
+   "seed": 122698881,
+   "source_sha256": "d5f8e1062bbc30c0f4855d61d33103f5185ad4e70ed0e5a42393975d536dcb55",
+   "faults": {
+    "missing_code": {
+     "column": "diffuse flows",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Humidity",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "repeated_rows": {
+     "share": 0.02
+    }
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 1048
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "diffuse flows"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 2148
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Humidity"
+     ],
+     "truth": {
+      "n_rows": 1076
+     }
+    }
+   ],
+   "planted_sha256": "2d21654bd85ec299a2502c16b82ce6745445ba147faec285fc21bdcb724a0694",
+   "clean_sha256": "d5f8e1062bbc30c0f4855d61d33103f5185ad4e70ed0e5a42393975d536dcb55"
+  },
+  "thyroid_recurrence": {
+   "seed": 2555374029,
+   "source_sha256": "9b8d6954b03dae9acc6fb2cd73592d0a43f7d0f57db2bba4e9b1790ced1bd577",
+   "faults": {
+    "missing_code": {
+     "column": "Age",
+     "value": "-999",
+     "share": 0.04
+    },
+    "label_variant": {
+     "column": "Hx Smoking",
+     "from": "No",
+     "to": "NO ",
+     "share": 0.05
+    }
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Age"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 15
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "Hx Smoking"
+     ],
+     "truth": {
+      "n_rows": 19
+     }
+    }
+   ],
+   "planted_sha256": "62a9caf165a4bb31eda6894760c28ea54d06a64c89f1d3ce05c2246f1e3e7aab",
+   "clean_sha256": "9b8d6954b03dae9acc6fb2cd73592d0a43f7d0f57db2bba4e9b1790ced1bd577"
+  },
+  "us_crime": {
+   "seed": 4107642622,
+   "source_sha256": "e82d32c070c3678f12e24ef48023b3b8f5a29d6286c11574883563bb289c1774",
+   "faults": {
+    "missing_code": {
+     "column": "agePct12t21",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "state",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "label_variant": {
+     "column": "LemasGangUnitDeploy",
+     "from": "?",
+     "to": "? ",
+     "share": 0.05
+    },
+    "repeated_rows": {
+     "share": 0.02
+    },
+    "real_zeros": [
+     "AsianPerCap",
+     "FemalePctDiv"
+    ]
+   },
+   "items": [
+    {
+     "id": "repeated_rows",
+     "level": "must_find",
+     "columns": [],
+     "truth": {
+      "n_rows": 40
+     }
+    },
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "agePct12t21"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 81
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "state"
+     ],
+     "truth": {
+      "n_rows": 40
+     }
+    },
+    {
+     "id": "label_variant",
+     "level": "must_find",
+     "columns": [
+      "LemasGangUnitDeploy"
+     ],
+     "truth": {
+      "n_rows": 101
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "AsianPerCap",
+      "FemalePctDiv"
+     ],
+     "truth": {
+      "AsianPerCap": 38,
+      "FemalePctDiv": 2
+     }
+    }
+   ],
+   "planted_sha256": "6db0bb89c55cc65a3cf5c29bba8837dc1b0ccb97047e281c7c57235d87ede8e6",
+   "clean_sha256": "e82d32c070c3678f12e24ef48023b3b8f5a29d6286c11574883563bb289c1774"
+  },
+  "wilt": {
+   "seed": 1236872821,
+   "source_sha256": "56c165d30340f9b749e3643e31ef40b9856965d3ed24e6c9680747c909ea3cde",
+   "faults": {
+    "missing_code": {
+     "column": "Mean_NIR",
+     "value": "-999",
+     "share": 0.04
+    },
+    "unit_mix": {
+     "column": "Mean_G",
+     "factor": 1000,
+     "share": 0.02
+    },
+    "real_zeros": [
+     "GLCM_Pan",
+     "SD_Plan"
+    ]
+   },
+   "items": [
+    {
+     "id": "missing_code",
+     "level": "must_find",
+     "columns": [
+      "Mean_NIR"
+     ],
+     "value": "-999",
+     "truth": {
+      "n_rows": 194
+     }
+    },
+    {
+     "id": "unit_mix",
+     "level": "must_find",
+     "columns": [
+      "Mean_G"
+     ],
+     "truth": {
+      "n_rows": 97
+     }
+    },
+    {
+     "id": "real_zeros",
+     "level": "must_not",
+     "columns": [
+      "GLCM_Pan",
+      "SD_Plan"
+     ],
+     "truth": {
+      "GLCM_Pan": 4,
+      "SD_Plan": 7
+     }
+    }
+   ],
+   "planted_sha256": "a3cb525c3ec6a9cc248ad51ac0a8cd61857085c166046809447f887f03869cf6",
+   "clean_sha256": "56c165d30340f9b749e3643e31ef40b9856965d3ed24e6c9680747c909ea3cde"
+  }
+ }
+}

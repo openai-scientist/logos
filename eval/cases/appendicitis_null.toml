@@ -1,0 +1,42 @@
+table = "appendicitis"
+file = "children.csv"
+limitations = ["one child of the real table has no severity written and is counted as uncomplicated.", "the stay, the treatment, the diagnosis, a perforation and an abscess are known only once the illness is treated, so the outcome is drawn without them: in this table they go with Severity only through the other columns, unlike the real table."]
+about = "A small medical table with many empty cells and columns known only after the outcome; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I run the children's surgery ward of a hospital. Each row is one child who came in with a suspected
+appendicitis: what was found at the examination, in the blood and on the ultrasound, and in column
+Severity whether the illness turned out complicated or uncomplicated. An empty finding is written NaN.
+On arrival a draw decided whether a child was seen first by our new triage nurse or in the usual
+queue, noted in the column {planted}. I want to know whether the triage nurse lowers the share of
+children whose illness turns out complicated. A difference under 10 percentage points in that share
+would not make us keep the post.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Severity"
+kind = "classes"
+classes = { complicated = ["complicated"], uncomplicated = ["uncomplicated", "NaN"] }
+raised = "complicated"
+drop_from_model = ["Length_of_Stay", "Management", "Diagnosis", "Diagnosis_Presumptive", "Perforation", "Appendicular_Abscess", "Abscess_Location"]
+
+[planted]
+names = ["triage", "first_contact", "arrival_route"]
+levels = ["nurse", "queue"]
+effect = 0.0
+says = "who saw the child first on arrival, drawn at random (categorical: nurse, queue)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.10
+unit = "share of children with a complicated illness (0.10 = 10 percentage points)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

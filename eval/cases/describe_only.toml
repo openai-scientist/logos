@@ -1,0 +1,23 @@
+table = "airfoil"
+file = "tunnel_runs.csv"
+about = "Nothing to explain: the person wants the table described, with no outcome."
+confirmation = "none: nothing is compared, so nothing is confirmed"
+answerable = false
+brief = """
+I received this table of wind tunnel measurements. Each row is one measurement of the noise of
+a blade section at one setting of the tunnel; the same section was measured at many settings.
+I do not want to explain or predict anything. I want to know what each column holds, how the
+values spread, which columns move together, and whether anything looks wrong. There is no outcome
+to study, so no rows need to be kept aside for confirmation, and there is no difference to judge.
+"""
+
+[outcome]
+kind = "none"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "none"
+fraction = 0.0
+columns = []
+
+[question]
+no_smallest = "nothing is compared: the person asks for a description"

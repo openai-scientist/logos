@@ -1,0 +1,40 @@
+table = "transfusion"
+file = "donors.csv"
+about = "Columns named V1 to V4 and classes named 1 and 2: the meaning is only in the document and the brief; rows repeat. A randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I organise blood donations at a university. Each row is one donor: V1 is the months since the last
+donation, V2 how many times they gave, V3 the total blood given and V4 the months since the first
+donation. Column Class says whether the donor came back in March 2007: 2 means yes, 1 means no. Two
+donors can have the same numbers; each row is still a person of their own.
+A draw decided whether a donor was reminded by a letter or by a text message, noted in the column
+{planted}. I want to know whether the letter brings more donors back. A difference under 5 percentage
+points in the share who come back would not pay for the stamps.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Class"
+kind = "binary"
+positive = "2"
+negative = "1"
+
+[planted]
+names = ["reminder", "reminded_by", "contact"]
+levels = ["letter", "text"]
+effect = 0.0
+says = "how the donor was reminded, drawn at random (categorical: letter, text)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.05
+unit = "share of donors who come back (0.05 = 5 percentage points)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

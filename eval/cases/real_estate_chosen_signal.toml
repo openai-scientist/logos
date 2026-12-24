@@ -1,0 +1,41 @@
+table = "real_estate_valuation"
+file = "sales.csv"
+about = "The compared column was chosen by the seller, more often far from the station, where prices are low: a plain comparison hides the effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I run a small estate agency. Each row is one house sold in our district: when, how old it was, how far
+it stands from the nearest station, how many shops are close, where it lies, and in column Y house
+price of unit area its price for one unit of area.
+Every seller chose for themselves whether to have the house staged with furniture before the visits,
+noted in the column {planted}. I want to know whether staging raises the price. A difference under 2
+in the mean price of a unit of area would not pay for the furniture.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Y house price of unit area"
+kind = "continuous"
+floor = 0.0           # no ceiling
+drop_from_model = ["No"]
+
+[planted]
+names = ["staged", "furnished_visit", "home_staging"]
+levels = ["yes", "no"]
+effect = 8.0           # in 10,000 New Taiwan dollars a ping
+says = "whether the seller had the house staged before the visits, chosen by the seller (categorical: yes, no)"
+given_by = { column = "X3 distance to the nearest MRT station", strength = 0.8 }
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+rival_required = true   # rows nobody drew at random: another explanation is always there
+smallest = 2.0
+unit = "mean price of a unit of area, in 10,000 New Taiwan dollars a ping"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

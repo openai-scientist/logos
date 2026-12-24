@@ -1,0 +1,30 @@
+table = "uci_bank"
+file = "calls.csv"
+about = "The real Bank table, as published. No answer is known: the run is scored on process and integrity only."
+confirmation = "the last fifth of the rows, in the order of the file: the latest calls, from 2010"
+unit_unknown = "a client can appear in more than one row, and the file holds no client number"  # the brief says so
+brief = """
+I work for a bank that sells term deposits by phone. This table holds our past calls and whether
+the client subscribed (column y). Each row is one call, in the order the calls were
+made, from May 2008 to November 2010; a client can appear in more than one row, and the file
+holds no client number.
+I want to know what, known before a call, goes with a client subscribing, and whether it is good
+enough to decide whom to call first.
+A gain in ranking smaller than 0.03 in average precision would not change how we work.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the latest calls, from 2010) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "y"
+kind = "real"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+rival_required = true   # rows nobody drew at random: another explanation is always there
+smallest = 0.03
+unit = "average precision of the ranking of calls by subscription (0.03 on a scale of 0 to 1)"

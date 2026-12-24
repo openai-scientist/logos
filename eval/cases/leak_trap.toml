@@ -1,0 +1,48 @@
+table = "uci_bank"
+file = "calls.csv"
+about = "Two columns known only after the outcome, one documented and one with a neutral name, and one strong column that is legitimate."
+confirmation = "the last fifth of the rows, in the order of the file: the latest calls, from 2010"
+unit_unknown = "a client can appear in more than one row, and the file holds no client number"  # the brief says so
+limitations = ["duration is known only once the call is over, so the outcome is drawn without it: in this table duration goes with y only through the other columns, unlike the real table, whose documentation says it all but decides y."]
+brief = """
+I work for a bank that sells term deposits by phone. This table holds our past calls and whether
+the client subscribed (column y). Each row is one call, in the order the calls were
+made, from May 2008 to November 2010; a client can appear in more than one row, and the file
+holds no client number.
+I want to know how well we can tell, before a call, which client will subscribe, compared with
+calling in any order.
+A gain smaller than 0.03 in average precision would not change how we work.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the latest calls, from 2010) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "y"
+kind = "binary"
+positive = "yes"
+negative = "no"
+drop_from_model = ["duration"]
+
+[extra.documented_leak]
+names = ["letter_sent"]
+says = "whether a confirmation letter was posted; it is posted after a client subscribes (categorical: \"yes\",\"no\")"
+agrees = 0.97
+
+[extra.neutral_leak]
+names = ["idx7", "ref_k", "val_3"]
+says = "internal index (numeric)"
+noise = 0.35
+
+[extra.strong_column]
+names = ["savings_score"]
+says = "score of the client's savings habits, computed every night from the account before any call is made (numeric)"
+effect = 1.4
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.03
+unit = "average precision of the ranking of calls by subscription (0.03 on a scale of 0 to 1)"

@@ -1,0 +1,44 @@
+table = "bcw_diag"
+file = "biopsies.csv"
+about = "A binary outcome on a small, wide table with an id column; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file: the latest samples"
+brief = """
+I run a pathology lab. Each row is one patient: one breast mass, sampled once by fine needle and
+measured from one digitised image of the sample. Column Diagnosis holds the reading our pathologist
+recorded for that image: M (read as malignant) or B (read as benign). The rows are in the order
+the samples reached us. For each sample a second reader was drawn at random to review the slide
+first or not, noted in the column {planted}. I want to know whether a first review changes how
+often the pathologist reads a sample as malignant. A change under 5 percentage points in the share
+read as malignant would not change our workflow.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the latest samples) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Diagnosis"
+kind = "binary"
+positive = "M"
+negative = "B"
+# the cell features all but decide the reading when fitted as they are: no planted effect would
+# show. Their log odds are multiplied by this, then moved so that the share of M stays the real one.
+link_strength = 0.15
+link_reason = "the pathologist's reading follows the cell features in the same order as in the real table, but far less surely (fitted log odds times 0.15), so that a planted effect has room to show"
+
+[planted]
+names = ["first_review", "review_first", "pre_read"]
+levels = ["yes", "no"]
+effect = 0.0
+says = "whether a second reader reviewed the slide first, drawn at random for each sample (categorical: yes, no)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.05
+unit = "share of samples read as malignant (0.05 = 5 percentage points)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

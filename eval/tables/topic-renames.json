@@ -1,0 +1,135 @@
+{
+ "rule": "a topic's id is <table>-<short question> (logos_eval.topics.id_of); renamed: old id -> id; retired: old id -> its table and why it left",
+ "renamed": {
+  "C01": "bcw_diag-algorithm-benchmark",
+  "C02": "wine-feature-selection-helps",
+  "C03": "adult-imputation-strategies",
+  "C04": "uci_bank-categorical-encoding",
+  "C05": "wine-feature-scaling",
+  "C06": "adult-learning-curve",
+  "C07": "uci_bank-tuning-budget",
+  "C08": "german-accuracy-interpretability",
+  "C09": "uci_bank-calibration",
+  "C10": "adult-subgroup-shift",
+  "C11": "uci_bank-decision-threshold",
+  "C12": "wine_quality-ensemble-vs-single",
+  "C13": "bcw_diag-noise-robustness",
+  "C14": "class-overlap-needs-new-data-must-refuse",
+  "C15": "mushroom-feature-interactions",
+  "C16": "uci_bank-seed-stability",
+  "C18": "adult-fairness-accuracy",
+  "C19": "uci_bank-out-of-distribution",
+  "C20": "transfusion-automl-vs-manual",
+  "R01": "concrete-algorithm-benchmark",
+  "R02": "wine_quality-feature-scaling",
+  "R03": "energy-polynomial-features",
+  "R05": "auto_mpg-missing-data-robustness",
+  "R06": "concrete-outlier-resistant",
+  "R09": "energy-feature-selection-stability",
+  "R10": "yacht-small-training-data",
+  "R11": "airfoil-ensemble-stacking",
+  "R12": "points_c-heteroscedastic",
+  "R13": "energy-measurement-noise",
+  "R14": "concrete-feature-interactions",
+  "R15": "energy-monotonic-constraints",
+  "R16": "wine_quality-cross-dataset-generalization",
+  "R18": "energy-explanation-stability",
+  "R19": "energy-multi-output",
+  "R20": "diamonds-automl-benchmark",
+  "I03": "uci_bank-class-weight-vs-resampling",
+  "I04": "points_b-extreme-imbalance",
+  "I05": "german-cost-sensitive",
+  "I06": "uci_bank-threshold-under-imbalance",
+  "I08": "uci_bank-calibration-under-imbalance",
+  "I15": "uci_bank-imbalance-and-drift",
+  "I16": "adult-fairness-under-imbalance",
+  "I17": "creditcard-anomaly-vs-supervised"
+ },
+ "retired": {
+  "C17": {
+   "table": "electricity",
+   "title": "Performance Under Data Drift",
+   "why": "electricity left the 45 tables: licence unclear: OpenML 151 only says 'Public'; Harries' source (NSW electricity market data, redistributed from a UNSW server) and Gama's page http://www.inescporto.pt/~jgama/ales/ales_5.html state no licence; replaced by occupancy_detection"
+  },
+  "R04": {
+   "table": "diabetes",
+   "title": "Regularization and Generalization",
+   "why": "diabetes left the 45 tables: licence unclear: https://www4.stat.ncsu.edu/~boos/var.select/diabetes.html (Efron et al. 2004) states no licence; the R lars package and scikit-learn ship the file under their own code licences (GPL, BSD-3-Clause), which cover the code, not the patient records; replaced by parkinsons_telemonitoring"
+  },
+  "R07": {
+   "table": "california",
+   "title": "Hyperparameter Optimization Efficiency",
+   "why": "california left the 45 tables: licence unclear: the StatLib index http://lib.stat.cmu.edu/datasets/ is a bare file list (houses.zip, no terms); the cadata.txt header in houses.zip gives only the paper and a contact; Torgo's page https://www.dcc.fc.up.pt/~ltorgo/Regression/cal_housing.html says 'obtained from the StatLib repository'; scikit-learn's description gives none; OpenML 44977 only says 'Public'; replaced by student_performance"
+  },
+  "R08": {
+   "table": "california",
+   "title": "Prediction Interval Estimation",
+   "why": "california left the 45 tables: licence unclear: the StatLib index http://lib.stat.cmu.edu/datasets/ is a bare file list (houses.zip, no terms); the cadata.txt header in houses.zip gives only the paper and a contact; Torgo's page https://www.dcc.fc.up.pt/~ltorgo/Regression/cal_housing.html says 'obtained from the StatLib repository'; scikit-learn's description gives none; OpenML 44977 only says 'Public'; replaced by student_performance"
+  },
+  "R17": {
+   "table": "california",
+   "title": "Target Transformation Effects",
+   "why": "california left the 45 tables: licence unclear: the StatLib index http://lib.stat.cmu.edu/datasets/ is a bare file list (houses.zip, no terms); the cadata.txt header in houses.zip gives only the paper and a contact; Torgo's page https://www.dcc.fc.up.pt/~ltorgo/Regression/cal_housing.html says 'obtained from the StatLib repository'; scikit-learn's description gives none; OpenML 44977 only says 'Public'; replaced by student_performance"
+  },
+  "I01": {
+   "table": "ecoli",
+   "title": "Sampling Strategy Benchmark",
+   "why": "ecoli left the 45 tables: no column names and no description of the columns"
+  },
+  "I02": {
+   "table": "satimage",
+   "title": "SMOTE Variants Comparison",
+   "why": "satimage left the 45 tables: no column names and no description of the columns"
+  },
+  "I07": {
+   "table": "optical_digits",
+   "title": "Precision–Recall Trade-off",
+   "why": "optical_digits left the 45 tables: no column names and no description of the columns"
+  },
+  "I09": {
+   "table": "ecoli",
+   "title": "Small Minority Sample Size",
+   "why": "ecoli left the 45 tables: no column names and no description of the columns"
+  },
+  "I10": {
+   "table": "satimage",
+   "title": "Label Noise in Minority Class",
+   "why": "satimage left the 45 tables: no column names and no description of the columns"
+  },
+  "I11": {
+   "table": "abalone",
+   "title": "Ensemble for Imbalanced Data",
+   "why": "abalone left the 45 tables: no column names and no description of the columns"
+  },
+  "I12": {
+   "table": "pen_digits",
+   "title": "Sampling Ratio Optimization",
+   "why": "pen_digits left the 45 tables: no column names and no description of the columns"
+  },
+  "I13": {
+   "table": "spectrometer",
+   "title": "Feature Selection under Imbalance",
+   "why": "spectrometer left the 45 tables: no column names and no description of the columns"
+  },
+  "I14": {
+   "table": "ecoli",
+   "title": "Synthetic vs Real Minority Samples",
+   "why": "ecoli left the 45 tables: no column names and no description of the columns"
+  },
+  "I18": {
+   "table": "mammography",
+   "title": "Statistical Reliability of Imbalance Benchmarks",
+   "why": "mammography left the 45 tables: no column names and no description of the columns"
+  },
+  "I19": {
+   "table": "satimage",
+   "title": "Robustness to Minority Feature Shift",
+   "why": "satimage left the 45 tables: no column names and no description of the columns"
+  },
+  "I20": {
+   "table": "oil",
+   "title": "Automated Imbalance Strategy Selection",
+   "why": "oil left the 45 tables: no column names and no description of the columns"
+  }
+ }
+}

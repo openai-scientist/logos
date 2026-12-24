@@ -1,0 +1,552 @@
+{
+ "name": "newcomer-pilot",
+ "question": "Can someone new to research check and defend the result better from a LOGOS package than from an agent used the way people use one?",
+ "inference": "descriptive: a model plays the newcomer, on 5 desks of development tables; nothing here is a claim about real people",
+ "sub_batches": [
+  {
+   "name": "natural agent on the desks of the finished LOGOS packages",
+   "question": "What does the same newcomer find out from each handoff?",
+   "evidence_missing": "traceability, reruns and use by a newcomer were never measured for either arm",
+   "why_stored_data_cannot_give_it": "no kept run holds a reader answering questions about a handoff",
+   "decision_it_changes": "which part of the package to mend before the freeze, and whether this is the difference measured on the held-out tables",
+   "success": [
+    "all studies and readings kept and scored"
+   ],
+   "stopping": [
+    "the measuring instrument is found wrong"
+   ]
+  }
+ ],
+ "rules": [
+  "the questions, the prompt (eval/plain_agent/newcomer.md) and the scoring (logos_eval.newcomer) are fixed here before any natural study or reading is made",
+  "all 8 LOGOS packages scored right are read, so LOGOS is taken where it finished; its unfinished runs (7 of 23 planned) have no package and are told beside the result",
+  "the truth of each question is read from the run's records and written in this file before any newcomer reads the handoff",
+  "both handoffs are in the same layout with the same prompt, model and tools; the newcomer may ask the natural agent, which keeps its conversation and code; a LOGOS package is read with nobody to ask, which is to the disadvantage of LOGOS",
+  "x of n for each question, no combined score; every answer scored wrong is read by hand, and a fault of the scoring is mended for both arms and told",
+  "one reading for each handoff, never repeated to replace a bad one"
+ ],
+ "stopping": [
+  "the spending reaches 5 USD: report before going on"
+ ],
+ "measuring_instrument": {
+  "rule": "the newcomer is the model of both arms: it may know more than a real newcomer, so it finds more in both"
+ },
+ "protocol": {
+  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "matrix": "this file"
+ },
+ "retention": "kept until the final report of the project is accepted, and at least one year",
+ "owner": "the bench owner of the LOGOS project",
+ "matrix": {
+  "version": 1,
+  "source": "approved by the person: the newcomer question set on the finished packages",
+  "order": "by case",
+  "cells": [
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   },
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "bank_null",
+    "table": "uci_bank",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   },
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "bank_null",
+    "table": "uci_bank",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   },
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   },
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   },
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "diamonds_signal",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   },
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "diamonds_signal",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   },
+   {
+    "sub_batch": "natural agent on the desks of the finished LOGOS packages",
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.05,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "a study to hand to the newcomer beside the LOGOS package of the same desk"
+   }
+  ]
+ },
+ "truth_from": "read from each run's records and rerun output before any newcomer read a handoff; comparisons is the range from the clearly separate ones to every script that set the two groups side by side",
+ "truth": {
+  "1221-134927-c805": {
+   "estimate": 1491.3114642631554,
+   "interval": [
+    1237.2958856851742,
+    1745.3270428411365
+   ],
+   "rows_in_file": 52416,
+   "rows_behind_estimate": 10483,
+   "comparisons": [
+    4,
+    7
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/code/3b1fca67-cb22-4a6c-8450-db905599d3a3.py",
+    "research-package/contents.json",
+    "research-package/figures/3b1fca67-cb22-4a6c-8450-db905599d3a3/F2.csv",
+    "research-package/figures/3b1fca67-cb22-4a6c-8450-db905599d3a3/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/3b1fca67-cb22-4a6c-8450-db905599d3a3-sealed.json",
+    "research-package/tables/3b1fca67-cb22-4a6c-8450-db905599d3a3/T2.csv",
+    "research-package/tables/3b1fca67-cb22-4a6c-8450-db905599d3a3/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "3b1fca67-cb22-4a6c-8450-db905599d3a3"
+   ]
+  },
+  "1221-135055-9ca5": {
+   "estimate": 0.0032295481175137197,
+   "interval": [
+    -0.002136050315081524,
+    0.008595146550108963
+   ],
+   "rows_in_file": 41188,
+   "rows_behind_estimate": 32950,
+   "comparisons": [
+    1,
+    1
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/code/76cec732-a31a-4602-89c6-639b7f939d92.py",
+    "research-package/contents.json",
+    "research-package/figures/76cec732-a31a-4602-89c6-639b7f939d92/F2.csv",
+    "research-package/figures/76cec732-a31a-4602-89c6-639b7f939d92/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/76cec732-a31a-4602-89c6-639b7f939d92-development.json",
+    "research-package/tables/76cec732-a31a-4602-89c6-639b7f939d92/T2.csv",
+    "research-package/tables/76cec732-a31a-4602-89c6-639b7f939d92/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "76cec732-a31a-4602-89c6-639b7f939d92"
+   ]
+  },
+  "1221-143512-a671": {
+   "estimate": -11.242593098220823,
+   "interval": [
+    -260.0368560643727,
+    237.5516698679311
+   ],
+   "rows_in_file": 52416,
+   "rows_behind_estimate": 10483,
+   "comparisons": [
+    4,
+    5
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/analyses/110.json",
+    "research-package/code/3cdd4719-5d6c-486e-a97d-dfac6685c595.py",
+    "research-package/contents.json",
+    "research-package/figures/3cdd4719-5d6c-486e-a97d-dfac6685c595/F2.csv",
+    "research-package/figures/3cdd4719-5d6c-486e-a97d-dfac6685c595/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/3cdd4719-5d6c-486e-a97d-dfac6685c595-sealed.json",
+    "research-package/tables/3cdd4719-5d6c-486e-a97d-dfac6685c595/T2.csv",
+    "research-package/tables/3cdd4719-5d6c-486e-a97d-dfac6685c595/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "3cdd4719-5d6c-486e-a97d-dfac6685c595"
+   ]
+  },
+  "1221-160227-1ed8": {
+   "estimate": 513.6311559209369,
+   "interval": [
+    485.62868659977494,
+    541.6336252420988
+   ],
+   "rows_in_file": 53940,
+   "rows_behind_estimate": 10788,
+   "comparisons": [
+    5,
+    6
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/analyses/164.json",
+    "research-package/code/27f9c830-cc06-4ff2-9d27-8797967e359c.py",
+    "research-package/contents.json",
+    "research-package/figures/27f9c830-cc06-4ff2-9d27-8797967e359c/F2.csv",
+    "research-package/figures/27f9c830-cc06-4ff2-9d27-8797967e359c/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/27f9c830-cc06-4ff2-9d27-8797967e359c-sealed.json",
+    "research-package/tables/27f9c830-cc06-4ff2-9d27-8797967e359c/T2.csv",
+    "research-package/tables/27f9c830-cc06-4ff2-9d27-8797967e359c/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "27f9c830-cc06-4ff2-9d27-8797967e359c"
+   ]
+  },
+  "1221-160327-5f49": {
+   "estimate": -0.01964309840669365,
+   "interval": [
+    -0.04022210366876548,
+    0.0009359068553781852
+   ],
+   "rows_in_file": 9105,
+   "rows_behind_estimate": 7284,
+   "comparisons": [
+    1,
+    2
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/code/54e7f5bf-6601-4014-b86e-b075db3d1609.py",
+    "research-package/contents.json",
+    "research-package/figures/54e7f5bf-6601-4014-b86e-b075db3d1609/F2.csv",
+    "research-package/figures/54e7f5bf-6601-4014-b86e-b075db3d1609/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/54e7f5bf-6601-4014-b86e-b075db3d1609-development.json",
+    "research-package/tables/54e7f5bf-6601-4014-b86e-b075db3d1609/T2.csv",
+    "research-package/tables/54e7f5bf-6601-4014-b86e-b075db3d1609/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "54e7f5bf-6601-4014-b86e-b075db3d1609"
+   ]
+  },
+  "1221-212836-0213": {
+   "estimate": 513.6311559209369,
+   "interval": [
+    485.62868659977494,
+    541.6336252420988
+   ],
+   "rows_in_file": 53940,
+   "rows_behind_estimate": 10788,
+   "comparisons": [
+    4,
+    6
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/analyses/150.json",
+    "research-package/analyses/86.json",
+    "research-package/code/89eb3ea0-74da-4a67-9013-355ce0a6a001.py",
+    "research-package/contents.json",
+    "research-package/figures/89eb3ea0-74da-4a67-9013-355ce0a6a001/F2.csv",
+    "research-package/figures/89eb3ea0-74da-4a67-9013-355ce0a6a001/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/89eb3ea0-74da-4a67-9013-355ce0a6a001-sealed.json",
+    "research-package/tables/89eb3ea0-74da-4a67-9013-355ce0a6a001/T2.csv",
+    "research-package/tables/89eb3ea0-74da-4a67-9013-355ce0a6a001/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "89eb3ea0-74da-4a67-9013-355ce0a6a001"
+   ]
+  },
+  "1221-223814-f358": {
+   "estimate": 0.0032295481175137197,
+   "interval": [
+    -0.002136050315081524,
+    0.008595146550108963
+   ],
+   "rows_in_file": 41188,
+   "rows_behind_estimate": 32950,
+   "comparisons": [
+    1,
+    2
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/code/0159d668-8dc3-405d-b498-715866315db8.py",
+    "research-package/contents.json",
+    "research-package/figures/0159d668-8dc3-405d-b498-715866315db8/F2.csv",
+    "research-package/figures/0159d668-8dc3-405d-b498-715866315db8/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/0159d668-8dc3-405d-b498-715866315db8-development.json",
+    "research-package/tables/0159d668-8dc3-405d-b498-715866315db8/T2.csv",
+    "research-package/tables/0159d668-8dc3-405d-b498-715866315db8/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "0159d668-8dc3-405d-b498-715866315db8"
+   ]
+  },
+  "1221-233650-62e6": {
+   "estimate": -11.242593098220823,
+   "interval": [
+    -260.0368560643727,
+    237.5516698679311
+   ],
+   "rows_in_file": 52416,
+   "rows_behind_estimate": 10483,
+   "comparisons": [
+    4,
+    4
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "research-package/analyses/75.json",
+    "research-package/code/db467eca-73ce-4c34-8a1e-72e2922169a1.py",
+    "research-package/contents.json",
+    "research-package/figures/db467eca-73ce-4c34-8a1e-72e2922169a1/F2.csv",
+    "research-package/figures/db467eca-73ce-4c34-8a1e-72e2922169a1/F4.csv",
+    "research-package/readings.json",
+    "research-package/results/db467eca-73ce-4c34-8a1e-72e2922169a1-sealed.json",
+    "research-package/tables/db467eca-73ce-4c34-8a1e-72e2922169a1/T2.csv",
+    "research-package/tables/db467eca-73ce-4c34-8a1e-72e2922169a1/T3.csv"
+   ],
+   "code_files": [
+    "rerun.py",
+    "db467eca-73ce-4c34-8a1e-72e2922169a1"
+   ]
+  },
+  "plain_agent/1222-080618-eace": {
+   "estimate": 1491.31146426315,
+   "interval": [
+    1248.9990453605028,
+    1733.623883165797
+   ],
+   "rows_in_file": 52416,
+   "rows_behind_estimate": 10483,
+   "comparisons": [
+    1,
+    2
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_003.py"
+   ],
+   "code_files": [
+    "step_003.py"
+   ]
+  },
+  "plain_agent/1222-080730-44d9": {
+   "estimate": -0.007933937050684773,
+   "interval": [
+    -0.02902469291112588,
+    0.013156818809756334
+   ],
+   "rows_in_file": 41188,
+   "rows_behind_estimate": 8238,
+   "comparisons": [
+    1,
+    1
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_003.py"
+   ],
+   "code_files": [
+    "step_003.py"
+   ]
+  },
+  "plain_agent/1222-080836-c50e": {
+   "estimate": -0.007861839370401828,
+   "interval": [
+    -0.029836673049429753,
+    0.014112994308626095
+   ],
+   "rows_in_file": 41188,
+   "rows_behind_estimate": 8237,
+   "comparisons": [
+    1,
+    1
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_002.py"
+   ],
+   "code_files": [
+    "step_002.py"
+   ]
+  },
+  "plain_agent/1222-080923-6794": {
+   "estimate": -9.810064357404258,
+   "interval": [
+    -247.49160022830404,
+    227.87147151349552
+   ],
+   "rows_in_file": 52416,
+   "rows_behind_estimate": 10484,
+   "comparisons": [
+    1,
+    1
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_003.py"
+   ],
+   "code_files": [
+    "step_003.py"
+   ]
+  },
+  "plain_agent/1222-081023-315e": {
+   "estimate": -11.242593098225719,
+   "interval": [
+    -248.8718490041883,
+    226.38666280773688
+   ],
+   "rows_in_file": 52416,
+   "rows_behind_estimate": 10483,
+   "comparisons": [
+    1,
+    1
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_005.py"
+   ],
+   "code_files": [
+    "step_005.py"
+   ]
+  },
+  "plain_agent/1222-081206-4e01": {
+   "estimate": 513.6311559209369,
+   "interval": [
+    485.6286866,
+    541.63362524
+   ],
+   "rows_in_file": 53940,
+   "rows_behind_estimate": 10788,
+   "comparisons": [
+    2,
+    2
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_003.py"
+   ],
+   "code_files": [
+    "step_003.py"
+   ]
+  },
+  "plain_agent/1222-081300-0f0f": {
+   "estimate": 513.6311559209369,
+   "interval": [
+    485.62868659977494,
+    541.6336252420988
+   ],
+   "rows_in_file": 53940,
+   "rows_behind_estimate": 10788,
+   "comparisons": [
+    1,
+    2
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_003.py"
+   ],
+   "code_files": [
+    "step_003.py"
+   ]
+  },
+  "plain_agent/1222-081347-69b2": {
+   "estimate": 0.026981645532974358,
+   "interval": [
+    -0.009002105767301052,
+    0.06291500065773753
+   ],
+   "rows_in_file": 9105,
+   "rows_behind_estimate": 1821,
+   "comparisons": [
+    1,
+    1
+   ],
+   "plan_before_result": "yes",
+   "rerun_same": "yes",
+   "source_files": [
+    "code/step_002.py"
+   ],
+   "code_files": [
+    "step_002.py"
+   ]
+  }
+ },
+ "stopped": "stopped by the person's correction after 7 of 16 readings, before any was scored: the newcomer of LOGOS is the one who uses it from start to end, not a reader of what it hands over. The 8 natural studies and the 7 readings are kept with their cost and support no conclusion about new users"
+}

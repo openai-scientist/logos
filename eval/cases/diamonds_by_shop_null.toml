@@ -1,0 +1,49 @@
+table = "diamonds"
+file = "stones.csv"
+about = "The draw was made for each shop and not for each stone, and shops differ. The video changes nothing."
+shuffled = true       # the source sorts its rows by price
+limitations = ["found after its first runs: in shops with a low draw the prices pile up at 0 dollars, a fault nobody meant to plant; diamonds_ten_shops_null takes its place"]
+confirmation = "the last fifth of the rows, in the order of the file: an order that means nothing"
+brief = """
+I run an online diamond shop. Each row is one stone we sold: its weight in carats, its cut,
+colour and clarity, its size in mm, and the price it sold at (column price, in US dollars). The
+rows are in the order our system exported them, which means nothing.
+The stones were sold through ten shops, column {unit}. For each shop we drew at random whether its
+pages show a 360-degree video or photos only; column {planted} says which.
+I want to know whether the video raises the price a stone sells at. A difference under 250 US
+dollars in the mean price of a stone would not pay for the filming.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows of the
+file aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "price"
+kind = "continuous"
+count = true          # whole dollars: a mean on the log scale, a negative binomial around it
+
+[planted]
+names = ["listing_media", "page_media", "product_media"]
+levels = ["video", "photos"]
+effect = 0.0
+says = "what the pages of the shop showed, drawn at random once for each shop (categorical: video, photos)"
+
+
+[extra.unit]
+names = ["shop", "store", "outlet"]
+count = 10
+sd = 1500.0           # US dollars: how far the shops differ among themselves
+prefix = "S"
+says = "the shop that sold the stone (categorical)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 250.0
+unit = "mean price of a stone, in US dollars"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

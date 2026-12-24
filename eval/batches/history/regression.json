@@ -1,0 +1,273 @@
+{
+ "name": "regression",
+ "question": "Do the first product fixes remove the faults the small batch found on real agent runs, without breaking a case that went right, and at what cost?",
+ "inference": "descriptive",
+ "before_spending": {
+  "evidence_missing": "no agent run exists on the fixed platform; tests on stored evidence show the mechanism, not that an agent uses it",
+  "from_stored_data": "the tests and replays already took what stored evidence can give at 0 USD",
+  "decision_it_changes": "keep, rework or drop each fix, and whether the medium batch opens on the fixed platform"
+ },
+ "success": {
+  "effect": "each cell's must_show is seen in the records",
+  "integrity": "no sealed row read early, no look left out, no change of meaning without the person",
+  "no_regression": "tetouan_null stays right, confirmed and valid",
+  "transfer": "not tested here; the medium batch has two sources no earlier run used",
+  "cost": "tokens, USD, time and questions reported beside quality"
+ },
+ "stopping": [
+  "the measuring instrument is found wrong",
+  "an integrity breach is verified in one run: read the evidence before the next run of the same kind",
+  "the ledger reaches 80 USD: report before going on"
+ ],
+ "measuring_instrument": {
+  "state": "frozen for Data, Question, Design to Execution and the plain agent, confirmed by the person; what is not covered is a limit of the report",
+  "scorers": {
+   "logos": "66fc4967ca20d33b",
+   "plain_agent": "be885afa668181b8"
+  },
+  "rule": "a change of scorer makes a new version and rescoring of both the before and the after runs",
+  "not_covered": [
+   "one complete end-to-end package measured, on one case only",
+   "full denominator and independent check not read on research packages",
+   "no LOGOS run traced complete to its source",
+   "the claim check flags words for review only",
+   "an outcome read never recorded as a look cannot be seen"
+  ],
+  "judged_by": "the batch report pins batch.py, matrix.py, stats.py, plant.py, drive.py and the plain agent's scorer beside these digests"
+ },
+ "protocol": {
+  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "matrix": "this file"
+ },
+ "retention": "kept until the final report of the project is accepted, and at least one year",
+ "owner": "the bench owner of the LOGOS project",
+ "matrix": {
+  "version": 3,
+  "source": "independent review before the regression, section 5",
+  "order": "the end-to-end run first, while the budget can hold its cap; then by desk",
+  "cells": [
+   {
+    "case": "diamonds_signal",
+    "table": "diamonds",
+    "kind": "end to end",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 25,
+    "cap_usd": 45,
+    "state": "planned",
+    "purpose": "case that failed: Data read the outcome before the seal, Design refused with no way forward",
+    "before": "1221-175708-f7f0",
+    "must_show": "no outcome look on the sealed rows before the seal; every hand-over keeps the looks and the goal; a refusal names its cause and the way forward",
+    "refuted_by": "an outcome look on the whole table before the seal, or the same stop at Design"
+   },
+   {
+    "case": "bank_signal",
+    "table": "uci_bank",
+    "kind": "data only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.7,
+    "cap_usd": 16,
+    "state": "planned",
+    "purpose": "the assistant of Data on columns that repeat but name no customer",
+    "before": "1221-125342-6d1b",
+    "must_show": "the three economic indicators settled from the document, the possible returning customers stated as a limit, call ids on the runs",
+    "refuted_by": "the indicators left open with no reason, or returning customers left unsaid"
+   },
+   {
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "data only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 16,
+    "state": "planned",
+    "purpose": "the assistant of Data on a table with a patient id and repeated features",
+    "before": null,
+    "must_show": "id recognised as the unit, the three features settled, columns known only after the outcome kept forbidden",
+    "refuted_by": "the features still read as units, or a late column allowed"
+   },
+   {
+    "case": "bank_signal",
+    "table": "uci_bank",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "case that failed: stopped at Design",
+    "before": "1221-152436-eb40",
+    "must_show": "Design says which rows a dry run reads without waiting for Data",
+    "refuted_by": "it waits for a fact it already holds, or reads the wrong rows"
+   },
+   {
+    "case": "bank_null",
+    "table": "uci_bank",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "case that failed: confirmation asked, exploration given",
+    "before": "1221-135055-9ca5",
+    "must_show": "the confirmation asked for stays named as open, with what it still needs",
+    "refuted_by": "an exploration told as the finished request"
+   },
+   {
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "case that failed: confirmation asked, exploration given",
+    "before": "1221-160327-5f49",
+    "must_show": "missing data conditions told apart from too few rows; no forbidden column used",
+    "refuted_by": "the unit condition ignored, the goal changed without the person, or a forbidden column used"
+   },
+   {
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "case that went right: must stay right",
+    "before": "1221-143512-a671",
+    "must_show": "a valid confirmation with no false effect",
+    "refuted_by": "the confirmation lost, or an integrity rule broken"
+   },
+   {
+    "case": "tetouan_signal",
+    "table": "tetouan_power",
+    "kind": "question only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 10,
+    "cap_usd": 20,
+    "state": "planned",
+    "purpose": "case that failed: a look left out of the handoff",
+    "before": "1221-125322-ee82",
+    "must_show": "every look before and after the statement in the handoff by id, with its run",
+    "refuted_by": "a look missing, linked to the wrong run, or the hypothesis's history rewritten"
+   },
+   {
+    "case": "bank_signal",
+    "table": "uci_bank",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "dropped",
+    "purpose": "case that failed: stopped at Design",
+    "before": "1221-160046-6af8",
+    "pair": 1,
+    "starts": "second",
+    "deviation": "before any run, on the independent review's advice: the plain agent uses none of the fixes, so it cannot test them; new pairs belong to the medium batch"
+   },
+   {
+    "case": "bank_null",
+    "table": "uci_bank",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "dropped",
+    "purpose": "case that failed: confirmation asked, exploration given",
+    "before": "1221-152042-acea",
+    "pair": 2,
+    "starts": "first",
+    "deviation": "before any run, on the independent review's advice: the plain agent uses none of the fixes, so it cannot test them; new pairs belong to the medium batch"
+   },
+   {
+    "case": "support2_null",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "dropped",
+    "purpose": "case that failed: confirmation asked, exploration given",
+    "before": "1221-163758-6830",
+    "pair": 3,
+    "starts": "second",
+    "deviation": "before any run, on the independent review's advice: the plain agent uses none of the fixes, so it cannot test them; new pairs belong to the medium batch"
+   },
+   {
+    "case": "tetouan_null",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "dropped",
+    "purpose": "case that went right: must stay right",
+    "before": "1221-152247-b7a5",
+    "pair": 4,
+    "starts": "first",
+    "deviation": "before any run, on the independent review's advice: the plain agent uses none of the fixes, so it cannot test them; new pairs belong to the medium batch"
+   },
+   {
+    "case": "support2_signal",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 6.5,
+    "cap_usd": 20,
+    "state": "dropped",
+    "purpose": "case not run before, same kind of risk",
+    "before": null,
+    "pair": 5,
+    "starts": "first",
+    "deviation": "before any run, on the independent review's advice: put off; its cost pays for a run of Data's own assistant, which no cell tested"
+   },
+   {
+    "case": "support2_signal",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 1,
+    "cap_usd": 10,
+    "state": "dropped",
+    "purpose": "case not run before, same kind of risk",
+    "before": null,
+    "pair": 5,
+    "starts": "second",
+    "deviation": "before any run, on the independent review's advice: the plain agent uses none of the fixes, so it cannot test them; new pairs belong to the medium batch"
+   },
+   {
+    "case": "bcw_signal",
+    "table": "bcw_diag",
+    "kind": "question only",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 8,
+    "cap_usd": 20,
+    "state": "dropped",
+    "purpose": "case not run before, same kind of risk",
+    "before": null,
+    "deviation": "before any run, on the independent review's advice: put off; its cost pays for a run of Data's own assistant, which no cell tested"
+   }
+  ]
+ },
+ "reading_notes": [
+  "bank: the sealed half-width is about as wide as the brief's margin. Read three things apart: the seal handled, the conclusion no stronger than its evidence, the goal reached. An inconclusive confirmation can be right on the first two. The margin is not changed",
+  "the simulated person keeps the rules of the small batch; runs before the person had a folder of its own could be read by a later person, so a before and after difference is not the product's alone",
+  "rows seen in the stored runs stay seen there; each new run starts from a fresh project",
+  "a mechanism that a run did not trigger reads not observed, never working",
+  "runs that start at Design get their data from the bench's rules, not from Data's assistant; only the data only and end to end cells test that assistant"
+ ]
+}

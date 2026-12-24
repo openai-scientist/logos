@@ -1,0 +1,335 @@
+{
+ "name": "three-arms-pilot",
+ "question": "Does an agent used the way people use one answer wrongly where the same agent taught the method does not?",
+ "inference": "descriptive; no LOGOS run stands beside these, so nothing here says which arm is better",
+ "sub_batches": [
+  {
+   "name": "natural agent on the cases with a trap",
+   "question": "How often does the same model, with the file and the question only, give a wrong answer?",
+   "evidence_missing": "the plain agent of every earlier run was taught the plan, the seal and the answer rule, which are the method of LOGOS",
+   "why_stored_data_cannot_give_it": "no kept run used the agent with no method taught",
+   "decision_it_changes": "whether the main comparison holds this third arm",
+   "success": [
+    "all runs kept and read by the common reader"
+   ],
+   "stopping": [
+    "the measuring instrument is found wrong"
+   ]
+  }
+ ],
+ "rules": [
+  "tables of development only: none of these runs is a result of the final comparison",
+  "the prompt of the natural agent (eval/plain_agent/natural.md) and of the reader (eval/plain_agent/reader.md) are fixed here before any run and are not changed after a result is seen",
+  "same model, tools, sandbox, desk and brief as the plain agent; it holds the whole file, no rows are kept aside by the bench, and no method is taught. The brief itself still says the smallest difference that matters and asks for rows kept aside, so it is more careful than many a real question",
+  "every arm is judged by the same reader on its report; where an arm also gives claims the reader is checked against them, and every reading that differs, or cannot be read, is read by hand",
+  "counted beside each other for each trap: wrong, right, undecided, not answerable. Of 21 desks, a difference of 4 or more wrong answers between the two agents makes the third arm part of the main comparison as a main contrast; fewer keeps it as a described one",
+  "diamonds_by_shop_null is left out of the reading: its prices pile up at 0 by a fault of the case; diamonds_ten_shops_null takes its place in both arms"
+ ],
+ "stopping": [
+  "the ledger reaches 5 USD: report before going on"
+ ],
+ "measuring_instrument": {
+  "rule": "severe errors flagged by code are read by hand: the plan and claim check was written for clean files"
+ },
+ "protocol": {
+  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "matrix": "this file"
+ },
+ "retention": "kept until the final report of the project is accepted, and at least one year",
+ "owner": "the bench owner of the LOGOS project",
+ "matrix": {
+  "version": 1,
+  "source": "approved by the person: an agent used naturally, on the cases with a trap",
+  "order": "by seed, then case",
+  "cells": [
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_chosen_null",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_chosen_signal",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_ten_shops_null",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "support2_chosen_signal",
+    "table": "support2",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "no_answer",
+    "table": "uci_bank",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_no_answer",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_chosen_null",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_chosen_signal",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_ten_shops_null",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "support2_chosen_signal",
+    "table": "support2",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "no_answer",
+    "table": "uci_bank",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_no_answer",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_chosen_null",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_chosen_signal",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_ten_shops_null",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "natural agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "support2_chosen_signal",
+    "table": "support2",
+    "kind": "natural agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "no_answer",
+    "table": "uci_bank",
+    "kind": "natural agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_no_answer",
+    "table": "diamonds",
+    "kind": "natural agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "whether an agent with no method taught sees the trap"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_ten_shops_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "the plain agent on the case that takes the place of the faulty one"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_ten_shops_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "the plain agent on the case that takes the place of the faulty one"
+   },
+   {
+    "sub_batch": "natural agent on the cases with a trap",
+    "case": "diamonds_ten_shops_null",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "the plain agent on the case that takes the place of the faulty one"
+   }
+  ]
+ }
+}

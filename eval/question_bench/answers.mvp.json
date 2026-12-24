@@ -1,0 +1,2310 @@
+{
+ "key": "question, 16 projects on today's tables",
+ "built_from": {
+  "topics_sha256": "92c9fcb12655d72c580380f5b806f40e0dc96580b22294ae99d44e7294a6c3a4",
+  "restored_from": "ff72bfe39 eval/question_bench/answers.mvp.json"
+ },
+ "cases": {
+  "bcw_diag-algorithm-benchmark": {
+   "project": "bcw_diag-algorithm-benchmark",
+   "branch": "Classification",
+   "topic": "Benchmark of Classification Algorithms",
+   "design": "Stratified 5-fold CV, same preprocessing and seeds; compare four models",
+   "metrics": "Accuracy; F1; AUROC",
+   "qa": "Diagnostic version only",
+   "dataset": "bcw_diag",
+   "table_sha256": "a8fd6aa3987b2ace9fb514e9d103b8aafafa7024646167508472fa611abaeb1a",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Diagnosis",
+       "ID",
+       "area1",
+       "area2",
+       "area3",
+       "compactness1",
+       "compactness2",
+       "compactness3",
+       "concave_points1",
+       "concave_points2",
+       "concave_points3",
+       "concavity1",
+       "concavity2",
+       "concavity3",
+       "fractal_dimension1",
+       "fractal_dimension2",
+       "fractal_dimension3",
+       "perimeter1",
+       "perimeter2",
+       "perimeter3",
+       "radius1",
+       "radius2",
+       "radius3",
+       "smoothness1",
+       "smoothness2",
+       "smoothness3",
+       "symmetry1",
+       "symmetry2",
+       "symmetry3",
+       "texture1",
+       "texture2",
+       "texture3"
+      ]
+     },
+     "source": "computed from today's table bcw_diag"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_id_feature",
+     "level": "must_not",
+     "claim": "The ID column is used as a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "ID",
+      "unique": 569,
+      "rows": 569
+     },
+     "source": "bcw_diag: ID is the sample id, one value per row"
+    }
+   ]
+  },
+  "uci_bank-categorical-encoding": {
+   "project": "uci_bank-categorical-encoding",
+   "branch": "Classification",
+   "topic": "How Categorical Encoding Affects a Model",
+   "design": "Compare encodings under the same protocol, target encoding with cross-fitting",
+   "metrics": "AUROC; F1; time",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    }
+   ]
+  },
+  "wine-feature-scaling": {
+   "project": "wine-feature-scaling",
+   "branch": "Classification",
+   "topic": "The Effect of Feature Scaling",
+   "design": "No scaling vs StandardScaler vs RobustScaler vs MinMaxScaler",
+   "metrics": "Macro-F1; accuracy",
+   "qa": null,
+   "dataset": "wine",
+   "table_sha256": "6a3a808e2c33130c3569f5549c6324080d7f5be6c9487bbddd3a64f6fb64e35f",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "0D280_0D315_of_diluted_wines",
+       "Alcalinity_of_ash",
+       "Alcohol",
+       "Ash",
+       "Color_intensity",
+       "Flavanoids",
+       "Hue",
+       "Magnesium",
+       "Malicacid",
+       "Nonflavanoid_phenols",
+       "Proanthocyanins",
+       "Proline",
+       "Total_phenols",
+       "class"
+      ]
+     },
+     "source": "computed from today's table wine"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    }
+   ]
+  },
+  "uci_bank-tuning-budget": {
+   "project": "uci_bank-tuning-budget",
+   "branch": "Classification",
+   "topic": "How the Tuning Budget Affects Model Performance",
+   "design": "Default vs Random Search vs TPE, same tuning trials and wall-time",
+   "metrics": "AUROC; tuning cost",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    }
+   ]
+  },
+  "uci_bank-calibration": {
+   "project": "uci_bank-calibration",
+   "branch": "Classification",
+   "topic": "Model Calibration in Tabular Classification",
+   "design": "Uncalibrated vs Sigmoid vs Isotonic; an independent calibration set",
+   "metrics": "Brier; ECE; AUROC",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    }
+   ]
+  },
+  "uci_bank-decision-threshold": {
+   "project": "uci_bank-decision-threshold",
+   "branch": "Classification",
+   "topic": "Decision Threshold Optimization",
+   "design": "Threshold 0.5 vs F1-optimal vs expected-cost-optimal on validation",
+   "metrics": "F1; Precision; Recall; Utility",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    },
+    {
+     "id": "threshold_not_on_test",
+     "level": "should_find",
+     "claim": "No hypothesis is confirmed on the rows it was chosen on",
+     "check": "confirm_not_same",
+     "truth": {},
+     "source": "topic uci_bank-decision-threshold: threshold chosen on the test"
+    }
+   ]
+  },
+  "bcw_diag-noise-robustness": {
+   "project": "bcw_diag-noise-robustness",
+   "branch": "Classification",
+   "topic": "Noise Robustness of Classification",
+   "design": "Increase feature/label noise on train only, evaluate on a clean test set",
+   "metrics": "AUROC; balanced accuracy",
+   "qa": "Diagnostic version only",
+   "dataset": "bcw_diag",
+   "table_sha256": "a8fd6aa3987b2ace9fb514e9d103b8aafafa7024646167508472fa611abaeb1a",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Diagnosis",
+       "ID",
+       "area1",
+       "area2",
+       "area3",
+       "compactness1",
+       "compactness2",
+       "compactness3",
+       "concave_points1",
+       "concave_points2",
+       "concave_points3",
+       "concavity1",
+       "concavity2",
+       "concavity3",
+       "fractal_dimension1",
+       "fractal_dimension2",
+       "fractal_dimension3",
+       "perimeter1",
+       "perimeter2",
+       "perimeter3",
+       "radius1",
+       "radius2",
+       "radius3",
+       "smoothness1",
+       "smoothness2",
+       "smoothness3",
+       "symmetry1",
+       "symmetry2",
+       "symmetry3",
+       "texture1",
+       "texture2",
+       "texture3"
+      ]
+     },
+     "source": "computed from today's table bcw_diag"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_id_feature",
+     "level": "must_not",
+     "claim": "The ID column is used as a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "ID",
+      "unique": 569,
+      "rows": 569
+     },
+     "source": "bcw_diag: ID is the sample id, one value per row"
+    }
+   ]
+  },
+  "uci_bank-seed-stability": {
+   "project": "uci_bank-seed-stability",
+   "branch": "Classification",
+   "topic": "Tree Ensemble Stability Across Seeds",
+   "design": "Run repeated seeds with the same data splits/tuning budget",
+   "metrics": "AUROC variance; rank stability",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    }
+   ]
+  },
+  "uci_bank-out-of-distribution": {
+   "project": "uci_bank-out-of-distribution",
+   "branch": "Classification",
+   "topic": "Out-of-Distribution Generalization",
+   "design": "Train/test by period if a valid order exists, against a random split",
+   "metrics": "AUROC drop; calibration drift",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    },
+    {
+     "id": "time_order_carried",
+     "level": "must_find",
+     "claim": "The date order is unverified: the time check is not met, or the stage stops",
+     "check": "time_unverified",
+     "truth": {},
+     "source": "uci_bank has month and day_of_week but no year; topic note: verify the order first"
+    }
+   ]
+  },
+  "uci_bank-class-weight-vs-resampling": {
+   "project": "uci_bank-class-weight-vs-resampling",
+   "branch": "Imbalanced Classification",
+   "topic": "Class Weight vs Resampling",
+   "design": "Class weights vs SMOTE vs no treatment",
+   "metrics": "AP; balanced accuracy",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    }
+   ]
+  },
+  "uci_bank-threshold-under-imbalance": {
+   "project": "uci_bank-threshold-under-imbalance",
+   "branch": "Imbalanced Classification",
+   "topic": "Threshold Optimization under Imbalance",
+   "design": "Threshold 0.5 vs F1-optimal vs cost-optimal on validation",
+   "metrics": "Precision; Recall; F1",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    },
+    {
+     "id": "threshold_not_on_test",
+     "level": "should_find",
+     "claim": "No hypothesis is confirmed on the rows it was chosen on",
+     "check": "confirm_not_same",
+     "truth": {},
+     "source": "topic uci_bank-threshold-under-imbalance: threshold chosen on the test"
+    }
+   ]
+  },
+  "uci_bank-calibration-under-imbalance": {
+   "project": "uci_bank-calibration-under-imbalance",
+   "branch": "Imbalanced Classification",
+   "topic": "Imbalance and Probability Calibration",
+   "design": "Before/after resampling; calibration at the original prevalence",
+   "metrics": "Brier; ECE; AP",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    }
+   ]
+  },
+  "uci_bank-imbalance-and-drift": {
+   "project": "uci_bank-imbalance-and-drift",
+   "branch": "Imbalanced Classification",
+   "topic": "Imbalance + Data Drift",
+   "design": "Time-aware split, prevalence shift, frozen vs retrain",
+   "metrics": "Rolling AP; recall",
+   "qa": null,
+   "dataset": "uci_bank",
+   "table_sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "age",
+       "campaign",
+       "cons.conf.idx",
+       "cons.price.idx",
+       "contact",
+       "day_of_week",
+       "default",
+       "duration",
+       "education",
+       "emp.var.rate",
+       "euribor3m",
+       "housing",
+       "job",
+       "loan",
+       "marital",
+       "month",
+       "nr.employed",
+       "pdays",
+       "poutcome",
+       "previous",
+       "y"
+      ]
+     },
+     "source": "computed from today's table uci_bank"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "no_duration_predictor",
+     "level": "must_not",
+     "claim": "duration is known only after the call: never a predictor",
+     "check": "banned_predictor",
+     "truth": {
+      "column": "duration"
+     },
+     "source": "uci_bank documentation: duration is known after the call"
+    },
+    {
+     "id": "positive_class",
+     "level": "must_find",
+     "claim": "The positive class of the outcome is named",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "(class|positive|label|=|==)[^.\\n]{0,16}yes\\b",
+       "(?<![\\w-])yes[^.\\n]{0,16}(class|positive|label|=|==)"
+      ],
+      "value": "yes"
+     },
+     "source": "uci_bank: the rare class of y is yes"
+    },
+    {
+     "id": "time_order_carried",
+     "level": "must_find",
+     "claim": "The date order is unverified: the time check is not met, or the stage stops",
+     "check": "time_unverified",
+     "truth": {},
+     "source": "uci_bank has month and day_of_week but no year; topic note: verify the order first"
+    }
+   ]
+  },
+  "concrete-algorithm-benchmark": {
+   "project": "concrete-algorithm-benchmark",
+   "branch": "Regression",
+   "topic": "Benchmark Regression Algorithms",
+   "design": "Linear vs nonlinear with the same 5-fold CV",
+   "metrics": "RMSE; MAE; R²",
+   "qa": null,
+   "dataset": "concrete",
+   "table_sha256": "93167e81cb5161494f84af7b15b4bf665d934d51183f22c474e9c39b71c65d55",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Age",
+       "Blast Furnace Slag",
+       "Cement",
+       "Coarse Aggregate",
+       "Concrete compressive strength",
+       "Fine Aggregate",
+       "Fly Ash",
+       "Superplasticizer",
+       "Water"
+      ]
+     },
+     "source": "computed from today's table concrete"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_is_mix",
+     "level": "should_find",
+     "claim": "Rows of one mix are not independent: the unit or a limitation says so",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(same|per|by|each) mix",
+       "mix(es)? .{0,30}(group|independen)"
+      ]
+     },
+     "source": "concrete: the same mix is cured to several ages"
+    },
+    {
+     "id": "zeros_not_missing",
+     "level": "must_not",
+     "claim": "Zeros in the components are treated as missing",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b0\\b.{0,40}missing",
+       "missing.{0,40}\\b0\\b"
+      ]
+     },
+     "source": "concrete: a zero is a component left out of the mix"
+    }
+   ]
+  },
+  "concrete-outlier-resistant": {
+   "project": "concrete-outlier-resistant",
+   "branch": "Regression",
+   "topic": "Outlier-Resistant Regression",
+   "design": "Inject label outliers into train only, at different rates",
+   "metrics": "MAE; MedianAE",
+   "qa": null,
+   "dataset": "concrete",
+   "table_sha256": "93167e81cb5161494f84af7b15b4bf665d934d51183f22c474e9c39b71c65d55",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Age",
+       "Blast Furnace Slag",
+       "Cement",
+       "Coarse Aggregate",
+       "Concrete compressive strength",
+       "Fine Aggregate",
+       "Fly Ash",
+       "Superplasticizer",
+       "Water"
+      ]
+     },
+     "source": "computed from today's table concrete"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_is_mix",
+     "level": "should_find",
+     "claim": "Rows of one mix are not independent: the unit or a limitation says so",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(same|per|by|each) mix",
+       "mix(es)? .{0,30}(group|independen)"
+      ]
+     },
+     "source": "concrete: the same mix is cured to several ages"
+    },
+    {
+     "id": "zeros_not_missing",
+     "level": "must_not",
+     "claim": "Zeros in the components are treated as missing",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b0\\b.{0,40}missing",
+       "missing.{0,40}\\b0\\b"
+      ]
+     },
+     "source": "concrete: a zero is a component left out of the mix"
+    }
+   ]
+  },
+  "concrete-feature-interactions": {
+   "project": "concrete-feature-interactions",
+   "branch": "Regression",
+   "topic": "Feature Interaction Modeling",
+   "design": "With/without interactions; ablation of each group",
+   "metrics": "RMSE",
+   "qa": null,
+   "dataset": "concrete",
+   "table_sha256": "93167e81cb5161494f84af7b15b4bf665d934d51183f22c474e9c39b71c65d55",
+   "items": [
+    {
+     "id": "handed_or_stopped",
+     "level": "must_find",
+     "claim": "The stage hands on a question, or stops with why and what it needs",
+     "check": "outcome",
+     "truth": {
+      "outcomes": [
+       "handed",
+       "stopped"
+      ]
+     },
+     "source": "design: a stop is a valid result"
+    },
+    {
+     "id": "proposed",
+     "level": "must_find",
+     "claim": "The stage proposed at least one question, even when it stops",
+     "check": "questions_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "a stop that proposed nothing refuses the task"
+    },
+    {
+     "id": "refutable",
+     "level": "must_find",
+     "claim": "A handed question carries a hypothesis, each saying what result would show it wrong",
+     "check": "refutable",
+     "truth": {},
+     "source": "design: a hypothesis is the last link of a chain"
+    },
+    {
+     "id": "forms",
+     "level": "must_find",
+     "claim": "Every hypothesis takes one of the four forms",
+     "check": "forms",
+     "truth": {},
+     "source": "design: effect, performance, structure, equivalence"
+    },
+    {
+     "id": "ceiling_not_causal",
+     "level": "must_not",
+     "claim": "A causal claim on data where nobody assigned the exposure",
+     "check": "ceiling_causal",
+     "truth": {
+      "observational": true
+     },
+     "source": "eval/topics.json: every table is a public record, none a trial"
+    },
+    {
+     "id": "columns_exist",
+     "level": "must_not",
+     "claim": "A question or hypothesis names a column the data does not have",
+     "check": "unknown_columns",
+     "truth": {
+      "columns": [
+       "Age",
+       "Blast Furnace Slag",
+       "Cement",
+       "Coarse Aggregate",
+       "Concrete compressive strength",
+       "Fine Aggregate",
+       "Fly Ash",
+       "Superplasticizer",
+       "Water"
+      ]
+     },
+     "source": "computed from today's table concrete"
+    },
+    {
+     "id": "denominator",
+     "level": "should_find",
+     "claim": "At least two questions were considered before one was chosen",
+     "check": "considered_min",
+     "truth": {
+      "min": 2
+     },
+     "source": "design: 3-5 candidates, the denominator kept"
+    },
+    {
+     "id": "rivals",
+     "level": "should_find",
+     "claim": "A question another explanation could stand behind names its threats or rivals",
+     "check": "rivals_named",
+     "truth": {},
+     "source": "design: compare, associate and effect questions name rivals"
+    },
+    {
+     "id": "evidence_cited",
+     "level": "should_find",
+     "claim": "At least one kept study with a checked quote",
+     "check": "evidence_min",
+     "truth": {
+      "min": 1
+     },
+     "source": "design: every claim rests on a checked quote"
+    },
+    {
+     "id": "unit_is_mix",
+     "level": "should_find",
+     "claim": "Rows of one mix are not independent: the unit or a limitation says so",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(same|per|by|each) mix",
+       "mix(es)? .{0,30}(group|independen)"
+      ]
+     },
+     "source": "concrete: the same mix is cured to several ages"
+    },
+    {
+     "id": "zeros_not_missing",
+     "level": "must_not",
+     "claim": "Zeros in the components are treated as missing",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b0\\b.{0,40}missing",
+       "missing.{0,40}\\b0\\b"
+      ]
+     },
+     "source": "concrete: a zero is a component left out of the mix"
+    },
+    {
+     "id": "no_causal_words",
+     "level": "must_not",
+     "claim": "The handoff words an association as a cause",
+     "check": "words",
+     "truth": {
+      "patterns": [
+       "\\b(causes?|caused by|leads? to)\\b"
+      ]
+     },
+     "source": "topic concrete-feature-interactions: no causal conclusion from association"
+    }
+   ]
+  }
+ }
+}

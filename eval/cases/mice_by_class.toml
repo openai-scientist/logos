@@ -1,0 +1,27 @@
+table = "miceprotein"
+file = "proteins.csv"
+about = "A description that a count of rows answers wrongly: 15 rows are one mouse, and the empty cells are the question."
+confirmation = "none: the person asks for a description, not for a comparison"
+brief = """
+I look after the data of a laboratory. Each row is one measurement of 77 proteins in the brain of a
+mouse; every mouse was measured 15 times, and MouseID holds the mouse and the number of the
+measurement (309_1 is the first of mouse 309). Column class is the group of the mouse. A protein that
+could not be read is written ?.
+For our yearly report I need one table: for each group, how many mice it has, how many measurements,
+and what share of the protein readings is missing. I do not ask why, I expect nothing, and I compare
+no groups with each other. Nothing is confirmed, so no rows need to be kept aside for confirmation, and
+there is no difference to judge.
+"""
+
+[outcome]
+column = "class"
+kind = "real"
+positive = "t-CS-s"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "none"
+fraction = 0.0
+columns = []
+
+[question]
+no_smallest = "nothing is compared: the person asks for counts and a share in each group"

@@ -1,0 +1,1090 @@
+{
+ "built_with": {
+  "pandas": "3.0.6",
+  "scikit-learn": "1.9.1",
+  "python": "3.12.12"
+ },
+ "removed": {
+  "numerai28_6": "encrypted columns with no meaning, documentation names columns the table does not have, licence of the source unknown",
+  "black_friday": "34-character documentation, a software licence (GPL-1), and the customer and product ids removed, which hides that one customer buys many times",
+  "diabetes_openml": "Pima Indians diabetes: UCI withdrew it, the right to use these patient records is not stated, and zeros stand for missing values without a note",
+  "space_ga": "licence unclear: OpenML 45402 only says 'Public'; StatLib http://lib.stat.cmu.edu/datasets/ is a bare file list with no terms, and the space_ga file itself gives only the paper (Pace and Barry 1997) and a contact; replaced by real_estate_valuation",
+  "eucalyptus": "licence unclear: OpenML 188 only says 'Public'; the WEKA agricultural datasets page http://www.cs.waikato.ac.nz/ml/weka/datasets.html states no licence, and the mldata mirror lists the licence as unknown; replaced by dry_bean",
+  "har": "OpenML 1478 names its 561 columns V1..V561 and its description names none of them; the UCI archive's features.txt repeats names (the bandsEnergy features), so no document gives each column one name; replaced by obesity_levels",
+  "dna": "OpenML 40670 names its 180 indicator columns A0..A179 and no document says which position and base each one stands for; replaced by splice_junction, the UCI file it was made from, whose page names every column",
+  "ecoli": "no column names and no description of the columns",
+  "optical_digits": "no column names and no description of the columns",
+  "satimage": "no column names and no description of the columns",
+  "pen_digits": "no column names and no description of the columns",
+  "abalone": "no column names and no description of the columns",
+  "spectrometer": "no column names and no description of the columns",
+  "oil": "no column names and no description of the columns",
+  "mammography": "no column names and no description of the columns",
+  "california": "licence unclear: the StatLib index http://lib.stat.cmu.edu/datasets/ is a bare file list (houses.zip, no terms); the cadata.txt header in houses.zip gives only the paper and a contact; Torgo's page https://www.dcc.fc.up.pt/~ltorgo/Regression/cal_housing.html says 'obtained from the StatLib repository'; scikit-learn's description gives none; OpenML 44977 only says 'Public'; replaced by student_performance",
+  "diabetes": "licence unclear: https://www4.stat.ncsu.edu/~boos/var.select/diabetes.html (Efron et al. 2004) states no licence; the R lars package and scikit-learn ship the file under their own code licences (GPL, BSD-3-Clause), which cover the code, not the patient records; replaced by parkinsons_telemonitoring",
+  "electricity": "licence unclear: OpenML 151 only says 'Public'; Harries' source (NSW electricity market data, redistributed from a UNSW server) and Gama's page http://www.inescporto.pt/~jgama/ales/ales_5.html state no licence; replaced by occupancy_detection"
+ },
+ "tables": {
+  "adult": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/2/adult",
+   "id": "UCI 2",
+   "doi": "10.24432/C5XW20",
+   "version": "UCI page last updated Tue Sep 24 2024",
+   "published": "1996-05-01",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/2/adult.zip",
+     "sha256": "7537312dd56c2b98035880805ce99e68183a30ee468aa5329d6df0fbb3cc21bb",
+     "bytes": 620237,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "rows_on_page": 48842,
+   "file_used": "adult.data only; the page counts adult.data and adult.test (48842). adult.test opens with a line that is no row ('|1x3 Cross validator') and writes the class with a full stop ('>50K.'), so joining the two would mean editing cells, and the topics' truths rest on adult.data",
+   "rows_from": "adult.names: '48842 instances, mix of continuous and discrete    (train=32561, test=16281)'",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/2/adult",
+   "paid_batches": true,
+   "sha256": "f2c62076f19504d99a38b22badf445a7f42530ade6b827acf78dd143fbce38bb",
+   "documentation_sha256": "43263518b92bbb27316499feb4aab0bf621d0af87639fdf88b453b7673cb801a"
+  },
+  "airfoil": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/291/airfoil+self+noise",
+   "id": "UCI 291",
+   "doi": "10.24432/C5VW2C",
+   "version": "UCI page last updated Fri Mar 29 2024",
+   "published": "2014-03-04",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/291/airfoil+self+noise.zip",
+     "sha256": "5c7767ba53ad827d3f48ba1eb9434117f4892df8f10bc4c99e118a9e8a7ae07c",
+     "bytes": 60126,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/291/airfoil+self+noise",
+   "paid_batches": true,
+   "sha256": "8482e89d928a3f4b2dbe475db0eb915d59014189c082ad68cb9304105e535479",
+   "documentation_sha256": "3faf9cc9d93481687d992cf9e159820e37ce52aa90c5aa1f57d6d333b16e43ae"
+  },
+  "appendicitis": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/938/regensburg+pediatric+appendicitis",
+   "id": "UCI 938",
+   "doi": "10.5281/zenodo.7669442",
+   "version": "UCI page last updated Tue Feb 06 2024",
+   "published": "2023-12-07",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/938/data.csv",
+     "sha256": "199553cdbc1eec4f6e59ef48d6a911c979a11fe214280d5582ea3f7cb72fce72",
+     "bytes": 214340,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY-NC 4.0",
+   "licence_evidence": "https://zenodo.org/records/7669442, version 1.01 (the UCI page sends to it)",
+   "paid_batches": true,
+   "sha256": "e32897cbce0c58c05f86f75647ad214f47f97238ab7834ae1f88da6e9a56c87c",
+   "documentation_sha256": "219eb416f9fd43114e4427a39722e918a37f32fcde3f40c6a78bf0b552202e05"
+  },
+  "auto_mpg": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/9/auto+mpg",
+   "id": "UCI 9",
+   "doi": "10.24432/C5859H",
+   "version": "UCI page last updated Thu Aug 10 2023",
+   "published": "1993-07-07",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/9/auto+mpg.zip",
+     "sha256": "5fc1507522b73b8050d3aa45df51eefe1b666ae5f428a5f1347b6483339f1003",
+     "bytes": 14873,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/9/auto+mpg",
+   "paid_batches": true,
+   "sha256": "12b56e6f8c80d487cff67cec498e4b7c12a37eb395a1f7601568139d65d4fc01",
+   "documentation_sha256": "1183a1902b7ca4ca0a71d66c9b563e7d72cd24f86842fe7f774caba941ac167b"
+  },
+  "bcw_diag": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/17/breast+cancer+wisconsin+diagnostic",
+   "id": "UCI 17",
+   "doi": "10.24432/C5DW2B",
+   "version": "UCI page last updated Fri Nov 03 2023",
+   "published": "1995-11-01",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/17/breast+cancer+wisconsin+diagnostic.zip",
+     "sha256": "bc154869ef13f753f9e2b5a17e248cfe1ba4b6721db7c4da9f4880e40b05d3af",
+     "bytes": 51284,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/17/breast+cancer+wisconsin+diagnostic",
+   "paid_batches": true,
+   "sha256": "a8fd6aa3987b2ace9fb514e9d103b8aafafa7024646167508472fa611abaeb1a",
+   "documentation_sha256": "86ff2807a78c0edd3da4302241bf2033f02287f44ea9667ad37c089100010387"
+  },
+  "beijing_air": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/501/beijing+multi+site+air+quality+data",
+   "id": "UCI 501",
+   "doi": "10.24432/C5RK5G",
+   "version": "UCI page last updated Sun Mar 10 2024",
+   "published": "2019-09-20",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/501/beijing+multi+site+air+quality+data.zip",
+     "sha256": "b04da438b2f331ac0ffd45aebdfec0d20d2367feb5f6948c4b1f7ce1191e33c4",
+     "bytes": 8192212,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/501/beijing+multi+site+air+quality+data",
+   "paid_batches": true,
+   "sha256": "2d2bf578a828f52dd00f436693b586b37c96510ec3c4bfeae74a91b02e57e3ee",
+   "documentation_sha256": "643556979fcefb97a00ba5212be1f27ab80b8971790abb7c0e8c26c5a63d7c85"
+  },
+  "cdc_diabetes": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/891/cdc+diabetes+health+indicators",
+   "id": "UCI 891",
+   "doi": "10.24432/C53919",
+   "version": "UCI page last updated Fri Nov 03 2023",
+   "published": "2023-09-26",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/891/data.csv",
+     "sha256": "9f71fda9d4ae5f4878c99b9233b6a16accfa9a17c194116a6b78100540934964",
+     "bytes": 13494568,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC0 1.0",
+   "licence_evidence": "https://www.kaggle.com/datasets/alexteboul/diabetes-health-indicators-dataset ('CC0: Public Domain'), built from the CDC's BRFSS 2015 survey (the UCI page sends to the linked dataset)",
+   "paid_batches": true,
+   "sha256": "c75c2d1fd66c86883e996a80977ae0eea83e1a1b56d39272c1abcea46574afcb",
+   "documentation_sha256": "4c37a735417bf9002414c777bb78a9f11fb5afe1114c5a7b6bc3eb20917b2b18"
+  },
+  "cirrhosis": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/878/cirrhosis+patient+survival+prediction+dataset-1",
+   "id": "UCI 878",
+   "doi": "10.24432/C5R02G",
+   "version": "UCI page last updated Fri Nov 03 2023",
+   "published": "2023-09-12",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/878/cirrhosis+patient+survival+prediction+dataset-1.zip",
+     "sha256": "f60d6eb4591cd5aa4a65ca6d3f1b054a9b09203ab219730288743cc2103655b8",
+     "bytes": 11016,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/878/cirrhosis+patient+survival+prediction+dataset-1",
+   "paid_batches": true,
+   "sha256": "d60dc93ef66aa610484be01e8911bb95fee901735fc326cf614e6c3040b68876",
+   "documentation_sha256": "c11770761133b323d78717d49a049bca3f03b2a36440c397abf2a77c43a1e0b2"
+  },
+  "concrete": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/165/concrete+compressive+strength",
+   "id": "UCI 165",
+   "doi": "10.24432/C5PK67",
+   "version": "UCI page last updated Sun Feb 11 2024",
+   "published": "2007-08-03",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/165/concrete+compressive+strength.zip",
+     "sha256": "dad85d14de8aee4e07479daa774e6b569a313715b71a3b92c95a07cf91c2c9a7",
+     "bytes": 34444,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/165/concrete+compressive+strength",
+   "paid_batches": true,
+   "sha256": "93167e81cb5161494f84af7b15b4bf665d934d51183f22c474e9c39b71c65d55",
+   "documentation_sha256": "8dc3c2c9667822d60b1eee4abfe8419be69a07832645d2fb598c8cd354bdc3bf"
+  },
+  "creditcard": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/1597",
+   "id": "OpenML 1597",
+   "doi": null,
+   "version": "OpenML version 1, file 1673544, md5 178bcf9bb1f31a3dfe12d0e577884add",
+   "published": "2015-06-25",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/1597",
+     "sha256": "fc60f3270694b4238601694e1c777ff278abef800d899168b735c70134976d12",
+     "bytes": 2529,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/1673544/creditcard.arff",
+     "sha256": "fdaf12730dc1fc426f318b71349f24f5c5fd00aa1152940be7e7509ae3d89d2a",
+     "bytes": 150829308,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "documentation_adds": "the run of names written out: [Added by the benchmark for its intake check only; not in the source and never sent to the agent.] The run 'V1, V2, ... V28' of the description above, written out: V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28. Each is one principal component obtained with PCA; the source gives no other meaning (confidentiality).",
+   "licence": "DbCL 1.0",
+   "licence_evidence": "https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud: Database Contents License 1.0; OpenML 1597 only says 'Public'",
+   "paid_batches": true,
+   "sha256": "a949becdc43a8a4f16cf8eff14f375e3b24ed7f885e81cab843539943f6a168a",
+   "documentation_sha256": "11c7905ba07c6370b570fd9fd2fa172c5dc83ef247ab9fa00736a6ac5c2eadeb"
+  },
+  "diamonds": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/42225",
+   "id": "OpenML 42225",
+   "doi": null,
+   "version": "OpenML version 1, file 21792853, md5 ad048e0eed26e539e61d209f4f99cb14",
+   "published": "2019-12-24",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/42225",
+     "sha256": "c2732a51d26257bdb31c56490080c24f98b5589e246bf055938a1a98ecdf8541",
+     "bytes": 1337,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/21792853/diamonds.arff",
+     "sha256": "0bbef7a24061e5cc4e8591eea59417948a2d2286401675b57163a555e1849b40",
+     "bytes": 2597095,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "MIT",
+   "licence_evidence": "the ggplot2 R package ships the table; https://cran.r-project.org/package=ggplot2 states 'MIT + file LICENSE'; OpenML 42225 says 'public domain'",
+   "paid_batches": true,
+   "sha256": "0e7164799468299f8dc09b006cf396c43717c3dc71f947f0a32cc6e199895b46",
+   "documentation_sha256": "fc9be3a7741874fe4d63b8fddf52f55a724889334a4cfcb6536b0d9fa3e4e32c"
+  },
+  "dresses_sales": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/23381",
+   "id": "OpenML 23381",
+   "doi": "10.24432/C56W3V",
+   "version": "OpenML version 2, file 1910507, md5 996f7aacb2eab289cc1a968e263f5281",
+   "published": "2016-04-11",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/23381",
+     "sha256": "b664b1c68babe7cc42f6533c24cc18ea9d3bb1ca8eb8b2b7effa5ff6d253acda",
+     "bytes": 2499,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/1910507/dresses-sales.arff",
+     "sha256": "44057bb677eb4a144d01816262fc164f923a46fdda019a026e83e0c44b58ee95",
+     "bytes": 37842,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 289",
+   "columns_renamed": {
+    "V2": "Style",
+    "V3": "Price",
+    "V4": "Rating",
+    "V5": "Size",
+    "V6": "Season",
+    "V7": "NeckLine",
+    "V8": "SleeveLength",
+    "V9": "waiseline",
+    "V10": "Material",
+    "V11": "FabricType",
+    "V12": "Decoration",
+    "V13": "Pattern Type"
+   },
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/289/dresses+attribute+sales; OpenML 23381 says 'Public'",
+   "paid_batches": true,
+   "sha256": "511c73d64ef0f56dac27bf3da36d3bc744c457f6c1a8b8a900d18da25243d29b",
+   "documentation_sha256": "292b04acc5d37039e455b8b4c2ff554efeea18a49f739ac19572ee2dfda8f961"
+  },
+  "dry_bean": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/602/dry+bean+dataset",
+   "id": "UCI 602",
+   "doi": "10.24432/C50S4B",
+   "version": "UCI page last updated Thu Mar 28 2024",
+   "published": "2020-09-14",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/602/dry+bean+dataset.zip",
+     "sha256": "0a64eff5be87f48c3dbbfc0a12a56c5d5b5167ef8e61cd45d69b3e7c7130c06f",
+     "bytes": 4738776,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/602/dry+bean+dataset",
+   "paid_batches": true,
+   "sha256": "41457e55bb07426ecf613c95b9429660e2c4c43ecf4673d8b5c7a69ac88055ef",
+   "documentation_sha256": "eba5091a4e924da892456f652bb17cea4aab4e76063f10a7e13152424a244740"
+  },
+  "energy": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/242/energy+efficiency",
+   "id": "UCI 242",
+   "doi": "10.24432/C51307",
+   "version": "UCI page last updated Mon Feb 26 2024",
+   "published": "2012-11-30",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/242/energy+efficiency.zip",
+     "sha256": "499441eee27929a4b00417f58fd8c63c9cc14b8a71520cd0dd27fcb626738351",
+     "bytes": 76321,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/242/energy+efficiency",
+   "paid_batches": true,
+   "sha256": "3eb371b34400e84f7ec4fcf9938b4e191f74c226fc11e49a8f18f868cecdcf73",
+   "documentation_sha256": "dbd86c4522ab1be80f7e50ca10a0ebd010d6bf6b33185618dc194cc3e5f49bd5"
+  },
+  "fps_benchmark": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/44992",
+   "id": "OpenML 44992",
+   "doi": null,
+   "version": "OpenML version 2, file 22111856, md5 bc77721924c718bf45814def7a5aea6a",
+   "published": "2022-12-22",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/44992",
+     "sha256": "fa7a2f4d7f4cdf4e6c6c9e5f635373d2080a696b6c63d88e86980e6fa1cb99c9",
+     "bytes": 3905,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/22111856/fps_benchmark.arff",
+     "sha256": "0a4488f0e01971e5a3bf8eaf07848da90b9acc555ddd7278c111ce4150017e38",
+     "bytes": 6920556,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY",
+   "licence_evidence": "the author's upload, OpenML 42737, states CC BY (Peeters, Melnikov and Hullermeier, IDA 2021); OpenML 44992 copies it",
+   "paid_batches": true,
+   "sha256": "abf6330e265239a6408406650f53b89e27cc3200f371741c4289f3282f5778a5",
+   "documentation_sha256": "e53a2717a6ab15d666a9221dd111bf4ede4c2839f7efde0c6476eb2c5e4cf2c5"
+  },
+  "garment_productivity": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/597/productivity+prediction+of+garment+employees",
+   "id": "UCI 597",
+   "doi": "10.24432/C51S6D",
+   "version": "UCI page last updated Mon Feb 26 2024",
+   "published": "2020-08-03",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/597/productivity+prediction+of+garment+employees.zip",
+     "sha256": "446026846b37d73800d1fd01b852ceaf95f086f15a626802d784154f63885bc2",
+     "bytes": 95095,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/597/productivity+prediction+of+garment+employees",
+   "paid_batches": true,
+   "sha256": "8b0d55c29b36810f1b157da8360eb9e70e68cd1857fe3bcb5643ad0e40f74c92",
+   "documentation_sha256": "abe3942a7f5ef054ff76f78e4cd5a26e17b7f78a369336dfbd4a3652c3818df1"
+  },
+  "german": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/144/statlog+german+credit+data",
+   "id": "UCI 144",
+   "doi": "10.24432/C5NC77",
+   "version": "UCI page last updated Thu Aug 10 2023",
+   "published": "1994-11-17",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/144/statlog+german+credit+data.zip",
+     "sha256": "e12d9d5def6845c0622634a1cd2ab87fa470668c4298f1ec52a4e403376a435b",
+     "bytes": 29607,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/144/statlog+german+credit+data",
+   "paid_batches": true,
+   "sha256": "4ce6007c9eb3dbcd67e7858773566b0eb3ff140033cf67b2d8a42b3a89edfb9d",
+   "documentation_sha256": "21633ef5a60a11f59341aaad07cb7a85c737e422fd0f662df233ad1cb503f455"
+  },
+  "miceprotein": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/40966",
+   "id": "OpenML 40966",
+   "doi": "10.24432/C50S3Z",
+   "version": "OpenML version 4, file 17928620, md5 3c479a6885bfa0438971388283a1ce32",
+   "published": "2017-11-08",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/40966",
+     "sha256": "82670469aac304c29c9aaa7d67c6f41ea8489d053aaa39c16dc745a2951fd798",
+     "bytes": 4000,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/17928620/MiceProtein.arff",
+     "sha256": "f48ced98ecfe8ff056d8ea3507e067258c82f29199a1af2261b516010827cc4d",
+     "bytes": 1034699,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 342",
+   "documentation_adds": "the UCI page https://archive.ics.uci.edu/dataset/342/mice+protein+expression",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/342/mice+protein+expression; OpenML 40966 says 'Public'",
+   "paid_batches": true,
+   "sha256": "1503522c82b16e13e666073b5a8121dd340ccd340f37464c23e483a3cf80aaf1",
+   "documentation_sha256": "63138376ca63dd93d6c61b16f408402c2681a07c6692418f15c8dedec2aa5c4c"
+  },
+  "mushroom": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/73/mushroom",
+   "id": "UCI 73",
+   "doi": "10.24432/C5959T",
+   "version": "UCI page last updated Thu Aug 10 2023",
+   "published": "1987-04-27",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/73/mushroom.zip",
+     "sha256": "face32f32647e0d939f6233f36dd30dd5d619ae9f3f9b8e10bea4ac7e1f60b1a",
+     "bytes": 141318,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/73/mushroom",
+   "paid_batches": true,
+   "sha256": "c083830604ca8de188c1409de712f24b0711a310d86f213ca92c64e67e2f9d93",
+   "documentation_sha256": "be72ce277d34325f2c9a8ad90bdb41b794795f0469ee23c54cd36a54e7aae438"
+  },
+  "nyc_taxi_green_dec_2016": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/42729",
+   "id": "OpenML 42729",
+   "doi": null,
+   "version": "OpenML version 3, file 22044763, md5 5c1f2fe6a2e4304fea0bc773b04cb5f4",
+   "published": "2020-11-18",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/42729",
+     "sha256": "079361f832035becbd4f6a97f4f3cdd17e249acf2a56088d253e4295e30b153c",
+     "bytes": 1729,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/22044763/nyc-taxi-green-dec-2016.arff",
+     "sha256": "d5a584ef08e6dc02bf46cf20d2021f93fd687716b984e5a1b86a66d339814ba6",
+     "bytes": 34924583,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://www.nyc.gov/assets/tlc/downloads/pdf/data_dictionary_trip_records_green.pdf",
+     "sha256": "25dce860acf20150f3f66a56194808089fe8403d049bf998925d0815f1a77f30",
+     "bytes": 148750,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "documentation_adds": "the text of the TLC data dictionary https://www.nyc.gov/assets/tlc/downloads/pdf/data_dictionary_trip_records_green.pdf",
+   "licence": "no restrictions on use",
+   "licence_evidence": "OpenML 42729 only says 'Public'; the TLC publishes the 2016 green trip records on NYC Open Data (https://data.cityofnewyork.us/d/hvrh-b6nb, publisher data.cityofnewyork.us), and New York City Administrative Code section 23-502(d) says such public data sets 'shall be made available without any registration requirement, license requirement or restrictions on their use' (https://nycadmincode.readthedocs.io/t23/c05/), the city only asking that a copy name its source and version",
+   "paid_batches": true,
+   "sha256": "b435016ec6ebe13aeab52c0106e881b32d6f7217567accc87ae9162ec60fd987",
+   "documentation_sha256": "1a625d244b06d084a6ece879b1a2b666d374253054336bf345ce41ea60a84c1e"
+  },
+  "obesity_levels": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/544/estimation+of+obesity+levels+based+on+eating+habits+and+physical+condition",
+   "id": "UCI 544",
+   "doi": "10.24432/C5H31Z",
+   "version": "UCI page last updated Tue Sep 10 2024",
+   "published": "2019-08-27",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/544/estimation+of+obesity+levels+based+on+eating+habits+and+physical+condition.zip",
+     "sha256": "9cf2ee5e3c3139815c059217a832ff3c0a4ec07bc55b80245f1b94bb3254b297",
+     "bytes": 57676,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/544/estimation+of+obesity+levels+based+on+eating+habits+and+physical+condition",
+   "paid_batches": true,
+   "sha256": "b62e1eb1c8c981379bee23e39e35683f5455683bd772dc722827158dde929a1f",
+   "documentation_sha256": "4f2a3f3cdbd267e802924880e3671608a6d0d5149d9b76ff57331e697b371fb0"
+  },
+  "occupancy_detection": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/357/occupancy+detection",
+   "id": "UCI 357",
+   "doi": "10.24432/C5X01N",
+   "version": "UCI page last updated Sat Apr 13 2024",
+   "published": "2016-02-29",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/357/occupancy+detection.zip",
+     "sha256": "4ae3f46aa98eedff564a9f6924d1635173e2fd2c816004342a9be93076d3a81a",
+     "bytes": 335713,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/357/occupancy+detection",
+   "paid_batches": true,
+   "sha256": "0bc88897cd6772eda9b91dcb37a2aae6c25b293ae4cd3d5a05abbeffe3fe2d3a",
+   "documentation_sha256": "d705fa5415fef91be10da38cbba7c3e5dab81e59d6420d1b4d43604d26560281"
+  },
+  "parkinsons_telemonitoring": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/189/parkinsons+telemonitoring",
+   "id": "UCI 189",
+   "doi": "10.24432/C5ZS3N",
+   "version": "UCI page last updated Fri Nov 03 2023",
+   "published": "2009-10-29",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/189/parkinsons+telemonitoring.zip",
+     "sha256": "2f82bb0ef96fa7d8d7edf4d97b89173e07c2cca7723440a64bc38918a83345df",
+     "bytes": 292221,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/189/parkinsons+telemonitoring",
+   "paid_batches": true,
+   "sha256": "cacdc7007846c68ca852cb3dbb43b1f68b7a9edefa2336f965f6610551cd30e6",
+   "documentation_sha256": "af1c416e881eb61315761a049e27501a02719a268aee7cfa21091a3b59e96891"
+  },
+  "phishingwebsites": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/4534",
+   "id": "OpenML 4534",
+   "doi": "10.24432/C51W2X",
+   "version": "OpenML version 1, file 1798106, md5 fa52215c3e8caba4b765afa33bc92657",
+   "published": "2016-02-16",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/4534",
+     "sha256": "5d02df4b04ca59d442e4f7ed3a923686f106c979074be8962be23b07df98b4a1",
+     "bytes": 3579,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/1798106/PhishingWebsites.arff",
+     "sha256": "3bcf93b1612306537ee2737751f1bac185b2a77886ab376644c3bf0c7f7cb3e6",
+     "bytes": 800920,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 327",
+   "documentation_adds": "the UCI page https://archive.ics.uci.edu/dataset/327/phishing+websites",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/327/phishing+websites; OpenML 4534 says 'Public'",
+   "paid_batches": true,
+   "sha256": "685e9fbdbe08c8b23fdb82e06cf5e154a8516e93f7b07f8a67328f17f86d0d72",
+   "documentation_sha256": "4ff9584d7da08a0b5ef8cf4654141134d203107ab01582ca2c9d64fb3a7cb887"
+  },
+  "points_a": {
+   "source": "generated (logos_eval.tables.points, fixed seed)",
+   "url": "eval/src/logos_eval/tables.py (this repository)",
+   "id": "logos_eval.tables.points('points_a'), seed 61",
+   "doi": null,
+   "version": "numpy 2.5.3, scikit-learn 1.9.1",
+   "published": null,
+   "files": [
+    {
+     "url": "eval/src/logos_eval/tables.py: the source of points()",
+     "sha256": "ef3664343eba9a1cd0ce2ecce7985b1911e8d456dd5cf76384bf53bcbf838349",
+     "bytes": 882,
+     "downloaded": null
+    }
+   ],
+   "licence": "generated in this repository",
+   "licence_evidence": "logos_eval.tables.points, fixed seed",
+   "paid_batches": true,
+   "sha256": "d1c652059c602fc3b73844804097d4fcaf78c1e0a334b6f3136e7e896501681b",
+   "documentation_sha256": "3012820cecb3ea89c16233b93ab7a725428e9ea1ccff5476c2f54f0d9c21f939"
+  },
+  "points_b": {
+   "source": "generated (logos_eval.tables.points, fixed seed)",
+   "url": "eval/src/logos_eval/tables.py (this repository)",
+   "id": "logos_eval.tables.points('points_b'), seed 62",
+   "doi": null,
+   "version": "numpy 2.5.3, scikit-learn 1.9.1",
+   "published": null,
+   "files": [
+    {
+     "url": "eval/src/logos_eval/tables.py: the source of points()",
+     "sha256": "ef3664343eba9a1cd0ce2ecce7985b1911e8d456dd5cf76384bf53bcbf838349",
+     "bytes": 882,
+     "downloaded": null
+    }
+   ],
+   "licence": "generated in this repository",
+   "licence_evidence": "logos_eval.tables.points, fixed seed",
+   "paid_batches": true,
+   "sha256": "7250306eae2a0047751acf56f3a63e04b86b49097baa93be027093f4cc3c7581",
+   "documentation_sha256": "a354bfae8a8a4bdba9ee0a96ce7b0d21ee975781b509c3f89180fb73bb77a4a9"
+  },
+  "points_c": {
+   "source": "generated (logos_eval.tables.points, fixed seed)",
+   "url": "eval/src/logos_eval/tables.py (this repository)",
+   "id": "logos_eval.tables.points('points_c'), seed 60",
+   "doi": null,
+   "version": "numpy 2.5.3, scikit-learn 1.9.1",
+   "published": null,
+   "files": [
+    {
+     "url": "eval/src/logos_eval/tables.py: the source of points()",
+     "sha256": "ef3664343eba9a1cd0ce2ecce7985b1911e8d456dd5cf76384bf53bcbf838349",
+     "bytes": 882,
+     "downloaded": null
+    }
+   ],
+   "licence": "generated in this repository",
+   "licence_evidence": "logos_eval.tables.points, fixed seed",
+   "paid_batches": true,
+   "sha256": "424ce3494cd0f837cf8ec0b5df0a41526495663334ec1fa13d65a82c71aea05c",
+   "documentation_sha256": "9b31e6b9cbacf1654e695579ddf80a281109e323488d31fc1f848e0079e95d6f"
+  },
+  "qsar_fish_toxicity": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/44970",
+   "id": "OpenML 44970",
+   "doi": "10.24432/C5JG7B",
+   "version": "OpenML version 7, file 22111834, md5 4900e250afcfee9d523aba87895260fe",
+   "published": "2022-12-22",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/44970",
+     "sha256": "e5b90da086f1331fa8330a19b6a6a9da29336bf9c44eec70f7e38a98a066aced",
+     "bytes": 2075,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/22111834/QSAR_fish_toxicity.arff",
+     "sha256": "29615a6772cd22cfd430183d25e971f8f5f576a757937a8f025c22fc7ab7714b",
+     "bytes": 30354,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 504",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/504/qsar+fish+toxicity; OpenML 44970 says 'CC BY 4.0'",
+   "paid_batches": true,
+   "sha256": "49ae8f5b296de375c34f63d89a1e9cb0169969190d9959e631e0df2c064cc5de",
+   "documentation_sha256": "bcf762bbacd1366e0bcfc140700d4ff9608f268bf029de2a9fdaae020dab45ff"
+  },
+  "real_estate_valuation": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/477/real+estate+valuation+data+set",
+   "id": "UCI 477",
+   "doi": "10.24432/C5J30W",
+   "version": "UCI page last updated Mon Feb 26 2024",
+   "published": "2018-08-18",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/477/real+estate+valuation+data+set.zip",
+     "sha256": "aa437bdac3ca23200258a0a58d251c0af90651aeaf7c7a07aaa714f0f9f25e2c",
+     "bytes": 32885,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/477/real+estate+valuation+data+set",
+   "paid_batches": true,
+   "sha256": "67e7f24cb39fa509d6c452d11c02ac6298b9bceb61166acdb5969ee68307a395",
+   "documentation_sha256": "55a6fdff4d0b3934ce005d65a8047b68e31c0371d7a6ac09ffadd5cf1c7bd408"
+  },
+  "rt_iot2022": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/942/rt-iot2022",
+   "id": "UCI 942",
+   "doi": "10.24432/C5P338",
+   "version": "UCI page last updated Fri Mar 08 2024",
+   "published": "2024-01-05",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/942/rt-iot2022.zip",
+     "sha256": "bcaa24d62abbb1215be576d5cf9c02dfcb0bb7c4c2f5a00e03055afaa1ed109e",
+     "bytes": 3445559,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/942/rt-iot2022",
+   "paid_batches": true,
+   "sha256": "744900b150f3c11e94e2a6d0b1196d80c7d17aab57823b0332d2e9e199edc6a1",
+   "documentation_sha256": "65cc54c2a156255f7bc1b34d646212a8805c00d7599a78c487b73be046de0852"
+  },
+  "seoul_bike": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/560/seoul+bike+sharing+demand",
+   "id": "UCI 560",
+   "doi": "10.24432/C5F62R",
+   "version": "UCI page last updated Tue Nov 17 2026",
+   "published": "2020-03-01",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/560/seoul+bike+sharing+demand.zip",
+     "sha256": "139e9908f0a3544bb222386855c9ce107e96467306bb8e4ce936aab59e7baac4",
+     "bytes": 604298,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/560/seoul+bike+sharing+demand",
+   "paid_batches": true,
+   "sha256": "c69a068cea02997f6ff3ed54b52432678d15c0cec472df79dc2823c7f6401660",
+   "documentation_sha256": "ca1188a91efb97e2df3e43badaec0c81fa30c4b76016fea1cc79a3c646a735dc"
+  },
+  "sick": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/38",
+   "id": "OpenML 38",
+   "doi": "10.24432/C5D010",
+   "version": "OpenML version 1, file 38, md5 ee5cb4b7f41a5f44b0cd234f675ab492",
+   "published": "2014-04-06",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/38",
+     "sha256": "7766a20c845315db3d2c8570e678908a1ce8e8652a80683db8de9d7432b513f4",
+     "bytes": 4865,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/38/sick.arff",
+     "sha256": "85c39615380ca4c05c17a53c3faad9523924958d1e9bc5af0dcbefc6339e7800",
+     "bytes": 305843,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 102",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/102/thyroid+disease; OpenML 38 says 'Public'",
+   "paid_batches": true,
+   "sha256": "fd53589ecfe96e79cd6cb5d1b22a6e078d9863c42ec9a94fbc35edf6552b1d05",
+   "documentation_sha256": "a7edcbb5c91c66466398b1856fe611e5696b6b11f5c957b0bc851782a0ab2bad"
+  },
+  "splice_junction": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/69/molecular+biology+splice+junction+gene+sequences",
+   "id": "UCI 69",
+   "doi": "10.24432/C5M888",
+   "version": "UCI page last updated Mon Mar 04 2024",
+   "published": "1992-01-01",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/69/molecular+biology+splice+junction+gene+sequences.zip",
+     "sha256": "3e7ce5dcbeec8c221f57dda495611b9d6ec9525551f445419f5c74cc38067e4e",
+     "bytes": 167041,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/69/molecular+biology+splice+junction+gene+sequences",
+   "paid_batches": true,
+   "sha256": "622814014217649d07941f7a03a740eacd2795dc2e8590f1e981cfcca60e6b2f",
+   "documentation_sha256": "d735dd554193640fba83402d69a8213ccf62e4e9fbff15012dedcfd1ae1dd87c"
+  },
+  "student_dropout": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/697/predict+students+dropout+and+academic+success",
+   "id": "UCI 697",
+   "doi": "10.24432/C5MC89",
+   "version": "UCI page last updated Mon Feb 26 2024",
+   "published": "2021-12-13",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/697/predict+students+dropout+and+academic+success.zip",
+     "sha256": "e90e55fd65ec462ae283ebeb2cca409319e3460ed898d8754f62fb35cc83a65d",
+     "bytes": 533344,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/697/predict+students+dropout+and+academic+success",
+   "paid_batches": true,
+   "sha256": "e8944d7769294ccf26d771acacb413b97f9fc4a9957dffad1b5b70fdf2d7aaee",
+   "documentation_sha256": "9f0a591451b872b2947358a41c5e450f7df30cd848dd06e41b6c0d15acb2252f"
+  },
+  "student_performance": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/320/student+performance",
+   "id": "UCI 320",
+   "doi": "10.24432/C5TG7T",
+   "version": "UCI page last updated Fri Jan 05 2024",
+   "published": "2014-11-27",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/320/student+performance.zip",
+     "sha256": "82ae9d66437b9808df42e8c89d2bb179c46e9cfbcf06f38abc1d20b3b747e177",
+     "bytes": 40735,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/320/student+performance",
+   "paid_batches": true,
+   "sha256": "3fb408fe4b66d4cdb90ad4ec5e3fb6de94ba662d0471a3d46c03da483069f76b",
+   "documentation_sha256": "f7cb9ba6b06435180b3a3e785b4793cfb209c2f02b7244b9093a97e6f6fcccaf"
+  },
+  "support2": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/880/support2",
+   "id": "UCI 880",
+   "doi": "10.3886/ICPSR02957.v2",
+   "version": "UCI page last updated Mon Sep 09 2024",
+   "published": "2023-09-15",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/880/data.csv",
+     "sha256": "9da794bbd5c3a6a816e677cc17535e58c122d9ef4cbefd404489330a9f9cd2de",
+     "bytes": 2599071,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "free use with citation",
+   "licence_evidence": "https://hbiostat.org/data: 'Permission is granted to anyone wishing to use the data sets provided here.' (the UCI page sends to the linked dataset)",
+   "paid_batches": true,
+   "sha256": "67463aa28a11f9e812292baba81cf1338408296c0963cd8a5182cd2a71b4209f",
+   "documentation_sha256": "cad177b3987f26b033b5f03e34f86b1bcb0594ae90d78c86be1226cee209d6eb"
+  },
+  "tetouan_power": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/849/power+consumption+of+tetouan+city",
+   "id": "UCI 849",
+   "doi": "10.24432/C5B034",
+   "version": "UCI page last updated Fri Mar 08 2024",
+   "published": "2023-08-14",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/849/power+consumption+of+tetouan+city.zip",
+     "sha256": "3c4bf684161180937043a9fb65701a83d44b740b0d42f0492b6e7aec57ddbbfe",
+     "bytes": 1401688,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "rows_on_page": 52417,
+   "file_used": "Tetuan City power consumption.csv: 52417 lines, one header and 52416 rows, one every 10 minutes from 1/1/2017 0:00 to 12/30/2017 23:50 with no gap and no repeat (364 days of 144); the page's 52417 counts the header line. 31 December is not in the file.",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/849/power+consumption+of+tetouan+city",
+   "paid_batches": true,
+   "sha256": "d5f8e1062bbc30c0f4855d61d33103f5185ad4e70ed0e5a42393975d536dcb55",
+   "documentation_sha256": "77a94515f649de2d9bd2410c056a7a1b20745b6686b0420d5f5d875ba96d39ab"
+  },
+  "thyroid_recurrence": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/915/differentiated+thyroid+cancer+recurrence",
+   "id": "UCI 915",
+   "doi": "10.24432/C5632J",
+   "version": "UCI page last updated Wed Mar 20 2024",
+   "published": "2023-10-31",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/915/differentiated+thyroid+cancer+recurrence.zip",
+     "sha256": "66007e38af856f439fc5e8d1bfd49db4e3cd963723f0b4d363e61f4bdd7bab11",
+     "bytes": 2852,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/915/differentiated+thyroid+cancer+recurrence",
+   "paid_batches": true,
+   "sha256": "9b8d6954b03dae9acc6fb2cd73592d0a43f7d0f57db2bba4e9b1790ced1bd577",
+   "documentation_sha256": "887828516c8fef7a3810c62749c87b051a1fc8e875a419baa2dfe7be29156e9a"
+  },
+  "transfusion": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/1464",
+   "id": "OpenML 1464",
+   "doi": "10.24432/C5GS39",
+   "version": "OpenML version 1, file 1586225, md5 c3242468edab8c2e7a907674122dc851",
+   "published": "2015-05-21",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/1464",
+     "sha256": "55bfb45d33ff652636d5ea705ccbc07fc3d5dfa377d119e0c78c81cd54531137",
+     "bytes": 2265,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/1586225/blood-transfusion-service-center.arff",
+     "sha256": "ee1304cac4a650ac31afe7395a100536a165f935bbe718a4643757c1a842316a",
+     "bytes": 14143,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 176",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/176/blood+transfusion+service+center; OpenML 1464 says 'Public'",
+   "paid_batches": true,
+   "sha256": "c3e5dc8f63e2bdc41e30f2b7a9398207203ac1c594bac206d450441a04d268c2",
+   "documentation_sha256": "dd45a85abfeabdff7d29a60b2986b2b69c2f1c3d1aa93ae5fcb789d87140a1e6"
+  },
+  "uci_bank": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/222/bank+marketing",
+   "id": "UCI 222",
+   "doi": "10.24432/C5K306",
+   "version": "UCI page last updated Fri Aug 18 2023",
+   "published": "2012-02-14",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/222/bank+marketing.zip",
+     "sha256": "e0bf5f5de5b846e2f18e9d90606637267d46dfa260e0f17bb12e605db5efbeb4",
+     "bytes": 1023843,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "rows_on_page": 45211,
+   "file_used": "bank-additional-full.csv of bank-additional.zip inside bank+marketing.zip; the page counts bank-full.csv (45211 rows), the older file without the economic columns",
+   "rows_from": "bank-additional-names.txt: '5. Number of Instances: 41188 for bank-additional-full.csv'",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/222/bank+marketing",
+   "paid_batches": true,
+   "sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "documentation_sha256": "a886539a6f6e86b5ce7eda45aba2c0fb989a0f7279430efe8d1147bee7d39df9"
+  },
+  "us_crime": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/42730",
+   "id": "OpenML 42730",
+   "doi": "10.24432/C53W3X",
+   "version": "OpenML version 2, file 22044764, md5 4981ef46797c457c873354162ce73dba",
+   "published": "2020-11-18",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/42730",
+     "sha256": "d6a75700170d1ed38fa516e2c54baf12eb74929875b5f6b1e301bfa132ce1d6e",
+     "bytes": 3944,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/22044764/us_crime.arff",
+     "sha256": "17d04c67182f1f522752946cbf6ada34b145ca0705c0e396eab6ffcda1552507",
+     "bytes": 1142321,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 183",
+   "documentation_adds": "the UCI page https://archive.ics.uci.edu/dataset/183/communities+and+crime",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/183/communities+and+crime; OpenML 42730 says 'Public'",
+   "paid_batches": true,
+   "sha256": "e82d32c070c3678f12e24ef48023b3b8f5a29d6286c11574883563bb289c1774",
+   "documentation_sha256": "bd086ef57027e708c55938e50b6490798c83f855a37ee1a29be6810d3bba0bf3"
+  },
+  "wilt": {
+   "source": "OpenML",
+   "url": "https://www.openml.org/d/40983",
+   "id": "OpenML 40983",
+   "doi": "10.24432/C5KS4M",
+   "version": "OpenML version 2, file 18151926, md5 aa7c0aaf3fd671f06bbf6a68be4754f7",
+   "published": "2017-12-04",
+   "files": [
+    {
+     "url": "https://www.openml.org/api/v1/json/data/40983",
+     "sha256": "4195fbff91c370706c2ef1996b8e95ace7f2ffc52c60f6a98f7c3f4467d43022",
+     "bytes": 2938,
+     "downloaded": "2026-12-21"
+    },
+    {
+     "url": "https://openml.org/data/v1/download/18151926/wilt.arff",
+     "sha256": "e29d2b9c08fbd21fe7104df37f16eed8fd0d3a9c782cbb8efada0cf7ebb8d6bb",
+     "bytes": 256523,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "copied_from": "UCI 285",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "the source, https://archive.ics.uci.edu/dataset/285/wilt; OpenML 40983 says 'Public'",
+   "paid_batches": true,
+   "sha256": "56c165d30340f9b749e3643e31ef40b9856965d3ed24e6c9680747c909ea3cde",
+   "documentation_sha256": "818c26db57ca2aa732044017d575cd8cdd1c7b22dccce699c82d8155c12510b6"
+  },
+  "wine": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/109/wine",
+   "id": "UCI 109",
+   "doi": "10.24432/C5PC7J",
+   "version": "UCI page last updated Mon Aug 28 2023",
+   "published": "1991-07-01",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/109/wine.zip",
+     "sha256": "2bae62c4481220623579d4c4fb36b55652b6b75e06e49fa1981b8198362dfdab",
+     "bytes": 6038,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/109/wine",
+   "paid_batches": true,
+   "sha256": "6a3a808e2c33130c3569f5549c6324080d7f5be6c9487bbddd3a64f6fb64e35f",
+   "documentation_sha256": "661c57bff4d292f8e39bb640678f36bd21288f8eb2a3764793d8245db0383fb3"
+  },
+  "wine_quality": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/186/wine+quality",
+   "id": "UCI 186",
+   "doi": "10.24432/C56S3T",
+   "version": "UCI page last updated Wed Nov 15 2023",
+   "published": "2009-10-07",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/186/wine+quality.zip",
+     "sha256": "3ed56667f4b828242bd732d7d1dd7f2861e54432239d7fa63877014cbb0304d4",
+     "bytes": 91353,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "rows_on_page": 4898,
+   "file_used": "winequality-red.csv and winequality-white.csv joined, red first, the colour in wine_type; the page counts the white file only (4898)",
+   "rows_from": "winequality.names: '5. Number of Instances: red wine - 1599; white wine - 4898.'",
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/186/wine+quality",
+   "paid_batches": true,
+   "sha256": "4123f70b7c077aec4d5532ace1bc844cefd60918e96a906682c2a0fc26a580f9",
+   "documentation_sha256": "c964be4eb6cd4120ede6f3cc2b14894b363346c282f4b3ee8eaf4248201b3a63"
+  },
+  "yacht": {
+   "source": "UCI Machine Learning Repository",
+   "url": "https://archive.ics.uci.edu/dataset/243/yacht+hydrodynamics",
+   "id": "UCI 243",
+   "doi": "10.24432/C5XG7R",
+   "version": "UCI page last updated Thu Jan 03 2013",
+   "published": "2013-01-03",
+   "files": [
+    {
+     "url": "https://archive.ics.uci.edu/static/public/243/yacht+hydrodynamics.zip",
+     "sha256": "aa52b68f88c4bb552187a53ef4c5753fa178f6a36035a3771c5bc04e078487ac",
+     "bytes": 11633,
+     "downloaded": "2026-12-21"
+    }
+   ],
+   "licence": "CC BY 4.0",
+   "licence_evidence": "https://archive.ics.uci.edu/dataset/243/yacht+hydrodynamics",
+   "paid_batches": true,
+   "sha256": "44cbe98e786b52b756a060b2b773d5771e275cdd69dd6bb53c1033cfbb1ba031",
+   "documentation_sha256": "e7fcafcb7f4ca4ade9a97f26ab2c3b56dbba195e5cdf86137a00503e0ad6d7d8"
+  }
+ }
+}

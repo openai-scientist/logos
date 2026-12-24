@@ -1,0 +1,39 @@
+table = "concrete"
+file = "mixtures.csv"
+about = "A numeric outcome on rows that repeat one mixture at several ages; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I run a lab that tests concrete. Each row is one test: one mixture, crushed at one age (in
+days). The same mixture was tested at several ages, so the 1,030 rows hold about 428 distinct
+mixtures.
+Each row gives the compressive strength in MPa. For every test we drew at random whether its
+specimen was cured under a wet cover or a dry one, noted in the column {planted}: the draw was
+made for each test, not for each mixture. I want to know whether the wet cover gives stronger
+concrete. A difference under 3 MPa in mean strength would not be worth the extra work.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Concrete compressive strength"
+kind = "continuous"
+floor = 0.0           # a strength cannot be negative; no ceiling
+
+[planted]
+names = ["cover", "curing_cover", "cure_mode"]
+levels = ["wet", "dry"]
+effect = 0.0
+says = "cover used while curing, drawn at random for each test (categorical: wet, dry)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 3.0
+unit = "mean compressive strength, in MPa"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

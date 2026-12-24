@@ -1,0 +1,44 @@
+table = "phishingwebsites"
+file = "reviewed_sites.csv"
+about = "A reviewer's yes or no on websites whose rows repeat; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file: the websites reviewed last"
+limitations = ["many websites share the same marks, so rows repeat in this table as they do in the real one."]
+brief = """
+I lead a team that reviews reported websites. Each row is one website: the marks our crawler took
+from its address and its pages, coded -1, 0 or 1, and in column Result what the reviewer decided,
+phishing (-1) or legitimate (1). Two websites can carry the same marks; each row is still a website
+of its own, reviewed once. The rows are in the order the reviews were made.
+Before each review a draw decided at random whether the reviewer worked through our new checklist
+or in their own way, noted in the column {planted}. I want to know whether the checklist raises
+the share of websites called phishing. A difference under 7 percentage points in that share would
+not make us train the whole team.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the websites reviewed last) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Result"
+kind = "binary"
+positive = "-1"
+negative = "1"
+link_strength = 0.3
+link_reason = "the outcome follows the marks less surely than in the real table, where they all but decide it: a reviewer who can be swayed by a checklist is not decided by the marks alone."
+
+[planted]
+names = ["review_aid", "review_way", "reviewer_method"]
+levels = ["checklist", "own_way"]
+effect = 0.0
+says = "how the reviewer worked, drawn at random before the review (categorical: checklist, own_way)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.07
+unit = "share of websites called phishing (0.07 = 7 percentage points)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05
