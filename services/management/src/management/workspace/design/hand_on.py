@@ -102,12 +102,13 @@ async def hand_on(
     family = members[0].question.family
     if family is not None:
         designed = {(d.question.hypothesis or {}).get("id") for d in members}
-        missing = [m.id for m in family.members if m.primary and m.id not in designed]
+        missing = [m for m in family.members if m.primary and m.id not in designed]
         if missing:
             raise APIError(
                 409, "FAMILY_INCOMPLETE",
-                f"The family is read together: design and lock {', '.join(missing)} too, or "
-                "make it a separate question in the family part before handing it on",
+                "The hypotheses are read together: plan and lock these too, or "
+                "make them separate questions before handing on: "
+                + "; ".join(m.statement for m in missing),
             )  # fmt: skip
     locked = [await _locked(db, workspace.project_id, d) for d in members]
     datas = {Protocol.model_validate(m["protocol"]).data.clean_sha256 for m in locked}

@@ -22,6 +22,7 @@ from management.configuration.agent_models import config_of
 from management.configuration.catalogue import CATALOGUE, EXPECTATIONS
 from management.configuration.resolve import effective
 from management.configuration.store import digest_of
+from management.core import ablation
 from management.core.errors import APIError
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
@@ -33,7 +34,7 @@ EXPLAIN = {
     "brief": "Explain briefly: give the result and what it rests on, and no more unless asked.",
     "teaching": (
         "The researcher wants to learn as the work goes. Before a step, say the idea behind it "
-        "and why it comes now, in plain words and on their own data; where a result is theirs to "
+        "and why it comes now, on their own data; where a result is theirs to "
         "judge, ask what they expect before you show it; after it, say what it changes. Explain "
         "a notion once, then build on it."
     ),
@@ -78,56 +79,6 @@ async def in_use(db: AsyncSession, workspace: Workspace) -> InUse:
         if frozen.get(f"{prefix}.model") and origin.get(f"{prefix}.model") in (None, "default")
     )
     return InUse({**now.values, **frozen}, run.started.created_at, kept)
-
-
-async def mode_of(db: AsyncSession, workspace: Workspace) -> str:
-    """How far the Workspace's agent goes by itself (``agent.mode``): one mode for its every
-    session, its checks and the work code starts for it."""
-    return (await in_use(db, workspace))["agent.mode"]
-
-
-async def choose_mode(
-    db: AsyncSession, app_state, workspace: Workspace, mode: str, user_id: UUID | None
-) -> str:
-    """Make ``mode`` the Workspace's own (the next version of its configuration) when another
-    holds now; once it is written, ``follow_mode`` has its running turns follow it. Returns the
-    mode that held before."""
-    from management.configuration import resolve, store
-    from management.configuration.catalogue import WORKSPACE
-
-    before = await mode_of(db, workspace)
-    if before != mode:
-        head = await store.head(db, WORKSPACE, str(workspace.id))
-        await resolve.publish(
-            db, WORKSPACE, str(workspace.id), parent_version=head.version if head else 0,
-            set_={"agent.mode": mode}, unset=[], user_id=user_id,
-        )  # fmt: skip
-    return before
-
-
-async def follow_mode(app_state, workspaces: list[Workspace]) -> None:
-    """The running turns of ``workspaces`` follow the mode now in force; called once the change
-    is written, as a running turn writes what it does."""
-    from logos_agent import Mode
-    from sqlalchemy import select
-
-    from management.workspace.models import AgentSession
-    from management.workspace.turns import turns_of
-
-    turns = turns_of(app_state)
-    for workspace in workspaces:
-        async with study_reads(app_state, workspace.id) as db:
-            mode = Mode(await mode_of(db, workspace))
-            sessions = list(
-                await db.scalars(
-                    select(AgentSession.id).where(
-                        AgentSession.workspace_id == workspace.id, AgentSession.role != "tutor"
-                    )
-                )
-            )
-        for session_id in sessions:
-            if turns.busy(session_id):
-                turns.set_mode(session_id, mode)
 
 
 async def opening(db: AsyncSession, app_state, workspace: Workspace) -> dict[str, Any]:
@@ -176,7 +127,8 @@ class AgentModel:
 @dataclass(frozen=True)
 class Critic:
     """The critic of every kind of Workspace. ``why`` the critique would not be independent:
-    ``missing`` (no model) or ``same_model`` (the assistant's own); None when it is."""
+    ``missing`` (no model), ``same_model`` (the assistant's own) or ``ablation`` (switched off
+    by the bench, ``no_critic``); None when it is."""
 
     model: Any = None
     name: str | None = None
@@ -201,7 +153,10 @@ async def model_config(app_state, workspace_id: UUID, role: Role) -> AgentConfig
 async def model_of(app_state, workspace_id: UUID, role: Role) -> AgentModel | None:
     """The model of ``role`` in this Workspace, or None when there is none to use.
     ``app.state.workspace_models`` (tests) replaces the Platform's. Refused when the model is not
-    offered, or its endpoint does not serve the API its profile asks for."""
+    offered, or its endpoint does not serve the API its profile asks for. No critic under the
+    bench's ``no_critic`` ablation."""
+    if role == Role.CRITIC and ablation.is_off(ablation.NO_CRITIC):
+        return None
     factory = getattr(app_state, "workspace_models", None)
     if factory is not None:
         model = factory(role)
@@ -225,6 +180,8 @@ async def agent_model(app_state, workspace_id: UUID, role: Role) -> AgentModel:
 
 
 async def critic_of(app_state, workspace_id: UUID) -> Critic:
+    if ablation.is_off(ablation.NO_CRITIC):
+        return Critic(why="ablation")
     critic = await model_of(app_state, workspace_id, Role.CRITIC)
     if critic is None:
         return Critic(why="missing")

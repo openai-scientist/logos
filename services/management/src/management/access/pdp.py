@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.roles import ProjectRole
@@ -67,16 +67,20 @@ async def is_tenant_admin(db: AsyncSession, user_id: UUID, tenant_id: UUID) -> b
     )
 
 
+def _is_active_member(user_id: UUID, project_id: UUID) -> ColumnElement[bool]:
+    return and_(
+        ProjectMembership.project_id == project_id,
+        ProjectMembership.user_id == user_id,
+        ProjectMembership.status == "active",
+    )
+
+
 async def active_membership(
     db: AsyncSession, user_id: UUID, project_id: UUID
 ) -> ProjectMembership | None:
     return await db.scalar(
         select(ProjectMembership)
-        .where(
-            ProjectMembership.project_id == project_id,
-            ProjectMembership.user_id == user_id,
-            ProjectMembership.status == "active",
-        )
+        .where(_is_active_member(user_id, project_id))
         .execution_options(populate_existing=True)
     )
 
@@ -88,20 +92,23 @@ async def decide(
         allowed = await is_platform_admin(db, user_id)
         return Decision(action, allowed, None if allowed else "role_required")
     # A project of another tenant does not exist for the caller; a suspended tenant acts on none.
-    tenant_id, state = (
+    # One question for all of it: every request inside a project asks it.
+    tenant_id, state, project_tenant_id, membership = (
         await db.execute(
-            select(User.tenant_id, Tenant.state)
+            select(User.tenant_id, Tenant.state, Project.tenant_id, ProjectMembership)
             .join(Tenant, Tenant.id == User.tenant_id)
+            .outerjoin(Project, Project.id == project_id)
+            .outerjoin(ProjectMembership, _is_active_member(user_id, project_id))
             .where(User.id == user_id)
+            .execution_options(populate_existing=True)
         )
     ).one()
-    if await db.scalar(select(Project.tenant_id).where(Project.id == project_id)) != tenant_id:
+    if project_tenant_id != tenant_id:
         return Decision(action, False, "not_member")
     if state != "active":
         return Decision(action, False, "tenant_suspended")
     # The Platform Admin role gives no right inside a project: an admin reads and acts on
     # project content only as a member, by the project role.
-    membership = await active_membership(db, user_id, project_id)
     if membership is None:
         return Decision(action, False, "not_member")
     if membership.role_code not in PROJECT_ROLES[action]:

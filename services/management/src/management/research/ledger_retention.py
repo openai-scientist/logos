@@ -13,8 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import require_platform_admin
 from management.audit.service import record_audit
+from management.core.clock import as_utc
 from management.core.responses import ApiResponse, ok
-from management.core.sessions import Principal, as_utc, ensure_recent_auth, require_active_csrf
+from management.core.sessions import (
+    Principal,
+    ensure_recent_auth,
+    require_active_csrf,
+)
 from management.db.session import get_db
 from management.projects.legal_holds import held_project_ids, lock_holds
 from management.research import credits

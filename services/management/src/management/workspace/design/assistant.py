@@ -6,8 +6,8 @@
   what waits for them. The platform adds what it knows of the design (its status, what still
   blocks it, the dry run). "This" and "here" in a question then mean something to the agent.
 - A dry run the researcher started that fails is handed to the agent at once: it reads the
-  failure, rewrites the run function (each change waits for the researcher's approval), runs the
-  dry run again and waits for it, within the standard's budget of fixes (BR-ED-19). When the
+  failure, rewrites the run function (it asks nobody: the plan stays), runs the
+  dry run again and waits for it, within the standard's budget of fixes. When the
   cause is in the plan, not in the code, it says what to change and stops.
 
 The question the researcher typed is the first line of the turn's text, so the conversation reads
@@ -20,12 +20,11 @@ from typing import Any
 from uuid import UUID
 
 from logos_agent import PhaseNow, Role
-from logos_design.explain import nine
 from logos_design.standard import load, standard_of
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import runs
+from management.workspace import runs, settled
 from management.workspace.configuration import agent_model
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import study_reads, study_writes
@@ -41,7 +40,7 @@ from management.workspace.screen import (  # noqa: F401 - the design's routes ta
 logger = logging.getLogger(__name__)
 
 #: The first words of a turn the platform asked for after a failed dry run.
-FIX = "[dry run failed]"
+FAILED_DRY_RUN_PREFIX = "[dry run failed]"
 
 
 def prefix(design) -> str:
@@ -91,9 +90,9 @@ def screen_block(view: dict[str, Any], screen: Screen | None) -> str:
 def focus_step(view: dict[str, Any], screen: Screen | None) -> str:
     """Choose a valid step from the saved view, taking the screen's current step when known."""
     steps = view["steps"]
-    requested = (screen.step or "").upper() if screen is not None else ""
-    if requested.isdecimal():
-        requested = f"S{requested}"
+    requested = (screen.step or "") if screen is not None else ""
+    if requested.isdecimal() and 1 <= int(requested) <= len(steps):
+        requested = steps[int(requested) - 1]["step"]
     if requested in {item["step"] for item in steps}:
         return requested
     return next(
@@ -104,16 +103,18 @@ def focus_step(view: dict[str, Any], screen: Screen | None) -> str:
 
 def phase_reader(context, step: str):
     """The design's focal step, supplied to the shared agent and its phase-aware Skills."""
-    standard = load("ed-1.1") if step.startswith("B") else load()
-    teaching = standard.step(step)
+    teaching = load().step(step)
     text = (
         f"Active design: {context.design_id}. Focus: {step} — {teaching['title']}. "
-        f"Expected output: {teaching['output']}. Read saved decisions with design_read. "
+        f"Expected output: {teaching.get('output', teaching['know'])}. "
+        "Read saved decisions with design_read. "
         "You may consult other steps of this design as needed."
     )
 
     async def phase() -> PhaseNow:
-        return PhaseNow(key=step, text=text)
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            before = await settled.note(db, await db.get(Workspace, context.workspace_id))
+        return PhaseNow(key=step, text=f"{text}\n\n{before}" if before else text)
 
     return phase
 
@@ -166,10 +167,12 @@ async def start(
     step: str | None = None,
     base_seq: int | None = None,
     title: str = "Design assistant",
+    said: str | None = None,
 ) -> str:
     """Start a turn of the session on ``text`` in the background, as the workspace's own route
     does: within the project's budget, inside a Run. ``step`` and ``base_seq`` are a design
-    session's: a session of no design goes on with the whole Workspace's record."""
+    session's: a session of no design goes on with the whole Workspace's record. ``said``: the
+    researcher's own words in ``text`` (None: the platform wrote it)."""
     from management.workspace.turns import (
         ensure_turn_allowed,
         make_runtime,
@@ -211,6 +214,7 @@ async def start(
         text=text,
         turn_id=session.turn_id,
         own=session.design_id is not None,
+        said=said,
     )
     return str(session.turn_id)
 
@@ -230,7 +234,8 @@ def fix_text(design, dry: dict[str, Any], attempt: int, allowed: int) -> str:
     ][:5]
     problems = [short(p.get("message", ""), 200) for p in dry.get("problems") or []][:5]
     parts = [
-        f"{FIX} The dry run I started has ended {dry.get('status')} (try {attempt} of {allowed}).",
+        f"{FAILED_DRY_RUN_PREFIX} The dry run I started has ended {dry.get('status')} "
+        f"(try {attempt} of {allowed}).",
     ]
     if failing:
         parts.append("Failing configurations: " + "; ".join(failing[:6]))
@@ -241,11 +246,11 @@ def fix_text(design, dry: dict[str, Any], attempt: int, allowed: int) -> str:
     parts.append(
         "Find the cause. If it is in the run function, read it (design_read_run_function: it "
         "also gives the platform's own function built from the plan, which matches the plan; "
-        "going back to it is often the fix), write the fix (design_write_run_function: it waits "
-        "for my approval), start the dry run "
+        "going back to it is often the fix), write the fix (design_write_run_function), start the "
+        "dry run "
         "again (design_dry_run) and wait for it (design_dry_run_wait); repeat while tries are "
         "left. If the cause is in the plan, not the code (a configuration that cannot fit these "
-        "data, leakage the plan itself causes), change nothing: tell me in plain words what to "
+        "data, leakage the plan itself causes), change nothing: tell me what to "
         "change and where. Keep it short."
     )
     return prefix(design) + " ".join(parts)
@@ -280,7 +285,7 @@ async def fix_dry_run(app_state, workspace_id: UUID, design_id: str, user_id: UU
             session,
             user_id,
             fix_text(design, dry, failed, allowed),
-            step="S8" if nine(standard) else "B5",
+            step="dry_run",
             base_seq=design.revision,
         )
     except APIError as refused:

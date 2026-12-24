@@ -1,24 +1,143 @@
-"""Preview and record decisions made through the Workspace approval gate."""
+"""Which decisions of the assistant wait for the researcher, and the preview of one that does.
 
+The assistant fills the plan in by itself and the researcher approves it whole at the lock. A
+decision waits for them only when it would make the plan answer another question than the one they
+chose."""
+
+import json
 from dataclasses import replace
 
 from logos_agent import Refused, Result
 from logos_design.lifecycle import submit_problems
 from logos_design.model import Decisions
+from logos_design.parts import received
 from logos_design.problems import DesignError
 from logos_design.steps import steps
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import select
 
 from management.workspace.design import facts, service
+from management.workspace.models import StudyRecord
+from management.workspace.record import CAUSATION
+
+#: the fields that say what question the plan answers, with the item of ``received`` that compares
+#: each with what the question stage asked (None: code does not compare it)
+MEANING = {
+    "level": "rows",
+    "outcome": "outcome",
+    "population": "population",
+    "sesoi": "size",
+    "groups": None,
+    "intercurrent": None,
+}
 
 
 def changed(design, values):
     """Apply a validated partial decision without changing the saved draft."""
     base = design.decisions.model_dump() if design.decisions else {"level": "exploration"}
     try:
-        return replace(design, decisions=Decisions.model_validate({**base, **values}))
+        made = Decisions.model_validate({**base, **values})
     except ValidationError as error:
-        raise Refused(f"Invalid decision: {error.errors()[0]['msg']}") from error
+        wrong = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors()[:5])
+        shapes = "; ".join(f"{f} takes {_shape(f)}" for f in values if f in Decisions.model_fields)
+        raise Refused(f"Invalid decision: {wrong}. {shapes}") from error
+    asked = []
+    if values.get("groups") and made.groups is not None:
+        asked += [("groups", f) for f in (*made.groups.a, *made.groups.b)]
+    if values.get("rival_checks"):
+        asked += [("rival_checks", c.filter) for c in made.rival_checks if c.filter is not None]
+    for field, f in asked:
+        if wrong := f.misfit():
+            raise Refused(f"Invalid decision: {field}: {f.column}: {wrong}")
+    return replace(design, decisions=made)
+
+
+def _shape(field: str) -> str:
+    """The JSON shape a decision's field takes, so one refusal is enough to give it right."""
+    made = TypeAdapter(Decisions.model_fields[field].annotation).json_schema()
+    held = made.pop("$defs", {})
+
+    def said(s: dict) -> object:
+        if "$ref" in s:
+            return said(held[s["$ref"].rsplit("/", 1)[1]])
+        if "enum" in s:
+            return "|".join(map(str, s["enum"]))
+        if "anyOf" in s:
+            return " or ".join(str(said(x)) for x in s["anyOf"] if x.get("type") != "null")
+        if s.get("type") == "array":
+            return [said(s.get("items", {}))]
+        if "properties" in s:
+            need = s.get("required", [])
+            return {k + ("" if k in need else "?"): said(v) for k, v in s["properties"].items()}
+        return s.get("const") or s.get("type", "any")
+
+    return json.dumps(said(made), ensure_ascii=False)
+
+
+def _meant(decisions, field: str):
+    """What a field says of the question: an event and how it is handled. The note on it counts
+    only where it holds the rule itself (what the event is counted as, or what is imagined)."""
+    value = getattr(decisions, field, None)
+    if field != "intercurrent":
+        return value
+    ruled = ("composite", "hypothetical")
+    return [(x.event, x.strategy, x.note if x.strategy in ruled else "") for x in value or []]
+
+
+def asks_another(before, after) -> bool:
+    """Whether the decisions of ``after`` make the plan answer another question than ``before``
+    did: a new difference from what the question stage asked, or a field of ``MEANING`` moved off
+    a value it held. Going back to what was asked is no such change. With no copy of what was
+    asked there is nothing to compare with, so any change of those fields counts."""
+    question = before.question
+
+    def read(design):
+        if design.decisions is None:
+            return []
+        return received(question, design.decisions, [], level_asked=design.level_asked)
+
+    now = read(after)
+    changed = {(r.kind, r.asked, r.plan) for r in now if r.state == "changed"}
+    if changed - {(r.kind, r.asked, r.plan) for r in read(before) if r.state == "changed"}:
+        return True
+    as_asked = {r.kind for r in now if r.state in ("kept", "stated")}
+    compared = bool((question.hypothesis or {}).get("asked"))
+    for field, kind in MEANING.items():
+        was = _meant(before.decisions, field)
+        if _meant(after.decisions, field) == was or kind in as_asked:
+            continue
+        if was or not compared:
+            return True
+    return False
+
+
+async def approval(db, context):
+    """The approval request this call answered, None when it ran without asking."""
+    started = await db.get(StudyRecord, CAUSATION.get()) if CAUSATION.get() else None
+    if started is None:
+        return None
+    return await db.scalar(
+        select(StudyRecord.payload)
+        .where(
+            StudyRecord.workspace_id == context.workspace_id,
+            StudyRecord.kind == "approval.requested",
+            StudyRecord.payload["session_id"].as_string() == str(context.session_id),
+            StudyRecord.payload["turn_id"].as_string() == started.payload["turn_id"],
+            StudyRecord.payload["call_id"].as_string() == started.payload["call_id"],
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+
+
+async def approver(db, context, before, after) -> str | None:
+    """Who approved the change: the researcher when this call waited for them, None when the
+    assistant made it alone. One that had to wait and did not is refused."""
+    if await approval(db, context) is not None:
+        return str(context.user_id)
+    if asks_another(before, after):
+        raise Refused("The design changed since this was proposed. Propose it again.")
+    return None
 
 
 async def compare(db, workspace, before, after):
@@ -48,7 +167,7 @@ async def compare(db, workspace, before, after):
 
     old, old_steps, old_numbers = state(before)
     new, new_steps, new_numbers = state(after)
-    forbidden = [msg for code, _, msg in new - old if code == "EX-ED-04"]
+    forbidden = [msg for code, _, msg in new - old if code == "COLUMN_FORBIDDEN"]
     if forbidden:
         raise Refused(" ".join(sorted(forbidden)))
 

@@ -21,7 +21,7 @@ from management.papers.service import reindex_for_model
 from management.research.model_profiles import _config, credential, require_secret_box
 from management.research.models import CredentialVersion, IntegrationSecret, ModelProfile
 
-#: Roles an admin configures; "explore" is Data Formulator's own connection, not a research one.
+#: Roles an admin configures; "explore" is Explore's own connection.
 Role = Literal["stage", "review", "explore"]
 
 router = APIRouter(prefix="/admin", tags=["model configuration"])
@@ -289,7 +289,7 @@ def _provider_message(response: httpx.Response, key: str | None) -> str:
 
 
 async def probe_model(base_url: str, model: str, key: str | None) -> ModelTestOut:
-    """One small chat completion, as the engines send them; nothing is saved."""
+    """One small chat completion, as the agents send them; nothing is saved."""
     host = urlparse(base_url).netloc or base_url
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     body = {"model": model, "messages": [{"role": "user", "content": "Reply with the word OK."}]}
@@ -388,7 +388,7 @@ async def put_model(
     current = await credential(db, role)
     rotated = body.api_key is not None and bool(body.api_key.get_secret_value().strip())
     if rotated:
-        # A new key is a new version; the one before stops being given to new runs.
+        # A new key is a new version; the one before is no longer used.
         now = datetime.now(UTC)
         if current is not None and current.state == "active":
             current.state, current.superseded_at = "superseded", now
@@ -442,7 +442,7 @@ async def revoke_credential(
     principal: Principal = Depends(require_platform_admin),
     db=Depends(get_db, scope="function"),
 ):
-    """Revoke the key in force at once: its sealed value is wiped and no run starts with this
+    """Revoke the key in force at once: its sealed value is wiped and no agent works in this
     role until a new key is saved."""
     ensure_recent_auth(request, principal)
     current = await db.scalar(

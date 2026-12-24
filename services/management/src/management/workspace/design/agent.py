@@ -8,7 +8,7 @@ from logos_data.objects import Limitation
 from logos_data.record import MemoryRecord
 from logos_design.check import content_hash
 from logos_design.lifecycle import lock_hash
-from logos_design.own import names
+from logos_design.own import rehearsed
 from logos_design.phases import Member, Progress, rows
 from logos_design.problems import DesignError, Problem
 from sqlalchemy import select
@@ -21,26 +21,84 @@ from management.workspace.record import CORE, Actor, append_record, parse, study
 DESIGN_AGENT_INSTRUCTIONS = (
     "You are the Experimental Design Workspace's research methodologist. Read the pinned "
     "Question and Data evidence with design_inputs and design_create for each selected "
-    "hypothesis that needs a draft. Work from estimand "
+    "hypothesis that needs a draft. The rivals the question named come along by themselves: for "
+    "one these data can tell apart, give its check in fields_json, with the statement word for "
+    "word. The design's `received` lists all the question asked for and what the plan does with "
+    "it (design_read shows those not simply kept): read it before the critique, settle each "
+    "`undecided`, and compare each `stated` text "
+    "with the plan yourself. Work from estimand "
     "through analysis, decision, robustness, dry run and lock. Make choices on this study's "
     "data: quantify measurable trade-offs with design_compute and cite the run in refs. "
-    "Use design_decide for proposals with an impact preview and propose_phase_change when the "
-    "record supports the next phase. Choose the SESOI with its source (design_propose_sesoi) "
-    "and the level (design_decide) yourself, say why in plain words, and let the researcher "
-    "change them. An exploration reads the development rows only: name that population in the "
-    "estimand, and tell the researcher in plain words that the sealed rows wait for a later "
+    "Fill the plan in yourself with design_decide and go on with propose_phase_change when the "
+    "record supports the next phase: neither waits for the researcher, who reads and approves the "
+    "whole plan once, at the lock. Only a value that would answer another question than the one "
+    "they chose (its outcome, groups, population, level or size) waits for them; keep the "
+    "question's own words and its size, and do not ask again what the question already says. "
+    "Never say the researcher approved what you chose. Where the question set no size, choose the "
+    "SESOI with its source (design_propose_sesoi), say why, and let the researcher "
+    "change it. Rows still sealed are there to confirm what was found on the others, a direction "
+    "chosen after looking included: plan the confirmation on them. A missing identifier, values "
+    "nobody can check or groups nobody drew limit what the result means, and are said beside it; "
+    "they are no reason to give the confirmation up. An exploration reads the development rows "
+    "only: keep the question's population as "
+    "worded, and tell the researcher that the sealed rows wait for a later "
     "confirmation. "
-    "The researcher owns the lock. Keep sealed rows untouched. "
-    "Use design_own_method if the menu cannot answer the question. Repair the run function "
+    "The researcher owns the lock. Keep sealed rows untouched; the design's data says in `seal` "
+    "which rows they are and that nobody read their outcome: answer the researcher from it. "
+    "A check that only adds evidence, such as holding one more column equal, is yours to do: "
+    "choose the columns from their meaning and what is known of their timing, add it, and say "
+    "why, instead of asking leave. Where somebody chose the group, they leaned on how the case "
+    "looked then: the main comparison holds equal the columns that say it (`variables`), not only "
+    "a check beside it, and not the easiest column. What the researcher says of how and when the "
+    "data were recorded is a source like the file's own notes: record it and build on it, also "
+    "where the notes are silent. "
+    "A critique item code:promise says the plan drifted from the approved question: restore the "
+    "comparison, outcome or size it names; if the data do not allow it, draft the reason "
+    "(design_draft_answer): the researcher reads it, and only they may accept it. "
+    "The menu holds defaults, not limits: when one does not fit these data, write the method "
+    "yourself with design_own_method, on any library of the sandbox. The method is yours to "
+    "choose, also where the question names the one its pilot used: keep what it measures (the "
+    "outcome, the groups, what is held equal, the size). Think how analysts of different schools "
+    "would answer it on these rows, write the ways that rest on other assumptions with "
+    "``beside``, and let the rehearsal, where the answer is known, and the way the data came "
+    "about decide which one leads. For a comparison of groups "
+    "that is an estimator, which gives the difference and its standard error; no other Workspace "
+    "computes it for you. When Data publishes a corrected version, an open plan reads it by "
+    "itself, with the same question and size: nobody attaches a file, hands the question on "
+    "again or approves the correction twice, so ask the researcher for none of these. Run the "
+    "dry run again and tell them in one line what changed. (design_use_newer_data does the "
+    "same at once.) Record how the units came to be in their group (field "
+    "assignment) in "
+    "the researcher's words: whether it was drawn, and for each row or for whole blocks, decides "
+    "which doubts hold. Repair the run function "
     "within the dry_run_fixes budget. Preserve the plan. Ask for the independent critique "
     "once, at the end: after the dry run passed on the version you mean to lock, since before "
     "it code has no leakage check to weigh a note against and every level-one note blocks. "
-    "Answer each note once: fix it when the data allows, else keep it as a limitation with what "
-    "is missing (no unit identifier, no later rows); a fix changes the plan, so run the dry run "
-    "again and ask for one last critique of that version. Then draft answers, draft the "
-    "package with package_draft, keep or drop its contents and ask "
-    "the package critic to read it. Then ask the researcher to lock and hand on the family. "
-    "If package tools are unavailable, tell the researcher that package review is still pending."
+    "Answer each note once. A note with verdict fix is settled by changing the plan: give the "
+    "value it lacks, write beside the main method the analysis it asks for (another form, the "
+    "rows where the groups overlap), or drop a secondary output nobody will use. "
+    "Keep it as a limitation only "
+    "when the data do not allow the fix, with what is missing (no unit identifier, no later "
+    "rows), or answer it ('answered') with evidence when it does not hold here or the plan "
+    "already covers it: the dry run's `calibration` "
+    "says how often the interval errs where the answer is known, also with neighbouring rows "
+    "made alike. A doubt nobody can settle is a limitation the researcher reads at the lock, "
+    "never a reason to keep the plan from them. The rule the result is read by is written from "
+    "the direction of the approved hypothesis: when it is not what the question says, ask "
+    "Question to correct that direction (design_request) and move to what it hands on; when both "
+    "readings give the researcher the same decision, say so and go on. Never send them to "
+    "someone outside this study. Make all the fixes of one review together: "
+    "design_decide, design_own_method and the dry run work in every phase, so mend the plan where "
+    "you are, or go back once, and answer a note that changes nothing without moving. "
+    "A fix changes the plan, so run the dry run "
+    "again and ask for one last critique of that version, which reads the notes and answers of "
+    "the first. Then answer its notes with "
+    "design_draft_answer, write with design_draft_statement what the study will conclude and "
+    "when, and end the turn saying the plan is ready to read and lock on the Design screen, "
+    "naming the notes you kept as limitations. Do not ask first whether they "
+    "want to read it or to lock it: the screen is that question. "
+    "Once the family is locked and handed on, read what the design adds up to with "
+    "design_overview and write its report with design_write_report, then end the turn."
 )
 
 PHASE = "design.phase"
@@ -54,6 +112,7 @@ WORK = (
     "design.researcher_answered",
     facts.COMPUTE_LOOK,
     "design.request",
+    "request.answered",
 )
 
 
@@ -87,8 +146,9 @@ async def _member(db, workspace: Workspace, design, events) -> Member:
         for e in events
         if e.kind == "design.compute" and e.payload.get("succeeded")
     }
-    analysis = [
-        e
+    # the latest of each field: a choice made again with its computation replaces the one before
+    analysis = {
+        e.payload.get("field"): e
         for e in records
         if e.payload.get("field")
         in (
@@ -97,7 +157,7 @@ async def _member(db, workspace: Workspace, design, events) -> Member:
             "feature_sets",
             "missing_mechanism",
         )
-    ]
+    }.values()
     return Member(
         id=design.object_id,
         protocol=protocol,
@@ -105,6 +165,7 @@ async def _member(db, workspace: Workspace, design, events) -> Member:
         problems=tuple(made.problems) if made is not None and locked is None else (),
         running=run.running(design),
         sealed=not bool(live.sealed and live.sealed.spent),
+        sealed_seen=live.sealed_seen(),
         reasons=(
             all(c.why.strip() for c in protocol.choices)
             and all(e.payload.get("why") and computes.intersection(e.payload.get("refs", []))
@@ -112,13 +173,43 @@ async def _member(db, workspace: Workspace, design, events) -> Member:
         ),
         critiqued=bool(critique.get("independent") and critique.get("plan_hash")
                        == content_hash(protocol)),
-        own_checked=(
-            bool(protocol.dry_run and protocol.dry_run.status == "passed")
-            if names(protocol) else (None if not protocol.decisions.own_methods else False)
-        ),
+        own_checked=rehearsed(protocol),
         locked=bool(locked and design.latest["by"] and lock_hash(locked) == design.latest["hash"]),
         evidence=evidence,
     )  # fmt: skip
+
+
+def drafted(designs) -> str:
+    """The plans as they stand, told before each call: the results read before a move between
+    phases are not sent again, and each move had the assistant read every input anew."""
+    lines = []
+    for design in designs:
+        try:
+            made = service.filled(design)
+        except DesignError:
+            made = None
+        p = made.protocol if made else None
+        said = [f"{design.title} ({design.object_id}), {design.status}"]
+        if p is not None:
+            said.append(f"rehearsal {p.dry_run.status if p.dry_run else 'not run on this version'}")
+            items = p.critique.items if p.critique and design.critic else []
+            left = [i.id for i in items if i.verdict != "pass" and i.resolution is None]
+            said.append(
+                "not reviewed yet" if not design.critic
+                else f"review points without an answer: {', '.join(left) or 'none'}"
+            )  # fmt: skip
+            if blocking := [x.message for x in made.problems if x.blocking]:
+                said.append(f"stops the lock: {'; '.join(blocking[:4])}")
+        said.append("statement written" if design.statement else "no statement yet")
+        lines.append("- " + "; ".join(said))
+    if not lines:
+        return ""
+    return (
+        "## The plans so far (read by code before each call)\n" + "\n".join(lines) + "\n"
+        "design_read gives a plan whole, its question and hypothesis with it: read it once in "
+        "a phase, and again after it changed or after a move to another phase. "
+        "design_inputs is for a hypothesis that has no plan yet."
+    )
 
 
 def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
@@ -142,7 +233,13 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
                     record.append(parse(event.payload[CORE]))
                 else:
                     # PhasePlan.added needs the IDs and ordering of real, non-phase work.
-                    record.append(Limitation(id=str(event.id), kind=event.kind, text=""))
+                    # a rehearsal that passed gives nothing to go back for
+                    failed = (
+                        event.kind == service.DRY_RUN
+                        and event.payload["dry_run"].get("status") != "passed"
+                    )
+                    kind = f"{event.kind}_failed" if failed else event.kind
+                    record.append(Limitation(id=str(event.id), kind=kind, text=""))
             loaded = len(record.lines)
             members = tuple([await _member(db, workspace, design, events) for design in designs])
             from management.workspace.design.researcher import pending_requests
@@ -154,8 +251,13 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
                     await append_record(
                         db, workspace.id, kind=PHASE, actor_kind=actor.kind,
                         actor_user_id=actor.user_id, actor_label=actor.label,
-                        payload={CORE: line, "summary": f"Phase: {type(parse(line)).__name__}"},
+                        payload={CORE: line, "summary": "The step the work is at was updated."},
                     )  # fmt: skip
             return result
 
-    return PhaseAccess(run_phase)
+    async def note() -> str:
+        async with study_reads(app_state, workspace.id) as db:
+            designs = await service.designs_of(db, workspace.id)
+        return drafted(designs)
+
+    return PhaseAccess(run_phase, note=note)

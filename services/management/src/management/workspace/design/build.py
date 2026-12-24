@@ -26,18 +26,19 @@ STARTED = "design.build_started"
 STEP = "design.build_step"
 BUILT = "design.built"
 
-#: The parts of the plan in the order code builds them, each with the fields that belong to it.
+#: The parts of the plan in the order code builds them, a step of the design or the fields
+#: that make a part of their own.
 PARTS: list[tuple[str, str, tuple[str, ...]]] = [
     ("inputs", "Read the hypothesis and the data", ("question", "data")),
-    ("estimand", "What is estimated, in whom", ("S1",)),
-    ("variables", "Which columns, and why", ("S2",)),
+    ("estimand", "What is estimated, in whom", ()),
+    ("variables", "Which columns, and why", ()),
     ("missing", "Missing data", ("missing_mechanism", "missing_reason", "missing")),
     ("balance", "Balance of the two groups", ("balance",)),
-    ("rows", "Which rows, and how they are split", ("S3",)),
-    ("analysis", "How it is analysed", ("S4",)),
-    ("rule", "When the answer is yes", ("S5",)),
-    ("power", "Can it detect it", ("S6",)),
-    ("robustness", "Is it robust", ("S7",)),
+    ("rows", "Which rows, and how they are split", ()),
+    ("analysis", "How it is analysed", ()),
+    ("rule", "When the answer is yes", ()),
+    ("power", "Can it detect it", ()),
+    ("robustness", "Is it robust", ()),
     ("report", "What the report will show", ("readings", "figures", "tables")),
 ]
 
@@ -59,15 +60,10 @@ GATES: dict[str, str] = {
 def _part_of(field: str) -> str:
     """The part of the plan a problem's field belongs to."""
     for key, _, fields in PARTS:
-        if field in fields or any(
-            field.startswith(f + ".") for f in fields if not f.startswith("S")
-        ):
+        if field in fields or any(field.startswith(f + ".") for f in fields):
             return key
-    step = step_of(field, nine_steps=True)
-    for key, _, fields in PARTS:
-        if step in fields:
-            return key
-    return "report"
+    step = step_of(field)
+    return step if any(step == key for key, _, _ in PARTS) else "report"
 
 
 def _summary(key: str, p: Protocol) -> str:
@@ -156,7 +152,7 @@ async def record(writes, workspace, design, actor_user_id, trigger: str) -> str 
             object_kind=service.KIND,
         )
 
-    await add(STARTED, {"summary": "Dựng lại kế hoạch.", "trigger": trigger})
+    await add(STARTED, {"summary": "Building the plan again.", "trigger": trigger})
     by_part: dict[str, list[dict[str, Any]]] = {}
     for problem in made.problems:
         if problem.field in ("dry_run", "critique", "statement") or problem.field.startswith(
@@ -204,7 +200,7 @@ async def record(writes, workspace, design, actor_user_id, trigger: str) -> str 
     await add(
         BUILT,
         {
-            "summary": f"Kế hoạch dựng xong: {shown} phần, {waiting} chờ người nghiên cứu.",
+            "summary": f"The plan is built: {shown} parts, {waiting} for you to decide.",
             "parts": shown,
             "waiting": waiting,
         },

@@ -120,13 +120,6 @@ async def _validate_resources(db, project_id, ids, selections):
             raise APIError(404, "NOT_FOUND", "The selected table was not found.")
 
 
-def _snapshot_resources(tables, selections):
-    for table in tables:
-        selected = (selections or {}).get(table["dataset_version_id"])
-        if selected:
-            table["resource_name"] = selected[0]
-
-
 @router.get("/sources", response_model=ApiResponse[list[dict[str, Any]]])
 async def list_sources(
     project_id: UUID,

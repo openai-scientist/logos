@@ -48,11 +48,6 @@ def test_every_tool_a_tutor_may_use_exists_and_writes_nothing(kind):
         assert tools[name].asks is None, name
 
 
-def test_only_the_kinds_whose_agent_does_the_work_offer_a_tutor():
-    offering = {k.name for k in kinds.registry().values() if k.tutor_tools}
-    assert offering == {"data", "question"}
-
-
 @pytest.mark.parametrize("role", ["assistant", "tutor", "guide", "demo"])
 def test_the_blind_analysis_keeps_out_every_agent_but_the_critic(role):
     assert assistant_work({"items": [{"role": role, "text": "x"}]})

@@ -42,25 +42,8 @@ class ConfigVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
-class ConfigSnapshot(Base):
-    __tablename__ = "config_snapshots"
-
-    id: Mapped[UUID] = mapped_column(SAUuid(as_uuid=True), primary_key=True, default=uuid4)
-    run_id: Mapped[UUID] = mapped_column(SAUuid(as_uuid=True), nullable=False, unique=True)
-    project_id: Mapped[UUID] = mapped_column(SAUuid(as_uuid=True), nullable=False, index=True)
-    #: The version of each scope in force at admission ("platform", "project"); 0 is defaults.
-    versions: Mapped[dict[str, int]] = mapped_column(JSON, nullable=False)
-    values: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    #: Fields the Platform ceiling lowered: {"<section>.<field>": {"set": v, "ceiling": c}}.
-    capped: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    digest: Mapped[str] = mapped_column(String(64), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
-
-
 FROZEN_TRIGGERS = (
     "CREATE TRIGGER config_versions_frozen BEFORE UPDATE ON config_versions "
-    "FOR EACH ROW EXECUTE FUNCTION audit_refuse_change()",
-    "CREATE TRIGGER config_snapshots_frozen BEFORE UPDATE ON config_snapshots "
     "FOR EACH ROW EXECUTE FUNCTION audit_refuse_change()",
 )
 
@@ -68,15 +51,7 @@ FROZEN_TRIGGERS = (
 @event.listens_for(Base.metadata, "after_create")
 def _frozen(target, connection, tables=(), **_kw) -> None:
     """Install the guard where tables are created without migrations (Postgres tests)."""
-    names = {table.name for table in tables}
-    if (
-        connection.dialect.name != "postgresql"
-        or not {
-            "config_versions",
-            "config_snapshots",
-        }
-        <= names
-    ):
+    if connection.dialect.name != "postgresql" or "config_versions" not in {t.name for t in tables}:
         return
     for statement in FROZEN_TRIGGERS:
         connection.exec_driver_sql(statement)

@@ -27,15 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
-from management.core.responses import ApiResponse, ErrorResponse, error_response, ok
+from management.core.responses import ApiResponse, ErrorResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.schemas import DatasetVersionItem
 from management.datasets.service import require_dataset_reader, version_item
 from management.db.session import get_db
-from management.workspace import final_review, objects, runs
+from management.workspace import final_review, kinds, objects, results, runs
 from management.workspace import phases as phase_service
-from management.workspace.configuration import mode_of
 from management.workspace.data import code, critic, dossier, lifecycle, service, store
 from management.workspace.data.jobs import KNOWN, at_revision, jobs_of, min_cell_of, refusal
 from management.workspace.data.routes import _data_workspace, _run, _user
@@ -184,6 +183,13 @@ class Publication(BaseModel):
         description="In the researcher's own words: what this version did and what limits it "
         "still has. Optional.",
     )
+    republish: bool = Field(
+        default=False,
+        description="Publish a revision that is already published again: the new version carries "
+        "today's integrity checks and label. The same table replaces the old version and keeps "
+        "its seal part; a different table is published beside it, the old one stays active. "
+        "`source.republished_from` says which. For a version published under an older rule.",
+    )
 
 
 class PublishPreview(BaseModel):
@@ -248,10 +254,6 @@ async def _project_version(db: AsyncSession, project_id: UUID, version_id: UUID)
     if version is None or dataset is None or dataset.project_id != project_id:
         raise APIError(404, "NOT_FOUND", "Dataset version was not found")
     return version
-
-
-def _not_opened() -> APIError:
-    return APIError(409, "WORKSPACE_NOT_OPENED", "Open this Workspace from a dataset version first")
 
 
 async def _revision(db: AsyncSession, workspace: Workspace, number: int) -> lifecycle.Revision:
@@ -478,12 +480,6 @@ async def undo_step(
     )
 
 
-async def guided(app_state, workspace_id: UUID) -> bool:
-    """Whether the Workspace works in guided mode (``agent.mode``)."""
-    async with study_reads(app_state, workspace_id) as db:
-        return await mode_of(db, await db.get(Workspace, workspace_id)) == "guided"
-
-
 @router.post(
     "/workspaces/{workspace_id}/data/revisions/{number}/steps/{step_id}/approve",
     response_model=ApiResponse[RevisionItem],
@@ -658,13 +654,18 @@ async def preview_publication(
     )
 
 
-class PublishBlocked(Exception):
-    """Integrity errors refuse the publication: each ``{"code", "message"}``."""
+class PublishBlocked(APIError):
+    """Integrity errors refuse the publication: each ``{"code", "message"}``, answered as 409
+    ``PUBLISH_BLOCKED`` with one ``error.details`` item per error."""
 
     def __init__(self, errors: list[dict[str, str]]):
         self.errors = errors
         super().__init__(
-            "Integrity errors refuse this publication: " + ", ".join(e["code"] for e in errors)
+            409,
+            "PUBLISH_BLOCKED",
+            "Integrity errors refuse this publication: " + ", ".join(e["code"] for e in errors),
+            reason="integrity_errors",
+            details=[{"field": e["code"], "message": e["message"]} for e in errors],
         )
 
 
@@ -679,6 +680,7 @@ async def _publish_assessed(
     restatement: str,
     contract: dict[str, Any],
     cleanup: AsyncExitStack | None = None,
+    again: DatasetVersion | None = None,
 ) -> DatasetVersion:
     version = await lifecycle.publish(
         writes,
@@ -689,6 +691,7 @@ async def _publish_assessed(
         principal.user.id,
         request_id,
         contract=contract,
+        again=again,
     )
     if cleanup is not None:
         cleanup.push_async_callback(lifecycle._discard, app_state.file_store, version.storage_key)
@@ -732,7 +735,7 @@ async def prepare_completion(
     dataset_id = parent.dataset_id
     await db.commit()
     if assessment.errors:
-        raise APIError(409, "PUBLISH_BLOCKED", str(PublishBlocked(assessment.errors)))
+        raise PublishBlocked(assessment.errors)
 
     async def publish(writes, held, run, cleanup):
         latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), revision)
@@ -790,10 +793,13 @@ async def publish_revision_as(
     number: int,
     restatement: str,
     request_id: str | None,
+    *,
+    republish: bool = False,
 ) -> DatasetVersion:
     """Publish revision ``number`` as ``principal``: what the publish route does, and what an
     approved request of the agent does (the researcher who approved is the publisher). 409
-    ``PUBLISH_BLOCKED`` on an integrity error."""
+    ``PUBLISH_BLOCKED`` on an integrity error. ``republish``: the researcher publishes an already
+    published revision again; the new version supersedes the old one."""
     opened = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     # the Verify phase is read on the latest revision: only that one is published
     lifecycle.ensure_latest(await lifecycle.latest_revision(db, opened), number)
@@ -814,8 +820,15 @@ async def publish_revision_as(
             latest = lifecycle.ensure_latest(await lifecycle.latest_revision(writes, held), number)
             parent = await writes.get(DatasetVersion, revision.opened_from_version_id)
             await writes.get(Dataset, parent.dataset_id, with_for_update=True)
-            if await lifecycle.published_from_recipe(writes, held, number):
-                raise APIError(409, "ALREADY_PUBLISHED", f"Revision {number} is already published")
+            again = (
+                await lifecycle.published_of_revision(writes, held, number) if republish else None
+            )
+            if not republish and await lifecycle.published_from_recipe(writes, held, number):
+                raise APIError(
+                    409,
+                    "ALREADY_PUBLISHED",
+                    f"Revision {number} is already published; send republish to publish it again",
+                )
             record = await store.load(writes, app_state, held)
             await at_revision(app_state, writes, record, latest)
             # the same rule as the completion of a Run
@@ -842,6 +855,7 @@ async def publish_revision_as(
                 restatement,
                 contract,
                 cleanup,
+                again,
             )
             if own_run is not None:
                 await runs.finish_run(
@@ -849,6 +863,9 @@ async def publish_revision_as(
                     actor_user_id=principal.user.id,
                 )  # fmt: skip
         cleanup.pop_all()
+    if own_run is not None:
+        await results.keep_later(app_state, workspace, own_run.id, principal.user.id)
+    await kinds.data_published(app_state, project_id, principal.user.id)
     return version
 
 
@@ -863,7 +880,8 @@ async def reviewed_terms(writes, held, record, restatement: str | None):
     changed = review["state"] == "stale"
     findings = review["critique"].get("disagreements", [])
     final_review.require_clear(
-        critic.open_blockers(review, service.purpose_of(record), include_stale=True)
+        critic.open_blockers(review, service.purpose_of(record), include_stale=True),
+        review=f"review_id {review['object_id']}, version {review['version']}",
     )
     state = review["critique"]["state"]
     limits = list(review["limitations"])
@@ -919,23 +937,31 @@ async def publish_revision(
     version with its direct parent, recipe, `output_sha256`, frozen table and quality label; the
     older published versions of the same line become `superseded` and the Workspaces on them are
     told their input is stale. Every publication belongs to a Run: with none open, one is opened
-    for it alone and completed with it, so what it published can be linked at once."""
+    for it alone and completed with it, so what it published can be linked at once.
+    A revision already published is refused (409 `ALREADY_PUBLISHED`) unless `republish` is set:
+    then it is published again under today's checks and label, as a version published under an
+    older rule needs. The same table supersedes the old version and keeps its seal part; a table
+    that came out different is published beside it (nothing superseded, no Workspace told its
+    input is stale), and `message` and `source.republished_from` say how it differs."""
     restatement = ((body.restatement if body else None) or "").strip()
-    try:
-        version = await publish_revision_as(
-            request.app.state, db, principal, project_id, workspace_id, number, restatement,
-            getattr(request.state, "request_id", None),
-        )  # fmt: skip
-    except PublishBlocked as blocked:
-        return error_response(
-            409,
-            "PUBLISH_BLOCKED",
-            str(blocked),
-            getattr(request.state, "request_id", None),
-            details=[{"field": e["code"], "message": e["message"]} for e in blocked.errors],
-            reason="integrity_errors",
+    version = await publish_revision_as(
+        request.app.state, db, principal, project_id, workspace_id, number, restatement,
+        getattr(request.state, "request_id", None), republish=bool(body and body.republish),
+    )  # fmt: skip
+    again = (version.source_details or {}).get("republished_from")
+    if again is None:
+        return ok(version_item(version), "Version published")
+    if again["same_table"]:
+        said = f"Published again: the same table as v{again['version_number']}, which it replaces"
+    else:
+        rows = again["rows"]
+        said = (
+            f"Published beside v{again['version_number']}, which stays active: the table "
+            f"differs ({rows['before']} rows before, {rows['after']} now; columns added "
+            f"{again['columns_added'] or 'none'}, removed {again['columns_removed'] or 'none'}). "
+            "Choose the version to use."
         )
-    return ok(version_item(version), "Version published")
+    return ok(version_item(version), said)
 
 
 @router.post(

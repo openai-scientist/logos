@@ -55,7 +55,7 @@ async def test_completion_streams_incrementally_and_closes_without_waiting_for_e
 
     content = ": heartbeat\r\n\r\ndata:\r\n\r\n" + frame({"role": "assistant"})
     content += frame({"reasoning_content": "Do not return reasoning"})
-    content += frame({"content": "Học "}) + frame({"content": "[1]."})
+    content += frame({"content": "Été "}) + frame({"content": "[1]."})
     content += frame({}, "stop") if terminal == "stop" else "data: [DONE]\r\n\r\n"
     encoded = content.encode()
     body = Stream(
@@ -78,7 +78,7 @@ async def test_completion_streams_incrementally_and_closes_without_waiting_for_e
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
 
     client(monkeypatch, handler)
-    assert await complete(STATE, MODEL, "system", PROMPT) == "Học [1]."
+    assert await complete(STATE, MODEL, "system", PROMPT) == "Été [1]."
     assert body.closed
 
 

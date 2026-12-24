@@ -1,11 +1,9 @@
 from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.run_scope import READING_STATES
 from management.core.roles import ProjectRole
 from management.identity.models import User, UserStatus
 from management.notifications.notification_stream import notifications_changed
@@ -21,7 +19,6 @@ from management.projects.models import (
     NotificationPreference,
     ProjectMembership,
 )
-from management.research.models import ReviewAssignment
 
 
 def notify_user(
@@ -30,7 +27,6 @@ def notify_user(
     kind: str,
     *,
     project_id: UUID,
-    run_id: UUID | None = None,
     actor_user_id: UUID | None = None,
 ) -> None:
     """Send a notice about the user's own access, which preferences cannot turn off.
@@ -44,7 +40,6 @@ def notify_user(
         recipient_user_id,
         kind,
         project_id=project_id,
-        run_id=run_id,
         actor_user_id=actor_user_id,
     )
 
@@ -55,7 +50,6 @@ def _add(
     kind: str,
     *,
     project_id: UUID,
-    run_id: UUID | None,
     actor_user_id: UUID | None,
     dataset_id: UUID | None = None,
     note: str | None = None,
@@ -67,7 +61,6 @@ def _add(
             recipient_user_id=recipient_user_id,
             kind=kind,
             project_id=project_id,
-            run_id=run_id,
             actor_user_id=actor_user_id,
             dataset_id=dataset_id,
             note=note,
@@ -98,18 +91,11 @@ async def drop_invitation_notices(
     notifications_changed(db, user_id)
 
 
-# One event can reach the same notice from two places in one transaction (a stop opening
-# also moves the run to awaiting review). A run notice the recipient already has, unread
-# and this recent, is not sent again.
-DUPLICATE_WINDOW = timedelta(seconds=10)
-
-
 async def notify_project_members(
     db: AsyncSession,
     project_id: UUID,
     kind: str,
     *,
-    run_id: UUID | None = None,
     actor_user_id: UUID | None = None,
     roles: Iterable[ProjectRole] | None = None,
     exclude_user_id: UUID | None = None,
@@ -142,45 +128,11 @@ async def notify_project_members(
     )
     if roles is not None:
         query = query.where(ProjectMembership.role_code.in_(list(roles)))
-    if run_id is not None:
-        # A Reviewer hears of a run only when they were asked to review it.
-        assigned = select(ReviewAssignment.id).where(
-            ReviewAssignment.run_id == run_id,
-            ReviewAssignment.reviewer_user_id == ProjectMembership.user_id,
-            ReviewAssignment.state.in_(READING_STATES),
-        )
-        query = query.where(
-            or_(ProjectMembership.role_code != ProjectRole.REVIEWER, assigned.exists())
-        )
     if exclude_user_id is not None:
         query = query.where(ProjectMembership.user_id != exclude_user_id)
     if only_user_id is not None:
         query = query.where(ProjectMembership.user_id == only_user_id)
     recipients = list((await db.scalars(query)).all())
-    if recipients and run_id is not None:
-        already = set(
-            (
-                await db.scalars(
-                    select(Notification.recipient_user_id).where(
-                        Notification.recipient_user_id.in_(recipients),
-                        Notification.kind == kind,
-                        Notification.run_id == run_id,
-                        Notification.read_at.is_(None),
-                        Notification.created_at >= datetime.now(UTC) - DUPLICATE_WINDOW,
-                    )
-                )
-            ).all()
-        )
-        # Notices this transaction added and has not flushed yet are not in the query's reach.
-        already |= {
-            obj.recipient_user_id
-            for obj in db.new
-            if isinstance(obj, Notification)
-            and obj.kind == kind
-            and obj.run_id == run_id
-            and obj.read_at is None
-        }
-        recipients = [user_id for user_id in recipients if user_id not in already]
     if not recipients:
         return
     muted = await muted_users(db, project_id, kind, recipients)
@@ -192,7 +144,6 @@ async def notify_project_members(
                 user_id,
                 kind,
                 project_id=project_id,
-                run_id=run_id,
                 actor_user_id=actor_user_id,
                 dataset_id=dataset_id,
                 note=note,
@@ -205,7 +156,6 @@ async def notify_project_members(
                     recipient_user_id=user_id,
                     kind=kind,
                     project_id=project_id,
-                    run_id=run_id,
                     actor_user_id=actor_user_id,
                 )
             )

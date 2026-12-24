@@ -1,33 +1,35 @@
-"""The independent critic of a design (step B6): one run of the SDK on the critic's own model.
+"""The independent critic of a design: one run of the SDK on the critic's own model.
 
-The critic reads the Protocol alone: not the assistant's reasoning, not the researcher's
-conversation, not an earlier critique. It checks the design against REFORMS modules 5 to 7, the
-items of a statistical analysis plan, the leakage checklist L1 to L3 and each deviation from the
-standard, and notes each problem with ``design_critique_note``. It changes nothing: each note
-waits for the researcher, who fixes it at its step or accepts it as a limit with a reason. A note
-is blocking only when it names a rule of level 1 (the rules code enforces and no deviation may
-change) that code's own check of the Protocol does not show holding (``holds``): the critic finds
-what to look at, code decides what stops. A note on a rule code saw holding waits for the
-researcher like any other. A number the Protocol does not hold is flagged, not trusted.
+The critic reads the Protocol, and from the second review on the notes of the earlier ones with
+their answers: not the assistant's reasoning, not the researcher's conversation. It checks the
+design against REFORMS modules 5 to 7, the items of a statistical analysis plan, the leakage
+checklist L1 to L3 and each deviation from the standard, and notes each problem with
+``design_critique_note``. It changes nothing: each note waits for the researcher, who fixes it at
+its step or accepts it as a limit with a reason. A note is blocking only when it names a rule of
+level 1 (the rules code enforces and no deviation may change) that code's own check of the Protocol
+does not show holding (``holds``): the critic finds what to look at, code decides what stops. A
+note on a rule code saw holding waits for the researcher like any other. A number the Protocol does
+not hold is flagged, not trusted.
 
 With no critic model, or the assistant's own, nothing runs and the design carries "not reviewed
-independently" (EX-ED-15), as the data stage's verification does. The run is traced in the design
+independently", as the data stage's verification does. The run is traced in the design
 Workspace's record and booked like any turn."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
-from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, tool
+from logos_agent import CellDisclosure, Refused, Result, Role, Runtime, tool
 from logos_design.model import Protocol
+from pydantic import Field
 
 from management.core.errors import APIError
 from management.workspace.configuration import Critic, critic_of
 from management.workspace.design import guidance
+from management.workspace.design.review import numbers
 from management.workspace.models import Workspace
 from management.workspace.turns import (
     StudyRecordPort,
@@ -35,15 +37,17 @@ from management.workspace.turns import (
     budget_of,
 )
 
-#: The level 1 rules a note may name to block a submission (ED spec, section 11).
+#: The level 1 rules a note may name to block a submission.
 LEVEL_ONE = {
     "time_order": "Data in time order is split by time.",
     "units_whole": "A unit with several rows stays on one side of every split.",
     "learning_in_folds": "Every step that learns from data runs inside the folds.",
-    "baseline": "A comparison or a prediction has a baseline.",
+    "baseline": "A prediction or a comparison of models has a baseline.",
     "rule_before_results": "The decision rule is fixed before any result.",
     "no_leaking_columns": "No forbidden column or column measured after the outcome is used.",
 }
+#: The question types whose matrix holds a baseline, as code's own checklist reads it.
+NEEDS_BASELINE = ("predict", "compare_methods", "ablation", "forecast")
 #: What code checks of each level 1 rule: the dry run's leakage items that read it.
 CHECKED_BY = {
     "time_order": ("L3.1",),
@@ -58,6 +62,8 @@ def holds(protocol: Protocol, rule: str) -> bool:
     dry run passed (or do not apply: the data stage declared nothing they read), the matrix has
     a baseline, the decision rule is written in the Protocol, which is locked before any run."""
     if rule == "baseline":
+        if protocol.question_type not in NEEDS_BASELINE:
+            return True  # a comparison of groups is read against its own second group
         return any(c.role == "baseline" for c in protocol.matrix)
     if rule == "rule_before_results":
         return bool(protocol.analysis.rule.text.strip())
@@ -83,18 +89,35 @@ INSTRUCTIONS = (
     "analyses, missing data, sample size and precision), the leakage checklist (L1.1 to L3.3) "
     "read in the dry run, and each deviation from the standard with its reason. For each "
     "problem call design_critique_note once: ref (the source, such as 'REFORMS 5c' or 'SAP 12'), "
-    "text (what is wrong and why, in plain English, two sentences at most), verdict ('fix' if "
-    "the design should change, 'limit' if it may stand as a stated limitation), and level_one "
+    "text (what is wrong for their answer and why, two sentences at most), verdict ('fix' if "
+    "leaving it could change the answer or how far it can be trusted: say the one change that "
+    "mends it; 'limit' for anything else worth knowing). Start with what could change the answer "
+    "most, and look for an explanation of the expected result the plan cannot tell apart. Give "
+    "level_one "
     "only when it breaks one of these rules: "
     + "; ".join(f"{k}: {v}" for k, v in LEVEL_ONE.items())
-    + ". Write no number the Protocol does not hold. Do not restate what passes. When you have "
+    # a live plan dropped illness severity from its main number on "exclude any not known before"
+    + ". Weigh both sides of a comparison of groups nobody drew: leaving out a column that says "
+    "why a case was chosen bends the answer for certain, while one noted at about the same time "
+    "bends it only if the choice had already moved it. So for doubt about its hour ask for the "
+    "limitation and the comparison without it beside, never for its removal; what is known to "
+    "come later, or from the choice itself, does go. "
+    "Write no number the Protocol does not hold. Do not restate what passes. When you have "
     "noted every problem, answer with one short sentence."
 )
-_NUMBER = re.compile(r"(?<![\w.])-?\d+(?:[.,]\d+)?")
 
 
-def _numbers(text: str) -> set[str]:
-    return {n.replace(",", ".").rstrip("0").rstrip(".") or "0" for n in _NUMBER.findall(text)}
+#: Said to a review that is not the first of its design. A live design was reviewed six times,
+#: each time by a reader who had not seen the notes before, and came back to the plan it had.
+AGAIN = (
+    " This design was reviewed before: the text ends with the notes of those reviews and how each "
+    "was answered. Judge the Protocol as it is now. A note answered with a reason that holds, or "
+    "kept as a limitation, is settled: do not say it again in other words. Raise an old note only "
+    "when the Protocol shows its answer does not hold, and say what shows it. Otherwise note what "
+    "the changes since brought in, and anything that breaks a level one rule, whether or not it "
+    "was seen before. When the plan has since fixed what a note kept as a limitation says, call "
+    "design_note_gone for it. Finding nothing new is a full review: then say so in one sentence."
+)
 
 
 def protocol_text(protocol: Protocol) -> str:
@@ -123,41 +146,70 @@ def _finished(outcome) -> None:
 
 
 async def run_critic(
-    app_state, workspace: Workspace, design_id: str, protocol: Protocol, user_id: UUID
+    app_state,
+    workspace: Workspace,
+    design_id: str,
+    protocol: Protocol,
+    user_id: UUID,
+    told: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run the critic on the Protocol; returns the items, whether it was independent and the
-    critic's model."""
+    critic's model. ``told``: the notes of the reviews before this one, with their answers."""
     reviewer = await _critic(app_state, workspace.id)
     critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     text = protocol_text(protocol)
+    known = numbers(text)
+    if told:
+        text += "\n\nNotes of the reviews before this one, with their answers:\n" + json.dumps(
+            told, ensure_ascii=False, indent=1
+        )
     read = {
-        "what": "the Protocol alone: not the assistant's reasoning, not the conversation",
+        "what": "the Protocol, and the notes of earlier reviews with their answers: not the "
+        "conversation"
+        if told
+        else "the Protocol alone: not the assistant's reasoning, not the conversation",
         "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         "characters": len(text),
     }
     if reason is not None:
         return {"items": [], "independent": False, "model": name, "reason": reason, "read": read}
 
-    known = _numbers(text)
     notes: list[dict[str, Any]] = []
+    gone: list[str] = []
+    limits = {note["id"] for note in told or [] if note["answer"] == "limit"}
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, words=["gone"],
+          title="Drop a limitation that was repaired")  # fmt: skip
+    async def design_note_gone(note_id: str) -> Result:
+        """Say that the Protocol no longer has the limitation an earlier note named."""
+        if note_id not in limits:
+            raise Refused("name one of: " + (", ".join(sorted(limits)) or "none is kept"))
+        gone.append(note_id)
+        return Result({"gone": note_id})
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
         words=["noted"],
-        title="Ghi một góp ý phản biện",
+        title="Record a point of the review",
     )
     async def design_critique_note(
-        ref: str, text: str, verdict: str, level_one: str | None = None
+        ref: str,
+        text: str,
+        verdict: Annotated[str, Field(json_schema_extra={"enum": ["fix", "limit"]})],
+        level_one: Annotated[
+            str | None, Field(json_schema_extra={"enum": [*LEVEL_ONE, None]})
+        ] = None,
     ) -> Result:
         """Note one problem of the design: the source it breaks (ref), what is wrong (text),
-        'fix' or 'limit' (verdict), and the level 1 rule it breaks, if any (level_one)."""
+        'fix' or 'limit' alone (verdict; what would fix it goes in text), and the level 1 rule
+        it breaks, if any (level_one)."""
         if verdict not in ("fix", "limit"):
             raise Refused("verdict is 'fix' or 'limit'")
         if level_one is not None and level_one not in LEVEL_ONE:
             raise Refused("level_one is one of: " + ", ".join(LEVEL_ONE))
-        unsourced = sorted(_numbers(text) - known)
+        unsourced = sorted(numbers(text) - known)
         saw = code_saw(protocol, level_one) if level_one and holds(protocol, level_one) else ""
         notes.append(
             {
@@ -183,15 +235,16 @@ async def run_critic(
         model=name or "none",
         design_id=design_id,
     )
-    reviewed = await guidance.for_review(context, workspace, "critic", INSTRUCTIONS)
+    reviewed = await guidance.for_review(
+        context, workspace, "critic", INSTRUCTIONS + (AGAIN if told else "")
+    )
     runtime = Runtime(
         model=critic,
-        tools=[design_critique_note],
+        tools=[design_critique_note, *([design_note_gone] if limits else [])],
         instructions=reviewed.instructions,
         record=StudyRecordPort(context),
         budget=budget_of(context),
         disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         blind=True,
         name="design-critic",
@@ -202,6 +255,7 @@ async def run_critic(
     _finished(out)
     return {
         "items": notes,
+        "gone": gone,
         "independent": True,
         "model": name,
         "text": (out.output or "")[:2000] if out is not None else "",
@@ -213,10 +267,13 @@ async def run_critic(
 
 FIX_INSTRUCTIONS = (
     "You check fixes to a design for tabular research, as an independent reviewer. The text opens "
-    "with the items an earlier review raised that the researcher now says are fixed, each with "
-    "what they say they changed, then the Protocol as it is now. For each item, read the "
+    "with the items an earlier review raised, each with its answer: `fixed`, with what was "
+    "changed, or `answered`, with the evidence that the point does not hold here or that the plan "
+    "already covers it. Then comes the Protocol as it is now. For each item, read the "
     "Protocol and call design_fix_check once: resolved only when the Protocol itself now "
-    "addresses the problem (a reason alone is not a fix); say because of what, in one sentence "
+    "addresses the problem (a reason alone is not a fix), or, for one `answered`, only when "
+    "what the Protocol and its rehearsal hold bears the evidence out: an earlier review may have "
+    "been wrong. Say because of what, in one sentence "
     "that points at the part of the Protocol. Raise no new item. An item may carry the earlier "
     "check that found it resolved: keep that verdict unless the part of the Protocol it pointed "
     "at changed or now says otherwise, and when you overturn it, say what changed. Do not hold "
@@ -246,11 +303,12 @@ async def verify_fixes(
         changes_data=False,
         decision=False,
         words=["checked"],
-        title="Kiểm một mục đã sửa",
+        title="Check a repaired point",
     )
     async def design_fix_check(item_id: str, resolved: bool, because: str) -> Result:
-        """Say whether one item marked fixed is fixed in the Protocol now (resolved), and
-        because of what, pointing at the part of the Protocol."""
+        """Say whether one item is settled in the Protocol now (resolved): fixed, or, for one
+        answered, borne out by what the Protocol holds; and because of what,
+        pointing at the part of the Protocol."""
         if item_id not in wanted:
             raise Refused("check one of: " + ", ".join(sorted(wanted)))
         checks[item_id] = {"resolved": bool(resolved), "why": because.strip()[:600]}
@@ -274,7 +332,6 @@ async def verify_fixes(
         record=StudyRecordPort(context),
         budget=budget_of(context),
         disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         blind=True,
         name="design-critic-fixes",
@@ -285,7 +342,8 @@ async def verify_fixes(
             {
                 "item": i["id"],
                 "problem": i["text"],
-                "what changed": i["reason"],
+                "answer": i["answer"],
+                "reason": i["reason"],
                 **({"earlier check": i["earlier"]} if i.get("earlier") else {}),
             }
             for i in items

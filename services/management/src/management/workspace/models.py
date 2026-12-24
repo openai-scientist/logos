@@ -93,7 +93,7 @@ class AgentSession(Base):
     status: Mapped[str] = mapped_column(String(30), nullable=False, default="idle")
     turn_id: Mapped[str | None] = mapped_column(String(64))
     run_state: Mapped[str | None] = mapped_column(Text)
-    # ED conversations keep their design and the turn's saved plan revision across approvals.
+    # Design conversations keep their design and the turn's saved plan revision across approvals.
     design_id: Mapped[str | None] = mapped_column(String(64))
     design_step: Mapped[str | None] = mapped_column(String(10))
     design_base_seq: Mapped[int | None] = mapped_column(BigInteger)

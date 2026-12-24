@@ -6,6 +6,7 @@ from fastapi import Depends, Request, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.clock import as_utc
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.security import csrf_matches, csrf_token, token_digest
@@ -32,10 +33,6 @@ def normalize_email(email: str) -> str:
 def email_local_part(email: str) -> str:
     """The text before the `@` of the normalised email: `Dat.Ngo@Gmail.com` gives `dat.ngo`."""
     return normalize_email(email).rsplit("@", 1)[0]
-
-
-def as_utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 def require_origin(request: Request) -> None:
@@ -89,9 +86,15 @@ async def _get_principal(
     secret = request.cookies.get(settings.session_cookie_name)
     if not secret:
         raise APIError(401, "UNAUTHENTICATED", "A valid Platform session is required")
-    session = await db.scalar(
-        select(AuthSession).where(AuthSession.token_digest == token_digest(secret))
-    )
+    # one question for both: every request of every person starts here
+    found = (
+        await db.execute(
+            select(AuthSession, User)
+            .outerjoin(User, User.id == AuthSession.user_id)
+            .where(AuthSession.token_digest == token_digest(secret))
+        )
+    ).one_or_none()
+    session, user = found if found is not None else (None, None)
     now = datetime.now(UTC)
     if (
         session is None
@@ -105,7 +108,6 @@ async def _get_principal(
             "Platform session is expired or revoked",
             clear_session_cookie=True,
         )
-    user = await db.get(User, session.user_id)
     if user is None or user.status == UserStatus.SUSPENDED:
         raise APIError(
             401, "USER_SUSPENDED", "This account is suspended", clear_session_cookie=True
@@ -167,7 +169,7 @@ def ensure_recent_auth(request: Request, principal: Principal) -> None:
             403,
             "REAUTH_REQUIRED",
             "Confirm it is you: ask for a code with POST /auth/reauth/start, then send it.",
-            reason="M01.REAUTH_REQUIRED",
+            reason="REAUTH_REQUIRED",
         )
 
 

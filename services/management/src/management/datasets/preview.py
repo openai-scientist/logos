@@ -42,6 +42,8 @@ PREVIEW_MAX_BYTES = 1024 * 1024
 
 _EMAIL = re.compile(r"[^\s@,;<>]+@[^\s@,;<>]+\.[A-Za-z]{2,}")
 _PHONE = re.compile(r"\+?[\d\s().-]{9,24}")
+#: a measurement written with its decimals (23.7185714285714) has as many digits as a phone number
+_DECIMAL = re.compile(r"[+-]?(?:0|[1-9]\d*)\.\d+")
 _NAME_TOKENS = frozenset({"name", "fullname", "firstname", "lastname", "surname", "hoten"})
 _ID_TOKENS = frozenset({"ssn", "passport", "cccd", "cmnd", "nationalid", "taxid"})
 # `<who>_id` names a person; a bare `id` or `run_id` does not.
@@ -75,7 +77,7 @@ def _personal_value(value: str) -> bool:
     text = value.strip()
     if _EMAIL.search(text):
         return True
-    if _PHONE.fullmatch(text):
+    if _PHONE.fullmatch(text) and not _DECIMAL.fullmatch(text):
         return 9 <= sum(ch.isdigit() for ch in text) <= 15
     return False
 

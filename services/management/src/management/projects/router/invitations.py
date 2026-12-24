@@ -179,7 +179,7 @@ async def accept_invitation(
             "INVITE_DOMAIN_NOT_ALLOWED",
             "This project now only accepts people with an email at " + ", ".join(domains),
         )
-    # The invitation stands only while the person who sent it may still send it (EC-06).
+    # The invitation stands only while the person who sent it may still send it.
     if not await _inviter_may_invite(db, membership, project):
         membership.status = "revoked"
         record_audit(
@@ -199,7 +199,7 @@ async def accept_invitation(
             "INVALID_STATE",
             "The person who invited you can no longer invite people to this project. Ask a "
             "Project Manager to invite you again.",
-            reason="M02.INVITER_NOT_AUTHORISED",
+            reason="INVITER_NOT_AUTHORISED",
         )
     item = _item(membership, project.name, inviter, prefix)
     membership.status = "active"

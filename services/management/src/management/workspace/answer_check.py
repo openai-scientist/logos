@@ -24,7 +24,6 @@ from uuid import UUID, uuid4
 
 from logos_agent import (
     CellDisclosure,
-    Mode,
     OpenDisclosure,
     Refused,
     Result,
@@ -46,7 +45,13 @@ from management.workspace.evidence import (
     ANSWER_UNSETTLED,
 )
 from management.workspace.models import StudyRecord
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.record import (
+    Actor,
+    append_record,
+    caused_by,
+    study_reads,
+    study_writes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -77,7 +82,10 @@ class Checker:
             "contradicts the answer), consistent (what supports it) or insufficient (what you "
             f"read does not settle it: say what is missing). Contradicts and consistent cite "
             f"their evidence ({self.evidence}); code checks each item, so quote word for word. "
-            "You never change the answer."
+            "An answer contradicts only a source that says otherwise: both cannot be true. They "
+            "were asked because the sources do not say, so what goes beyond them is insufficient, "
+            "and their own word on their own practice needs no document. What they ask for or want "
+            "is no fact to check. You never change the answer."
         )
 
 
@@ -124,7 +132,7 @@ async def check(
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False, words=["recorded", "verdict"],
-        title="Conclude the check of an answer",
+        title="Conclude the check of an answer", ends_turn=True,
     )  # fmt: skip
     async def critic_conclude(verdict: Verdict, text: str, evidence_json: str = "[]") -> Result:
         """End the check with one conclusion: ``contradicts`` or ``consistent`` with the evidence
@@ -160,13 +168,13 @@ async def check(
                 )  # fmt: skip
         return Result({"recorded": {"n": 1}, "verdict": verdict})
 
+    port = StudyRecordPort(mine)
     runtime = Runtime(
         model=model,
         tools=[*checker.tools(mine, actor), critic_conclude],
         instructions=checker.instructions(),
-        record=StudyRecordPort(mine),
+        record=port,
         disclosure=OpenDisclosure() if context.scope == OPEN else CellDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="critic",
         model_settings=critic.settings,
@@ -177,10 +185,12 @@ async def check(
         f"What the assistant saw: {seen}\n"
         f"The researcher's answer: {answer}"
     )
+    # ``finished``: the critic's turn, the cause of what is recorded of its conclusion
     if concluded:
-        return concluded
+        return {**concluded, "finished": port.finished}
     # no conclusion: what it found it could not back, or it ended or stopped without one
-    return {"refused": refused, "said": outcome.output or "", "status": outcome.status}
+    return {"refused": refused, "said": outcome.output or "", "status": outcome.status,
+            "finished": port.finished}  # fmt: skip
 
 
 def checks_of(app_state) -> set[asyncio.Task]:
@@ -235,39 +245,45 @@ async def start(context, checker: Checker, *, question: str, answer: str, seen: 
             return
         if found is None:  # no independent critic: the record already says so
             return
-        if "verdict" not in found:
-            # no conclusion: not a contradiction, and not "none found" either
-            await _note(
-                context, ANSWER_CHECK_FAILED,
-                (f"The critic could not back what it concluded on your answer: {question}. "
-                 if found["refused"] else
-                 f"The critic ended without a conclusion on your answer: {question}. ")
-                + "The answer stands; it is not independently critiqued.",
-                question=question, check_id=check_id, refusals=found["refused"],
-                said=found["said"], status=found["status"], limitation=NOT_INDEPENDENT,
-            )  # fmt: skip
-        elif found["verdict"] == "consistent":
-            await _note(
-                context, ANSWER_CHECKED,
-                f"The critic checked your answer and found it consistent with what it read: "
-                f"{question}",
-                question=question, check_id=check_id, text=found["text"],
-                evidence=found["evidence"],
-            )  # fmt: skip
-        elif found["verdict"] == "insufficient":
-            await _note(
-                context, ANSWER_UNSETTLED,
-                f"The critic found nothing that settles your answer: {question}. The answer "
-                f"stands as yours. Missing: {found['text']}",
-                question=question, check_id=check_id, text=found["text"],
-                limitation=NOT_INDEPENDENT,
-            )  # fmt: skip
+        with caused_by(found.pop("finished", None)):
+            await _ended(context, question, check_id, found)
 
     task = asyncio.create_task(work())
     tasks = checks_of(context.app_state)
     tasks.add(task)
     task.add_done_callback(tasks.discard)
     return "checking"
+
+
+async def _ended(context, question: str, check_id: str, found: dict[str, Any]) -> None:
+    """Record how the critic's check of an answer ended."""
+    if "verdict" not in found:
+        # no conclusion: not a contradiction, and not "none found" either
+        await _note(
+            context, ANSWER_CHECK_FAILED,
+            (f"The critic could not back what it concluded on your answer: {question}. "
+             if found["refused"] else
+             f"The critic ended without a conclusion on your answer: {question}. ")
+            + "The answer stands; it is not independently critiqued.",
+            question=question, check_id=check_id, refusals=found["refused"],
+            said=found["said"], status=found["status"], limitation=NOT_INDEPENDENT,
+        )  # fmt: skip
+    elif found["verdict"] == "consistent":
+        await _note(
+            context, ANSWER_CHECKED,
+            f"The critic checked your answer and found it consistent with what it read: "
+            f"{question}",
+            question=question, check_id=check_id, text=found["text"],
+            evidence=found["evidence"],
+        )  # fmt: skip
+    elif found["verdict"] == "insufficient":
+        await _note(
+            context, ANSWER_UNSETTLED,
+            f"The critic found nothing that settles your answer: {question}. The answer "
+            f"stands as yours. Missing: {found['text']}",
+            question=question, check_id=check_id, text=found["text"],
+            limitation=NOT_INDEPENDENT,
+        )  # fmt: skip
 
 
 def told(state: str) -> str:
@@ -330,7 +346,7 @@ async def open_text(app_state, workspace_id: UUID) -> str | None:
         lines.append(
             f'- contradiction on "{p.get("question")}" '
             f'(the researcher answered "{p.get("answer")}"): {p.get("text")}.'
-            f" Evidence: {evidence}. Ask the researcher again about the context, in plain words, "
+            f" Evidence: {evidence}. Ask the researcher again about the context, "
             f'showing this evidence, with follows_check="{p.get("check_id")}"; never change '
             "their answer yourself."
         )

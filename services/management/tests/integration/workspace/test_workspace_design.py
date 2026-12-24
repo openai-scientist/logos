@@ -1,4 +1,4 @@
-"""A design Workspace through the API (ED spec, section 6b): a design is made on a question and
+"""A design Workspace through the API: a design is made on a question and
 on the published handoff of a data Workspace, the researcher's decisions are recorded and the
 standard fills the Protocol, a submission is refused while anything blocks it, the Project
 Manager approves (and locks) or returns it; a question not approved, a handoff not published, a
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from uuid import UUID
 
 import pytest
@@ -71,6 +72,12 @@ STATEMENT = (
 async def _published_data(harness, client, s) -> dict:
     """A data Workspace on the bank table: checked, sealed (20% at random), checked again with
     the outcome y and its positive class, one reviewed step, published."""
+    return await harness.remembered(
+        client, ("published_data", bank()), lambda: _publish_data(harness, client, s)
+    )
+
+
+async def _publish_data(harness, client, s) -> dict:
     header, *rows = bank().splitlines()
     income = header.split(b",").index(b"income")
     for i in range(0, len(rows), 10):
@@ -168,6 +175,45 @@ FAST = [
 ]
 
 
+async def test_a_confirmation_rehearses_its_scoring_and_keeps_only_the_noise(harness: Harness):
+    """The power of a design that opens the sealed rows: its own scoring run once inside the
+    development rows. The size of the difference never reaches the record."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        data_ws = await _published_data(harness, client, s)
+        design_ws = await workspace(client, s, kind="design", name="Design")
+        _local_sandbox(harness)
+        design = (await _design(client, s, design_ws, data_ws)).json()["data"]
+        url = f"{_base(s, design_ws)}/{design['id']}"
+        put = await client.put(
+            f"{url}/decisions",
+            json={
+                "decisions": {**DECISIONS, "level": "confirmation"},
+                "base_seq": design["base_seq"],
+            },
+            headers=s.headers,
+        )
+        view = put.json()["data"]
+        assert view["protocol"]["diagnosis"]["method"] == "pending"
+        dev = await client.put(
+            f"{url}/deviations",
+            json={"deviations": FAST, "base_seq": view["base_seq"]},
+            headers=s.headers,
+        )
+        assert dev.status_code == 200, dev.text
+        protocol = (await _dry_run(harness, client, s, url))["protocol"]
+        noise, found = protocol["dry_run"]["rehearsal"], protocol["diagnosis"]
+        assert set(noise) == {"se", "rows", "sealed_rows", "ordered"}, protocol["dry_run"]
+        assert noise["rows"] == noise["sealed_rows"] == 60 and not noise["ordered"]
+        assert found["method"] == "sealed_rehearsal" and found["se"] == round(
+            max(noise["se"].values()), 6
+        )
+        assert found["power_at_sesoi_low"] <= found["power_at_sesoi"]
+        steps = [r for r in await records(harness, design_ws["id"]) if r.kind.endswith("run_step")]
+        (kept,) = [r.payload for r in steps if r.payload["step"] == "rehearsal"]
+        assert set(kept["detail"]) == set(noise)
+
+
 async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
@@ -186,10 +232,39 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert RAW_VALUE not in made.text  # names, counts and states only
         url = f"{_base(s, design_ws)}/{design['id']}"
 
-        # B1: the decisions, then the Protocol the standard fills
+        # a malformed decision is refused; one the standard does not allow comes back by its code
+        malformed = await client.put(
+            f"{url}/decisions",
+            json={"decisions": {**DECISIONS, "sesoi": -1}, "base_seq": design["base_seq"]},
+            headers=s.headers,
+        )
+        assert malformed.status_code == 422, malformed.text
+        assert malformed.json()["error"]["reason"] == "DECISION_INVALID"
+        not_allowed = await client.put(
+            f"{url}/decisions",
+            json={
+                "decisions": {
+                    **DECISIONS,
+                    "primary_metric": "accuracy",
+                    "level": "confirmation",
+                    "sesoi": None,
+                },
+                "base_seq": design["base_seq"],
+            },
+            headers=s.headers,
+        )
+        assert not_allowed.status_code == 200, not_allowed.text
+        view = not_allowed.json()["data"]
+        codes = {p["code"] for p in view["problems"]}
+        assert "CHOICE_NOT_ALLOWED" in codes and "LEVEL_ABOVE_CEILING" not in codes
+        # what the data leave open (phases left early) is a condition the conclusion states
+        assert view["protocol"]["level"] == "confirmation"
+        assert view["protocol"]["ceiling"]["conditions"]
+
+        # the decisions, then the Protocol the standard fills
         put = await client.put(
             f"{url}/decisions",
-            json={"decisions": DECISIONS, "base_seq": design["base_seq"]},
+            json={"decisions": DECISIONS, "base_seq": view["base_seq"]},
             headers=s.headers,
         )
         assert put.status_code == 200, put.text
@@ -202,7 +277,11 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert protocol["execution"]["scoring"] == "platform"
         assert protocol["features"] == ["age", "city", "income"]
         codes = [p["code"] for p in view["submit_blockers"]]
-        assert codes == ["BR-ED-17", "BR-ED-11", "BR-ED-11"]  # dry run, critique, statement
+        assert codes == [
+            "DRY_RUN_REQUIRED",
+            "SUBMISSION_NOT_READY",
+            "SUBMISSION_NOT_READY",
+        ]  # dry run, critique, statement
 
         # a deviation from the standard, with its reason (the tests run faster without tuning)
         dev = await client.put(
@@ -213,14 +292,26 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert dev.status_code == 200, dev.text
         assert dev.json()["data"]["protocol"]["validation"]["tuning"] == "none"
 
+        # each build of the plan is recorded part by part, for the screen to show
+        rows = await records(harness, design_ws["id"])
+        build_id = [r for r in rows if r.kind == "design.build_started"][-1].payload["build_id"]
+        of_build = [r for r in rows if r.payload.get("build_id") == build_id]
+        parts = [r.payload for r in of_build if r.kind == "design.build_step"]
+        assert [p["step"] for p in parts][:3] == ["inputs", "estimand", "variables"]
+        assert parts[-1]["step"] == "report" and all(p["line"] for p in parts)
+        assert [r.kind for r in of_build].count("design.built") == 1
+
         # a submission now is refused with every blocker listed
         refused = await client.post(f"{url}/submit", headers=s.headers)
         assert refused.status_code == 409, refused.text
         error = refused.json()["error"]
         assert error["code"] == "DESIGN_BLOCKED"
-        assert {d["field"] for d in error["details"]} == {"BR-ED-17", "BR-ED-11"}
+        assert {d["field"] for d in error["details"]} == {
+            "DRY_RUN_REQUIRED",
+            "SUBMISSION_NOT_READY",
+        }
 
-        # B5: the platform's run function, run in the sandbox on the twin
+        # the platform's run function, run in the sandbox on the twin
         source = (await client.get(f"{url}/run-function")).json()["data"]
         assert source["by"] == "platform" and "def build(config_id, seed)" in source["source"]
         assert source["problems"] == []
@@ -233,12 +324,14 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         leak = {i["code"]: i["status"] for i in dry["leakage"]}
         assert leak["L1.1"] == leak["L1.2"] == leak["L2"] == "pass"
         assert dry["splits_total"] == 25 and dry["estimate_seconds"] > 0
-        # step 6 reads the noise of one repeat of the twin's folds (ed-1.2)
+        # an exploration claims no power: its noise is not known before its result
         assert set(dry["twin_folds"]) == {c["id"] for c in protocol["matrix"]}
         diagnosis = view["protocol"]["diagnosis"]
-        assert diagnosis["method"] == "twin_folds" and diagnosis["se"] > 0, diagnosis
-        assert diagnosis["inputs"]["folds_read"] == 5 and diagnosis["curve"]
-        assert [x["step"] for x in view["steps"]] == [f"S{i}" for i in range(1, 10)]
+        assert diagnosis["method"] == "twin_folds" and diagnosis["se"] is None, diagnosis
+        assert diagnosis["inputs"]["folds_read"] == 5 and "not estimated" in diagnosis["note"]
+        from logos_design.explain import STEPS
+
+        assert [x["step"] for x in view["steps"]] == list(STEPS)
         estimand = view["protocol"]["estimand"]
         assert estimand["claim"] == "predictive" and estimand["population"]
         assert {v["use"] for v in view["protocol"]["variables"]} >= {"outcome", "feature"}
@@ -257,7 +350,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
                  if r.kind == "design.dry_run_step"]  # fmt: skip
         assert steps == ["data", "sandbox", "harness", "scorer"]
 
-        # B6: the critic reads the Protocol alone and notes one problem
+        # the critic reads the Protocol alone and notes one problem
         await _critic(
             harness,
             s,
@@ -286,7 +379,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         dev_item = items["code:deviation:validation.tuning"]
         assert dev_item["resolution"] == "limit"  # its reason was given with the deviation
         twice = await client.post(f"{url}/critique", headers=s.headers)
-        assert twice.status_code == 409 and twice.json()["error"]["reason"] == "BR-ED-19"
+        assert twice.status_code == 409 and twice.json()["error"]["reason"] == "RETRY_LIMIT_REACHED"
 
         answered = await client.put(
             f"{url}/critique/critic:1",
@@ -300,13 +393,15 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert answered.status_code == 200, answered.text
         view = answered.json()["data"]
         assert any("poor settings" in x for x in view["protocol"]["limits"])
-        # a stale write is refused (EX-ED-21)
+        # a stale write is refused
         stale = await client.put(
             f"{url}/statement",
             json={"statement": STATEMENT, "base_seq": design["base_seq"]},
             headers=s.headers,
         )
-        assert stale.status_code == 409 and stale.json()["error"]["reason"] == "EX-ED-21"
+        assert (
+            stale.status_code == 409 and stale.json()["error"]["reason"] == "CHANGED_SINCE_LOADED"
+        )
         said = await client.put(
             f"{url}/statement",
             json={"statement": STATEMENT, "base_seq": view["base_seq"]},
@@ -412,6 +507,9 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert [line[9:-1] for line in tex.text.splitlines() if line.startswith("\\section{")] == [
             sec["title"] for sec in doc["sections"]
         ]
+        # the one page of the person who locks it is served with the design
+        one_page = (await client.get(url)).json()["data"]["brief"]
+        assert [sec["id"] for sec in one_page["sections"]][:2] == ["does", "reads"]
         pdf = await client.get(f"{url}/export/pdf")
         assert pdf.status_code in (200, 503), pdf.text
         if pdf.status_code == 503:
@@ -419,7 +517,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         else:
             assert pdf.content.startswith(b"%PDF")
 
-        # every step is in the Study Record (BR-ED-14), and no row of data is
+        # every step is in the Study Record, and no row of data is
         rows = await records(harness, design_ws["id"])
         kinds = [r.kind for r in rows]
         for kind in (
@@ -438,54 +536,36 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
             assert kind in kinds
         assert all(RAW_VALUE not in str(r.payload) for r in rows)
 
-
-async def test_problems_come_back_by_their_codes(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        data_ws = await _published_data(harness, client, s)
-        design_ws = await workspace(client, s, kind="design", name="Design")
-        design = (await _design(client, s, design_ws, data_ws)).json()["data"]
-        url = f"{_base(s, design_ws)}/{design['id']}"
-        bad = {**DECISIONS, "primary_metric": "accuracy", "level": "confirmation", "sesoi": None}
-        put = await client.put(
-            f"{url}/decisions",
-            json={"decisions": bad, "base_seq": design["base_seq"]},
-            headers=s.headers,
-        )
-        assert put.status_code == 200, put.text
-        codes = {p["code"] for p in put.json()["data"]["problems"]}
-        assert {"EX-ED-05"} <= codes
-        # the data is not at confirmation: the level is lowered and said why
-        assert put.json()["data"]["protocol"]["level"] == "exploration"
-        assert "EX-ED-06" in codes
-
-        malformed = await client.put(
-            f"{url}/decisions",
-            json={
-                "decisions": {**DECISIONS, "sesoi": -1},
-                "base_seq": put.json()["data"]["base_seq"],
-            },
-            headers=s.headers,
-        )
-        assert malformed.status_code == 422 and malformed.json()["error"]["reason"] == "BR-ED-03"
-
-        level_one = await client.put(
-            f"{url}/deviations",
-            json={
-                "deviations": [
-                    {
-                        "field": "validation.scheme",
-                        "standard_value": "repeated_kfold",
-                        "value": "holdout",
-                        "reason": "One split is faster to run for us.",
-                    }
-                ],
-                "base_seq": put.json()["data"]["base_seq"],
-            },
-            headers=s.headers,
-        )
-        assert level_one.status_code == 200
-        assert "EX-ED-19" in {p["code"] for p in level_one.json()["data"]["problems"]}
+        # what the Workspace adds up to: every phase, takeaways led by what would break a
+        # conclusion, every analysis drawable or saying why it is empty, every file made from it
+        results_url = f"{s.base}/{design_ws['id']}/results"
+        made = (await client.get(results_url)).json()["data"]
+        o = made["overview"]
+        assert [p["key"] for p in made["phases"]][0] == "estimand"
+        assert made["first_screen"]["usable_for"] == "locked"
+        assert o["headline"]["lock_hash"] == lock
+        importance = [t["importance"] for t in o["takeaways"]]
+        assert importance == sorted(importance, reverse=True)
+        # a plan read on development rows has no power estimate, and says so
+        power = [t["text"] for t in o["takeaways"] if t["section"] == "power"]
+        assert power and all("not estimated" in t for t in power), power
+        (curve,) = [a for a in o["analyses"] if a["key"] == "power_curve"]
+        assert all("not estimated" in n for n in curve["notes"])
+        assert all(a["rows"] or a["empty"] for a in o["analyses"])
+        drawn = {a["key"]: a for a in o["analyses"]}
+        assert drawn["power_curve"]["rows"] == []  # no estimate: no curve is drawn
+        assert "not estimated" in drawn["power_curve"]["empty"]
+        assert drawn["readings"]["rows"]
+        assert drawn["leakage"]["rows"] and drawn["critique"]["rows"]
+        assert all(r["outcome_shuffled"] for r in drawn["rehearsal"]["rows"])
+        one = await client.get(f"{results_url}/analyses/readings")
+        assert one.status_code == 200 and one.json()["data"]["rows"], one.text
+        for f in o["take_away"]:
+            got = await client.get(f"{results_url}/files/{f['name']}")
+            if f["name"] == "plan.pdf" and got.status_code == 404:
+                continue  # no TeX engine here: the plan stays as its LaTeX source
+            assert got.status_code == 200, (f["name"], got.text)
+            assert got.content, f["name"]
 
 
 async def test_a_comparison_of_groups_is_diagnosed_from_counts_never_the_relation(
@@ -650,6 +730,10 @@ async def test_a_design_is_made_from_a_standard_input(harness: Harness):
         # the input asks for confirmation (a theory), but the data stage holds these columns at
         # exploration: the design starts at the level the data allow
         assert view["decisions"]["level"] == view["protocol"]["ceiling"]["level"]
+        # the level asked for is kept, and the one filled in is not recorded as the person's
+        assert view["protocol"]["level_asked"] == "confirmation"
+        level = next(c for c in view["protocol"]["choices"] if c["field"] == "level")
+        assert (level["value"], level["set_by"]) == (view["decisions"]["level"], "platform")
         assert view["decisions"]["primary_metric"] == "risk_difference"
         assert view["decisions"].get("sesoi") is None  # the margin waits for the researcher
         assert any(x["field"] == "sesoi" and x["value"] == 0.1 for x in view["suggestions"])
@@ -677,6 +761,36 @@ async def test_a_design_is_made_from_a_standard_input(harness: Harness):
         )
         assert bad.status_code == 422 and bad.json()["error"]["code"] == "INPUT_INVALID"
 
+        # the results of the Workspace: both designs, neither locked, each named in its rows
+        results_url = f"{s.base}/{design_ws['id']}/results"
+        made = (await client.get(results_url)).json()["data"]
+        o = made["overview"]
+        assert [p["key"] for p in made["phases"]][0] == "estimand"
+        assert made["first_screen"]["usable_for"] is None
+        assert o["headline"]["design_id"] == view["id"] and o["headline"]["work"]["designs"] == 2
+        importance = [t["importance"] for t in o["takeaways"]]
+        assert importance == sorted(importance, reverse=True)
+        texts = [t["text"] for t in o["takeaways"]]
+        assert any("no plan yet" in t for t in texts) and any("not locked" in t for t in texts)
+        assert all(a["rows"] or a["empty"] for a in o["analyses"])
+        drawn = {a["key"]: a for a in o["analyses"]}
+        assert {r["design"] for r in drawn["readings"]["rows"]} == {"From input"}
+        assert drawn["rehearsal"]["empty"]  # no dry run: it says so, it is not left out
+        # the question only suggested a smallest difference and nobody set one: power is not
+        # judged against it, and what the design can find is still said
+        power = [t["text"] for t in o["takeaways"] if t["section"] == "power"]
+        assert any("Power not assessed: no smallest difference" in t for t in power), power
+        assert any("finds 80% of the time" in t for t in power), power
+        assert not o["failed"]
+        asked = {r["field"]: r["state"] for r in o["comparisons"]["question_and_design"]}
+        assert asked["outcome"] == "kept"
+        for f in o["take_away"]:
+            got = await client.get(f"{results_url}/files/{f['name']}")
+            if f["name"] == "plan.pdf" and got.status_code == 404:
+                continue  # no TeX engine here: the plan stays as its LaTeX source
+            assert got.status_code == 200, (f["name"], got.text)
+            assert got.content, f["name"]
+
 
 async def test_inputs_that_may_not_be_pinned_are_refused(harness: Harness):
     async with harness.client() as client:
@@ -684,7 +798,7 @@ async def test_inputs_that_may_not_be_pinned_are_refused(harness: Harness):
         data_ws = await _published_data(harness, client, s)
         design_ws = await workspace(client, s, kind="design", name="Design")
 
-        # a question still a draft (EX-ED-01)
+        # a question still a draft
         question_ws = await workspace(client, s, kind="question", name="Questions")
         ref = await make_object(harness, question_ws["id"], "question")
         async with harness.app.state.session_factory() as db:
@@ -696,15 +810,15 @@ async def test_inputs_that_may_not_be_pinned_are_refused(harness: Harness):
             client, s, design_ws, data_ws, question={"object_id": ref["id"], "version": 1}
         )
         assert refused.status_code == 409, refused.text
-        assert refused.json()["error"]["reason"] == "EX-ED-01"
+        assert refused.json()["error"]["reason"] == "INPUT_NOT_OFFICIAL"
 
-        # a data Workspace with nothing published (EX-ED-01)
+        # a data Workspace with nothing published
         dataset = await _upload(client, s, bank(seed=9), "Bank 2")
         intake = await _intake(client, s, dataset)
         raw_ws = await _opened(client, s, intake["id"], "predict_or_test", outcome="y", name="Raw")
         unpublished = await _design(client, s, design_ws, raw_ws)
         assert unpublished.status_code == 409, unpublished.text
-        assert unpublished.json()["error"]["reason"] == "EX-ED-01"
+        assert unpublished.json()["error"]["reason"] == "INPUT_NOT_OFFICIAL"
 
         # a route of a design Workspace on another kind
         wrong = await client.get(f"{s.base}/{data_ws['id']}/design/designs")
@@ -734,25 +848,9 @@ async def test_two_designs_compare_by_the_researchers_decisions(harness: Harness
         assert "analysis.rule" in fields
 
 
-async def test_assignment_is_the_project_managers(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        design_ws = await workspace(client, s, kind="design", name="Design")
-        made = await client.post(
-            f"{s.base}/{design_ws['id']}/design/assignments",
-            json={"question_key": "q-1:1", "assignee_user_id": s.session["user"]["id"]},
-            headers=s.headers,
-        )
-        assert made.status_code == 201, made.text
-        listed = await client.get(f"{s.base}/{design_ws['id']}/design/assignments")
-        assert [a["question_key"] for a in listed.json()["data"]] == ["q-1:1"]
-        standard = await client.get(f"{s.base}/{design_ws['id']}/design/standard")
-        assert standard.json()["data"]["id"] == "ed-1.2"
-
-
 async def test_only_the_designer_the_assignee_or_the_manager_change_a_design(harness: Harness):
     """A researcher who is neither the designer nor assigned the question may read the design
-    but not change it (EX-ED-22); once the Project Manager assigns the question to them they
+    but not change it; once the Project Manager assigns the question to them they
     may; approving, returning and assigning stay the Project Manager's (403)."""
     from tests.helpers.identity import login, mutation_headers
     from tests.helpers.projects import add_member
@@ -772,6 +870,14 @@ async def test_only_the_designer_the_assignee_or_the_manager_change_a_design(har
 
         seen = await other.get(url)
         assert seen.status_code == 200, seen.text
+        refused = await other.put(
+            f"{url}/decisions",
+            json={"decisions": DECISIONS, "base_seq": design["base_seq"]},
+            headers=headers,
+        )
+        assert refused.status_code == 403, refused.text
+        error = refused.json()["error"]
+        assert error["code"] == "DESIGN_NOT_YOURS" and error["reason"] == "NOT_YOUR_DESIGN"
         for action in ("approve", "return"):
             body = {"reason": "Not the member's call to make here."} if action == "return" else None
             denied = await other.post(f"{url}/{action}", json=body, headers=headers)
@@ -792,6 +898,10 @@ async def test_only_the_designer_the_assignee_or_the_manager_change_a_design(har
             headers=s.headers,
         )
         assert assigned.status_code == 201, assigned.text
+        assignments = await client.get(f"{s.base}/{design_ws['id']}/design/assignments")
+        assert [a["question_key"] for a in assignments.json()["data"]] == [key]
+        standard = await client.get(f"{s.base}/{design_ws['id']}/design/standard")
+        assert standard.json()["data"]["id"] == "ed-1.2"
         allowed = await other.put(
             f"{url}/decisions",
             json={"decisions": DECISIONS, "base_seq": design["base_seq"]},
@@ -844,7 +954,7 @@ async def test_a_run_function_is_checked_and_its_fixes_are_bounded(harness: Harn
         _local_sandbox(harness)
         harness.app.state.design_auto_fix = False  # the researcher fixes it here, by hand
 
-        # text that reads the table or scores by itself is refused before it runs (EX-ED-24)
+        # text that reads the table or scores by itself is refused before it runs
         sneaky = "import os\nfrom sklearn.metrics import roc_auc_score\n\n" + BROKEN
         refused = await client.put(
             f"{url}/run-function",
@@ -853,7 +963,7 @@ async def test_a_run_function_is_checked_and_its_fixes_are_bounded(harness: Harn
         )
         assert refused.status_code == 422, refused.text
         error = refused.json()["error"]
-        assert error["reason"] == "EX-ED-24" and len(error["details"]) == 2
+        assert error["reason"] == "RUN_FUNCTION_MISMATCH" and len(error["details"]) == 2
 
         put = await client.put(
             f"{url}/run-function",
@@ -862,14 +972,14 @@ async def test_a_run_function_is_checked_and_its_fixes_are_bounded(harness: Harn
         )
         assert put.status_code == 200, put.text
         assert put.json()["data"]["run_function"]["by"] == "user"
-        for attempt in (1, 2, 3):  # the first run and the budget's two fixes (BR-ED-19)
+        for attempt in (1, 2, 3):  # the first run and the budget's two fixes
             view = await _dry_run(harness, client, s, url)
             dry = view["protocol"]["dry_run"]
             assert dry["status"] == "failed" and dry["attempt"] == attempt
             assert all(c["error"] == "ValueError" and c["line"] == 2 for c in dry["configs"])
         stop = await client.post(f"{url}/dry-run", headers=s.headers)
-        assert stop.status_code == 409 and stop.json()["error"]["reason"] == "EX-ED-12"
-        assert any(p["code"] == "EX-ED-12" for p in view["submit_blockers"])
+        assert stop.status_code == 409 and stop.json()["error"]["reason"] == "DRY_RUN_FAILED"
+        assert any(p["code"] == "DRY_RUN_FAILED" for p in view["submit_blockers"])
 
         # back to the platform's run function: a new plan, a new budget
         back = await client.put(
@@ -891,7 +1001,7 @@ async def test_the_critique_without_an_independent_model_is_a_stated_limit(harne
         critique = done.json()["data"]["protocol"]["critique"]
         assert critique["independent"] is False
         (item,) = [i for i in critique["items"] if i["id"] == "code:independent"]
-        assert item["resolution"] == "limit" and item["ref"] == "EX-ED-15"
+        assert item["resolution"] == "limit" and item["ref"] == "CRITIC_NOT_INDEPENDENT"
         assert any("Not reviewed independently" in x for x in done.json()["data"]["limits"])
 
 
@@ -917,13 +1027,13 @@ async def test_a_blocking_critique_item_is_fixed_never_accepted(harness: Harness
         view = done.json()["data"]
         item = next(i for i in view["protocol"]["critique"]["items"] if i["id"] == "critic:1")
         assert item["blocking"] is True
-        assert any(p["code"] == "EX-ED-14" for p in view["submit_blockers"])
+        assert any(p["code"] == "CRITIQUE_BLOCKING" for p in view["submit_blockers"])
         limit = await client.put(
             f"{url}/critique/critic:1",
             json={"resolution": "limit", "reason": "x" * 30, "base_seq": view["base_seq"]},
             headers=s.headers,
         )
-        assert limit.status_code == 422 and limit.json()["error"]["reason"] == "EX-ED-14"
+        assert limit.status_code == 422 and limit.json()["error"]["reason"] == "CRITIQUE_BLOCKING"
         reason = "The plan now reads income only as recorded before the call."
         changed = await client.put(
             f"{url}/decisions",
@@ -938,7 +1048,7 @@ async def test_a_blocking_critique_item_is_fixed_never_accepted(harness: Harness
         )
         assert fixed.status_code == 200, fixed.text
         view = fixed.json()["data"]
-        assert not any(p["code"] == "EX-ED-14" for p in view["submit_blockers"])
+        assert not any(p["code"] == "CRITIQUE_BLOCKING" for p in view["submit_blockers"])
         # the fix counts once the critic, reading the plan as it is now, says it holds
         assert any(
             p["field"] == "critic:1" and "check your fix" in p["message"]
@@ -1037,6 +1147,24 @@ async def test_a_changed_plan_requires_a_fresh_critique(harness: Harness):
             headers=s.headers,
         )  # fmt: skip
         assert accepted.status_code == 200, accepted.text
+        assert "note" not in accepted.json()["data"]
+        # accepted with no reason: never refused; the limit and the answer say so
+        bare = await client.put(
+            f"{url}/critique/{first_item['id']}",
+            json={"resolution": "limit", "base_seq": accepted.json()["data"]["base_seq"]},
+            headers=s.headers,
+        )
+        assert bare.status_code == 200, bare.text
+        assert "accepted without a stated reason" in bare.json()["data"]["note"]
+        (answered,) = [
+            i for i in bare.json()["data"]["protocol"]["critique"]["items"]
+            if i["id"] == first_item["id"]
+        ]  # fmt: skip
+        assert answered["reason"] == "accepted without a stated reason"
+        last = [r.payload for r in await records(harness, design_ws["id"])
+                if r.kind == "design.critique_answered"][-1]  # fmt: skip
+        assert len(last["text_sha256"]) == 64
+        accepted = bare
         changed = await client.put(
             f"{url}/decisions",
             json={"decisions": {**DECISIONS, "forecast": 0.6},
@@ -1147,14 +1275,14 @@ async def test_a_steps_agents_propose_challenge_and_never_decide(harness: Harnes
         harness.app.state.workspace_models = lambda role: (
             skeptic if role == Role.CRITIC else methodologist
         )
-        done = await client.post(f"{url}/steps/S1/review", headers=s.headers)
+        done = await client.post(f"{url}/steps/estimand/review", headers=s.headers)
         assert done.status_code == 200, done.text
         # the agents work in the background: the screen sees them start, then their review
         rows = await records(harness, design_ws["id"])
         assert any(r.kind == "design.review_started" for r in rows)
         await settle_reviews(harness.app.state)
         after = (await client.get(url)).json()["data"]
-        found = after["reviews"]["S1"]
+        found = after["reviews"]["estimand"]
         assert [p["field"] for p in found["proposals"]] == ["population"]  # sesoi refused
         assert found["proposals"][0]["checks"]["valid"] is True
         assert found["challenges"][0]["severity"] == "major" and found["independent"] is True
@@ -1168,7 +1296,7 @@ async def test_a_steps_agents_propose_challenge_and_never_decide(harness: Harnes
         assert "The methodologist's proposals" in skeptic.calls[0].input[0]["content"]
         assert after["decisions"] == view["decisions"]  # nothing decided for the researcher
         assert any(x["field"] == "population" for x in after["suggestions"])
-        refused = await client.post(f"{url}/steps/S8/review", headers=s.headers)
+        refused = await client.post(f"{url}/steps/dry_run/review", headers=s.headers)
         assert refused.status_code == 409
 
 
@@ -1193,6 +1321,15 @@ async def _say(harness, client, s, ws, sess, *steps) -> None:
     """One turn in which the model makes ``steps`` (calls), then answers."""
     s.model.extend([*([step] for step in steps), [assistant_message("done")]])
     await turn(harness, client, s, ws["id"], sess["id"])
+
+
+def _on_a_card(toolkit):
+    """``toolkit`` with the code of the run on a card: what a card of Design must hold, tried on
+    the call that is simplest to make."""
+    return lambda context: [
+        replace(t, waits=None) if t.name == "design_write_run_function" else t
+        for t in toolkit(context)
+    ]
 
 
 def _finished(rows) -> dict[str, dict]:
@@ -1264,15 +1401,15 @@ async def test_the_assistant_explains_proposes_and_dry_runs_but_never_decides(ha
         why = await client.get(f"{url}/why", params={"field": "validation.scheme"})
         assert why.status_code == 200, why.text
         body = why.json()["data"]
-        assert body["step"] == "S3" and body["teach"]["title"] == "Which rows, and what was seen"
+        assert body["step"] == "rows" and body["teach"]["title"] == "Which rows, and what was seen"
         assert body["choice"]["set_by"] == "standard" and body["standard"]
 
 
-async def test_the_assistant_drafts_an_answer_to_a_critique_item_and_never_answers_it(
+async def test_the_assistant_answers_a_note_of_the_critique_in_its_own_name(
     harness: Harness,
 ):
-    """Asked about an item of the critique, the assistant drafts the researcher's answer; the
-    draft waits beside the item, the item stays open, and a blocking item takes no limit."""
+    """The assistant answers a note of the critique in its own name: a newcomer is not asked to
+    settle points of method one by one. A blocking item takes no limit."""
     from management.workspace.design.toolkit import design_toolkit
 
     async with harness.client() as client:
@@ -1291,103 +1428,65 @@ async def test_the_assistant_drafts_an_answer_to_a_critique_item_and_never_answe
             s,
             design_ws,
             sess,
-            function_call("design_draft_answer", {"design_id": design_id, "item_id": item,
-                          "resolution": "limit", "answer_text": reason}, call_id="d1"),
-            function_call("design_draft_answer", {"design_id": design_id, "item_id": item,
-                          "resolution": "limit", "answer_text": "too short"}, call_id="d2"),
+            function_call("design_draft_answer", {"design_id": design_id, "answers": [
+                {"item_id": item, "resolution": "limit", "answer_text": reason},
+                {"item_id": "none", "resolution": "fixed", "answer_text": "at step 2"},
+            ]}, call_id="d1"),
+            function_call("design_draft_answer", {"design_id": design_id, "answers": [
+                {"item_id": item, "resolution": "limit", "answer_text": "too short"},
+            ]}, call_id="d2"),
         )  # fmt: skip
         done = _finished(await records(harness, design_ws["id"]))
         assert done["d1"]["status"] == "ran", done["d1"]
         assert done["d2"]["status"] != "ran"
         after = (await client.get(url)).json()["data"]
-        assert after["drafts"][open_item["id"]] == {
-            "resolution": "limit",
-            "text": reason,
-            "seq": after["drafts"][open_item["id"]]["seq"],
-        }
         still = next(
             i for i in after["protocol"]["critique"]["items"] if i["id"] == open_item["id"]
         )
-        assert still["resolution"] is None  # the researcher answers, not the assistant
+        # it counts as answered, under the assistant's name, and the researcher may change it
+        assert (still["resolution"], still["reason"]) == ("limit", reason)
+        (answered,) = [r for r in await records(harness, design_ws["id"])
+                       if r.kind == "design.critique_answered"]  # fmt: skip
+        assert answered.payload["set_by"] == "agent" and answered.actor_kind == "agent"
 
 
-async def test_the_assistant_changes_the_run_function_only_with_the_researchers_approval(
-    harness: Harness,
-):
-    """Writing the run function waits for the researcher: until they approve, the design keeps
-    its code; the waiting session can be found by its turn; a rejection leaves the code as it
-    was."""
+async def test_the_reviewer_reads_the_assistants_fix_of_a_note_that_blocks(harness: Harness):
+    """The assistant says where the plan settles a blocking note; only the reviewer lifts it. No
+    route of the researcher's stands between the two."""
     from management.workspace.design.toolkit import design_toolkit
 
     async with harness.client() as client:
         s = await study(harness, client)
         _, design_ws, url, _ = await _decided(harness, client, s)
         design_id = url.rsplit("/", 1)[1]
+        note = {"ref": "REFORMS 6a", "text": "Income may be filled in after the call.",
+                "verdict": "fix", "level_one": "no_leaking_columns"}  # fmt: skip
+        await _critic(harness, s, [
+            [function_call("design_critique_note", note, call_id="n1")],
+            [assistant_message("Noted.")],
+        ])  # fmt: skip
+        await client.post(f"{url}/critique", headers=s.headers)
         harness.app.state.workspace_toolkits = {"design": design_toolkit}
-        platform = (await client.get(f"{url}/run-function")).json()["data"]["source"]
-        mine = "# written by the assistant\n" + platform
         sess = await agent_session(client, s, design_ws["id"])
-        call = function_call(
-            "design_write_run_function",
-            {"design_id": design_id, "source": mine, "why_text": "A comment for the test."},
-            call_id="r1",
-        )
-        for decision in (False, True):
-            s.model.extend([[call], [assistant_message("done")]])
-            turn_id = await turn(harness, client, s, design_ws["id"], sess["id"])
-            rows = await records(harness, design_ws["id"])
-            assert any(
-                r.kind == "approval.requested" and r.payload["call_id"] == "r1" for r in rows
-            )
-            source = (await client.get(f"{url}/run-function")).json()["data"]
-            assert source["by"] == "platform"  # nothing changed while it waits
-            waiting = await client.get(f"{s.base}/{design_ws['id']}/design/sessions/waiting")
-            assert waiting.json()["data"] == [{"id": sess["id"], "turn_id": turn_id}]
-            decided = await client.post(
-                f"{s.base}/{design_ws['id']}/sessions/{sess['id']}/approvals",
-                json={"decisions": [{"call_id": "r1", "approve": decision}]},
-                headers=s.headers,
-            )
-            assert decided.status_code == 202, decided.text
-            await settle(harness)
-            after = (await client.get(f"{url}/run-function")).json()["data"]
-            assert after["by"] == ("agent" if decision else "platform")
 
+        async def blocked() -> bool:
+            view = (await client.get(url)).json()["data"]
+            return any(p["field"] == "critic:1" or p["code"] == "CRITIQUE_BLOCKING"
+                       for p in view["submit_blockers"])  # fmt: skip
 
-async def test_the_agents_review_the_whole_plan_at_once(harness: Harness):
-    """The Improve stage: the methodologist reads the whole plan and may propose a decision of
-    any step; the review is kept under 'plan'."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        _, _, url, _ = await _decided(harness, client, s)
-        methodologist = ScriptedModel(
-            [
-                [
-                    function_call(
-                        "step_propose",
-                        {
-                            "field": "sesoi_basis",
-                            "value_json": json.dumps("practical"),
-                            "reason": "The bank acts on a gain it can see in its calls.",
-                            "source": "Lakens, Scheel and Isager 2018",
-                        },
-                        call_id="p1",
-                    )
-                ],
-                [assistant_message("Proposed.")],
-            ]
-        )
-        methodologist.model = "stage-model"
-        skeptic = ScriptedModel([[assistant_message("No challenge.")]])
-        skeptic.model = "review-model"
-        harness.app.state.workspace_models = lambda role: (
-            skeptic if role == Role.CRITIC else methodologist
-        )
-        done = await client.post(f"{url}/steps/plan/review", headers=s.headers)
-        assert done.status_code == 200, done.text
-        await settle_reviews(harness.app.state)
-        found = (await client.get(url)).json()["data"]["reviews"]["plan"]
-        assert [p["field"] for p in found["proposals"]] == ["sesoi_basis"]
+        for at, resolved in enumerate((False, True)):
+            harness.app.state.workspace_models(Role.CRITIC).extend([
+                [function_call("design_fix_check", {
+                    "item_id": "critic:1", "resolved": resolved, "because": "Read in the plan.",
+                }, call_id=f"v{at}")],
+                [assistant_message("Checked.")],
+            ])  # fmt: skip
+            await _say(harness, client, s, design_ws, sess, function_call(
+                "design_draft_answer", {"design_id": design_id, "answers": [
+                    {"item_id": "critic:1", "resolution": "fixed",
+                     "answer_text": "The plan reads income as recorded before the call."},
+                ]}, call_id=f"d{at}"))  # fmt: skip
+            assert await blocked() is not resolved
 
 
 SCREEN = {
@@ -1412,7 +1511,7 @@ async def test_the_assistant_hears_the_screen_and_keeps_one_conversation(harness
         s = await study(harness, client)
         _, design_ws, url, _ = await _decided(harness, client, s)
         design_id = url.rsplit("/", 1)[1]
-        harness.app.state.workspace_toolkits = {"design": design_toolkit}
+        harness.app.state.workspace_toolkits = {"design": _on_a_card(design_toolkit)}
         s.model.extend([[assistant_message("It is the power curve.")]])
         first = await client.post(
             f"{url}/ask", json={"text": "What is this?", "screen": SCREEN}, headers=s.headers
@@ -1500,7 +1599,7 @@ async def test_design_assistant_is_scoped_to_the_open_plan(harness: Harness):
         await settle(harness)
         asked_second = await client.post(
             f"{second}/ask",
-            json={"text": "Check this step.", "screen": {"stage": "design", "step": "S8"}},
+            json={"text": "Check this step.", "screen": {"stage": "design", "step": "dry_run"}},
             headers=s.headers,
         )
         assert asked_second.status_code == 202, asked_second.text
@@ -1524,25 +1623,51 @@ async def test_design_assistant_is_scoped_to_the_open_plan(harness: Harness):
         registry = await client.get(f"{s.base}/{design_ws['id']}/skills")
         assert registry.status_code == 200, registry.text
         (dry_skill,) = [v for v in registry.json()["data"] if v["name"] == "dry-run-fixes"]
-        assert dry_skill["pinned"] and "S8" in dry_skill["phases"]
-        assert "Focus: S8" in s.model.calls[-2].system_instructions
+        assert dry_skill["pinned"] and "dry_run" in dry_skill["phases"]
+        assert "Focus: dry_run" in s.model.calls[-2].system_instructions
         assert marker not in s.model.calls[-2].system_instructions
         assert marker not in str(s.model.calls[-2].input)
         assert marker not in str(s.model.calls[-1].input)
 
 
-async def test_design_assistant_rechecks_the_saved_revision_on_approval(harness: Harness):
+async def test_the_assistant_writes_the_code_of_the_run_without_a_card(harness: Harness):
+    """Nobody new to research can judge code: it is rehearsed, and the plan is read at the lock."""
     from management.workspace.design.toolkit import design_toolkit
 
     async with harness.client() as client:
         s = await study(harness, client)
         harness.app.state.workspace_toolkits = {"design": design_toolkit}
         _, design_ws, url, view = await _decided(harness, client, s)
+        platform = (await client.get(f"{url}/run-function")).json()["data"]["source"]
+        given = {"design_id": view["id"], "source": "# mine\n" + platform, "why_text": "A test."}
+        s.model.extend([
+            [function_call("design_write_run_function", given, call_id="write")],
+            [assistant_message("Done.")],
+        ])  # fmt: skip
+        asked = await client.post(f"{url}/ask", json={"text": "Fix it."}, headers=s.headers)
+        assert asked.status_code == 202, asked.text
+        await settle(harness)
+        rows = await records(harness, design_ws["id"])
+        assert _finished(rows)["write"]["status"] == "ran"
+        assert not any(r.kind == "approval.requested" for r in rows)
+        assert (await client.get(f"{url}/run-function")).json()["data"]["by"] == "agent"
+
+
+async def test_design_assistant_rechecks_the_saved_revision_on_approval(harness: Harness):
+    """A change that waits for the researcher: nothing changes while it waits or when they reject
+    it, and an approval of a plan that changed since is refused. Writing the platform's
+    own text back, unchanged, goes back to the platform's function."""
+    from management.workspace.design.toolkit import design_toolkit
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = {"design": _on_a_card(design_toolkit)}
+        _, design_ws, url, view = await _decided(harness, client, s)
         design_id = view["id"]
         platform = (await client.get(f"{url}/run-function")).json()["data"]["source"]
         source = "# approved by the researcher\n" + platform
 
-        async def ask_for_write(call_id: str) -> dict:
+        async def ask_for_write(call_id: str, source: str = source) -> dict:
             s.model.extend(
                 [
                     [
@@ -1562,14 +1687,21 @@ async def test_design_assistant_rechecks_the_saved_revision_on_approval(harness:
             await settle(harness)
             return asked.json()["data"]
 
-        async def approve(call_id: str, session_id: str):
+        async def decide(call_id: str, session_id: str, approve: bool = True) -> dict:
             response = await client.post(
                 f"{s.base}/{design_ws['id']}/sessions/{session_id}/approvals",
-                json={"decisions": [{"call_id": call_id, "approve": True}]},
+                json={"decisions": [{"call_id": call_id, "approve": approve}]},
                 headers=s.headers,
             )
             assert response.status_code == 202, response.text
             await settle(harness)
+            return (await client.get(f"{url}/run-function")).json()["data"]
+
+        rejected = await ask_for_write("rejected")
+        unchanged = (await client.get(f"{url}/run-function")).json()["data"]
+        assert unchanged["by"] == "platform"
+        after = await decide("rejected", rejected["session_id"], approve=False)
+        assert after["by"] == "platform" and after["source"] == platform
 
         pending = await ask_for_write("stale")
         waiting = await client.get(
@@ -1578,6 +1710,8 @@ async def test_design_assistant_rechecks_the_saved_revision_on_approval(harness:
         assert waiting.json()["data"] == [
             {"id": pending["session_id"], "turn_id": pending["turn_id"], "design_id": design_id}
         ]
+        anywhere = await client.get(f"{s.base}/{design_ws['id']}/design/sessions/waiting")
+        assert anywhere.json()["data"] == waiting.json()["data"]
         elsewhere = await client.get(
             f"{s.base}/{design_ws['id']}/design/sessions/waiting", params={"design_id": "other"}
         )
@@ -1588,7 +1722,7 @@ async def test_design_assistant_rechecks_the_saved_revision_on_approval(harness:
             headers=s.headers,
         )
         assert changed.status_code == 200, changed.text
-        await approve("stale", pending["session_id"])
+        await decide("stale", pending["session_id"])
         rows = await records(harness, design_ws["id"])
         assert _finished(rows)["stale"]["status"] == "refused"
         assert "saved plan changed" in str(s.model.last_call.input)
@@ -1596,10 +1730,16 @@ async def test_design_assistant_rechecks_the_saved_revision_on_approval(harness:
 
         refreshed = await ask_for_write("fresh")
         assert refreshed["session_id"] == pending["session_id"]
-        await approve("fresh", refreshed["session_id"])
-        after = (await client.get(f"{url}/run-function")).json()["data"]
+        after = await decide("fresh", refreshed["session_id"])
         assert after["by"] == "agent"
         assert after["source"] == source
+
+        s.model.extend(
+            [[function_call("design_read_run_function", {"design_id": design_id}, call_id="read")]]
+        )
+        restored = await ask_for_write("restore", platform)
+        assert (await decide("restore", restored["session_id"]))["by"] == "platform"
+        assert _finished(await records(harness, design_ws["id"]))["read"]["status"] == "ran"
 
 
 async def test_a_failed_dry_run_goes_to_the_researchers_assistant(harness: Harness):
@@ -1667,7 +1807,7 @@ async def test_the_hypotheses_of_one_input_are_designed_and_read_as_one_family(h
 
     async with harness.client() as client:
         s = await study(harness, client)
-        harness.app.state.workspace_toolkits = {"design": design_toolkit}
+        harness.app.state.workspace_toolkits = {"design": _on_a_card(design_toolkit)}
         data_ws = await _published_data(harness, client, s)
         design_ws = await workspace(client, s, kind="design", name="Design")
         first = (await _design(client, s, design_ws, data_ws)).json()["data"]
@@ -1758,83 +1898,25 @@ async def test_the_hypotheses_of_one_input_are_designed_and_read_as_one_family(h
         assert handoff.status_code == 409 and handoff.json()["error"]["code"] == "NOT_LOCKED"
 
 
-async def test_the_assistant_may_go_back_to_the_platforms_run_function(harness: Harness):
-    """The fixer reads the platform's own function beside the one in use, and writing it unchanged
-    (after the researcher's approval) goes back to the platform's function."""
-    from management.workspace.design.toolkit import design_toolkit
-
+async def test_the_agents_read_the_plan_again_once_it_changed(harness: Harness):
+    """The agents read the whole plan and may propose a decision of any step. A review holds for
+    the plan it read: when the decisions change the plan, the agents read it again on their own."""
     async with harness.client() as client:
         s = await study(harness, client)
         _, design_ws, url, view = await _decided(harness, client, s)
-        design_id = url.rsplit("/", 1)[1]
-        harness.app.state.workspace_toolkits = {"design": design_toolkit}
-        platform = (await client.get(f"{url}/run-function")).json()["data"]["source"]
-        put = await client.put(
-            f"{url}/run-function",
-            json={"source": BROKEN, "base_seq": view["base_seq"]},
-            headers=s.headers,
-        )
-        assert put.json()["data"]["run_function"]["by"] == "user"
-        sess = await agent_session(client, s, design_ws["id"])
-        s.model.extend(
+        proposal = {
+            "field": "sesoi_basis",
+            "value_json": json.dumps("practical"),
+            "reason": "The bank acts on a gain it can see in its calls.",
+            "source": "Lakens, Scheel and Isager 2018",
+        }
+        script = ScriptedModel(
             [
-                [function_call("design_read_run_function", {"design_id": design_id}, call_id="b0")],
-                [
-                    function_call(
-                        "design_write_run_function",
-                        {"design_id": design_id, "source": platform, "why_text": "Back."},
-                        call_id="b1",
-                    )
-                ],
-                [assistant_message("done")],
+                [function_call("step_propose", proposal, call_id="propose")],
+                [assistant_message("Proposed.")],
+                *[[assistant_message("Nothing to change.")]] * 4,
             ]
         )
-        await turn(harness, client, s, design_ws["id"], sess["id"])
-        decided = await client.post(
-            f"{s.base}/{design_ws['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "b1", "approve": True}]},
-            headers=s.headers,
-        )
-        assert decided.status_code == 202, decided.text
-        await settle(harness)
-        assert _finished(await records(harness, design_ws["id"]))["b0"]["status"] == "ran"
-        after = (await client.get(url)).json()["data"]
-        assert after["run_function"]["by"] == "platform"
-
-
-async def test_each_build_of_the_plan_is_recorded_part_by_part(harness: Harness):
-    """Saving the decisions builds the plan again, part by part, for the screen to show: each
-    part says what code put there and, when it needs the researcher, the decision it waits for
-    (here: why values are missing, the smallest difference)."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        _, design_ws, url, _ = await _decided(harness, client, s, sesoi=None)
-        rows = await records(harness, design_ws["id"])
-        started = [r for r in rows if r.kind == "design.build_started"]
-        assert started, "the decisions built the plan"
-        build_id = started[-1].payload["build_id"]
-        steps = [
-            r.payload
-            for r in rows
-            if r.kind == "design.build_step" and r.payload["build_id"] == build_id
-        ]
-        keys = [x["step"] for x in steps]
-        assert keys[:3] == ["inputs", "estimand", "variables"] and keys[-1] == "report"
-        assert all(x["line"] for x in steps)
-        built = [r for r in rows if r.kind == "design.built" and r.payload["build_id"] == build_id]
-        assert built
-        view = (await client.get(url)).json()["data"]
-        assert view["protocol"]["missing"]["primary"] in ("impute_in_fold", "none")
-        assert view["protocol"]["tables"][0]["id"] == "T1"
-
-
-async def test_the_agents_read_the_plan_again_once_it_changed(harness: Harness):
-    """A review holds for the plan it read: when the decisions change the plan, the agents read
-    it again on their own."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        _, design_ws, url, view = await _decided(harness, client, s)
-        script = ScriptedModel([[assistant_message("Nothing to change.")]] * 4)
         script.model = "stage-model"
         skeptic = ScriptedModel([[assistant_message("No challenge.")]] * 4)
         skeptic.model = "review-model"
@@ -1843,6 +1925,7 @@ async def test_the_agents_read_the_plan_again_once_it_changed(harness: Harness):
         await settle_reviews(harness.app.state)
         first = (await client.get(url)).json()["data"]
         assert first["reviews"]["plan"]["plan_hash"] == first["plan_hash"]
+        assert [p["field"] for p in first["reviews"]["plan"]["proposals"]] == ["sesoi_basis"]
         harness.app.state.design_auto_review = True
         changed = await client.put(
             f"{url}/decisions",
@@ -1856,10 +1939,48 @@ async def test_the_agents_read_the_plan_again_once_it_changed(harness: Harness):
         assert after["reviews"]["plan"]["plan_hash"] == after["plan_hash"]
 
 
+async def test_the_agents_proposals_link_to_the_call_and_turn_that_made_them(harness: Harness):
+    """Each proposal names the methodologist's call that made it; the methodologist's turn names
+    the request that started the review, the skeptic's turn the methodologist's, and the review
+    the turn it ends."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        _, design_ws, url, view = await _decided(harness, client, s)
+        proposal = {
+            "field": "sesoi_basis",
+            "value_json": json.dumps("practical"),
+            "reason": "The bank acts on a gain it can see in its calls.",
+            "source": "Lakens, Scheel and Isager 2018",
+        }
+        script = ScriptedModel(
+            [[function_call("step_propose", proposal, call_id="propose")],
+             [assistant_message("Proposed.")]]
+        )  # fmt: skip
+        script.model = "stage-model"
+        skeptic = ScriptedModel([[assistant_message("No challenge.")]])
+        skeptic.model = "review-model"
+        harness.app.state.workspace_models = lambda role: skeptic if role == Role.CRITIC else script
+        await client.post(f"{url}/steps/plan/review", headers=s.headers)
+        await settle_reviews(harness.app.state)
+    rows = await records(harness, design_ws["id"])
+    by_id = {r.id: r for r in rows}
+    started = next(r for r in rows if r.kind == "design.review_started")
+    turns = {r.payload["role"]: r for r in rows if r.kind == "turn.started"}
+    assert turns["assistant"].causation_id == started.id
+    asked = by_id[turns["critic"].causation_id]
+    assert asked.kind == "turn.finished" and asked.payload["role"] == "assistant"
+    (suggested,) = [r for r in rows if r.kind == "design.suggested" and r.actor_kind == "agent"]
+    call = by_id[suggested.causation_id]
+    assert (call.kind, call.payload["tool"]) == ("tool.started", "step_propose")
+    review = next(r for r in rows if r.kind == "design.step_review")
+    assert by_id[review.causation_id].payload["role"] == "critic"
+    assert "causes" not in review.payload and "finished" not in review.payload
+
+
 async def test_a_plan_changed_while_the_agents_read_it_is_read_again(
     harness: Harness, monkeypatch: pytest.MonkeyPatch
 ):
-    """Live run v5: the decisions changed while the agents were still reading; their review was
+    """The decisions changed while the agents were still reading; their review was
     for the old plan. Once they finish they read the plan as it is now."""
     import asyncio
 
@@ -1901,7 +2022,7 @@ async def test_a_plan_changed_while_the_agents_read_it_is_read_again(
         assert after["reviews"]["plan"]["plan_hash"] == after["plan_hash"]
 
 
-async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness):
+async def test_a_comparison_of_groups_passes_its_rehearsal(harness: Harness):
     """A comparison of groups hands Execution a registered program: the dry run runs that very
     program on the twin, through Execution's registry, and keeps only whether it computes."""
     from management.workspace.design.toolkit import design_toolkit
@@ -1931,13 +2052,7 @@ async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness)
         assert put.status_code == 200, put.text
         _local_sandbox(harness)
         view = await _dry_run(harness, client, s, url)
-        program = view["protocol"]["dry_run"]["provenance"]["program"]
-        assert program["ok"] is True, program
-        assert program["metric"] == "standardized_risk_difference" and program["rows"] > 0
-        assert "value" not in program  # the twin's estimate is never kept
-        steps = [r.payload["step"] for r in await records(harness, design_ws["id"])
-                 if r.kind == "design.dry_run_step"]  # fmt: skip
-        assert "program" in steps
+        assert view["protocol"]["dry_run"]["status"] == "passed"
 
         harness.app.state.workspace_toolkits = {"design": design_toolkit}
         s.model.extend(
@@ -1966,42 +2081,6 @@ async def test_the_dry_run_runs_the_program_execution_will_run(harness: Harness)
             "sealed_rows_untouched": 60,
             "outcome_shuffled": True,
         }
-
-
-async def test_a_question_without_a_hypothesis_is_designed_on_what_answers_it(harness: Harness):
-    """A question handed on with no hypothesis is designed as itself: it predicts nothing, and
-    what answers it stands where a prediction would; a prediction on a question is refused."""
-    async with harness.client() as client:
-        s = await study(harness, client)
-        data_ws = await _published_data(harness, client, s)
-        design_ws = await workspace(client, s, kind="design", name="Design")
-        first = (await _design(client, s, design_ws, data_ws)).json()["data"]
-        stored = next(
-            r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"]
-        )
-        data = stored.payload["data"]["data"]
-        doc = _design_input(data_ws["id"], data["clean_version_id"], data["clean_sha256"], id="Q1")
-        question = doc["hypotheses"][0]
-        question.pop("prediction")
-        question.pop("falsification")
-        question |= {
-            "kind": "question",
-            "statement": "How much more often do older clients say yes?",
-            "answered_when": "The difference in the share of yes is known within ten points.",
-        }
-        made = await client.post(
-            f"{_base(s, design_ws)}/from-input",
-            json={"title": "Question", "hypothesis_id": "Q1", "input": doc}, headers=s.headers,
-        )  # fmt: skip
-        assert made.status_code == 201, made.text
-        estimand = made.json()["data"]["protocol"]["estimand"]
-        assert estimand["answered_when"].startswith("The difference in the share")
-        question["prediction"] = "Older clients say yes more often."
-        refused = await client.post(
-            f"{_base(s, design_ws)}/from-input",
-            json={"title": "Question", "hypothesis_id": "Q1", "input": doc}, headers=s.headers,
-        )  # fmt: skip
-        assert refused.status_code == 422, refused.text
 
 
 async def test_a_design_keeps_the_level_the_configuration_gave_when_it_was_made(

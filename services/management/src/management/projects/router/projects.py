@@ -7,7 +7,6 @@ from uuid import UUID
 import asyncpg
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -73,7 +72,6 @@ from management.projects.service import (
     require_invite_access,
 )
 from management.projects.settings_service import invite_ttl_hours
-from management.research.models import ResearchRun, active_run_filter
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -244,16 +242,6 @@ async def update_project(
     return ok(_project_item(project, membership), "Project updated")
 
 
-class ArchiveIn(BaseModel):
-    inflight: Literal["stop", "finish"] | None = Field(
-        default=None,
-        description="What happens to the project's runs still in progress: `stop` stops them "
-        "safely, `finish` lets them run to their end (they can still be paused or stopped). "
-        "Required when a run is in progress; without it the archive is refused with 422 "
-        "VALIDATION_FAILED, reason `M02.INFLIGHT_POLICY_REQUIRED`.",
-    )
-
-
 @router.post(
     "/{project_id}/archive",
     response_model=ApiResponse[ProjectItem],
@@ -263,26 +251,11 @@ class ArchiveIn(BaseModel):
 async def archive_project(
     project_id: UUID,
     request: Request,
-    body: ArchiveIn | None = None,
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[ProjectItem]:
     project, membership = await _manage_project(db, principal, project_id)
     if project.archived_at is None:
-        inflight = body.inflight if body else None
-        active = await db.scalar(
-            select(func.count())
-            .select_from(ResearchRun)
-            .where(ResearchRun.project_id == project_id, active_run_filter())
-        )
-        if active and inflight is None:
-            raise APIError(
-                422,
-                "VALIDATION_FAILED",
-                f"{active} run(s) of this project are in progress: say whether to stop them "
-                "(`inflight`: `stop`) or let them finish (`finish`).",
-                reason="M02.INFLIGHT_POLICY_REQUIRED",
-            )
         project.archived_at = datetime.now(UTC)
         record_audit(
             db,
@@ -292,7 +265,6 @@ async def archive_project(
             resource_id=project.id,
             project_id=project.id,
             request_id=getattr(request.state, "request_id", None),
-            details={"inflight": inflight, "runs_in_progress": active},
         )
         emit(
             db,
@@ -301,7 +273,6 @@ async def archive_project(
             project.id,
             project_id=project.id,
             state="archived",
-            inflight=inflight,
             by_user_id=str(principal.user.id),
         )
         await db.flush()
@@ -340,7 +311,7 @@ async def restore_project(
     "/{project_id}/complete",
     response_model=ApiResponse[ProjectItem],
     summary="Mark the project's research as completed",
-    description="Project Manager only. Refused while a run is in progress.",
+    description="Project Manager only.",
     responses=PROJECT_ERRORS,
 )
 async def complete_project(
@@ -352,14 +323,6 @@ async def complete_project(
     project, membership = await _manage_project(db, principal, project_id)
     ensure_writable_project(project)
     if project.status != "completed":
-        active = await db.scalar(
-            select(ResearchRun.id).where(
-                ResearchRun.project_id == project_id,
-                active_run_filter(),
-            )
-        )
-        if active is not None:
-            raise APIError(409, "RUN_ACTIVE", "Wait for the run in progress to finish first")
         project.status = "completed"
         record_audit(
             db,

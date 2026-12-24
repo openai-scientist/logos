@@ -32,9 +32,11 @@ import hashlib
 import io
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import pandas as pd
 from agents.sandbox import Manifest, SandboxRunConfig
@@ -71,6 +73,8 @@ logger = logging.getLogger(__name__)
 CRITIC = "critic"  # the role of the independent review (``logos_agent.Role.CRITIC``)
 FEATURES = "features.parquet"
 CLEAN = "clean.parquet"
+#: a command that holds its own code and needs no file an earlier command wrote
+SELF_CONTAINED = re.compile(r"\s*python3?\s+(-c\b|-\s*<<)")
 EXPLORATION = "exploration.csv"
 #: The same rows after the approved cleaning steps, loaded with it once there are any.
 CLEAN_EXPLORATION = "clean_exploration.csv"
@@ -81,6 +85,8 @@ UNDECLARED = (
     "the outcome is not declared: code would read it. Ask the researcher, then declare it "
     "(data_confirm_role with role outcome) or declare there is none (data_declare_no_outcome)"
 )
+#: The tables in each live container, by its session: what the runs in it can read.
+HELD: WeakKeyDictionary[Any, dict[str, str]] = WeakKeyDictionary()
 #: The check of the look a run that read the outcome is.
 RUN_LOOK = "agent_run"
 INSTRUCTIONS = (
@@ -89,8 +95,10 @@ INSTRUCTIONS = (
     "holds the table without the outcome; clean.parquet, when present, the same table after the "
     "approved steps of the recipe (the flags they add included); after the seal, "
     "data_load_outcome adds exploration.csv (the exploration rows with the outcome) and, once "
-    "steps are approved, clean_exploration.csv (the same rows cleaned). The sandbox has no "
-    "network. Your code must print one JSON object on its last line: cells "
+    "steps are approved, clean_exploration.csv (the same rows cleaned). Every run after that call "
+    "counts as having read the outcome, whatever file it opens, and is then no evidence for "
+    "cleaning or for the reading of a finding: run those first. The sandbox has no network. Your "
+    "code must print one JSON object on its last line: cells "
     "({'n': rows, 'mean': ...}) and summary statistics under their names, never rows or raw "
     "values; a field that breaks the disclosure policy (see exec_command) comes back as a "
     "placeholder with a reason_code and safe_alternative. Each call gives a run_id: cite it as "
@@ -104,8 +112,10 @@ OPEN_INSTRUCTIONS = (
     "approved steps of the recipe (the flags they add included); data_load_outcome adds "
     "exploration.csv with the outcome: after the seal the exploration rows, before it every row "
     "(a look before the seal makes a later seal late, so what rests on it stays exploratory), "
-    "and, once steps are approved, clean_exploration.csv, the same rows cleaned. The sandbox has "
-    "no network. You may see this Workspace's data: print what you need (rows, values, distinct "
+    "and, once steps are approved, clean_exploration.csv, the same rows cleaned. Every run after "
+    "that call counts as having read the outcome, whatever file it opens, and is then no evidence "
+    "for cleaning or for the reading of a finding: run those first. The sandbox has no network. "
+    "You may see this Workspace's data: print what you need (rows, values, distinct "
     "levels, errors) and read it; every run is recorded with what it showed. Each call gives a "
     "run_id: cite it as evidence when you add or reject a finding."
 )
@@ -227,6 +237,9 @@ class DataSandbox:
     min_cell: int
     outcome: str | None = None
     declared: bool = True
+    #: whether the tables after the recipe may enter: not in the critic's blind analysis, as they
+    #: are the assistant's work
+    clean: bool = True
     session: Any = field(default=None, repr=False)
     tables: dict[str, str] = field(default_factory=dict)
     # runs already made on these tables, by the hash of their call: a call that comes again, in
@@ -253,7 +266,7 @@ class DataSandbox:
         except KNOWN as error:
             raise Refused(str(error)) from error
 
-    def _id(self, core: str) -> str:
+    def _object_id(self, core: str) -> str:
         return object_id(core, self.context.workspace_id)
 
     @property
@@ -281,6 +294,7 @@ class DataSandbox:
                 exit_code=run.exit_code,
                 output=run.output,
                 reads_outcome=reads,
+                call_id=run.call_id,
             )
             if reads:
                 cleaning = service.cleaning(r)
@@ -289,10 +303,13 @@ class DataSandbox:
             return made
 
         made = await self._work(record)
-        return self._id(made.id)
+        return self._object_id(made.id)
 
     def bind(self, session: Any) -> None:
+        """A turn that goes on after the researcher's answer comes back to the same container:
+        the tables it holds are those put there before, the outcome's included."""
         self.session = session
+        self.tables = HELD.setdefault(session, self.tables)
 
     def sandbox(self) -> Sandbox:
         assert self.found is not None
@@ -339,7 +356,7 @@ class DataSandbox:
             reads_outcome=True,
             changes_data=False,
             decision=False,
-            words=["loaded", "clean"],
+            words=["loaded", "clean", "sealed_not_missing"],
             title="Load the outcome into the sandbox",
         )
         async def data_load_outcome() -> Result:
@@ -347,27 +364,36 @@ class DataSandbox:
             the exploration rows, before it every row. Each call is one look at the outcomes,
             recorded; a look before the seal makes a later seal late (its claims exploratory).
             Once cleaning steps are approved it adds clean_exploration.csv too, the same rows
-            after them: analyse that one, and call again after a new step."""
+            after them: analyse that one, and call again after a new step.
+            ``sealed_not_missing`` counts the rows sealed for the confirmation: they have an
+            outcome, it is only not shown yet, so it is never missing data nor a selected subset.
+            Every run after it counts as one that read the outcome, whatever it opens: measure
+            first what is to justify the cleaning of the other columns."""
             if self.session is None:
                 raise Refused(UNAVAILABLE)
 
-            def read(record: WorkspaceRecord) -> tuple[bytes, bytes | None]:
+            def read(record: WorkspaceRecord) -> tuple[bytes, bytes | None, int, int]:
                 cleaning = service.cleaning(record)
                 if cleaning.outcome is None:
                     raise CleaningError("no outcome is declared for this data version")
                 gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=self.unsealed)
                 rows = gate.exploration("agent_sandbox", cleaning.protected)
-                clean = clean_rows(cleaning, cleaning.head(), rows) if cleaning.recipe() else None
-                return _csv(rows), clean
+                clean = (
+                    clean_rows(cleaning, cleaning.head(), rows)
+                    if self.clean and cleaning.recipe() else None
+                )  # fmt: skip
+                return _csv(rows), clean, len(rows), len(cleaning.frame) - len(rows)
 
-            data, clean = await self._work(read)
+            data, clean, count, aside = await self._work(read)
             await self.session.write(Path(EXPLORATION), io.BytesIO(data))
             self.tables[EXPLORATION] = _sha(data)
-            loaded = {"loaded": {"n": data.count(b"\n") - 1}}
+            loaded = {"loaded": {"n": count}}
+            if aside:
+                loaded["sealed_not_missing"] = {"n": aside}
             if clean is not None:
                 await self.session.write(Path(CLEAN_EXPLORATION), io.BytesIO(clean))
                 self.tables[CLEAN_EXPLORATION] = _sha(clean)
-                loaded["clean"] = {"n": clean.count(b"\n") - 1}
+                loaded["clean"] = {"n": len(pd.read_csv(io.BytesIO(clean), usecols=[0]))}
             return Result(loaded)
 
         return data_load_outcome
@@ -401,22 +427,23 @@ class DataSandbox:
             run = await self._work(note)
             return Result(
                 {"status": UNAVAILABLE, "reason": NO_CODE_TEXT},
-                refs=[objects.ref("data.run", self._id(run.id), 1)],
+                refs=[objects.ref("data.run", self._object_id(run.id), 1)],
             )
 
         return exec_command
 
 
-async def data_sandbox(context, clean: bool = True) -> DataSandbox:
+async def data_sandbox(context, clean: bool = True, no_outcome: bool = False) -> DataSandbox:
     """The sandbox of a data Workspace's turn, from its latest data version; ``clean``: with the
-    table after the recipe (``features``)."""
+    table after the recipe (``features``). ``no_outcome``: the researcher just approved that there
+    is none, and the turn records it before its next step, so code may run."""
     loaded = await jobs_of(context.app_state).run(
         context.app_state,
         context.workspace_id,
         lambda record: features(record, clean),
         Actor("agent", context.user_id, f"{context.role}:{context.model}"),
     )
-    declared = loaded.get("declared", True)
+    declared = loaded.get("declared", True) or (no_outcome and loaded.get("outcome") is None)
     sandbox = DataSandbox(
         context=context,
         found=client_and_options(context.app_state) if declared else None,
@@ -425,14 +452,17 @@ async def data_sandbox(context, clean: bool = True) -> DataSandbox:
         files=loaded["files"],
         columns=loaded["columns"],
         min_cell=loaded["min_cell"],
+        clean=clean,
         outcome=loaded.get("outcome"),
     )
     # a run of this call on these tables is not made twice, in this turn or after an interrupted
     # one: the call hash finds it
     for run in loaded.get("runs") or []:
+        if not SELF_CONTAINED.match(run.command):
+            continue  # the files of an earlier turn's container are gone: it runs again
         key = call_key(json.dumps({"cmd": run.command}), sandbox.tables)
         sandbox.known[key] = {
-            "run_id": sandbox._id(run.id),
+            "run_id": sandbox._object_id(run.id),
             "execution_status": run.execution_status,
             "output_status": run.output_status,
             **({"output": run.output} if run.output is not None else {}),

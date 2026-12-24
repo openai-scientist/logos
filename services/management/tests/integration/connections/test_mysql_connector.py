@@ -16,7 +16,7 @@ from management.connections.connectors.values import to_text
 from tests.helpers.connections import tcp_server
 
 PASSWORD = "s3cret-value"
-OK = b"\x00\x00\x00\x02\x00\x00\x00"
+OK_PACKET = b"\x00\x00\x00\x02\x00\x00\x00"
 # What a server has to offer for the driver to sign in with a scrambled password.
 CAPABILITIES = (
     CLIENT.LONG_PASSWORD
@@ -91,7 +91,7 @@ class FakeServer:
         self,
         *,
         capabilities: int = CAPABILITIES,
-        answer: Callable[[bytes], bytes | list[bytes] | None] = lambda statement: OK,
+        answer: Callable[[bytes], bytes | list[bytes] | None] = lambda statement: OK_PACKET,
         delay: float = 0,
     ) -> None:
         self._capabilities = capabilities
@@ -118,7 +118,7 @@ class FakeServer:
         if first is None:
             return
         await asyncio.sleep(self._delay)
-        writer.write(packet(2, OK))
+        writer.write(packet(2, OK_PACKET))
         while (command := await read_packet(reader)) is not None:
             self.received.append(command)
             if command[:1] != b"\x03":
@@ -170,7 +170,7 @@ def query(sql: str) -> QuerySource:
 def test_what_the_server_says_about_the_statements_sent_ahead_is_not_passed_on(run, pool) -> None:
     async def scenario() -> None:
         refusal = b"\xff" + struct.pack("<H", 1064) + b"#42000" + b"no transactions here"
-        server = FakeServer(answer=lambda sql: refusal if sql.startswith(b"START") else OK)
+        server = FakeServer(answer=lambda sql: refusal if sql.startswith(b"START") else OK_PACKET)
         async with tcp_server(server) as port:
             assert await reason_and_message(connector(pool, port), query("SELECT 1")) == (
                 "query_failed",
@@ -201,7 +201,7 @@ def test_a_server_that_asks_for_a_local_file_is_not_given_it(run, pool) -> None:
     async def scenario() -> None:
         def asks_for_a_file(statement: bytes) -> bytes:
             # The reply a server gives to LOAD DATA LOCAL INFILE, sent here to a plain SELECT.
-            return b"\xfb/etc/hosts" if statement == b"SELECT secrets" else OK
+            return b"\xfb/etc/hosts" if statement == b"SELECT secrets" else OK_PACKET
 
         server = FakeServer(answer=asks_for_a_file)
         async with tcp_server(server) as port:

@@ -9,8 +9,7 @@ from management.core.errors import APIError
 logger = logging.getLogger(__name__)
 
 _COMPARE = re.compile(
-    r"\b(compar\w*|contrast\w*|versus|vs|similarities|differences|differ|"
-    r"so sánh|đối chiếu|khác nhau|giống nhau|điểm chung)\b",
+    r"\b(compar\w*|contrast\w*|versus|vs|similarities|differences|differ)\b",
     re.I,
 )
 _OVERVIEW = "Abstract introduction we propose model architecture method main results conclusion"
@@ -30,94 +29,56 @@ def is_comparison(question, ids):
     return len(ids) > 1 and bool(_COMPARE.search(question))
 
 
-def select_evidence(matches, overview, limit):
-    def heading(chunk):
-        return " ".join(chunk.get("headings") or []).casefold()
-
-    candidates = [
-        chunk
-        for chunk in overview + matches
-        if not re.search(r"\b(references|bibliography)\b", heading(chunk))
-    ]
-    selected = {}
-
-    def pick(pool, pattern=None):
-        for chunk in pool:
-            if chunk not in candidates or chunk["chunk_id"] in selected:
-                continue
-            if pattern and (
-                chunk.get("chunk_type") == "table" or not re.search(pattern, heading(chunk))
-            ):
-                continue
-            selected[chunk["chunk_id"]] = chunk
-            return
-
-    pick(candidates, r"abstract")
-    pick(candidates, r"introduction|background")
-    pick(candidates, r"architecture|method|approach|framework")
-    # The overview query also finds method sections named after the proposed system.
-    pick(candidates)
-    pick(matches)
-    pick(candidates, r"results|experiment|evaluation|findings|conclusion")
-    pick(candidates, r"limitations|discussion|conclusion")
-    for chunk in matches + overview:
-        if len(selected) >= limit:
-            break
-        pick([chunk])
-    return list(selected.values())[:limit]
-
-
 # Profiles and English expansions are search hints, never evidence.
 _DIMENSIONS = {
     "objective": (
-        r"objective|aim|purpose|goal|contribution|mục tiêu|đóng góp",
+        r"objective|aim|purpose|goal|contribution",
         "objective purpose contribution introduction",
         r"objective|purpose|aim|propos|contribution|introduc",
     ),
     "method": (
-        r"method|methodology|architecture|approach|model|phương pháp|kiến trúc|mô hình",
+        r"method|methodology|architecture|approach|model",
         "method architecture approach model",
         r"method|architecture|approach|model|encoder|decoder",
     ),
     "results": (
-        r"result|finding|performance|experiment|evaluation|kết quả|thực nghiệm|đánh giá",
+        r"result|finding|performance|experiment|evaluation",
         "experiment results evaluation findings",
         r"result|experiment|evaluation|performance|benchmark",
     ),
     "assumptions": (
-        r"assum(?:ption|e)|presuppos|giả định|giả thiết",
+        r"assum(?:ption|e)|presuppos",
         "assumptions assume require prerequisite hypothesis conditions",
         r"\b(?:assumptions?|we assume|assumes? that|presuppos\w*|prerequisite)\b",
     ),
     "limitations": (
-        r"limitation|weakness|future work|unresolved|giới hạn|hạn chế|chưa giải quyết",
+        r"limitation|weakness|future work|unresolved",
         "limitations drawback downside mismatch computational cost future work challenges",
         r"\b(?:limitations?|weakness(?:es)?|future work|unresolved|limited by|"
         r"downside|drawbacks?|mismatch)\b",
     ),
     "data": (
-        r"dataset|data|metric|dữ liệu|chỉ số|thước đo",
+        r"dataset|data|metric",
         "dataset data metric evaluation",
         r"dataset|data|metric|corpus|evaluation",
     ),
     "relations": (
-        r"relation|connection|similar|differ|compare|contrast|versus|so sánh|"
-        r"liên hệ|quan hệ|giống|khác|đối chiếu",
+        r"relation|connection|similar|differ|compare|contrast|versus",
         "architecture method relationship comparison",
         r"architecture|method|attention|model|framework",
     ),
     "contradictions": (
-        r"contradic|conflict|inconsisten|disagree|oppos|trái chiều|mâu thuẫn|bất đồng",
+        r"contradic|conflict|inconsisten|disagree|oppos",
         "contradict conflicting inconsistent contrast findings results conditions",
         r"\b(?:contradic\w*|conflict\w*|inconsisten\w*|contrast\w*|disagree\w*)\b",
     ),
     "concepts": (
-        r"knowledge (?:map|graph)|concept|relationship|sơ đồ|đồ thị|khái niệm|quan hệ",
+        r"knowledge (?:map|graph)|concept|relationship",
         "concept relationship definition framework",
         r"\b(?:defin\w*|consists? of|compos\w* of|based on|relat\w* to|connect\w* to)\b",
     ),
     "overview": (
-        r"overview|summari[sz]|about|nói gì|tóm tắt|tổng quan",
+        r"overview|summari[sz]|about",
         "abstract introduction conclusion main findings",
         r"abstract|introduction|conclusion|propos",
     ),
@@ -125,13 +86,10 @@ _DIMENSIONS = {
 _REFERENCE = re.compile(r"\b(references|bibliography)\b", re.I)
 _ORDINAL = re.compile(
     r"(?:\b(?:paper|article|study)\s*(?:number\s*)?(first|second|third|1st|2nd|3rd|[123])\b|"
-    r"\b(first|second|third|1st|2nd|3rd)\s+(?:paper|article|study|one)\b|"
-    r"\bbài(?: báo)?\s*(?:thứ\s*)?(nhất|hai|ba|[123])\b)",
+    r"\b(first|second|third|1st|2nd|3rd)\s+(?:paper|article|study|one)\b)",
     re.I,
 )
-_FOLLOWUP = re.compile(
-    r"\b(it|its|they|their|that|those|second|first|nó|đó|này|thứ hai|thứ nhất)\b", re.I
-)
+_FOLLOWUP = re.compile(r"\b(it|its|they|their|that|those|second|first)\b", re.I)
 
 
 def resolve_sources(question, ids):
@@ -141,15 +99,12 @@ def resolve_sources(question, ids):
         "first": 0,
         "1st": 0,
         "1": 0,
-        "nhất": 0,
         "second": 1,
         "2nd": 1,
         "2": 1,
-        "hai": 1,
         "third": 2,
         "3rd": 2,
         "3": 2,
-        "ba": 2,
     }
     matches = list(_ORDINAL.finditer(question))
     # Coordinated plural mentions refer to both papers, not just the last ordinal.
@@ -159,13 +114,6 @@ def resolve_sources(question, ids):
         question,
         re.I,
     )
-    if not coordinated:
-        coordinated = re.search(
-            r"\bbài(?: báo)?\s+thứ\s+(nhất|hai|ba|[123])\s+và\s+"
-            r"(?:bài(?: báo)?\s+)?thứ\s+(nhất|hai|ba|[123])\b",
-            question,
-            re.I,
-        )
     if coordinated:
         indices = [ordinal[x.lower()] for x in coordinated.groups()]
         if any(i >= len(files) for i in indices):
@@ -198,8 +146,7 @@ def _coverage(chunk, dimension):
 
 _STOPWORDS = frozenset(
     "what which where does do did how why the and for with from this that these those "
-    "paper papers study studies their describe explain compare show is are of in to a an "
-    "của những các bài báo gì như thế nào hãy cho biết và trong về một".split()
+    "paper papers study studies their describe explain compare show is are of in to a an".split()
 )
 
 
@@ -362,10 +309,10 @@ async def retrieve(http, project_id, ids, question, comparison, *, context="", p
     dimensions = _dimensions(question)
     generic_ordinal = bool(_ORDINAL.search(question)) and bool(
         re.fullmatch(
-            r"\s*(?:what about|and|how about|còn|vậy còn)?\s*"
-            r"(?:the\s+)?(?:paper|article|study|bài(?: báo)?)?\s*"
-            r"(?:thứ\s*)?(?:first|second|third|1st|2nd|3rd|nhất|hai|ba|[123])"
-            r"(?:\s+(?:paper|article|study|one))?(?:\s+thì sao)?\s*[?.!]*\s*",
+            r"\s*(?:what about|and|how about)?\s*"
+            r"(?:the\s+)?(?:paper|article|study)?\s*"
+            r"(?:first|second|third|1st|2nd|3rd|[123])"
+            r"(?:\s+(?:paper|article|study|one))?\s*[?.!]*\s*",
             question,
             re.I,
         )
@@ -376,8 +323,7 @@ async def retrieve(http, project_id, ids, question, comparison, *, context="", p
     query = query[:4000]
     allow_references = bool(
         re.search(
-            r"\b(?:list|show|which|what)\b.{0,40}\b(?:references|bibliography)\b|"
-            r"(?:danh sách|liệt kê|các)\s+tài liệu tham khảo",
+            r"\b(?:list|show|which|what)\b.{0,40}\b(?:references|bibliography)\b",
             question,
             re.I,
         )
@@ -409,17 +355,9 @@ async def retrieve(http, project_id, ids, question, comparison, *, context="", p
             candidates, dimensions, per_file, allow_references, question + " " + previous
         )
         missing = [d for d in dimensions if not any(_coverage(c, d) for c in selected)]
-        translated = bool(
-            re.search(
-                r"[ăâđêôơưáàảãạắằẳẵặấầẩẫậéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]",
-                question,
-                re.I,
-            )
-        )
         if (
             missing
             or comparison
-            or (translated and dimensions)
             or "method" in dimensions
             or "limitations" in dimensions
             or "assumptions" in dimensions

@@ -2,7 +2,122 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from uuid import UUID
+
+logger = logging.getLogger(__name__)
+
+GREET = (
+    "[platform] The approved Data package arrived. Read the pinned inputs and what was settled "
+    "before this Workspace. When they say what the "
+    "researcher wants to know, in their own words, frame the question from it and go on. When "
+    "they do not, ask the researcher only that: what they want to know, and what they would do "
+    "with the answer."
+)
+
+#: What it is told when the researcher chose the main question on the screen.
+CHOSEN = (
+    "[platform] The researcher chose the main question. Read it, then go on with the study up to "
+    "the handoff."
+)
+#: What it is told when the researcher asked to hand on and the platform refused.
+NOT_READY = (
+    "[platform] The researcher asked to hand the study on and it is not ready: {why}\nDo what is "
+    "missing, then ask them again with question_request_handoff."
+)
+HAND_ON = (
+    "The study is at the handoff and nothing is published yet. Do not end the turn: read "
+    "question_preview_handoff, repair what it refuses, then call question_request_handoff, which "
+    "waits for the researcher."
+)
+
+_starting: set[asyncio.Task] = set()
+
+
+def handing_on(app_state, workspace_id: UUID):
+    """What is left at the handoff: to ask the researcher, until the study is published."""
+
+    async def check() -> str | None:
+        from logos_question import phases
+
+        from management.workspace.models import Workspace
+        from management.workspace.question import store
+        from management.workspace.record import study_reads
+
+        async with study_reads(app_state, workspace_id) as db:
+            record = await store.load(db, await db.get(Workspace, workspace_id))
+        return None if phases.handed_of(record) is not None else HAND_ON
+
+    return check
+
+
+def received(app_state, workspace_id: UUID, user_id: UUID) -> None:
+    """Start the assistant once a package is accepted, so the researcher need not tell it to
+    begin."""
+    go_on(app_state, workspace_id, user_id, GREET)
+
+
+def go_on(app_state, workspace_id: UUID, user_id: UUID, text: str) -> None:
+    """Start a turn of the assistant on ``text``, unless one runs or waits already."""
+
+    async def begin() -> None:
+        try:
+            await _start(app_state, workspace_id, user_id, text)
+        except Exception as error:  # noqa: BLE001 - the researcher can still begin by hand
+            logger.warning("the question assistant did not start: %s", type(error).__name__)
+
+    task = asyncio.create_task(begin())
+    _starting.add(task)
+    task.add_done_callback(_starting.discard)
+
+
+async def finish_refused(app_state, workspace_id: UUID, user_id: UUID, error) -> None:
+    """The researcher asked to hand on too early: the assistant does what is missing. The refusal
+    stands, and says so only when the assistant did start."""
+    if error.code not in ("REVIEW_REQUIRED", "QUESTION_REFUSED"):
+        return
+    try:
+        started = await _start(
+            app_state, workspace_id, user_id, NOT_READY.format(why=error.message)
+        )
+    except Exception as failed:  # noqa: BLE001 - the refusal is what the researcher must read
+        logger.warning("the question assistant did not start: %s", type(failed).__name__)
+        return
+    if started:
+        error.message += (
+            " The assistant is doing what is missing and will ask you to hand on when it is ready."
+        )
+
+
+async def _start(app_state, workspace_id: UUID, user_id: UUID, text: str) -> bool:
+    """Whether a turn started: none does while the assistant works or waits."""
+    from logos_agent import Role
+    from sqlalchemy import select
+
+    from management.workspace.design.assistant import start
+    from management.workspace.models import AgentSession, Workspace
+    from management.workspace.record import study_writes
+
+    async with study_writes(app_state, workspace_id) as db:
+        workspace = await db.get(Workspace, workspace_id, with_for_update=True)
+        sessions = list(await db.scalars(
+            select(AgentSession).where(
+                AgentSession.workspace_id == workspace_id, AgentSession.role == Role.ASSISTANT,
+            ).order_by(AgentSession.created_at.desc())
+        ))  # fmt: skip
+        if any(s.status != "idle" for s in sessions):
+            return False
+        session = next((s for s in sessions if s.created_by == user_id), None)
+        if session is None:
+            session = AgentSession(
+                workspace_id=workspace_id, role=Role.ASSISTANT, status="idle", created_by=user_id
+            )
+            db.add(session)
+            await db.flush()
+    await start(app_state, workspace, session, user_id, text, title="Question")
+    return True
+
 
 #: The phase whose entry starts the independent review: the critique, where the research is
 #: complete, so the review runs while the agent repairs and is ready before the handoff.
@@ -13,9 +128,8 @@ BLIND_FROM = "hypothesis"
 
 
 def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
-    """Start the review in the background once the Workspace enters its last phase; in guided
-    mode it is held for the researcher (``ready``). Entering the hypotheses starts its blind
-    analysis ahead, which reads the brief alone."""
+    """Start the review in the background once the Workspace enters its last phase.
+    Entering the hypotheses starts its blind analysis ahead, which reads the brief alone."""
     if phase == BLIND_FROM:
         from management.workspace.question.critic import blind_ahead
 
@@ -23,22 +137,6 @@ def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
         return
     if phase != REVIEW_FROM:
         return
-    from management.workspace import final_review, ready
-
-    async def held_or_reviewed() -> None:
-        if await ready.guided(app_state, workspace_id):
-            await ready.hold(
-                app_state, workspace_id, "question.review",
-                "the independent review of the question, on its own model.",
-            )  # fmt: skip
-        else:
-            await _review(app_state, workspace_id, user_id)
-
-    final_review.background_of(app_state).start(workspace_id, held_or_reviewed)
-
-
-async def start_review(app_state, workspace_id: UUID, user_id: UUID, _argument: str) -> None:
-    """The researcher's go-on for the review held in guided mode: it starts in the background."""
     from management.workspace import final_review
 
     final_review.background_of(app_state).start(

@@ -11,22 +11,12 @@ CRITIQUE_FROM = "explore"
 
 async def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
     """Start the critique once the Workspace enters Explore; Verify starts it again only if the
-    recipe changed since (``only_if_needed``). In guided mode it is held for the researcher
-    (``ready``)."""
+    recipe changed since (``only_if_needed``). While a step waits for a decision, the last
+    decision starts it (``data_approve_step``)."""
     if phase != CRITIQUE_FROM:
         return
-    from management.workspace import ready
-
-    if await ready.guided(app_state, workspace_id):
-        await ready.hold(
-            app_state, workspace_id, "data.critique",
-            "the independent critique of the recipe, on its own model.",
-        )  # fmt: skip
-        return
-    await start_critique(app_state, workspace_id, user_id, "")
-
-
-async def start_critique(app_state, workspace_id: UUID, user_id: UUID, _argument: str) -> None:
     from management.workspace.data.critic import critics_of  # the critic reads the registry
 
-    critics_of(app_state).start(app_state, workspace_id, user_id, only_if_needed=True)
+    critics_of(app_state).start(
+        app_state, workspace_id, user_id, only_if_needed=True, once_decided=True
+    )

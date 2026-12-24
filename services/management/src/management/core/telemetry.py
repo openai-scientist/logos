@@ -66,9 +66,6 @@ CATALOGUE: dict[str, EventSpec] = {
         "rss_bytes",
         "queue_depth",
     ),
-    "research.run.started": _spec("info", "research run started", "api"),
-    "research.run.completed": _spec("info", "research run completed", "api"),
-    "research.run.failed": _spec("error", "research run failed", "api"),
     "provider.request.completed": _spec("info", "provider request completed", "provider", "model"),
     "provider.request.failed": _spec("warning", "provider request failed", "provider", "model"),
     "agent.turn.completed": _spec(

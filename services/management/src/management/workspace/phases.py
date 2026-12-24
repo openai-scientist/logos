@@ -7,9 +7,9 @@ for every kind: the progress, the preview of a move, the move itself (written on
 record, refused when the record moved on since it was read, or forward before the phase's
 minimum holds), the text the agent reads before each model call with the tools of other phases
 it refuses, and the agent's ``propose_phase_change``. Every move is proposed: a phase whose
-minimum holds is left when the agent judges its work done, never by code. A move forward with
-every exit condition held is done at once (the researcher is told and may move back); a move
-back, or one that leaves a condition open, waits for the researcher.
+minimum holds is left when the agent judges its work done, never by code. Every
+move is done at once and the researcher is told and may move back; what it leaves open is recorded
+and read at the handoff, where the PM reviews the work.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from logos_agent import PhaseNow, Refused, Result, ToolSpec, tool
 from logos_data.phase_plan import PhasePlan, Row
 from pydantic import BaseModel
 
-from management.workspace import kinds
+from management.workspace import kinds, settled
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, RecordMoved, study_reads
 
@@ -93,7 +93,11 @@ async def preview(
     plan, access = _declared(workspace)
     return await access(app_state, workspace, actor).run(
         lambda record, rows: plan.change(
-            _progress(plan, record, rows), to, reasons, plan.added(record)
+            _progress(plan, record, rows),
+            to,
+            reasons,
+            plan.added(record),
+            plan.finished(record),
         ),
         write=False,
     )
@@ -122,7 +126,9 @@ async def move(
             reasons=reasons,
         )  # fmt: skip
         if reached.moved is not None:
-            reached.moved(record, done, entered)
+            for left in plan.summaries(record):  # with the phases passed over by this move
+                if left.number == done.number:
+                    reached.moved(record, left, entered)
         return {"from": done.phase, "phase": entered.phase, "carried": done.carried,
                 "entered": entered.id}  # fmt: skip
 
@@ -178,28 +184,34 @@ def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitabl
 
         key, text = await reached.run(work, write=False)
         note = await reached.note() if reached.note is not None else ""
-        return PhaseNow(key, text + (f"\n\n{note}" if note else ""), plan.tools_refused(key))
+        async with study_reads(app_state, workspace_id) as db:
+            before = await settled.note(db, workspace)
+        return PhaseNow(
+            key, "\n\n".join(t for t in (text, note, before) if t), plan.tools_refused(key)
+        )
 
     return now
 
 
-#: What the model is told in auto mode when it ends a turn before the plan's last phase.
+#: What the model is told when it ends a turn before the plan's last phase.
 GO_ON = (
-    "Auto mode: the researcher handed you the whole walk and the study is in {phase}, before the "
+    "The researcher handed you the whole walk and the study is in {phase}, before the "
     "last phase. Do not end the turn: go on with the next open item of this phase (your "
     "instructions list them) or propose the next phase. End it only to wait for the researcher."
 )
 
 
-def going_on(mode: str | None, phase, last: str):
-    """The settle hook of a phased kind in auto mode: before ``last``, the model is told to go on
-    (``GO_ON``); None otherwise."""
+def going_on(phase, last: str, at_last=None):
+    """The settle hook of a phased kind: before ``last``, the model is told to go on
+    (``GO_ON``). In ``last``, what ``at_last`` says is left to do, if given; None otherwise."""
 
     async def check() -> str | None:
-        if mode != "auto":
-            return None
         now = await phase()
-        return None if now is None or now.key == last else GO_ON.format(phase=now.key)
+        if now is None:
+            return None
+        if now.key != last:
+            return GO_ON.format(phase=now.key)
+        return None if at_last is None else await at_last()
 
     return check
 
@@ -223,83 +235,30 @@ def toolkit(context) -> list[ToolSpec]:
         async with study_reads(context.app_state, context.workspace_id) as db:
             return await db.get(Workspace, context.workspace_id)
 
-    async def phase_preview(
-        to: str, summary: str = "", reason: str = "", open_reasons: list[OpenReason] | None = None
-    ) -> Result:
-        """What the approval card shows: the phase left and entered, the direction, the exit
-        conditions not met and what the move carries to the handoff, with the agent's reason
-        for each minimum condition it leaves open."""
-        try:
-            plan = await preview(
-                context.app_state, await workspace(), actor, to, _reasons(open_reasons)
-            )
-        except ValueError as error:
-            raise Refused(str(error)) from error
-        return _result(
-            {"from": plan["from"], "to": plan["to"],
-             "direction": "back" if plan["back"] else "forward", "open": plan["open"],
-             "carried": plan["carried"]}
-        )  # fmt: skip
-
-    async def approved_by_researcher(arguments) -> bool:
-        """Whether the move needs the researcher: back, or forward with a condition left open.
-        A move forward that leaves nothing open is the agent's, done at once and told."""
-        if kinds.kind_of(context.kind).approve_phase_moves:
-            return True
-        given = arguments.get("open_reasons") or []
-        try:
-            plan = await preview(
-                context.app_state, await workspace(), actor, str(arguments.get("to")),
-                _reasons([OpenReason.model_validate(r) for r in given]),
-            )  # fmt: skip
-        except ValueError:
-            return True
-        return bool(plan["back"] or plan["open"] or plan["carried"])
-
-    async def refused_move(arguments) -> str | None:
-        """Why moving to ``to`` would be refused (a minimum open with no reason, a phase
-        skipped): the call then runs at once and is refused, with no approval asked for a move
-        that cannot happen."""
-        given = arguments.get("open_reasons") or []
-        try:
-            await preview(
-                context.app_state, await workspace(), actor, str(arguments.get("to")),
-                _reasons([OpenReason.model_validate(r) for r in given]),
-            )  # fmt: skip
-        except ValueError as error:
-            return str(error)
-        return None
-
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=True,
-        title="Move to phase {to}",
-        preview=phase_preview,
-        refuses=refused_move,
-        waits=approved_by_researcher,
+        decision=False,
+        title="Go to the next step",
     )
     async def propose_phase_change(
         to: str, summary: str, reason: str = "", open_reasons: list[OpenReason] | None = None
     ) -> Result:
         """Propose moving the Workspace to the next phase (``to``: a phase key from your phase
         text) once the current phase's minimum holds, with a plain summary of what this phase
-        made and what stays open; or back to an earlier phase, with ``reason``. The phases are
-        done in order: a move forward past the next phase is refused, and so is one with a
-        minimum condition open, unless your phase text says a condition you cannot meet may be
-        left open: then give ``open_reasons``, one per such condition: its ``key`` and ``why``
-        (what was tried and what is missing). The researcher approves every change; each
-        condition not met is carried to the handoff as a limitation. A move forward with every
-        exit condition met is made at once, and the researcher is told; a move back or one that
-        leaves a condition open waits for their approval."""
-        arguments = {"to": to, "open_reasons": [r.model_dump() for r in open_reasons or []]}
-        if await approved_by_researcher(arguments):
-            who = f"{context.user_id} (proposed by agent:{context.role})"
-        else:
-            who = f"agent:{context.role}"
+        made and what stays open; or back to an earlier phase, with ``reason``. Move only when
+        the next work cannot be done where you are. Go back once for something new (a review, a
+        failed rehearsal, an answer), make every change it asks for, then go straight to the
+        phase that has to run again. The phases are done in order the first time; one done
+        before that still holds is not walked again. A move with an integrity condition open is
+        refused. Any other condition you cannot meet may be left open: say why in
+        ``open_reasons``, one per condition: its ``key`` and ``why`` (what was tried and what is
+        missing). The move is made at once and the researcher is told; each condition not met is
+        carried to the handoff as a limitation."""
         try:
             moved = await move(
-                context.app_state, await workspace(), actor, to, by=who, summary=summary,
+                context.app_state, await workspace(), actor, to,
+                by=f"agent:{context.role}", summary=summary,
                 reason=reason or None, reasons=_reasons(open_reasons),
             )  # fmt: skip
         except (ValueError, RecordMoved) as error:

@@ -88,8 +88,8 @@ def release_view(body: dict[str, Any] | None) -> dict[str, Any] | None:
         "notes": body.get("notes"),
         "includes_drafts": body.get("includesDrafts"),
         "content_hash": body.get("contentHash"),
-        # The bank commit the Worker was built from: parity cases are tied to it (logos spec 11,
-        # WB-915). None from a bank that does not say.
+        # The bank commit the Worker was built from: parity cases are tied to it.
+        # None from a bank that does not say.
         "bank_commit": body.get("bankCommit"),
     }
 

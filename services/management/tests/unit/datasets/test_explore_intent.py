@@ -12,7 +12,7 @@ def test_ordinary_questions_are_answers(question):
 
 @pytest.mark.parametrize(
     "question",
-    ["Create a detailed report on sales", "Hãy tạo báo cáo về doanh thu", "write a report"],
+    ["Create a detailed report on sales", "write a report"],
 )
 def test_explicit_report_commands(question):
     assert classify(question, "data")["intent"] == "report"

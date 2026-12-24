@@ -7,7 +7,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.run_scope import assigned_runs
 from management.access.service import require_project_access
 from management.authority.models import (
     KINDS,
@@ -34,7 +33,6 @@ from management.core.sessions import (
 )
 from management.db.session import get_db
 from management.projects.models import Project, ProjectMembership
-from management.research.models import ResearchRun
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["authority"])
 
@@ -218,11 +216,7 @@ async def list_approvals(
     _, membership = await require_project_access(db, principal, project_id)
     query = select(ApprovalRequest).where(ApprovalRequest.project_id == project_id)
     if membership.role_code == ProjectRole.REVIEWER:
-        # A Reviewer sees the requests of the runs they were asked to review, nothing else.
-        runs = [str(run_id) for run_id in await db.scalars(assigned_runs(principal.user.id))]
-        query = query.where(
-            ApprovalRequest.subject_type == "research_run", ApprovalRequest.subject_id.in_(runs)
-        )
+        return ok([])  # no request is a Reviewer's to decide
     if state == "open":
         query = query.where(ApprovalRequest.state.in_(OPEN_STATES))
     elif state == "closed":
@@ -342,18 +336,15 @@ async def verify_authority_receipt(
 
 
 inbox_router = APIRouter(tags=["authority"])
-#: Members who answer a run's gates.
-ANSWERING_ROLES = frozenset({str(ProjectRole.MANAGER), str(ProjectRole.RESEARCHER)})
 
 
 class InboxItem(BaseModel):
-    kind: Literal["vote", "revise", "answer_gate"] = Field(
+    kind: Literal["vote", "revise"] = Field(
         description="vote: a request waits for your vote. revise: your request came back with "
-        "changes asked. answer_gate: a run of the project waits for a researcher's answer."
+        "changes asked."
     )
     project_id: str
     project_name: str
-    run_id: str | None = None
     approval: ApprovalItem | None = None
     since: datetime
 
@@ -410,21 +401,5 @@ async def my_inbox(
             )
             for (kind, request), approval in zip(mine, approvals, strict=True)
         )
-        answering = [pid for pid, role in role_of.items() if role in ANSWERING_ROLES]
-        runs = await db.execute(
-            select(ResearchRun.id, ResearchRun.project_id, ResearchRun.updated_at).where(
-                ResearchRun.project_id.in_(answering), ResearchRun.status == "awaiting_review"
-            )
-        )
-        for run_id, project_id, updated_at in runs:
-            items.append(
-                InboxItem(
-                    kind="answer_gate",
-                    project_id=str(project_id),
-                    project_name=name_of[project_id],
-                    run_id=str(run_id),
-                    since=updated_at,
-                )
-            )
     items.sort(key=lambda item: item.since)
     return ok(items)

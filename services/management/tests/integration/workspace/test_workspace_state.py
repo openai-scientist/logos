@@ -126,7 +126,7 @@ async def _scenario(harness, client, s) -> tuple[dict, str]:
     )  # fmt: skip
     assert proposed.status_code == 201, proposed.text
     step_id = proposed.json()["data"]["steps"][-1]["id"]
-    approved = await approve_step(harness, client, s, ws, step_id, reason="đúng")
+    approved = await approve_step(harness, client, s, ws, step_id, reason="right")
     assert approved.status_code in (200, 201), approved.text
     jobs, workspace_id = jobs_of(harness.app.state), UUID(ws["id"])
     await jobs.run(
@@ -136,7 +136,7 @@ async def _scenario(harness, client, s) -> tuple[dict, str]:
     (now,) = [p for p in rows if p["current"]]
     to = rows[now["phase"] + 1]["key"]
     moved = await client.post(
-        phases_url(base), json={"to": to, "summary": "đã chọn dữ liệu"}, headers=s.headers
+        phases_url(base), json={"to": to, "summary": "the data are chosen"}, headers=s.headers
     )
     assert moved.status_code == 201, moved.text
     return ws, base

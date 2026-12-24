@@ -37,7 +37,7 @@ def test_each_claim_says_its_type_its_check_and_whether_it_rests_on_old_data():
     r.append(_finding(new, "own_check", source="agent", statistics={"mean": 1.5},
                       based_on=[new.id, proof.id]))  # fmt: skip
     r.append(_finding(new, "bare_claim", source="agent"))
-    r.append(ColumnMeaning(column="age", meaning="tuổi", role="measure", proposed_by="agent",
+    r.append(ColumnMeaning(column="age", meaning="age, years", role="measure", proposed_by="agent",
                            based_on=[new.id]))  # fmt: skip
     run = r.append(Run(command="python a.py", tables={"t.parquet": "abc"}, image="img",
                        execution_status="succeeded", output_status="shown",

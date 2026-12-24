@@ -40,7 +40,7 @@ from management.core.sessions import (
     require_active_principal,
 )
 from management.db.session import get_db
-from management.workspace.configuration import follow_mode
+from management.workspace.access import workspace_in
 from management.workspace.models import Workspace
 from management.workspace.runs import open_run
 
@@ -242,10 +242,6 @@ async def _publish(
         )
         await db.flush()
     shown = await view(db, place)
-    if "agent.mode" in changes:  # the mode holds at once: running turns follow it, once written
-        under = await place.under(db)
-        await db.commit()
-        await follow_mode(request.app.state, under)
     return shown
 
 
@@ -282,7 +278,7 @@ async def _rollback(
 ) -> ConfigurationView:
     target = None
     if body.to_version:
-        target = await store.at(db, place.scope, place.scope_id, body.to_version)
+        target = await store.version_of(db, place.scope, place.scope_id, body.to_version)
         if target is None:
             raise APIError(404, "NOT_FOUND", "This configuration version does not exist")
     wanted = resolve.chosen(target)
@@ -305,10 +301,7 @@ async def _workspace(
     db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, **needs
 ) -> Place:
     await _project(db, principal, project_id, **needs)
-    workspace = await db.get(Workspace, workspace_id)
-    if workspace is None or workspace.project_id != project_id:
-        raise APIError(404, "NOT_FOUND", "Workspace was not found")
-    return Place(project_id, workspace)
+    return Place(project_id, await workspace_in(db, project_id, workspace_id))
 
 
 # ---- the Platform ------------------------------------------------------------------------------

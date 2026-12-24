@@ -19,18 +19,13 @@ def markdown_of(statement: dict) -> str:
 
 
 @pytest.mark.asyncio
-async def test_the_privacy_route_answers_without_sign_in(harness: Harness) -> None:
-    async with AsyncClient(transport=harness.transport, base_url=ORIGIN) as anonymous:
-        response = await anonymous.get(PRIVACY)
-    assert response.status_code == 200, response.text
-
-
-@pytest.mark.asyncio
 async def test_the_statement_names_what_leaves_and_where_it_goes(harness: Harness) -> None:
     async with AsyncClient(transport=harness.transport, base_url=ORIGIN) as anonymous:
-        statement = (await anonymous.get(PRIVACY)).json()["data"]
+        response = await anonymous.get(PRIVACY)
+    assert response.status_code == 200, response.text  # no sign-in is needed
+    statement = response.json()["data"]
     text = markdown_of(statement)
-    for named in ("Column names", "Level labels", "Aggregates", "research case", "Literature"):
+    for named in ("Column names", "Level labels", "Aggregates", "research context", "Literature"):
         assert named in text
     for service in ("Resend", "Cloudflare R2", "model gateway", "Dataset repositories"):
         assert service in text

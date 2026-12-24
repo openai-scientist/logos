@@ -4,29 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import os
 from typing import Any
 from uuid import UUID
 
 from logos_agent import Skill
 from sqlalchemy import select
 
+from management.core import ablation
 from management.core.errors import APIError
 from management.skills import service as skills
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_writes
 
-SKILLS_ENV = "LOGOS_AGENT_SKILLS"
 SKILL_READ = "skill.read"
 SKILL_UPGRADE_OFFERED = "skill.upgrade_offered"
 SKILL_UPGRADED = "skill.upgraded"
-
-
-def skills_off(app_state) -> bool:
-    """The ablation of the value bench: ``app.state.workspace_skills`` is False, or
-    ``LOGOS_AGENT_SKILLS=off``. The agents then read no Skill."""
-    chosen = getattr(app_state, "workspace_skills", None)
-    return chosen is False or (chosen is None and os.environ.get(SKILLS_ENV, "").lower() == "off")
 
 
 async def ensure_seeded(app_state) -> None:
@@ -151,16 +143,15 @@ class WorkspaceSkills:
 async def skill_source(
     app_state, workspace: Workspace, actor: Actor, *, platform_only: bool = False
 ) -> WorkspaceSkills | None:
-    """The Skills a Workspace's agent reads, from the Registry; None under the ablation."""
-    if skills_off(app_state):
+    """The Skills a Workspace's agent reads, from the Registry; None under the bench's
+    ``no_skills`` ablation: the agent then has no index, no Skill tools and no phase Skills."""
+    if ablation.is_off(ablation.NO_SKILLS):
         return None
     found = await skill_entries(app_state, workspace, platform_only=platform_only)
     return WorkspaceSkills(app_state, workspace, actor, found, platform=platform_only)
 
 
 async def list_skills(app_state, workspace: Workspace) -> list[dict[str, Any]]:
-    if skills_off(app_state):
-        return []
     return [
         {**entry.item(), "phases": list(entry.phases)}
         for entry in await skill_entries(app_state, workspace)

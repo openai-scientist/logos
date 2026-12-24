@@ -17,7 +17,7 @@ from tests.integration.workspace.helpers import agent_session, records, study, w
 
 STUDY_A = (
     "Study A. Median income explains most of the variation in median house value. "
-    "Giá nhà tăng theo thu nhập."
+    "Le café monte avec le revenu."
 )
 
 
@@ -51,12 +51,17 @@ async def _upload(client, s, name: str, data: bytes, kind: str) -> dict:
 async def test_the_manifest_says_what_each_document_holds_and_reads_never_cut_in_silence(
     harness: Harness,
 ):
+    decoding = "The outcome is y: 1 when the customer renewed, else 0."
+    documentation = f"# renew\n\nEach row is one customer, observed once.\n{decoding}\n"
     async with harness.client() as client:
         s = await study(harness, client)
+        described = await _upload(
+            client, s, "documentation.md", documentation.encode(), "text/markdown"
+        )
         await _upload(client, s, "study_a.txt", STUDY_A.encode(), "text/plain")
         await _upload(client, s, "scan.pdf", _blank_pdf(2), "application/pdf")
         await _upload(client, s, "table.csv", b"a,b\n1,2\n", "text/csv")
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
         sess = await agent_session(client, s, ws["id"])
         manifest = await engine.assemble(harness.app.state, UUID(ws["id"]))
         by_title = {i.title: i for i in manifest.items}
@@ -72,7 +77,11 @@ async def test_the_manifest_says_what_each_document_holds_and_reads_never_cut_in
         read = await tools["context_read"].fn(item_id=by_title["study_a.txt"].id)
         assert "Median income" in read.data["text"]
         assert read.data["more"].startswith("no") and read.data["next_page"] == {"n": 0}
-        found = await tools["context_search"].fn(query="gia nha")  # accents folded
+        # a Markdown file of the project is a document too, under the file's own hash
+        item_id = f"doc:{described['sha256'][:12]}"
+        assert by_title["documentation.md"].id == item_id
+        assert decoding in (await tools["context_read"].fn(item_id=item_id)).data["text"]
+        found = await tools["context_search"].fn(query="le cafe")  # accents folded
         assert found.data["matches"] == {"n": 1}
 
         async with study_reads(harness.app.state) as db:
@@ -88,33 +97,17 @@ async def test_the_manifest_says_what_each_document_holds_and_reads_never_cut_in
         for r in await records(harness, ws["id"])
         if r.kind == engine.EXTRACTED
     }
-    assert len([r for r in await records(harness, ws["id"]) if r.kind == engine.EXTRACTED]) == 2
+    assert len([r for r in await records(harness, ws["id"]) if r.kind == engine.EXTRACTED]) == 3
     assert extracted["study_a.txt"]["unreadable"] == []
     assert [u["page"] for u in extracted["scan.pdf"]["unreadable"]] == [1, 2]
     assert "no text" in extracted["scan.pdf"]["unreadable"][0]["reason"]
-
-
-async def test_a_markdown_documentation_of_the_project_is_read_with_its_file(harness: Harness):
-    """The table's documentation, a Markdown file of the project: the question agent finds it in
-    its manifest and reads the sentence that decodes the outcome, under the file's own id."""
-    decoding = "The outcome is y: 1 when the customer renewed, else 0."
-    text = f"# renew\n\nEach row is one customer, observed once.\n{decoding}\n"
-    async with harness.client() as client:
-        s = await study(harness, client)
-        uploaded = await _upload(client, s, "documentation.md", text.encode(), "text/markdown")
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
-    tools = {t.name: t for t in engine.context_toolkit(SimpleContext(harness, ws["id"]))}
-    listed = (await tools["context_index"].fn()).data["items"]
-    (item_id,) = [i for i, row in listed.items() if row["label"].startswith("documentation.md")]
-    assert item_id == f"doc:{uploaded['sha256'][:12]}"  # the file, by its hash
-    assert decoding in (await tools["context_read"].fn(item_id=item_id)).data["text"]
 
 
 async def test_an_input_with_a_newer_version_is_stale_in_the_manifest(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         data = await workspace(client, s, kind="data", name="data")
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
     data_id, ws_id = UUID(data["id"]), UUID(ws["id"])
     async with harness.factory() as db:
         for version in (1, 2):
@@ -136,7 +129,7 @@ async def test_an_input_with_a_newer_version_is_stale_in_the_manifest(harness: H
 async def test_a_decision_of_the_manifest_is_read_whole_with_its_answer(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
     async with harness.factory() as db:
         await append_record(
             db, UUID(ws["id"]), kind="ask.resolved",

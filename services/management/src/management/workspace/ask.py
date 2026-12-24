@@ -28,8 +28,10 @@ from uuid import UUID
 from logos_agent import Option, Refused, answer_of, questions
 from logos_agent.questions import Context
 from logos_agent.questions import refusal as _refusal
+from pydantic import ValidationError
 from sqlalchemy import select
 
+from management.workspace import show
 from management.workspace.models import StudyRecord
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -68,6 +70,8 @@ class Asked:
     blocks: list[str] = field(default_factory=list)
     detail: str | None = None
     follows_check: str | None = None
+    picture: questions.Picture | None = None
+    pick: questions.Pick = "one"
     #: what a Workspace kind keeps with its question (the question Workspace: its stop)
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -79,6 +83,8 @@ class Asked:
             "options": [o.model_dump() for o in self.options],
             "explanation": self.explanation,
             "detail": self.detail,
+            "picture": self.picture.model_dump() if self.picture else None,
+            "pick": self.pick,
         }
 
 
@@ -175,11 +181,29 @@ def asks_for(app_state, workspace_id: UUID, plan: AskPlan):
         problem = plan.problem(arguments)
         if problem is not None:
             return problem
+        try:
+            problem = await shown_problem(arguments)
+        except ValidationError as error:
+            wrong = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in error.errors())
+            return _refusal("card_not_readable", f"picture or evidence is not well formed: {wrong}")
+        if problem is not None:
+            return problem
         given = await answer_given(app_state, workspace_id, str(arguments.get("question")))
         if given is not None:
             return _refusal(
                 "already_answered", "the researcher answered this already", answer=given
             )
+        return None
+
+    async def shown_problem(arguments: dict[str, Any]) -> str | None:
+        problem = await show.picture_problem(app_state, workspace_id, arguments.get("picture"))
+        if problem is not None:
+            return _refusal("picture_not_measured", problem)
+        context = arguments.get("context")
+        for one in (context.get("evidence") if isinstance(context, dict) else None) or []:
+            problem = await show.evidence_problem(app_state, workspace_id, one)
+            if problem is not None:
+                return _refusal("evidence_not_recorded", problem)
         return None
 
     return check
@@ -213,8 +237,8 @@ async def open_questions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
 
 #: What the model is told when it ends a turn after the researcher asked back, not asking again.
 ASK_AGAIN = (
-    "The researcher asked back about your question: {question}. Answer them in plain words and "
-    "ask your question again now with ask_researcher, in new words; do not end the turn before."
+    "The researcher asked back about your question: {question}. Answer them and ask your question "
+    "again now with ask_researcher, in new words; do not end the turn before."
 )
 
 
@@ -332,7 +356,7 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
         raise Refused(problem or "the researcher gave no answer")
     response, text = given["response"], str(given.get("text") or "")
     if response == "clarify":
-        again = "answer the researcher's question in plain words, then ask your question again"
+        again = "answer the researcher's question, then ask your question again"
         await note(CLARIFIED, f"You asked back: {text}", question=asked.question, clarify=text)
         return Answered(
             "clarify", text, {"response": "clarify", "clarify": text, "next": again},
@@ -374,5 +398,5 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
         # the researcher's own words keep what the agent does with them, the check comes after
         given = made.data.get("next")
         made.data |= {"check": state, "next": f"{given}; {later}" if given else later}
-        made.words += [state, later]
+        made.words += [state, made.data["next"]]
     return made

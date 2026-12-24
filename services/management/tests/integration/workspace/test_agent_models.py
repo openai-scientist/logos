@@ -69,12 +69,11 @@ async def _allow(harness: Harness, *models: str, critic=()) -> None:
         await db.commit()
 
 
-@pytest.mark.parametrize("kind", ["data", "question", "design", "execution"])
-async def test_every_kind_takes_the_stage_model_and_its_critic_the_review_model(
-    harness: Harness, kind
+async def test_an_assistant_takes_the_stage_model_and_its_critic_the_review_model(
+    harness: Harness,
 ):
     async with harness.client() as client:
-        _, ws = await _opened(harness, client, kind)
+        _, ws = await _opened(harness, client)
     await profiles(harness)
     state, workspace_id = harness.app.state, UUID(ws["id"])
     assistant = await model_config(state, workspace_id, Role.ASSISTANT)

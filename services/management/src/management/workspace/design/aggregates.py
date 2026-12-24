@@ -1,4 +1,4 @@
-"""The counts and spreads step 6 reads, and what the analysis plan reports before any result
+"""The counts and spreads the power step reads, and what the analysis plan reports before any result
 (the share missing of each column it reads, the balance of the two groups on what it adjusts for,
 the levels of each categorical column a model fits), computed on the data host and kept in the
 design Workspace's record (``design.aggregates``).
@@ -6,8 +6,11 @@ design Workspace's record (``design.aggregates``).
 Nothing here reads the relation the design tests: the size of each group is counted on the rows
 the design will answer on (the group columns only), and the spread or the share of the outcome is
 read on the exploration rows alone, pooled over both groups, never on the sealed part. So a blind
-analysis stays blind and the sealed rows stay unread. The record holds counts and two numbers,
-never a row."""
+analysis stays blind and the sealed rows stay unread. The record holds counts, the spread or
+share, and for a continuous outcome up to 400 quantiles of it (pooled, no group, no other column):
+the power of a comparison of two means is simulated from that shape. On few exploration rows
+those quantiles are nearly every outcome value, though never tied to a row; the plan keeps only
+their hash and a summary."""
 
 from __future__ import annotations
 
@@ -19,6 +22,7 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
+from logos_dataset.steps import cell_key
 from logos_design.model import Protocol, RowFilter
 
 from management.core.errors import APIError
@@ -50,7 +54,7 @@ def key_of(protocol: Protocol) -> str | None:
         "groups": None if d.groups is None else d.groups.model_dump(mode="json"),
         "part": protocol.strategy.part if protocol.strategy is not None else protocol.level,
         "columns": sorted(set(protocol.features) | set(protocol.adjust_for)),
-        "version": 2,
+        "version": 4,
     }
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
@@ -107,16 +111,27 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
     values = explore[outcome]
     binary = protocol.data.outcome_kind == "binary"
     if binary:
-        positive = protocol.data.positive_class
+        # the class is written as text, the column may hold numbers: both compared as one key
+        positive = cell_key(protocol.data.positive_class)
         known = values.dropna()
-        share = float((known == positive).mean()) if len(known) else None
+        share = float((known.map(cell_key) == positive).mean()) if len(known) else None
         if share is not None:
             found["p_a"] = found["p_b"] = round(share, 6)
+            found["share_rows"] = int(len(known))
     else:
         numbers = pd.to_numeric(values, errors="coerce").dropna()
         if len(numbers) >= 2:
             found["sd"] = round(float(numbers.std(ddof=1)), 6)
-    if protocol.question_type == "compare_groups" and d.groups is not None:
+            # the shape of the outcome alone (pooled, no relation): the power of a comparison
+            # of two means is simulated from it, so a skew is not hidden by its spread
+            k = min(len(numbers), 400)
+            levels = (np.arange(k) + 0.5) / k
+            found["outcome_quantiles"] = _shaped(numbers.quantile(levels).to_numpy(), found["sd"])
+            found["share_rows"] = int(len(numbers))  # the rows the shape was read on
+    sides = [*d.groups.a, *d.groups.b] if d.groups is not None else []
+    if any(f.column == outcome for f in sides):
+        pass  # groups cut by the outcome: counting them would read it on the sealed rows
+    elif protocol.question_type == "compare_groups" and d.groups is not None:
         # on the sealed part not even the presence of the outcome is read
         has_outcome = (
             np.ones(len(answered), dtype=bool)
@@ -134,11 +149,19 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
     return found
 
 
+def _shaped(quantiles: np.ndarray, sd: float) -> list[float]:
+    """Midpoint quantiles of few rows pull the tails in (10 normal rows: a spread of 0.79 where
+    the rows give 0.95): they are scaled around their mean to the spread of the rows (ddof 1)."""
+    mean, spread = float(quantiles.mean()), float(quantiles.std(ddof=1))
+    scaled = mean + (quantiles - mean) * (sd / spread) if spread > 0 else quantiles
+    return [round(float(v), 6) for v in scaled]
+
+
 def _categorical(series: pd.Series) -> bool:
     return not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series)
 
 
-def _smd(a: pd.Series, b: pd.Series) -> tuple[float | None, str, str]:
+def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | None, str, str]:
     """The standardized mean difference of one column between two groups (Austin 2009): of the
     mean for a number; for a category, the largest over its levels' shares."""
     a, b = a.dropna(), b.dropna()
@@ -153,12 +176,15 @@ def _smd(a: pd.Series, b: pd.Series) -> tuple[float | None, str, str]:
             if abs(value) >= abs(largest):
                 largest, label = value, (f"{level}: {pa:.0%}", f"{level}: {pb:.0%}")
         return round(largest, 4), label[0], label[1]
-    na, nb = pd.to_numeric(a, errors="coerce").dropna(), pd.to_numeric(b, errors="coerce").dropna()
-    spread = np.sqrt((na.var(ddof=1) + nb.var(ddof=1)) / 2)
-    value = 0.0 if not spread else (na.mean() - nb.mean()) / spread
+    not_applicable, nb = (
+        pd.to_numeric(a, errors="coerce").dropna(),
+        pd.to_numeric(b, errors="coerce").dropna(),
+    )
+    spread = np.sqrt((not_applicable.var(ddof=1) + nb.var(ddof=1)) / 2)
+    value = 0.0 if not spread else (not_applicable.mean() - nb.mean()) / spread
     return (
         round(float(value), 4),
-        f"{na.mean():.3g} (SD {na.std(ddof=1):.3g})",
+        f"{not_applicable.mean():.3g} (SD {not_applicable.std(ddof=1):.3g})",
         f"{nb.mean():.3g} (SD {nb.std(ddof=1):.3g})",
     )
 
@@ -189,7 +215,7 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome, part: str) -> di
         for c in protocol.adjust_for:
             if c not in answered.columns or c == outcome:
                 continue
-            smd, sa, sb = _smd(a[c], b[c])
+            smd, sa, sb = _standardized_mean_difference(a[c], b[c])
             if smd is not None:
                 balance[c] = {"smd": smd, "a": sa, "b": sb}
         found["balance"] = balance
@@ -199,7 +225,7 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome, part: str) -> di
 async def ensure(app_state, writes, workspace, design, actor) -> None:
     """Compute the aggregates of the draft's Protocol once for what they depend on, and keep
     them in ``writes``'s transaction. A data host that cannot read the version leaves them out:
-    step 6 then waits."""
+    the power step then waits."""
     from logos_design import DesignError
 
     from management.workspace.data.jobs import KNOWN, jobs_of
@@ -235,7 +261,7 @@ async def ensure(app_state, writes, workspace, design, actor) -> None:
         object_id=design.object_id,
         object_kind="design.protocol",
         payload={
-            "summary": "Đếm cỡ nhóm và độ phân tán cho bước chẩn đoán.",
+            "summary": "Counted the groups and how widely the values spread.",
             "key": key,
             "aggregates": found,
         },

@@ -1,4 +1,5 @@
-"""Every parameter of a tool names its JSON type: a model API refuses the whole turn otherwise."""
+"""Every parameter of a tool names its JSON type: a model API refuses the whole turn otherwise.
+The labels of a data tool say what waits for the researcher and what is a look at the outcome."""
 
 from types import SimpleNamespace
 from uuid import uuid4
@@ -26,7 +27,7 @@ def _untyped(schema, path="") -> list[str]:
 def test_every_parameter_of_the_workspace_tools_names_its_type():
     context = SimpleNamespace(
         app_state=None, workspace_id=uuid4(), study_id=uuid4(), user_id=uuid4(),
-        role="assistant", model="m", mode="together", kind="data",
+        role="assistant", model="m", kind="data",
     )  # fmt: skip
     specs = [*configuration_proposal.toolkit(context), *data_toolkit(context)]
     untyped = {spec.name: _untyped(function_schema(spec.fn).params_json_schema) for spec in specs}
@@ -34,7 +35,7 @@ def test_every_parameter_of_the_workspace_tools_names_its_type():
 
 
 def test_every_tool_the_phases_name_is_given_to_the_data_agent():
-    """A phase that asks for a tool (in its tools or in what its exit says to do) the agent was
+    """A phase that asks for a tool (in what its exit says to do) the agent was
     never given cannot be left: the agent can only say the tool is missing."""
     import re
 
@@ -45,10 +46,20 @@ def test_every_tool_the_phases_name_is_given_to_the_data_agent():
 
     context = SimpleNamespace(
         app_state=None, workspace_id=uuid4(), study_id=uuid4(), user_id=uuid4(),
-        role="assistant", model="m", mode="together", kind="data",
+        role="assistant", model="m", kind="data",
     )  # fmt: skip
     specs = [*data_toolkit(context), *agent_toolkit(context), *final_review.toolkit(context)]
     given = {spec.name for spec in specs} | {"data_load_outcome"}  # the sandbox's own
-    named = {name for names in phases.TOOLS.values() for name in names}
-    named |= {n for text in phases.HINTS.values() for n in re.findall(r"\bdata_\w+", text)}
+    named = {n for text in phases.HINTS.values() for n in re.findall(r"\bdata_\w+", text)}
     assert named - given == set()
+
+
+def test_the_labels_say_what_waits_and_what_reads_the_outcome():
+    context = SimpleNamespace(
+        app_state=None, workspace_id=uuid4(), user_id=uuid4(), role="assistant", model="m"
+    )
+    labels = {spec.name: spec.labels for spec in data_toolkit(context)}
+    assert labels["data_approve_step"].decision is True
+    assert labels["data_approve_step"].changes_data == "value"
+    assert labels["data_label_issues"].reads_outcome is True
+    assert labels["data_seal"].decision is True

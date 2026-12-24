@@ -15,7 +15,7 @@ from logos_data.objects import DatasetVersion, Document, TimingAnswer
 from logos_dataset.context import context_of
 from sqlalchemy import select
 
-from management.workspace.ask import ASK
+from management.workspace.ask import RESOLVED
 from management.workspace.data import service
 from management.workspace.data.jobs import jobs_of
 from management.workspace.data.lifecycle import opening
@@ -47,6 +47,12 @@ def _core(record: WorkspaceRecord) -> dict[str, Any]:
     return {
         "data_version": {"id": version.id, "rows": version.rows, "columns": version.columns},
         "outcome": work.outcome,
+        # no outcome named yet and none to name read alike: the second is an answer already given
+        **(
+            {"outcome_settled": "the researcher said the data has no outcome yet"}
+            if work.outcome is None and work.declared()
+            else {}
+        ),
         "seal": None
         if seal is None
         else {"method": seal.method, "fraction": seal.fraction, "label": seal.label},  # type: ignore[attr-defined]
@@ -59,8 +65,11 @@ def _core(record: WorkspaceRecord) -> dict[str, Any]:
     }
 
 
-async def brief(app_state, workspace_id: UUID, actor: Actor) -> dict[str, Any]:
-    """The brief as data: the same for the blind analysis and for the assistant's ``critique``."""
+async def brief(
+    app_state, workspace_id: UUID, actor: Actor, *, questions: bool = False
+) -> dict[str, Any]:
+    """The brief as data. ``questions``: each answer with the question it is to, for the
+    assistant; the blind analysis gets the answers alone, as the questions are the assistant's."""
     core = await jobs_of(app_state).run(app_state, workspace_id, _core, actor)
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
@@ -68,13 +77,13 @@ async def brief(app_state, workspace_id: UUID, actor: Actor) -> dict[str, Any]:
         rows = await db.scalars(
             select(StudyRecord).where(
                 StudyRecord.workspace_id == workspace_id,
-                StudyRecord.kind == "approval.decided",
+                StudyRecord.kind == RESOLVED,
             )
         )
         answers = [
-            r.payload["answer"]
-            for r in rows
-            if (r.payload or {}).get("tool") == ASK and (r.payload or {}).get("answer")
+            {"question": p.get("question", ""), "answer": p["answer"]} if questions else p["answer"]
+            for p in (r.payload or {} for r in rows)
+            if p.get("answer")
         ]
     return {
         **core,

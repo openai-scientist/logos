@@ -13,6 +13,7 @@ joined to another, and which one is the study's table is the researcher's and th
 A zip file gets no Intake: the Platform does not read its data.
 """
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import partial
@@ -21,8 +22,9 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import pandas as pd
-from fastapi.concurrency import run_in_threadpool
+from logos_data.masks import MISSING_TOKENS
 from logos_data.params import SUITE_VERSION
+from logos_dataset.facts import FACTS
 from logos_dataset.intake import Intake, build_intake
 from logos_dataset.layers import environment, sheet_names
 from logos_dataset.rebuild import identity_sha256, recipe_sha256
@@ -30,6 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from management.core.heavy import heavy_turn, run_heavy
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.preview import PERSONAL_SCAN_ROWS, personal_values
 from management.datasets.table_inspection import ZIP_DATA_EXTENSIONS
@@ -39,6 +42,8 @@ logger = logging.getLogger("management.datasets")
 
 #: The recipe of every Intake: the data core's typing of the original file.
 INTAKE_RECIPE = [{"kind": "intake", "by": "logos_dataset.intake.build_intake"}]
+#: The table of an Intake just built, among the facts of the process (``FACTS``), by its hash.
+INTAKE_TABLE = "intake_table"
 #: File types whose data the Platform reads into an Intake: a workbook, kept whole as uploaded,
 #: is read sheet by sheet.
 INTAKE_EXTENSIONS = (*ZIP_DATA_EXTENSIONS, ".xlsx")
@@ -69,6 +74,10 @@ def _file_name(storage_key: str) -> str:
 
 def _details(intake: Intake, raw_sha256: str) -> dict[str, Any]:
     env = environment()
+    empty = [e for e in intake.exceptions if not e.get("value_kept")]
+    # a missing value as files write it ("NaN", "N/A") is a missing value: nothing was lost, so
+    # no check calls its column mixed; the ledger keeps its text all the same
+    lost = [e for e in empty if e["text"].strip() not in MISSING_TOKENS]
     return {
         # the original file is the parent: its bytes' hash stands for its output
         "identity_sha256": identity_sha256(
@@ -77,14 +86,33 @@ def _details(intake: Intake, raw_sha256: str) -> dict[str, Any]:
         "environment": env,
         "reader": intake.reader,
         "types": intake.types,
-        "unreadable_cells": len(intake.exceptions),
+        "unreadable_cells": len(lost),
         "unreadable_by_column": {
-            name: sum(1 for e in intake.exceptions if e["column"] == name)
+            name: sum(1 for e in lost if e["column"] == name)
             for name in intake.types
-            if any(e["column"] == name for e in intake.exceptions)
+            if any(e["column"] == name for e in lost)
         },
+        # numbers written another way: read as numbers, their text kept in the ledger
+        "rewritten_cells": len(intake.exceptions) - len(empty),
+        "missing_word_cells": len(empty) - len(lost),
         "coded_missing": intake.coded_missing,
+        # how it read decimal commas: it is built again the same way
+        "decimal_comma": True,
+        # it read them in a column of whole numbers too ("11", "48,5")
+        "int_decimal_comma": True,
     }
+
+
+def decimal_comma_of(intake: DatasetVersion) -> bool:
+    """Whether an Intake read decimal commas as numbers; one recorded before it said so kept
+    them as text."""
+    return bool((getattr(intake, "source_details", None) or {}).get("decimal_comma", False))
+
+
+def int_decimal_comma_of(intake: DatasetVersion) -> bool:
+    """Whether an Intake read decimal commas in a column of whole numbers; one recorded before it
+    said so kept them as text there."""
+    return bool((getattr(intake, "source_details", None) or {}).get("int_decimal_comma", False))
 
 
 #: The Platform takes only CSV files whose first row names the columns (``inspect_csv``): every
@@ -94,6 +122,8 @@ HEADER = True
 
 def _build(data: bytes, file_name: str, raw_sha256: str, sheet: str = "") -> IntakeResult:
     intake = build_intake(data, file_name, header=HEADER, sheet=sheet or None)
+    # opening the file reads this table next: kept by the hash of its content, never built twice
+    FACTS.put(INTAKE_TABLE, intake.output_sha256, intake.table_bytes())
     columns = [str(c) for c in intake.frame.columns]
     head = intake.frame.head(PERSONAL_SCAN_ROWS).astype(object)
     rows = [["" if pd.isna(v) else str(v) for v in row] for row in head.to_numpy()]
@@ -161,6 +191,7 @@ async def prepare_intake(
     project_id: UUID,
     storage_key: str | None,
     sha256: str,
+    size: int,
 ) -> list[IntakeResult]:
     """The Intakes of a stored original file (one, or one per sheet of a workbook), or none: the
     file is a zip, or the core cannot give back every cell of it (logged by kind, never by
@@ -180,12 +211,15 @@ async def prepare_intake(
             )
             for e in earlier
         ]
-    data = await raw_bytes(store, storage_key)
-    try:
-        return await run_in_threadpool(_build_all, data, _file_name(storage_key), sha256)
-    except Exception as error:  # the message may quote a cell: only its kind is logged
-        logger.warning("no intake for a received file: %s", type(error).__name__)
-        return []
+    # End the transaction now so a slow read of the table does not hold a database connection.
+    await db.commit()
+    async with heavy_turn(size):
+        data = await raw_bytes(store, storage_key)
+        try:
+            return await asyncio.to_thread(_build_all, data, _file_name(storage_key), sha256)
+        except Exception as error:  # the message may quote a cell: only its kind is logged
+            logger.warning("no intake for a received file: %s", type(error).__name__)
+            return []
 
 
 def intake_version(original: DatasetVersion, result: IntakeResult, user_id: UUID) -> DatasetVersion:
@@ -223,14 +257,28 @@ async def load_intake(store: FileStore, original: DatasetVersion, intake: Datase
     if original.storage_key is None or not await store.exists(original.storage_key):
         raise IntakeBroken("the original file of this Intake cannot be read")
     data = await raw_bytes(store, original.storage_key)
-    try:
-        built = await run_in_threadpool(
-            partial(build_intake, header=HEADER, sheet=intake.sheet or None),
-            data,
-            _file_name(original.storage_key),
-        )
-    except Exception as error:
-        raise IntakeBroken("the Intake no longer gives back its original file") from error
-    if built.output_sha256 != intake.output_sha256:
-        raise IntakeBroken("the Intake built again is not the one recorded")
-    return built
+    # An Intake recorded before decimal commas were read as numbers kept them as text; one
+    # recorded before they were read in a column of whole numbers kept them as text there.
+    recorded = decimal_comma_of(intake)
+    whole = int_decimal_comma_of(intake)
+    for decimal_comma, int_decimal_comma in (
+        (recorded, whole), (not recorded, whole), (recorded, not whole)
+    ):  # fmt: skip
+        try:
+            built = await run_heavy(
+                len(data),
+                partial(
+                    build_intake,
+                    header=HEADER,
+                    sheet=intake.sheet or None,
+                    decimal_comma=decimal_comma,
+                    int_decimal_comma=int_decimal_comma,
+                ),
+                data,
+                _file_name(original.storage_key),
+            )
+        except Exception as error:
+            raise IntakeBroken("the Intake no longer gives back its original file") from error
+        if built.output_sha256 == intake.output_sha256:
+            return built
+    raise IntakeBroken("the Intake built again is not the one recorded")

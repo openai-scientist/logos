@@ -44,7 +44,7 @@ async def test_nothing_crosses_a_tenant_and_a_suspended_tenant_acts_on_no_projec
         assert suspended.json()["data"]["state"] == "suspended"
         refused = await other_client.get(own_url)
         assert code(refused) == (403, "FORBIDDEN")
-        assert refused.json()["error"]["reason"] == "M01.TENANT_SUSPENDED"
+        assert refused.json()["error"]["reason"] == "TENANT_SUSPENDED"
         await admin_client.post(f"{TENANTS}/{acme}/reactivate", headers=admin_headers)
         assert (await other_client.get(own_url)).status_code == 200
 

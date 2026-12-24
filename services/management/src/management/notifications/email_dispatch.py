@@ -14,6 +14,7 @@ from uuid import UUID
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from management.core.clock import as_utc
 from management.identity.models import User, UserStatus
 from management.infra.email_sender import EmailSender
 from management.infra.email_templates import notice_kinds, project_notice
@@ -27,11 +28,6 @@ MAX_ATTEMPTS = 3
 STALE_AFTER = timedelta(hours=24)
 # Finished rows are kept this long for support questions, then deleted.
 KEEP_FOR = timedelta(days=30)
-
-
-def _aware(moment: datetime) -> datetime:
-    # SQLite returns naive datetimes.
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 async def send_pending(
@@ -125,7 +121,7 @@ async def _message(
     email_groups: dict[UUID, frozenset[str]],
 ) -> tuple[str, str, str, str] | None:
     """The email for this row, or None when it should no longer be sent."""
-    if now - _aware(row.created_at) > STALE_AFTER or row.kind not in notice_kinds():
+    if now - as_utc(row.created_at) > STALE_AFTER or row.kind not in notice_kinds():
         return None
     if row.project_id not in email_groups:
         email_groups[row.project_id] = await project_email_groups(db, row.project_id)

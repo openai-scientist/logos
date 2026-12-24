@@ -6,8 +6,7 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/app/runtime-
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --no-editable --package management
 
-# Tectonic compiles a design's analysis plan to PDF (workspace/design/exports.py): the same pinned
-# binary the Writing stage uses (stages/writing/Dockerfile; change them together).
+# Tectonic compiles a design's analysis plan to PDF (workspace/design/exports.py).
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS tectonic
 ARG TARGETARCH
 ARG TECTONIC_VERSION=0.15.0
@@ -23,6 +22,9 @@ RUN case "${TARGETARCH}" in \
     && tectonic --version
 
 FROM python:3.12-slim-bookworm@sha256:e697c81897302a4c4333bade000d98038fbb21eb064f8ee1fd42d02ebcd9d337 AS runtime
+# A large table read in a thread leaves less memory held after it with two heaps, not eight for
+# each core, and with Arrow on the same allocator, which can hand its free memory back.
+ENV MALLOC_ARENA_MAX=2 ARROW_DEFAULT_MEMORY_POOL=system
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/app/runtime-env/bin:$PATH" HOME=/app
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fontconfig \
@@ -45,4 +47,5 @@ COPY --chown=app:app services/management/scripts ./scripts
 RUN mkdir -p /app/var/storage && chown -R app:app /app/var
 USER app
 EXPOSE 8080
-CMD ["uvicorn", "management.main:app", "--host", "0.0.0.0", "--port", "8080", "--timeout-graceful-shutdown", "30"]
+CMD ["uvicorn", "management.main:app", "--host", "0.0.0.0", "--port", "8080", "--timeout-graceful-shutdown", "30", \
+     "--timeout-keep-alive", "75"]

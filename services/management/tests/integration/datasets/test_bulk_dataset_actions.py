@@ -1,17 +1,19 @@
 import io
 import zipfile
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
 
-from management.identity.models import User
-from management.research.models import ResearchRun
-from tests.helpers.datasets import CSV, stored_files, upload_dataset
+from tests.helpers.datasets import (
+    CSV,
+    intake_version,
+    open_in_workspace,
+    stored_files,
+    upload_dataset,
+)
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import case_dict
 
 
 @pytest.mark.asyncio
@@ -29,20 +31,8 @@ async def test_bulk_delete_removes_what_it_may_and_names_what_it_may_not(
             "data"
         ]
         used = (await upload_dataset(client, session, project["id"], name="Used")).json()["data"]
-        async with harness.factory() as db:
-            owner = await db.scalar(select(User).where(User.email == "owner@example.com"))
-            db.add(
-                ResearchRun(
-                    id=uuid4(),
-                    project_id=UUID(project["id"]),
-                    created_by_user_id=owner.id,
-                    dataset_version_id=UUID(used["latest_version"]["id"]),
-                    research_case=case_dict(),
-                    token_budget=1_000_000,
-                    status="completed",
-                )
-            )
-            await db.commit()
+        intake = await intake_version(client, project["id"], used["id"])
+        await open_in_workspace(client, session, project["id"], intake)
         assert len(stored_files(tmp_path)) == 3
 
         missing = str(uuid4())

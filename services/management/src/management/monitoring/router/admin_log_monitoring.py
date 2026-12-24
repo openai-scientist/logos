@@ -13,6 +13,7 @@ from starlette.background import BackgroundTask
 
 from management.access.service import require_platform_admin
 from management.audit.service import record_audit
+from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
 from management.core.sessions import (
@@ -29,7 +30,6 @@ from management.identity.models import UserPlatformRole
 from management.monitoring.metrics_cache import MetricsSnapshotCache
 from management.monitoring.models import MonitoringAlert, MonitoringEvent
 from management.monitoring.queries import (
-    P95_MIN_SAMPLES,
     SERVICE_CODE,
     event_filters,
     event_to_public,
@@ -43,7 +43,6 @@ from management.monitoring.schemas.admin_log_monitoring import (
 )
 from management.monitoring.service import (
     _alert_out,
-    _as_utc,
     _event_out,
     _pipeline_status,
     _resolve_service,
@@ -60,9 +59,6 @@ MAX_POINTS = 500
 
 
 VALID_INTERVALS = {60, 300, 900}
-
-
-REQUEST_LATENCY_MIN_SAMPLES = P95_MIN_SAMPLES
 
 
 ADMIN_AUTH_ERRORS = {
@@ -350,7 +346,7 @@ def _metrics_query(interval: int | None, window: int | None) -> tuple[int, int]:
 
 def _alert_change_key(alert: MonitoringAlert) -> datetime:
     return max(
-        _as_utc(value)
+        as_utc(value)
         for value in (alert.started_at, alert.resolved_at, alert.acknowledged_at)
         if value is not None
     )
@@ -449,7 +445,7 @@ class _MonitoringFeed:
             .limit(1)
         )
         if latest is not None:
-            self.last_seen = (_as_utc(latest.created_at), latest.id)
+            self.last_seen = (as_utc(latest.created_at), latest.id)
 
     async def log_events(self, db: AsyncSession) -> list[str]:
         query = self._log_query()
@@ -483,7 +479,7 @@ class _MonitoringFeed:
                 )
             ]
         if rows:
-            self.last_seen = (_as_utc(rows[-1].created_at), rows[-1].id)
+            self.last_seen = (as_utc(rows[-1].created_at), rows[-1].id)
         return [
             _sse_event(
                 "log-event",

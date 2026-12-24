@@ -8,6 +8,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
+from logos_data.kinds import by_attention
 from logos_data.objects import (
     ColumnMeaning,
     Constraint,
@@ -28,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.datasets.intake import decimal_comma_of, int_decimal_comma_of
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
@@ -171,8 +173,7 @@ def core_cards(record, removed: list[dict[str, Any]] | None = None) -> dict[str,
         ]
         return {"findings": [], "proposals": unmeasured, "missing": "no checks have run yet"}
     work: Cleaning = service.cleaning(record)
-    opened = handoff.outcome_open(work)
-    findings = {f.id: f for f in work.findings() if opened or f.kind != "outcome_association"}
+    findings = {f.id: f for f in handoff.open_findings(work)}
     meanings = [m for m in current(list(record.items(ColumnMeaning)))]
     forbidden = [c for x in forbidden_constraints(list(record.items())) for c in x.columns]
     steps = work.steps()
@@ -195,7 +196,9 @@ def core_cards(record, removed: list[dict[str, Any]] | None = None) -> dict[str,
             )
         )
     return {
-        "findings": [cards.finding_card(f, meanings) for f in findings.values()],
+        "findings": [
+            cards.finding_card(f, meanings) for f in sorted(findings.values(), key=by_attention)
+        ],
         "proposals": proposals,
         # a step proposed before any check reads the table, not its findings
         "missing": None if list(record.items(Finding)) else "no checks have run yet",
@@ -339,6 +342,8 @@ async def _file_parts(db: AsyncSession, inputs: list[dict[str, Any]]) -> list[no
                 file_name=source.original_filename,
                 stored_name=source.storage_key.rsplit("/", 1)[-1], file_sha256=source.sha256,
                 kind=version.kind, output_sha256=version.output_sha256,
+                decimal_comma=version.kind == "intake" and decimal_comma_of(version),
+                int_decimal_comma=version.kind == "intake" and int_decimal_comma_of(version),
             )
         )  # fmt: skip
     return parts
@@ -392,9 +397,13 @@ async def study(
         if (v.source_details or {}).get("recipe_object_id") == revision.object_id
         and v.source_details.get("revision") == revision.number
     ]
+    origin = await _origin(db, original, rows)
+    first = next((v for v in chain if v.kind == "intake"), None)
+    origin.decimal_comma = first is not None and decimal_comma_of(first)
+    origin.int_decimal_comma = first is not None and int_decimal_comma_of(first)
     made = notebook.Study(
         title=f"{original.original_filename}: revision {revision.number}",
-        origin=await _origin(db, original, rows),
+        origin=origin,
         row=_row_meaning(items, workspace.id),
         outcome=revision.outcome,
         outcomes=outcomes,

@@ -2,7 +2,7 @@
 
 A value that looks like a key is refused at the door and never stored; an operator is told
 through one open incident per route. The routes that exist to take a key (model credentials,
-data connections, engine settings, sign-in and the engine and runner callbacks) are exempt.
+data connections, sign-in) are exempt.
 """
 
 import json
@@ -108,7 +108,7 @@ async def refuse_secrets(request: Request) -> None:
         422,
         "VALIDATION_FAILED",
         f"The field '{field}' looks like a secret ({pattern}); remove it and send again",
-        reason="M12.SECRET_DETECTED",
+        reason="SECRET_DETECTED",
     )
 
 

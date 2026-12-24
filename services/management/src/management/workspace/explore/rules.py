@@ -1,7 +1,6 @@
 """The rules the explorer's model writes code under, said once from the research contract the data
 Workspace published with the version: what each column means, its unit and role, the outcome, and
-how the code must treat counts, empty cells and missing codes. English only: the language the
-researcher reads is the explorer's ``language_instruction``.
+how the code must treat counts, empty cells and missing codes.
 """
 
 from __future__ import annotations
@@ -12,6 +11,11 @@ from typing import Any
 
 #: The name the explorer gives the pinned table.
 TABLE_NAME = "data"
+#: What the code reads back, sent as the explorer's ``language_instruction``.
+NAMES = (
+    "Keep in English everything the code reads back: variable names, new column names and the "
+    "output variable name. Keep column names as the data writes them and every number exact."
+)
 
 
 def units(contract: Mapping[str, Any]) -> list[str]:

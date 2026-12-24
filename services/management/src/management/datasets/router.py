@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, Up
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 
@@ -87,8 +87,6 @@ from management.datasets.schemas import (
     DatasetUploadMeta,
     DatasetUploadResponse,
     DatasetVersionItem,
-    DatasetVersionRun,
-    DatasetVersionUsage,
     ImportDataset,
     ImportVersion,
     UploadResult,
@@ -115,7 +113,6 @@ from management.infra.secret_box import SecretBox, get_secret_box
 from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.project_status import refresh_project_status
 from management.projects.settings_service import effective_section
-from management.research.models import ResearchRun
 from management.workspace.models import StudyRecord
 
 router = APIRouter(prefix="/projects/{project_id}/datasets", tags=["datasets"])
@@ -579,26 +576,6 @@ async def _remove_dataset(
         await db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == dataset.id))
     ).all()
     version_ids = [version.id for version in versions]
-    runs = int(
-        await db.scalar(
-            select(func.count())
-            .select_from(ResearchRun)
-            .where(
-                or_(
-                    ResearchRun.dataset_version_id.in_(version_ids),
-                    ResearchRun.validation_dataset_version_id.in_(version_ids),
-                )
-            )
-        )
-        or 0
-    )
-    if runs:
-        raise APIError(
-            409,
-            "DATASET_IN_USE",
-            f"{dataset.name} is used by {runs} research run{'s' if runs != 1 else ''} "
-            "and can't be deleted",
-        )
     # A data Workspace's recipe (a Study Record object) names the version it was opened from.
     opened = {str(version_id) for version_id in version_ids}
     recipes = await db.scalars(
@@ -659,9 +636,9 @@ async def _remove_files(store: FileStore, keys: list[str]) -> None:
     summary="Delete a dataset and all its versions",
     description=(
         "Only the member who uploaded the dataset, or a Project Manager: anyone else gets "
-        "`DATASET_OWNER_ONLY` (403). Only a dataset no research run has used: a run must "
-        "always be traceable to its input, so `DATASET_IN_USE` (409) names how many runs use "
-        "it instead."
+        "`DATASET_OWNER_ONLY` (403). Only a dataset no data Workspace was opened "
+        "from: its work must stay traceable to its input, so it is refused with "
+        "`DATASET_IN_USE` (409)."
     ),
     responses=DATASET_ERRORS,
 )
@@ -700,8 +677,8 @@ async def delete_dataset(
     summary="Delete several datasets at once",
     description=(
         "Up to 50 datasets. Each one follows the rules of a single delete: only its uploader "
-        "or a Project Manager (`DATASET_OWNER_ONLY`), and only a dataset no research run has "
-        "used (`DATASET_IN_USE`). A dataset that is refused or missing does not stop the "
+        "or a Project Manager (`DATASET_OWNER_ONLY`), and only a dataset no data Workspace was "
+        "opened from (`DATASET_IN_USE`). A dataset that is refused or missing does not stop the "
         "others: the answer lists `deleted` and `failed`, each failure with its code. "
         "The project being archived, or under a legal hold, refuses the whole request, as it "
         "does a single delete. Needs a recent sign-in, like a single delete."
@@ -928,79 +905,6 @@ async def list_dataset_versions(
     )
 
 
-@router.get(
-    "/{dataset_id}/versions/usage",
-    response_model=ApiResponse[list[DatasetVersionUsage]],
-    summary="Which research runs used each version of a dataset",
-    description=(
-        "Read-only. For every version of the dataset (newest first, at most 100): how many runs "
-        "used it and the five most recent. Same access as listing the versions."
-    ),
-    responses=READ_ERRORS_403,
-)
-async def dataset_version_usage(
-    project_id: UUID,
-    dataset_id: UUID,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db),
-) -> ApiResponse[list[DatasetVersionUsage]]:
-    await require_dataset_reader(db, principal, project_id)
-    dataset = await _get_dataset(db, project_id, dataset_id)
-    version_ids = list(
-        (
-            await db.scalars(
-                select(DatasetVersion.id)
-                .where(DatasetVersion.dataset_id == dataset.id)
-                .order_by(DatasetVersion.version_number.desc())
-                .limit(100)
-            )
-        ).all()
-    )
-    runs = (
-        await db.scalars(
-            select(ResearchRun)
-            .where(
-                ResearchRun.project_id == project_id,
-                or_(
-                    ResearchRun.dataset_version_id.in_(version_ids),
-                    ResearchRun.validation_dataset_version_id.in_(version_ids),
-                ),
-            )
-            .order_by(ResearchRun.created_at.desc(), ResearchRun.id.desc())
-        )
-    ).all()
-    usage: dict[UUID, list[DatasetVersionRun]] = {version_id: [] for version_id in version_ids}
-    counts = dict.fromkeys(version_ids, 0)
-    for run in runs:
-        problem = (run.research_case or {}).get("problem")
-        label = problem.get("text") if isinstance(problem, dict) else None
-        for version_id, role in (
-            (run.dataset_version_id, "analysis"),
-            (run.validation_dataset_version_id, "validation"),
-        ):
-            if version_id not in counts:
-                continue
-            counts[version_id] += 1
-            if len(usage[version_id]) < 5:
-                usage[version_id].append(
-                    DatasetVersionRun(
-                        id=str(run.id),
-                        status=run.status,
-                        label=label if isinstance(label, str) else None,
-                        role=role,
-                        created_at=run.created_at,
-                    )
-                )
-    return ok(
-        [
-            DatasetVersionUsage(
-                version_id=str(version_id), run_count=counts[version_id], runs=usage[version_id]
-            )
-            for version_id in version_ids
-        ]
-    )
-
-
 @router.post(
     "/{dataset_id}/versions",
     response_model=ApiResponse[DatasetVersionItem],
@@ -1151,7 +1055,11 @@ async def import_dataset_version(
     summary="Download the file of a dataset version",
     response_class=StreamingResponse,
     responses={
-        200: {"content": {"*/*": {}}, "description": "The version's stored file"},
+        200: {
+            "content": {"*/*": {}},
+            "description": "The version's stored file: an original file, or the clean table of a "
+            "published version (parquet)",
+        },
         **READ_ERRORS_403,
     },
 )
@@ -1165,7 +1073,9 @@ async def download_dataset_version(
 ) -> StreamingResponse:
     await require_dataset_reader(db, principal, project_id)
     version = await _get_version(db, project_id, dataset_id, version_id)
-    _require_original(version)
+    # a published version is a stored file too: its clean table, read by whoever reads the raw
+    if version.kind != "published":
+        _require_original(version)
     if version.layout == "package":
         raise APIError(
             409, "USE_PACKAGE_EXPORT", "Export the package instead of downloading a single file."
@@ -1179,7 +1089,7 @@ async def download_dataset_version(
         resource_type="dataset_version",
         resource_id=version.id,
         project_id=project_id,
-        details={"what": "dataset_file", "dataset_id": str(dataset_id)},
+        details={"what": "dataset_file", "dataset_id": str(dataset_id), "kind": version.kind},
     )
     # End the transaction now so a slow download does not hold a database connection.
     await db.commit()
@@ -1196,8 +1106,9 @@ async def download_dataset_version(
 
 
 def _require_original(version: DatasetVersion) -> None:
-    """Only an original file is a file to download or preview: an intake or a published version
-    is a table the Platform builds, and its rows never leave through these routes."""
+    """Only an original file is a file to preview, and with a published version's clean table the
+    only one to download: an intake is a table the Platform builds, and it never leaves through
+    these routes."""
     if version.kind != "original":
         raise APIError(
             409,
@@ -1374,16 +1285,6 @@ async def patch_dataset_package(
     version = await _get_version(db, project_id, dataset_id, version_id)
     if version.layout != "package":
         raise APIError(409, "NOT_A_PACKAGE", "This version is not a package")
-    used_run = await db.scalar(
-        select(ResearchRun.id)
-        .where(
-            or_(
-                ResearchRun.dataset_version_id == version_id,
-                ResearchRun.validation_dataset_version_id == version_id,
-            )
-        )
-        .limit(1)
-    )
     records = await db.scalars(
         select(StudyRecord.payload).where(StudyRecord.study_id == project_id)
     )
@@ -1395,7 +1296,7 @@ async def patch_dataset_package(
             return any(contains_version(item) for item in value)
         return value == str(version_id)
 
-    if used_run or any(contains_version(record) for record in records):
+    if any(contains_version(record) for record in records):
         raise APIError(409, "PACKAGE_IN_USE", "This package has already been used")
     resources = await package_resources(db, version.id)
     before_combine = [(r.name, r.role, r.key, r.position) for r in resources]

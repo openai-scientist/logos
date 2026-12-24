@@ -24,7 +24,7 @@ from tests.helpers.projects import PROJECTS, create_project
 RAW_VALUE = "Pham Van Raw 1979-11-02"  # a raw value of a row: never in a record, audit or log
 
 
-class Tee(Turns):
+class RecordedTurns(Turns):
     """The turns of the app, keeping every event the runtime sent, deltas too."""
 
     def __init__(self) -> None:
@@ -44,12 +44,12 @@ def data_toolkit(ran: list[str], gate: dict | None = None):
     """The tools of a fake ``data`` Workspace."""
 
     def kit(ctx):
-        @tool(reads_outcome=False, changes_data=False, decision=False, title="Tóm tắt {column}")
+        @tool(reads_outcome=False, changes_data=False, decision=False, title="Summarise {column}")
         def summarize(column: str) -> dict:
             """Summarize a column."""
             return {"count": {"n": 120}}
 
-        @tool(reads_outcome=True, changes_data=False, decision=False, title="Tỉ lệ outcome {group}")
+        @tool(reads_outcome=True, changes_data=False, decision=False, title="Outcome rate {group}")
         def outcome_rate(group: str) -> dict:
             """Share of positive outcomes in a group."""
             return {"n": 40, "positive": 12}
@@ -59,7 +59,7 @@ def data_toolkit(ran: list[str], gate: dict | None = None):
             changes_data="rows",
             decision=False,
             words={"dropped"},
-            title="Bỏ dòng của {dataset}",
+            title="Drop rows of {dataset}",
         )
         def drop_rows(dataset: str, rule: str) -> dict:
             """Drop the rows that match a rule."""
@@ -97,14 +97,18 @@ def data_toolkit(ran: list[str], gate: dict | None = None):
 
 async def study(harness: Harness, client: AsyncClient, *, steps=(), email="lead@example.com"):
     """A signed-in researcher with a project; the model answers with ``steps``."""
-    session = await login(harness, client, uid=email.split("@")[0], email=email)
-    project = await create_project(client, session)
+
+    async def signed_in():
+        session = await login(harness, client, uid=email.split("@")[0], email=email)
+        return session, await create_project(client, session)
+
+    session, project = await harness.remembered(client, ("study", email), signed_in)
     ran: list[str] = []
     gate = {"started": asyncio.Event(), "release": asyncio.Event()}
     model = ScriptedModel(list(steps))
     harness.app.state.workspace_models = lambda role: model
     harness.app.state.workspace_toolkits = {"data": data_toolkit(ran, gate)}
-    tee = harness.app.state.workspace_turns = Tee()
+    tee = harness.app.state.workspace_turns = RecordedTurns()
     return SimpleNamespace(
         session=session,
         project=project,
@@ -117,15 +121,15 @@ async def study(harness: Harness, client: AsyncClient, *, steps=(), email="lead@
     )
 
 
-async def workspace(client: AsyncClient, s, kind="data", name="Dữ liệu A") -> dict:
+async def workspace(client: AsyncClient, s, kind="data", name="Data A") -> dict:
     response = await client.post(s.base, json={"kind": kind, "name": name}, headers=s.headers)
     assert response.status_code == 201, response.text
     return response.json()["data"]
 
 
-async def agent_session(client, s, workspace_id: str, mode=None, role="assistant") -> dict:
-    """A session of the Workspace; ``mode``: made the Workspace's mode first."""
-    body = {"role": role, **({"mode": mode} if mode else {})}
+async def agent_session(client, s, workspace_id: str, role="assistant") -> dict:
+    """A session of the Workspace."""
+    body = {"role": role}
     response = await client.post(f"{s.base}/{workspace_id}/sessions", json=body, headers=s.headers)
     assert response.status_code == 201, response.text
     return response.json()["data"]
@@ -134,12 +138,15 @@ async def agent_session(client, s, workspace_id: str, mode=None, role="assistant
 async def settle(harness: Harness) -> None:
     """Wait for every turn running in the app to end, and every check of an answer."""
     from management.workspace.answer_check import checks_of
+    from management.workspace.continuity import _tasks as continuing
+    from management.workspace.question.phase_hooks import _starting as question_starting
 
     turns = turns_of(harness.app.state)
     for _ in range(200):
         tasks = [r.task for r in turns.running.values()] + list(checks_of(harness.app.state))
         # a Design turn the platform starts by itself, when a package arrives or a turn ends
         tasks += list(getattr(harness.app.state, "design_initiative_tasks", {}).values())
+        tasks += [*question_starting, *continuing]
         if not tasks:
             return
         await asyncio.gather(*tasks, return_exceptions=True)

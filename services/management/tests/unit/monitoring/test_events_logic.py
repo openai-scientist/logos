@@ -3,9 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from management.core.clock import as_utc
 from management.monitoring.events import (
     MonitoringTelemetry,
-    _as_utc,
     _bounded_text,
     _event_level,
     _safe_route,
@@ -26,9 +26,9 @@ def test_telemetry_text_routes_levels_and_datetimes_are_normalized():
     assert _event_level(503) == "error"
     naive = datetime(2026, 12, 5, 10, 0)
     aware = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
-    assert _as_utc(naive).tzinfo == UTC
-    assert _as_utc(aware) == aware
-    assert _as_utc(None) is None
+    assert as_utc(naive).tzinfo == UTC
+    assert as_utc(aware) == aware
+    assert as_utc(None) is None
 
 
 def test_request_and_catalogue_events_are_queued_with_redaction_and_fixed_shapes():
@@ -146,7 +146,7 @@ async def test_maintenance_lock_is_local_for_sqlite_and_uses_postgres_advisory_l
             calls.append(args)
 
     assert await telemetry._try_maintenance_lock(Db())
-    assert calls and calls[0][1] == {"lock_id": 7_481_026_231}
+    assert "pg_advisory_xact_lock" in str(calls[0][0])
 
 
 @pytest.mark.asyncio

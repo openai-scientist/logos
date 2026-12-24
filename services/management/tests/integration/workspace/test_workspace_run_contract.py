@@ -53,10 +53,10 @@ async def test_the_researcher_chooses_the_data_and_the_core_works_up_to_the_phas
 ):
     async with harness.client() as client:
         s, ws, _, version_id = await _fresh(harness, client)
-        s.model.extend([[assistant_message("Đã khảo sát xong.")]])
+        s.model.extend([[assistant_message("The survey is done.")]])
         made = await client.post(
             _runs(s, ws),
-            json={"title": "Chuẩn bị dữ liệu Bank", "purpose": "dự báo y",
+            json={"title": "Prepare the data of Bank", "purpose": "predict y",
                   "inputs": [{"dataset_version_id": version_id, "role": "primary"}],
                   "aim": "explore", "outcome": "y", "until": "survey"},
             headers=s.headers,
@@ -80,7 +80,7 @@ async def test_the_researcher_chooses_the_data_and_the_core_works_up_to_the_phas
         first = s.model.calls[0]
         assert 'up to the phase "survey"' in first.system_instructions
         assert "Work left in this phase" in first.system_instructions
-        assert 'Run #001 "Chuẩn bị dữ liệu Bank" starts' in str(first.input)
+        assert 'Run #001 "Prepare the data of Bank" starts' in str(first.input)
         (listed,) = (await client.get(_runs(s, ws))).json()["data"]
         assert listed["status"] == "running" and listed["plan"]["until"] == "survey"
         finished = await client.post(
@@ -89,9 +89,9 @@ async def test_the_researcher_chooses_the_data_and_the_core_works_up_to_the_phas
         assert finished.status_code == 200, finished.text
         # a later Run of the same research line: no data to choose, no checks again, the same
         # session goes on
-        s.model.extend([[assistant_message("Đã chẩn đoán.")]])
+        s.model.extend([[assistant_message("Diagnosed.")]])
         later = await client.post(
-            _runs(s, ws), json={"title": "Chẩn đoán", "until": "diagnose"}, headers=s.headers
+            _runs(s, ws), json={"title": "Diagnose", "until": "diagnose"}, headers=s.headers
         )
         assert later.status_code == 201, later.text
         again = later.json()["data"]
@@ -125,14 +125,14 @@ async def test_the_contract_is_checked_before_any_run_opens(harness: Harness):
         (raw,) = raws.json()["data"]
         await refused({"inputs": [{"dataset_version_id": raw["id"]}], "aim": "explore"}, 409,
                       "VERSION_NOT_OPENABLE")  # fmt: skip
-        question = await workspace(client, s, kind="question", name="Giả thuyết")
+        question = await workspace(client, s, kind="question", name="Hypotheses")
         await refused({"inputs": [primary], "aim": "explore"}, 422, "NOT_A_DATA_WORKSPACE",
                       where=question)  # fmt: skip
         assert (await client.get(_runs(s, ws))).json()["data"] == []
         # opened on one version, the research line takes no other
         opened = await client.post(
             _runs(s, ws),
-            json={"title": "Mở", "inputs": [primary], "aim": "explore"},
+            json={"title": "Open", "inputs": [primary], "aim": "explore"},
             headers=s.headers,
         )
         assert opened.status_code == 201, opened.text
@@ -165,7 +165,7 @@ async def test_a_run_whose_work_cannot_start_ends_failed_with_the_reason(
         monkeypatch.setattr(runs_routes, "submit_checks", unreadable)
         made = await client.post(
             _runs(s, ws),
-            json={"title": "Bắt đầu", "inputs": [{"dataset_version_id": version_id}],
+            json={"title": "Begin", "inputs": [{"dataset_version_id": version_id}],
                   "aim": "explore", "until": "survey"},
             headers=s.headers,
         )  # fmt: skip
@@ -177,7 +177,7 @@ async def test_a_run_whose_work_cannot_start_ends_failed_with_the_reason(
         monkeypatch.undo()
         s.model.extend([[assistant_message("ok")]])
         retried = await client.post(
-            _runs(s, ws), json={"title": "Thử lại", "until": "intake"}, headers=s.headers
+            _runs(s, ws), json={"title": "Try again", "until": "intake"}, headers=s.headers
         )
         assert retried.status_code == 201, retried.text
         assert retried.json()["data"]["work"]["checks_job_id"]

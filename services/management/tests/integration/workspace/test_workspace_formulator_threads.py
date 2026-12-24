@@ -75,37 +75,25 @@ async def test_ask_without_and_with_a_parent_sends_the_parents_dialog(harness):
         assert first.status_code == 201, first.text
         step = first.json()["data"]
         assert step["status"] == "ok" and step["parent_step_id"] is None
-        assert step["rows"] == ANSWER["rows"] and step["label"] == "khám phá"
+        assert step["rows"] == ANSWER["rows"] and step["label"] == "exploratory"
         assert step["part"] == "exploration" and step["with_outcome"] is True
         assert "dialog" not in step and "dialog" not in first.text and KEY not in first.text
         assert "dialog" not in sent[0]  # the first ask carries no dialog
         looks = sum(1 for r in await records(harness, ws["id"]) if r.object_kind == "data.look")
         second = await _ask(client, s, base, thread, "and by age?", step["id"])
         after = sum(1 for r in await records(harness, ws["id"]) if r.object_kind == "data.look")
+        branch = await _ask(client, s, base, thread, "and by city?", step["id"])
+        got = (await client.get(f"{base}/threads/{thread['id']}", headers=s.headers)).json()["data"]
     assert second.status_code == 201, second.text
     child = second.json()["data"]
-    assert child["parent_step_id"] == step["id"]
+    assert child["parent_step_id"] == branch.json()["data"]["parent_step_id"] == step["id"]
+    assert [x["question"] for x in got["steps"]] == ["jobs?", "and by age?", "and by city?"]
+    assert got["thread"]["step_count"] == 3 and "dialog" not in json.dumps(got)
     assert sent[1]["dialog"] == _reply()["dialog"] and sent[1]["data_sample"] == ANSWER["rows"]
     assert sent[1]["question"] == "and by age?" and sent[1]["lease"] == KEY
     assert after == looks + 1  # a follow-up reads the table again: one more Look
     for text in (first.text, second.text):
         assert "SECRET-DIALOG" not in text
-
-
-async def test_branches_share_a_parent(harness):
-    sent: list[dict] = []
-    _explorer(harness, sent, _reply())
-    async with harness.client() as client:
-        s, _ws, base = await _checked_and_sealed(harness, client)
-        thread = await _thread(client, s, base)
-        root = (await _ask(client, s, base, thread, "root")).json()["data"]
-        a = (await _ask(client, s, base, thread, "a", root["id"])).json()["data"]
-        b = (await _ask(client, s, base, thread, "b", root["id"])).json()["data"]
-        got = (await client.get(f"{base}/threads/{thread['id']}", headers=s.headers)).json()["data"]
-    assert a["parent_step_id"] == b["parent_step_id"] == root["id"]
-    assert [x["question"] for x in got["steps"]] == ["root", "a", "b"]
-    assert got["thread"]["step_count"] == 3
-    assert "dialog" not in json.dumps(got)
 
 
 async def test_a_step_of_another_thread_or_workspace_is_not_found(harness):
@@ -134,6 +122,9 @@ async def test_a_step_of_another_thread_or_workspace_is_not_found(harness):
 
 
 async def test_an_error_is_a_stored_step_and_cannot_be_followed_up(harness):
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
     _explorer(harness, [], {"status": "error", "message": f"401 for key {KEY}"})
     async with harness.client() as client:
         s, _ws, base = await _checked_and_sealed(harness, client)
@@ -141,32 +132,12 @@ async def test_an_error_is_a_stored_step_and_cannot_be_followed_up(harness):
         failed = await _ask(client, s, base, thread, "q?")
         got = (await client.get(f"{base}/threads/{thread['id']}", headers=s.headers)).json()["data"]
         follow = await _ask(client, s, base, thread, "more", failed.json()["data"]["id"])
+        harness.app.state.explorer_transport = httpx.MockTransport(down)
+        unreachable = await _ask(client, s, base, thread)
     assert failed.status_code == 201
     step = failed.json()["data"]
     assert step["status"] == "error" and "[key]" in step["message"] and KEY not in failed.text
     assert step["rows"] == [] and step["code"] is None
     assert len(got["steps"]) == 1 and got["steps"][0]["status"] == "error"
     assert follow.status_code == 409 and follow.json()["error"]["code"] == "PARENT_NOT_ANSWERED"
-
-
-async def test_an_unreachable_explorer_is_an_error_step(harness):
-    _explorer(harness, [], _reply())
-
-    def down(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("down")
-
-    async with harness.client() as client:
-        s, _ws, base = await _checked_and_sealed(harness, client)
-        harness.app.state.explorer_transport = httpx.MockTransport(down)
-        thread = await _thread(client, s, base)
-        failed = await _ask(client, s, base, thread)
-    assert failed.status_code == 201 and failed.json()["data"]["status"] == "error"
-
-
-async def test_off_without_an_explorer(harness):
-    async with harness.client() as client:
-        s, _ws, base = await _checked_and_sealed(harness, client)
-        thread = await _thread(client, s, base)
-        harness.app.state.settings.explorer_url = ""
-        off = await _ask(client, s, base, thread)
-    assert off.status_code == 503 and off.json()["error"]["code"] == "FORMULATOR_OFF"
+    assert unreachable.status_code == 201 and unreachable.json()["data"]["status"] == "error"

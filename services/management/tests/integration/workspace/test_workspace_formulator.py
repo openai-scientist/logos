@@ -102,40 +102,7 @@ async def test_after_the_seal_the_exploration_rows_as_one_look(harness: Harness)
     assert after == before + 1
 
 
-async def test_an_error_never_echoes_the_key(harness: Harness):
-    sent: list[dict] = []
-    _explorer(harness, sent, {"status": "error", "message": f"401 for key {KEY}"})
-    async with harness.client() as client:
-        s, _ws, base = await _checked_and_sealed(harness, client)
-        answer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
-    assert answer.status_code == 200
-    assert answer.json()["data"]["status"] == "error" and KEY not in answer.text
-
-
-@pytest.mark.parametrize("columns, expected", [([], "error"), (["job"], "ok")])
-async def test_empty_result_distinguishes_no_table_from_empty_filter(harness, columns, expected):
-    _explorer(harness, [], {"status": "ok", "rows": [], "row_count": 0, "columns": columns})
-    async with harness.client() as client:
-        s, _ws, base = await _checked_and_sealed(harness, client)
-        answer = await client.post(f"{base}/ask", json={"question": "missing?"}, headers=s.headers)
-    assert answer.status_code == 200
-    data = answer.json()["data"]
-    assert data["status"] == expected
-    if expected == "error":
-        assert "Check the column names" in data["message"]
-        assert "job" in data["message"] and "admin." not in data["message"]
-
-
-async def test_off_without_an_explorer(harness: Harness):
-    async with harness.client() as client:
-        s, _ws, base = await _checked_and_sealed(harness, client)
-        harness.app.state.settings.explorer_url = ""
-        answer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
-    assert answer.status_code == 503
-    assert answer.json()["error"]["code"] == "FORMULATOR_OFF"
-
-
-async def test_off_without_a_model_profile(harness: Harness):
+async def test_off_without_a_model_profile_or_an_explorer(harness: Harness):
     from sqlalchemy import delete
 
     from management.research.models import CredentialVersion, ModelProfile
@@ -147,9 +114,14 @@ async def test_off_without_a_model_profile(harness: Harness):
     _explorer(harness, sent)
     async with harness.client() as client:
         s, _ws, base = await _checked_and_sealed(harness, client)
-        answer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
-    assert answer.status_code == 503
-    assert answer.json()["error"]["code"] == "FORMULATOR_OFF" and not sent
+        no_model = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
+        await _save_profile(harness, "stage", "m", KEY)
+        harness.app.state.settings.explorer_url = ""
+        no_explorer = await client.post(f"{base}/ask", json={"question": "q?"}, headers=s.headers)
+    for answer in (no_model, no_explorer):
+        assert answer.status_code == 503, answer.text
+        assert answer.json()["error"]["code"] == "FORMULATOR_OFF"
+    assert not sent
 
 
 async def _save_profile(harness, role: str, model: str, key: str) -> None:

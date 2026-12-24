@@ -52,8 +52,8 @@ class EmbeddingProvider:
     shared_key: bool = False
 
 
-#: The providers documents can be embedded on. Hugging Face's key is the platform's Hugging Face
-#: integration key (research runs use it too); the others are kept for embeddings only.
+#: The providers documents can be embedded on. Hugging Face's key is the Platform's Hugging Face
+#: integration key; the others are kept for embeddings only.
 PROVIDERS: dict[str, EmbeddingProvider] = {
     p.id: p
     for p in (
@@ -106,14 +106,13 @@ PROVIDERS: dict[str, EmbeddingProvider] = {
         ),
     )
 }
-#: Integration secrets that only the Papers service reads, never research runs.
+#: Integration secrets that only the Papers service reads.
 EMBEDDING_ONLY_SECRETS = frozenset(p.secret for p in PROVIDERS.values() if not p.shared_key)
 
 
 async def embedding_preference(db) -> tuple[dict, int]:
     """The saved {"provider", "model", "base_url"} and the setting's version; the default
-    provider and model before an admin chose one (or after an earlier "local"/"gemini" choice
-    that named no model)."""
+    provider and model before an admin chose one (or after a choice that named no model)."""
     current = await store.head(db, *EMBEDDING_SCOPE)
     values = dict(current.values) if current else {}
     provider = values.get("provider")

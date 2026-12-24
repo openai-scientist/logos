@@ -45,8 +45,14 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
         harness.client() as researcher,
         harness.client() as reviewer,
         harness.client() as outsider,
+        harness.client() as admin,
+        harness.client() as anonymous,
     ):
         manager = await login(harness, pm, uid="pm", email="pm@example.com")
+        await login(harness, admin, uid="admin", email="admin@example.com")
+        await bootstrap_admin(
+            "admin@example.com", settings=harness.settings, session_factory=harness.factory
+        )
         res = await login(harness, researcher, uid="res", email="res@example.com")
         rev = await login(harness, reviewer, uid="rev", email="rev@example.com")
         out = await login(harness, outsider, uid="out", email="out@example.com")
@@ -130,6 +136,15 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
         )
         assert code(await context(outsider, pid)) == (404, "NOT_FOUND")
 
+        # Someone signed out, outside the project or only invited to it sees no candidate,
+        # a Platform Admin included.
+        assert (await anonymous.get(candidates)).status_code == 401
+        assert code(await outsider.get(candidates)) == (404, "NOT_FOUND")
+        assert code(await admin.get(candidates)) == (404, "NOT_FOUND")
+        invited = await invite(pm, manager, pid, "out@example.com", "project_manager")
+        assert invited.status_code == 201, invited.text
+        assert code(await outsider.get(candidates)) == (404, "NOT_FOUND")
+
         # The setting saved back to managers applies to the very next request.
         await save(pm, manager, pid, "access", inviters="managers")
         assert code(await invite(researcher, res, pid, "d@example.com", "reviewer")) == (
@@ -145,6 +160,7 @@ async def test_inviters_setting_decides_who_may_invite(harness: Harness) -> None
         permissions = (await context(pm, pid)).json()["data"]["permissions"]
         assert permissions["can_invite"] is False
         assert permissions["can_manage_settings"] is False
+        assert code(await pm.get(candidates)) == (409, "PROJECT_ARCHIVED")
 
 
 @pytest.mark.asyncio

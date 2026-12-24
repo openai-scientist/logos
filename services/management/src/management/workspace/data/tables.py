@@ -20,7 +20,7 @@ from logos_dataset.rebuild import table_bytes, table_from_bytes
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.datasets.intake import IntakeBroken, load_intake
+from management.datasets.intake import INTAKE_TABLE, IntakeBroken, load_intake
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
 from management.workspace.models import StudyRecord
@@ -100,6 +100,8 @@ async def cached_parent(app_state, db: AsyncSession, version: DatasetVersion | N
     cache = cache_of(app_state)
     key = f"{version.id}:{version.output_sha256}"
     table = cache.get(key)
+    if table is None and version.kind == "intake":
+        table = cache.facts.get(INTAKE_TABLE, version.output_sha256)
     if table is None:
         table = await parent_table(db, app_state.file_store, version)
         cache.put(key, table)

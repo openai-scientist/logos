@@ -4,9 +4,7 @@ can do or is told, not only what is stored."""
 
 from __future__ import annotations
 
-import importlib.util
 from datetime import UTC, datetime
-from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -26,6 +24,7 @@ from tests.integration.workspace.helpers import agent_session, login, study, wor
 from tests.integration.workspace.test_workspace_question_agent import Literature
 
 DEPTH = "question.full_texts"
+AGAINST = "question.counterevidence"
 
 
 async def _save(client, s, url, version, set_=None, unset=()):
@@ -66,13 +65,13 @@ async def test_the_nearest_scope_wins_and_a_choice_given_back_is_the_wider_scope
         assert fresh["version"] == 0
         assert all(x["origin"] == "default" for x in fresh["settings"])
 
-        await _save(client, s, project, 0, {DEPTH: 8, "agent.mode": "guided"})
+        await _save(client, s, project, 0, {DEPTH: 8, AGAINST: 2})
         here = _setting((await client.get(own)).json()["data"], DEPTH)
         assert (here["value"], here["origin"], here["set_here"]) == (8, "project", False)
         # a choice equal to the default is still a choice
-        view = await _save(client, s, own, 0, {DEPTH: 3, "agent.mode": "together"})
+        view = await _save(client, s, own, 0, {DEPTH: 3, AGAINST: None})
         assert (_setting(view, DEPTH)["value"], _setting(view, DEPTH)["inherited"]) == (3, 8)
-        assert _setting(view, "agent.mode")["origin"] == "workspace"
+        assert _setting(view, AGAINST)["origin"] == "workspace"
         view = await _save(client, s, own, 1, unset=[DEPTH])
         assert (_setting(view, DEPTH)["value"], _setting(view, DEPTH)["origin"]) == (8, "project")
 
@@ -93,6 +92,10 @@ async def test_the_nearest_scope_wins_and_a_choice_given_back_is_the_wider_scope
         ):  # fmt: skip
             bad = await client.patch(own, json={"version": 3, "set": wrong}, headers=s.headers)
             assert bad.status_code == 422 and "INVALID_SETTING" in bad.text, wrong
+        unknown = await client.patch(
+            own, json={"version": 3, "unset": ["agent.modle"]}, headers=s.headers
+        )
+        assert unknown.status_code == 422 and "agent.modle" in unknown.text
         # a Workspace of another kind is not offered a setting that means nothing there
         data = await workspace(client, s, kind="data")
         offered = (await client.get(f"{s.base}/{data['id']}/configuration")).json()["data"]
@@ -166,17 +169,15 @@ async def _told(harness, client, s, ws) -> str:
     return (await make_runtime(harness.app.state, held, row, row.created_by)).instructions
 
 
-async def test_explanation_and_mode_hold_at_once_inside_an_open_run(harness: Harness):
+async def test_an_explanation_holds_at_once_inside_an_open_run(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         ws = await workspace(client, s, kind="question")
         await _run(client, s, ws)
         assert EXPLAIN["teaching"] not in await _told(harness, client, s, ws)
         url = f"{s.base}/{ws['id']}/configuration"
-        await _save(client, s, url, 0, {"agent.explanation": "teaching", "agent.mode": "guided"})
+        await _save(client, s, url, 0, {"agent.explanation": "teaching"})
         assert EXPLAIN["teaching"] in await _told(harness, client, s, ws)
-        opened = await client.post(f"{s.base}/{ws['id']}/sessions", json={}, headers=s.headers)
-        assert opened.json()["data"]["mode"] == "guided"
 
 
 async def test_what_was_expected_is_told_counted_and_explained_and_stops_nothing(harness: Harness):
@@ -220,27 +221,12 @@ async def test_saving_the_platforms_limits_keeps_what_the_catalogue_holds(harnes
     async with harness.factory() as db:
         await resolve.publish(
             db, "platform", "platform", parent_version=0,
-            set_={"agent.mode": "auto"}, unset=[], user_id=None,
+            set_={DEPTH: 8}, unset=[], user_id=None,
         )  # fmt: skip
-        await save_platform_settings(db, PlatformSettings(max_rounds=5), None)
+        await save_platform_settings(db, PlatformSettings(credits_per_million_tokens=5), None)
         head = await store.head(db, "platform", "platform")
-        assert (head.values["max_rounds"], head.values[CHOSEN]) == (5, {"agent.mode": "auto"})
-
-
-def test_the_migration_moves_only_what_a_project_had_changed():
-    path = Path(__file__).parents[3] / "alembic/versions/20261215_0138_workspace_configuration.py"
-    spec = importlib.util.spec_from_file_location("workspace_configuration", path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    defaults = {"arxiv": True, "semantic": True, "openalex": True, "crossref": False, "years": "10"}
-    assert migration.moved({"literature": defaults, "models": {"effort": "medium"}}) == {}
-    assert migration.moved(
-        {"literature": {**defaults, "arxiv": False, "years": "5"}, "models": {"effort": "high"}}
-    ) == {
-        "literature.sources": ["openalex", "semantic_scholar"],
-        "literature.recent_years": 5,
-        "agent.effort": "high",
-    }
+        assert head.values["credits_per_million_tokens"] == 5
+        assert head.values[CHOSEN] == {DEPTH: 8}
 
 
 async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_published(
@@ -307,102 +293,3 @@ async def test_the_agent_proposes_a_change_on_a_card_and_only_a_chosen_value_is_
             ("answer", None),
         ]
         assert made[0]["evidence"] == "2 of 9 kept studies were read in full"
-
-
-async def test_giving_back_a_setting_that_does_not_exist_is_refused(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        project = f"{s.base.removesuffix('/workspaces')}/configuration"
-        refused = await client.patch(
-            project, json={"version": 0, "unset": ["agent.modle"]}, headers=s.headers
-        )
-        assert refused.status_code == 422 and "agent.modle" in refused.text
-
-
-async def test_one_mode_for_the_workspace_and_what_starts_by_itself_waits_in_guided_mode(
-    harness: Harness, monkeypatch
-):
-    from management.workspace import ready
-    from management.workspace.data import phase_hooks as data_hooks
-    from management.workspace.question import phase_hooks as question_hooks
-    from tests.integration.workspace.helpers import records, settle
-
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s, kind="question")
-        own = f"{s.base}/{ws['id']}/configuration"
-        # a session opened in a mode makes it the Workspace's, and every session works in it
-        first = await agent_session(client, s, ws["id"], mode="guided")
-        assert _setting((await client.get(own)).json()["data"], "agent.mode")["value"] == "guided"
-        second = await agent_session(client, s, ws["id"])
-        assert (first["mode"], second["mode"]) == ("guided", "guided")
-        moved = await client.post(
-            f"{s.base}/{ws['id']}/sessions/{second['id']}/mode", headers=s.headers,
-            json={"mode": "together", "reason": "faster"},
-        )  # fmt: skip
-        assert moved.status_code == 200, moved.text
-        again = await client.get(f"{s.base}/{ws['id']}/sessions/{first['id']}")
-        assert again.json()["data"]["mode"] == "together"
-        await client.post(
-            f"{s.base}/{ws['id']}/sessions/{first['id']}/mode", headers=s.headers,
-            json={"mode": "guided"},
-        )  # fmt: skip
-
-        # the independent review the last phase starts is held, and the go-on starts it
-        reviewed: list = []
-
-        async def review(app_state, workspace_id, user_id):
-            reviewed.append(workspace_id)
-
-        monkeypatch.setattr(question_hooks, "_review", review)
-        user = UUID(s.session["user"]["id"])
-        question_hooks.entered(harness.app.state, UUID(ws["id"]), user, "critique")
-        await settle(harness)
-        from management.workspace import final_review
-
-        await final_review.background_of(harness.app.state).settle()
-        assert reviewed == []
-        listed = (await client.get(f"{s.base}/{ws['id']}/ready")).json()["data"]
-        assert list(listed) == ["question.review"]
-        wrong = await client.post(
-            f"{s.base}/{ws['id']}/continue", json={"key": "data.critique"}, headers=s.headers
-        )
-        assert wrong.status_code == 409 and wrong.json()["error"]["code"] == "NOTHING_READY"
-        went = await client.post(
-            f"{s.base}/{ws['id']}/continue", json={"key": "question.review"}, headers=s.headers
-        )
-        assert went.status_code == 202, went.text
-        await final_review.background_of(harness.app.state).settle()
-        assert reviewed == [UUID(ws["id"])]
-        assert await ready.pending(harness.app.state, UUID(ws["id"])) == {}
-        assert [r.kind for r in await records(harness, ws["id"])
-                if r.kind.startswith("workspace.")][-2:] == [ready.READY, ready.TAKEN]  # fmt: skip
-
-        # in another mode it starts at once
-        critiqued: list = []
-
-        async def critique(app_state, workspace_id, user_id, argument):
-            critiqued.append(workspace_id)
-
-        monkeypatch.setattr(data_hooks, "start_critique", critique)
-        await data_hooks.entered(harness.app.state, UUID(ws["id"]), user, "explore")
-        assert critiqued == [] and "data.critique" in await ready.pending(
-            harness.app.state, UUID(ws["id"])
-        )
-        await _save(client, s, own, (await client.get(own)).json()["data"]["version"],
-                    {"agent.mode": "auto"})  # fmt: skip
-        await data_hooks.entered(harness.app.state, UUID(ws["id"]), user, "explore")
-        assert critiqued == [UUID(ws["id"])]
-
-
-def test_the_migration_keeps_a_workspaces_mode_only_where_it_differs():
-    path = Path(__file__).parents[3] / "alembic/versions/20261215_0139_one_mode_per_workspace.py"
-    spec = importlib.util.spec_from_file_location("one_mode", path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    assert migration.kept("together", [None, None, None]) is None
-    assert migration.kept("guided", [None, None, None]) == "guided"
-    assert migration.kept("guided", [None, {"agent.mode": "guided"}, None]) is None
-    assert (
-        migration.kept("auto", [{"agent.mode": "guided"}, {"agent.mode": "auto"}, None]) == "auto"
-    )

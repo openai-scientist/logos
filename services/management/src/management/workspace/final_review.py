@@ -11,6 +11,7 @@ a Run (a researcher's own action) it runs once, without the round policy."""
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -55,14 +56,14 @@ class Background:
         if self.running(workspace_id):
             return False
 
-        async def go() -> None:
+        async def perform_and_log() -> None:
             try:
                 await perform()
             except APIError as error:
                 if error.code not in _SKIPPED:
                     logger.warning("final review did not run: %s", error.code)
 
-        task = asyncio.create_task(go())
+        task = asyncio.create_task(perform_and_log())
         self.tasks[workspace_id] = task
 
         def done(t: asyncio.Task) -> None:
@@ -220,35 +221,25 @@ async def require_review(db, workspace, run, *, missing_message: str | None = No
 #: what is left to do when the work changed after the review, and whose part each is
 STALE_NEXT = (
     "Record each finding you repaired as fixed with record_finding_recheck, citing the evidence "
-    "you checked; the person then completes the Run with a restatement of the repairs."
+    "you checked; the person then completes the Run with a restatement of the repairs, or, "
+    "after a real change (other rows or columns, another comparison, a stronger claim), another "
+    "round reads it (run_final_review): say what changed. Clearer words, a narrower claim or a "
+    "paper added to answer a finding is a repair, not such a change."
 )
-
-
-def require_repairs(stale: bool, restatement: str | None, verified: bool) -> None:
-    """Refuse to complete a Run whose work changed after its review unless a finding is
-    rechecked as fixed with evidence (the agent's part) and the person restates the repairs."""
-    missing = [
-        *([] if verified else ["a finding rechecked as fixed, with its evidence"]),
-        *([] if (restatement or "").strip() else ["the restatement of the repairs"]),
-    ]
-    if stale and missing:
-        raise APIError(
-            409,
-            "REPAIRS_REQUIRED",
-            f"The work changed after the review; missing: {'; '.join(missing)}. {STALE_NEXT}",
-        )
 
 
 #: what follows a finding of a study confirmed with nothing missing to repair it
 TO_REPAIR = (
     "Confirmed and still to repair: repair it here and record it as fixed, or record it again "
-    "with ``needs`` if the repair takes new rows or something only a person holds."
+    "with ``needs`` if the repair takes new rows, the sealed part, a later stage's plan or "
+    "something only a person holds; it then travels as a limitation."
 )
 #: the way on from a confirmed blocker, and whose part each step is
 BLOCKED_NEXT = (
-    "Repair each one, then record it as fixed with record_finding_recheck, citing the evidence "
-    "you checked. What only the person can change, such as a choice or a fact they hold, ask "
-    "them with ask_researcher; another run of the review does not clear a finding."
+    "Repair each one and record it as fixed with record_finding_recheck, or, when the repair "
+    "takes what this work does not have (the sealed part, a later stage's plan, a fact or choice "
+    "the person holds and may give through ask_researcher, or the person's acceptance of it as a "
+    "limitation), record it confirmed again with that in ``needs`` so it travels as a limitation."
 )
 
 
@@ -261,14 +252,21 @@ def _listed(findings: list[dict]) -> str:
     )
 
 
-def require_clear(findings: list[dict]) -> None:
+def require_clear(findings: list[dict], *, review: str = "") -> None:
+    """Refuse completion while a blocker of the independent review is not answered on evidence
+    (integrity rule: the independent check). ``review`` names the review the rechecks go to."""
     work = split_review_work(findings)
     if work["pending_rechecks"]:
         raise APIError(
             409,
             "REVIEW_RECHECK_REQUIRED",
-            "Recheck these proposed blockers against evidence with record_finding_recheck: "
-            + _listed(work["pending_rechecks"]),
+            "The independent review found the points below. Before this is finished each needs an "
+            "answer: repaired, wrong (with what shows it), or right but beyond this work, which "
+            "makes it a limitation of the study: "
+            + _listed(work["pending_rechecks"])
+            + ". The assistant answers them with record_finding_recheck"
+            + (f" on {review}" if review else "")
+            + ", the last with ``needs``.",
         )
     if work["open_blockers"]:
         raise APIError(
@@ -300,7 +298,15 @@ async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
                 "findings": [
                     {"index": index, **item}
                     for index, item in enumerate(found["critique"].get("disagreements", []))
+                    if item["status"] == critic.OPEN
                 ],
+                # said, never as work: a live agent undid a right repair on one of these
+                "not_supported": [
+                    {"text": item["text"], "why": item.get("reason") or item["status"]}
+                    for item in found["critique"].get("disagreements", [])
+                    if item["status"] != critic.OPEN
+                ],
+                "how_to_read": READ_FINDINGS,
             }
         )
     else:
@@ -333,11 +339,27 @@ async def review_report(db, workspace: Workspace) -> dict[str, Any] | None:
     return report
 
 
-ONCE = (
-    "The independent review of this question ran: record each finding with "
-    "record_finding_recheck, citing what you checked; leave what stays open, and what is new "
-    "since the review, on the move card with why. The researcher decides whether to have it "
-    "reviewed again."
+def _as_text(name: str, data: Any) -> Result:
+    """``data`` as one text under ``name``: the review's and the rechecks' own words about cells,
+    never a row. The critic reads the data through the same disclosure and the same seal as the
+    assistant, and the assistant reads its review only once it is done, so neither the no-peeking
+    rule nor the critic's independence holds any of it back."""
+    text = json.dumps(data, ensure_ascii=False, sort_keys=True, default=str)
+    return Result({name: text}, words=[name, text])
+
+
+#: how the assistant of a data Workspace weighs the review
+READ_FINDINGS = (
+    "Recheck each of findings and record it. Those of not_supported came without evidence that "
+    "holds: nothing to recheck, and no reason to change the work. That no document confirms a "
+    "correction is a limitation, not a proof against it. Undo or replace an approved step only on "
+    "a new measurement or a fact that goes against it, and say which; otherwise it stands and the "
+    "doubt travels as a limitation."
+)
+#: what the agent is told when it asks to review a version the review already read
+UNCHANGED_NEXT = (
+    "The review already reads this version: nothing changed since. Record each finding with "
+    "record_finding_recheck; ask for another round after a real change, saying what changed."
 )
 
 
@@ -379,17 +401,26 @@ def toolkit(context) -> list[ToolSpec]:
     async def run_final_review() -> Result:
         """At Verify or Critique, retry an independent review that did not start or failed. The
         Run starts review when it reaches the review phase; if a review is running, wait for it.
-        A question's review runs once: after it, record each finding with
-        record_finding_recheck, citing what you checked; what stays open, and what you stated
-        after it (the report's ``new_since_review``), goes on the move card with why, and the
-        researcher decides whether to have it reviewed again."""
+        After a review, record each finding with record_finding_recheck, citing what you
+        checked. Ask for another round only after a real change to what was reviewed: other
+        rows or columns, another comparison, a stronger claim (the report is ``stale``, or
+        shows ``new_since_review``), and tell the researcher what changed. Clearer words, a
+        narrower claim or a paper added to answer a finding is a repair: record it as fixed
+        and hand on, saying what changed. On unchanged work no
+        round runs and the answer is ``state: current`` with what to do next, and another
+        round does not clear a finding by itself."""
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
-            reviewed = workspace.kind != "data" and _reviewed_once(await store.load(db, workspace))
+            record = None if workspace.kind == "data" else await store.load(db, workspace)
         if await _running_review(workspace):
             return Result({"state": "ended"}, words=["ended", "read_review_feedback"])
-        if reviewed:
-            raise Refused(ONCE)
+        if (
+            record is not None
+            and phases.critique_state(record) in phases.CRITIQUE_DONE
+            and not phases.beyond_review(record)
+        ):
+            # the review already reads this version: another round would read the same
+            return Result({"state": "current", "next": UNCHANGED_NEXT}, words=["current"])
         try:
             if workspace.kind == "data":
                 found = await critic.critique(app_state, workspace_id, user_id)
@@ -422,7 +453,7 @@ def toolkit(context) -> list[ToolSpec]:
         await _running_review(workspace)
         async with study_reads(app_state, workspace_id) as db:
             report = await review_report(db, workspace)
-        return Result(report)
+        return _as_text("review", report)
 
     @tool(
         reads_outcome=False,
@@ -441,22 +472,32 @@ def toolkit(context) -> list[ToolSpec]:
         also: list[FindingRecheck] | None = None,
     ) -> Result:
         """Record an independent recheck, citing source, check or analysis IDs actually inspected.
-        ``index`` is the finding's ``index`` as read_review_feedback gives it.
+        ``review_id``, ``version`` and ``index`` are as read_review_feedback gives them.
 
-        After a repair, cite the checked result and record the finding as fixed. Dismiss incorrect
-        feedback with contrary evidence. A finding that is right and that this work can repair (a
-        wrong name, a scope too wide, a missing threshold or comparison, a hypothesis no row can
-        test) is repaired first and recorded once, as fixed. Record it confirmed only when the
-        repair takes what this work does not have, and say what in ``needs`` (which new rows,
-        which fact or choice, and who holds it). A finding that asks the data stage for what a
-        later stage decides (the split, the models, the metrics, the tuning) is dismissed, citing
-        the work that shows the data's own part done; it is not a blocker of this stage.
+        After a repair, cite the checked result and record the finding as fixed. Dismiss
+        incorrect feedback with contrary evidence. When it doubts a repair that rests on your
+        measurement and brings no measurement against it, the repair stands: dismiss it citing
+        your run, keep what stays unsure as a limitation, and do not ask the researcher to undo
+        what they approved. If you must ask, the card gives what you measured. A finding that is
+        right and that this work can repair (a wrong name, a scope too wide, a missing threshold
+        or comparison, a hypothesis no row can test) is repaired first and recorded once, as
+        fixed. Record it confirmed only when the repair takes what this work does not have, and
+        say what in ``needs`` (which new rows, the sealed part or a later stage's plan, which
+        fact or choice, and who holds it, or that the researcher accepted it as a limitation); a
+        finding confirmed with ``needs`` travels on the label as a limitation and does not stop
+        the handoff. A further check, a column to adjust for or a decision rule belongs to the
+        design's plan: confirm it with that in ``needs``, and do not ask the researcher to
+        approve the question again for it. Read all the findings before the first repair, so one
+        correction answers every one it touches. A finding that asks the data stage for what a
+        later stage decides (the split, the models, the metrics, the tuning) is dismissed,
+        citing the work that shows the data's own part done; it is not a blocker of this stage.
         ``also``: the other findings of the same review you rechecked, each checked as this one;
         one that does not hold is returned refused with why, the others are recorded.
         This tool records evidence and does not apply changes to data or to a research question.
         """
         if not also:
-            return await _recheck(review_id, version, index, verdict, evidence, reason, needs)
+            done = await _recheck(review_id, version, index, verdict, evidence, reason, needs)
+            return _as_text("recheck", done)
         recorded: list[dict[str, Any]] = []
         refused: dict[int, str] = {}
         first = FindingRecheck(
@@ -471,10 +512,11 @@ def toolkit(context) -> list[ToolSpec]:
             except Refused as error:
                 refused[item.index] = str(error)
                 continue
-            recorded.append(done.data)
-        return Result(
-            {"recorded": recorded, **({"refused": refused} if refused else {})},
-            words=[*(r["verdict"] for r in recorded), *refused.values()],
+            # a recheck of a data review makes a new version of it: the next one goes to that
+            version = done.get("version", version)
+            recorded.append(done)
+        return _as_text(
+            "recheck", {"recorded": recorded, **({"refused": refused} if refused else {})}
         )
 
     async def _recheck(
@@ -485,11 +527,12 @@ def toolkit(context) -> list[ToolSpec]:
         evidence: list[str],
         reason: str,
         needs: str,
-    ) -> Result:
+    ) -> dict[str, Any]:
         if not evidence or not reason.strip():
             raise Refused("Cite evidence from the recheck and explain what it shows")
         async with study_reads(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
+        out: dict[str, Any] = {"index": index, "verdict": verdict}
         try:
             if workspace.kind == "data":
                 rows = await critic._runs(app_state, workspace_id)
@@ -501,10 +544,22 @@ def toolkit(context) -> list[ToolSpec]:
                     ),
                 )
                 if not checked:
+                    given = {
+                        i: await critic._work_on(
+                            context, actor,
+                            lambda record, i=i: critic._evidence(
+                                record, rows, [i], ("assistant", "library")
+                            ),
+                        )
+                        for i in evidence
+                    }  # fmt: skip
+                    unfit = ", ".join(i for i, ok in given.items() if not ok)
                     raise Refused(
-                        "Cite findings or analyses from the assistant or the check library"
+                        f"not usable as evidence: {unfit}. A run of the reviewer is its own side "
+                        "of the point: run the check yourself, or cite a finding, a step or a "
+                        "source of this Workspace"
                     )
-                await critic.resolve(
+                made = await critic.resolve(
                     app_state,
                     workspace,
                     user_id,
@@ -513,7 +568,10 @@ def toolkit(context) -> list[ToolSpec]:
                     reason,
                     evidence=evidence,
                     expected=(review_id, version),
+                    needs=needs,
+                    by_agent=actor.label,
                 )
+                out["version"] = made["version"]  # the review's version after this recheck
             else:
                 # read before the write: the manifest reads the documents
                 manifest = await context_engine.assemble(app_state, workspace_id)
@@ -548,9 +606,10 @@ def toolkit(context) -> list[ToolSpec]:
                     ):
                         raise Refused(
                             "Nothing cited was made after the review, so nothing shows the "
-                            "repair: make it (question_request_correct, "
-                            "question_propose_hypothesis with replaces, question_run_code) and "
-                            "cite what you made"
+                            "repair: make it (question_run_code, question_propose_hypothesis "
+                            "with replaces, or question_request_correct when the question itself "
+                            "means something else) and cite what you made. A check or a rule the "
+                            "plan decides is confirmed, with needs naming the design"
                         )
                     phases.resolve(
                         record,
@@ -564,9 +623,10 @@ def toolkit(context) -> list[ToolSpec]:
                     await store.flush(db, workspace, record, actor)
         except (APIError, ValueError) as error:
             raise Refused(str(error)) from error
-        if workspace.kind == "question" and verdict == "confirmed" and not needs.strip():
-            return Result({"index": index, "verdict": verdict, "next": TO_REPAIR},
-                          words=[verdict, TO_REPAIR])  # fmt: skip
-        return Result({"index": index, "verdict": verdict}, words=[verdict])
+        if verdict == "confirmed" and not needs.strip():
+            return {**out, "next": TO_REPAIR}
+        if verdict == "confirmed":
+            return {**out, "carried_as_limitation": needs.strip()}
+        return out
 
     return [run_final_review, read_review_feedback, record_finding_recheck]

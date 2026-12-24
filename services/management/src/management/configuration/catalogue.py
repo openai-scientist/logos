@@ -2,7 +2,7 @@
 it and when a change takes effect. Nothing else names a default: the runtime reads only values
 resolved from here (``resolve``), and an unknown key is an error, never a silent default.
 
-The titles and help are the catalogue's own English; a screen shows them in the reader's language.
+The titles and help are what a screen shows.
 """
 
 from __future__ import annotations
@@ -24,14 +24,13 @@ SCOPES = (PLATFORM, PROJECT, WORKSPACE)
 #: ``now``: it holds from the next step that reads it.
 Applies = Literal["run", "design", "now"]
 #: What the researcher means by a setting; None: an advanced one.
-Intent = Literal["breadth", "depth", "autonomy", "evidence", "explanation"]
+Intent = Literal["breadth", "depth", "evidence", "explanation"]
 
 
 def _distinct(values: list[Any]) -> list[Any]:
     return list(dict.fromkeys(values))
 
 
-Mode = Literal["guided", "together", "auto"]
 Explanation = Literal["brief", "standard", "teaching"]
 Source = Literal["openalex", "crossref", "arxiv", "semantic_scholar"]
 Sources = Annotated[list[Source], Field(min_length=1), AfterValidator(_distinct)]
@@ -96,13 +95,6 @@ CATALOGUE: Mapping[str, Setting] = {
             "How many searches you expect for null, mixed or opposing results. Empty: the agent "
             "decides.",
             intent="evidence", kinds=("question",),
-        ),
-        Setting(
-            "agent.mode", Mode, "together", "now",
-            "How far the agent goes by itself",
-            "The mode a new session starts in. It never replaces an approval: what needs your "
-            "decision needs it in every mode.",
-            intent="autonomy",
         ),
         Setting(
             "agent.explanation", Explanation, "standard", "now",

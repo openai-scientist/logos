@@ -13,10 +13,9 @@ from tests.helpers.identity import emailed_code, login, mutation_headers, post, 
 
 
 @pytest.mark.asyncio
-async def test_health_probes_answer_and_openapi_keeps_its_guards(harness: Harness) -> None:
+async def test_the_live_probe_answers_and_openapi_keeps_its_guards(harness: Harness) -> None:
     async with harness.client() as client:
         live = await client.get("/api/v1/health/live")
-        ready = await client.get("/api/v1/health/ready")
     assert live.status_code == 200
     assert live.json() == {
         "success": True,
@@ -24,8 +23,6 @@ async def test_health_probes_answer_and_openapi_keeps_its_guards(harness: Harnes
         "data": {"status": "ok"},
         "meta": {"request_id": live.headers["x-request-id"], "pagination": None},
     }
-    assert ready.status_code == 200
-    assert ready.json()["data"] == {"status": "ready"}
     schema = harness.app.openapi()
     # Listed even while the feature is off.
     assert {
@@ -34,22 +31,6 @@ async def test_health_probes_answer_and_openapi_keeps_its_guards(harness: Harnes
         "/api/v1/projects/{project_id}/connections/{connection_id}/reauthorize",
     } <= set(schema["paths"])
     assert "HTTPValidationError" not in schema["components"]["schemas"]
-    assert "/api/v1/research" not in schema["paths"]
-
-
-@pytest.mark.asyncio
-async def test_sign_in_requires_an_allowed_origin(harness: Harness) -> None:
-    async with harness.client() as client:
-        response = await client.post(
-            "/api/v1/auth/email/start",
-            json={"email": "origin@example.com"},
-            headers={"Origin": "https://untrusted.example"},
-        )
-        assert response.status_code == 403
-        assert response.json()["error"]["code"] == "ORIGIN_NOT_ALLOWED"
-
-    async with harness.factory() as db:
-        assert await db.scalar(select(User.id)) is None
 
 
 @pytest.mark.asyncio

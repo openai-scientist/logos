@@ -1,11 +1,9 @@
 from uuid import UUID, uuid4
 
-from management.research.cost_ledger import Part, record_consultation_usage
-from management.research.models import ResearchRun
+from management.research.cost_ledger import record_workspace_usage
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
-from tests.helpers.projects import PROJECTS, add_member, code
-from tests.helpers.research import ready_project, start_run
+from tests.helpers.projects import PROJECTS, add_member, code, create_project
 
 
 async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_the_account(
@@ -14,9 +12,8 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
     async with harness.client() as pm_client, harness.client() as res_client:
         pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
         res = await login(harness, res_client, uid="res", email="res@example.com")
-        project, version = await ready_project(pm_client, pm)
+        project = await create_project(pm_client, pm)
         await add_member(pm_client, pm, project["id"], "res@example.com", "researcher")
-        run = (await start_run(pm_client, pm, project["id"], version["id"])).json()["data"]
         account = f"{PROJECTS}/{project['id']}/budget-account"
         pm_headers = mutation_headers(pm["csrf_token"])
 
@@ -38,7 +35,7 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
         no_cap = await pm_client.post(
             f"{account}/allocations", json={"amount": -1}, headers=pm_headers
         )
-        assert (no_cap.status_code, no_cap.json()["error"]["reason"]) == (409, "M10.NO_CAP")
+        assert (no_cap.status_code, no_cap.json()["error"]["reason"]) == (409, "NO_CAP")
         approvals = (await pm_client.get(f"{PROJECTS}/{project['id']}/approvals")).json()["data"]
         digest = next(a["subject_digest"] for a in approvals if a["id"] == request_id)
         vote = await pm_client.post(
@@ -50,10 +47,10 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
         assert (await pm_client.get(account)).json()["data"]["cap"] == 1000
 
         async with harness.factory() as db:
-            row = await db.get(ResearchRun, UUID(run["id"]))
-            await record_consultation_usage(
-                db, row, uuid4(), [Part("review", "openai_compatible", "m", 700_000, 800_000)]
-            )
+            await record_workspace_usage(
+                db, UUID(project["id"]), uuid4(), report=1, role="assistant", model="m",
+                input_tokens=700_000, output_tokens=800_000,
+            )  # fmt: skip
             await db.commit()
         # One credit per token by default: 1.5 million credits charged against a cap of 1000.
         data = (await pm_client.get(account)).json()["data"]
@@ -71,7 +68,7 @@ async def test_a_raise_holds_once_approved_and_late_usage_past_the_cap_freezes_t
         below = await pm_client.post(
             f"{account}/allocations", json={"amount": -901}, headers=pm_headers
         )
-        assert (below.status_code, below.json()["error"]["reason"]) == (422, "M10.CAP_BELOW_ZERO")
+        assert (below.status_code, below.json()["error"]["reason"]) == (422, "CAP_BELOW_ZERO")
 
 
 async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_only_what_was_spent(
@@ -84,9 +81,8 @@ async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_on
     async with harness.client() as pm_client, harness.client() as res_client:
         pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
         res = await login(harness, res_client, uid="res", email="res@example.com")
-        project, version = await ready_project(pm_client, pm)
+        project = await create_project(pm_client, pm)
         await add_member(pm_client, pm, project["id"], "res@example.com", "researcher")
-        run = (await start_run(pm_client, pm, project["id"], version["id"])).json()["data"]
         account = f"{PROJECTS}/{project['id']}/budget-account"
         res_headers = mutation_headers(res["csrf_token"])
         later = (datetime.now(UTC) + timedelta(days=1)).isoformat()
@@ -118,10 +114,10 @@ async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_on
         assert (await pm_client.get(account)).json()["data"]["cap"] == 6000
 
         async with harness.factory() as db:
-            row = await db.get(ResearchRun, UUID(run["id"]))
-            await record_consultation_usage(
-                db, row, uuid4(), [Part("review", "openai_compatible", "m", 1000, 2000)]
-            )
+            await record_workspace_usage(
+                db, UUID(project["id"]), uuid4(), report=1, role="assistant", model="m",
+                input_tokens=1000, output_tokens=2000,
+            )  # fmt: skip
             await db.commit()
         spent = (await pm_client.get(account)).json()["data"]
         assert (spent["cap"], spent["charged"]) == (6000, 3000)
@@ -143,19 +139,15 @@ async def test_a_budget_exception_raises_the_cap_until_it_ends_and_then_keeps_on
 
         # Running totals reported in small steps cost what their sum costs, rounded up once:
         # 2000 tokens at 10 credits per million is 1 credit, not 1 per report.
-        from sqlalchemy import select
-
         from management.research import credits
-        from management.research.cost_ledger import record_stage_usage
-        from management.research.models import StageRun
         from management.research.platform_settings import CACHE_KEY, PlatformSettings
 
         async with harness.factory() as db:
             db.info[CACHE_KEY] = PlatformSettings(credits_per_million_tokens=10)
-            row = await db.get(ResearchRun, UUID(run["id"]))
-            stage = await db.scalar(select(StageRun).where(StageRun.research_run_id == row.id))
-            for seq, total in ((1, 500), (2, 1000)):
-                await record_stage_usage(
-                    db, row, stage, source_seq=seq, usage={"review": (total, total)}
-                )
+            turn_id = uuid4()
+            for report, total in ((1, 500), (2, 1000)):
+                await record_workspace_usage(
+                    db, UUID(project["id"]), turn_id, report=report, role="assistant", model="m",
+                    input_tokens=total, output_tokens=total,
+                )  # fmt: skip
             assert await credits.charged(db, UUID(project["id"])) == 3000 + 1

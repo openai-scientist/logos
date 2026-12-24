@@ -117,8 +117,6 @@ async def read_usage(
         )
         totals = UsageTotals(
             tokens=None,
-            run_count=None,
-            average_tokens_per_run=None,
             input_tokens=None,
             output_tokens=None,
         )
@@ -135,10 +133,9 @@ async def read_usage(
             by_model=[],
         )
 
-    runs, input_tokens, output_tokens = (
+    input_tokens, output_tokens = (
         await db.execute(
             select(
-                func.count(func.distinct(CostEntry.run_id)),
                 func.coalesce(func.sum(CostEntry.input_tokens), 0),
                 func.coalesce(func.sum(CostEntry.output_tokens), 0),
             ).where(*in_month)
@@ -153,8 +150,6 @@ async def read_usage(
     )
     totals = UsageTotals(
         tokens=used,
-        run_count=runs,
-        average_tokens_per_run=used // runs if runs else None,
         input_tokens=int(input_tokens),
         output_tokens=int(output_tokens),
     )
@@ -166,7 +161,6 @@ async def read_usage(
             select(
                 CostEntry.provider,
                 CostEntry.model,
-                func.count(func.distinct(CostEntry.run_id)),
                 func.coalesce(func.sum(CostEntry.input_tokens), 0),
                 func.coalesce(func.sum(CostEntry.output_tokens), 0),
             )
@@ -180,12 +174,11 @@ async def read_usage(
                 provider=provider,
                 model_id=model or "unknown",
                 display_name=model or "Unknown model",
-                run_count=count,
                 input_tokens=int(model_in),
                 output_tokens=int(model_out),
                 tokens=int(model_in) + int(model_out),
             )
-            for (provider, model, count, model_in, model_out) in rows
+            for provider, model, model_in, model_out in rows
         ),
         key=lambda row: row.tokens,
         reverse=True,

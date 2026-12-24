@@ -57,18 +57,24 @@ PROMETHEUS_URL = "https://metrics.example.com:9090/prometheus"
 
 
 # A public address: the guard refuses the ranges kept for examples. Nothing is sent to it.
-IP = "93.184.216.34"
+PUBLIC_IP = "93.184.216.34"
 
 
 def with_prometheus(harness: Harness) -> FakePrometheus:
     """Put a fake Prometheus behind the real connector factory; one metric is in it."""
     server = FakePrometheus(base_path="/prometheus")
-    server.add("latency", {"host": "a"}, [(at(0.25), 1.0), (at(0.5), 2.0), (at(1.5), 10.0)])
-    server.add("latency", {"host": "b"}, [(at(0.75), 5.0), (at(2.5), 2.5)])
+    server.add(
+        "latency",
+        {"host": "a"},
+        [(milliseconds_at(0.25), 1.0), (milliseconds_at(0.5), 2.0), (milliseconds_at(1.5), 10.0)],
+    )
+    server.add(
+        "latency", {"host": "b"}, [(milliseconds_at(0.75), 5.0), (milliseconds_at(2.5), 2.5)]
+    )
     server.add("http_requests_total", {"code": "200"}, [])
 
     async def resolver(host: str, port: int) -> list[str]:
-        return {"metrics.example.com": [IP], "internal.example.com": ["10.0.0.5"]}[host]
+        return {"metrics.example.com": [PUBLIC_IP], "internal.example.com": ["10.0.0.5"]}[host]
 
     harness.app.state.connector_factory = build_connector_factory(
         harness.settings, resolver, http_transport=server.transport
@@ -298,7 +304,7 @@ def stored_token(row: DataConnection) -> str:
 DAY = datetime(2026, 10, 1, tzinfo=UTC)
 
 
-def at(hours: float = 0, **more: float) -> int:
+def milliseconds_at(hours: float = 0, **more: float) -> int:
     """A moment of the day the tests read, in milliseconds as a sample carries it."""
     return round((DAY + timedelta(hours=hours, **more)).timestamp() * 1000)
 

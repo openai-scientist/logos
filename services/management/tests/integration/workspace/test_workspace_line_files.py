@@ -66,7 +66,7 @@ async def test_several_files_make_the_one_table_the_line_studies_publishes_and_e
     async with harness.client() as client:
         s, ws, inputs = await _line(harness, client)
         runs = f"{s.base}/{ws['id']}/runs"
-        body = {"title": "Ghép dữ liệu Clinic", "inputs": inputs, "aim": "explore"}
+        body = {"title": "Join the Clinic data", "inputs": inputs, "aim": "explore"}
         # read first: what the files would make, written nowhere
         seen = await client.post(f"{runs}/preview", json=body, headers=s.headers)
         assert seen.status_code == 200, seen.text
@@ -134,7 +134,7 @@ async def test_several_files_make_the_one_table_the_line_studies_publishes_and_e
             runs, json={"title": "x", "inputs": [inputs[0], inputs[2]]}, headers=s.headers
         )
         assert fewer.status_code == 409 and "INPUTS_FIXED" in fewer.text
-        same = await client.post(runs, json={"title": "Tiếp", "inputs": inputs},
+        same = await client.post(runs, json={"title": "Next", "inputs": inputs},
                                  headers=s.headers)  # fmt: skip
         assert same.status_code == 201, same.text
         assert len(same.json()["data"]["datasets"]) == 3

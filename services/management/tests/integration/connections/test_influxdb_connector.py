@@ -11,7 +11,7 @@ from management.connections.connectors.influxdb import (
 )
 from management.connections.connectors.network_guard import ResolvedHost
 from tests.fakes import FakeInfluxDB
-from tests.helpers.connections import DAY, at
+from tests.helpers.connections import DAY, milliseconds_at
 
 HOST = ResolvedHost(hostname="influx.example.com", ip="203.0.113.7", port=8086)
 TIME = Column("time", "timestamp", "time")
@@ -79,7 +79,7 @@ def test_a_name_is_quoted_whatever_it_holds(name: str, quoted: str) -> None:
 
 async def test_names_that_try_to_end_their_quotes_are_read_as_names() -> None:
     server = FakeInfluxDB()
-    server.write(HOSTILE, {'t"; --': "x"}, {"a\\\"b'": 1.5}, at(0.5))
+    server.write(HOSTILE, {'t"; --': "x"}, {"a\\\"b'": 1.5}, milliseconds_at(0.5))
     reader = connector(server)
 
     assert [table.name for table in await reader.list_tables("default", search=None, limit=10)] == [

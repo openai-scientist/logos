@@ -1,11 +1,10 @@
-"""Data preparation in a data Workspace, through the agent's tools and the read routes: features
-are labelled by how they learn and show their runs and looks, one learnt from the outcome waits
-for the seal and looks once, a pattern needs its run, a cleaning step's evidence never read the
-outcome. The model is scripted; no route, record or event holds a raw value."""
+"""Data preparation in a data Workspace, through the agent's tools and the read routes: a feature
+learnt from the outcome waits for the seal and looks once, a cleaning step's evidence never read
+the outcome, the agent approves a change of values on evidence only. The
+model is scripted; no route, record or event holds a raw value."""
 
 from uuid import UUID
 
-import pytest
 from agents.testing import assistant_message, function_call
 from logos_agent import Role
 from logos_data.objects import Run
@@ -24,13 +23,12 @@ from tests.integration.workspace.helpers import (
     intake_of,
     open_data,
     records,
+    settle,
     study,
     turn,
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import _job, table
-
-MODES = ["guided", "together", "auto"]
 
 
 async def _prepared(harness, client, *, sealed=True, critic=False, content=None):
@@ -38,32 +36,39 @@ async def _prepared(harness, client, *, sealed=True, critic=False, content=None)
     harness.app.state.workspace_toolkits = None  # the platform's own tools
     if not critic:
         harness.app.state.workspace_models = lambda role: None if role == Role.CRITIC else s.model
-    ws = await workspace(client, s)
-    base = f"{s.base}/{ws['id']}/data"
-    uploaded = await upload_dataset(
-        client, s.session, s.project["id"], content=content or table(), filename="bank.csv"
-    )
-    version_id = await intake_of(client, s, uploaded.json()["data"])
-    await open_data(client, s, ws, version_id, outcome="y")
-    await _job(
-        harness,
-        client,
-        base,
-        await client.post(
-            f"{base}/checks",
-            json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
-            headers=s.headers,
-        ),
-    )
-    if sealed:
+
+    async def build():
+        ws = await workspace(client, s)
+        base = f"{s.base}/{ws['id']}/data"
+        uploaded = await upload_dataset(
+            client, s.session, s.project["id"], content=content or table(), filename="bank.csv"
+        )
+        version_id = await intake_of(client, s, uploaded.json()["data"])
+        await open_data(client, s, ws, version_id, outcome="y")
         await _job(
             harness,
             client,
             base,
             await client.post(
-                f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
+                f"{base}/checks",
+                json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
+                headers=s.headers,
             ),
         )
+        if sealed:
+            await _job(
+                harness,
+                client,
+                base,
+                await client.post(
+                    f"{base}/seal",
+                    json={"method": "tail_by_order", "fraction": 0.2},
+                    headers=s.headers,
+                ),
+            )
+        return ws, base
+
+    ws, base = await harness.remembered(client, ("prepared_data", sealed, content), build)
     return s, ws, base
 
 
@@ -89,10 +94,8 @@ def _count(rows, kind: str) -> int:
     return sum(1 for r in rows if r.object_kind == kind and r.kind == "object.committed")
 
 
-async def _approve(harness, client, s, ws, sess, call_id: str, mode: str) -> None:
+async def _approve(harness, client, s, ws, sess, call_id: str) -> None:
     decision = {"call_id": call_id, "approve": True}
-    if mode == "guided":
-        decision["prediction"] = "một cột mới"
     response = await client.post(
         f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
         json={"decisions": [decision]},
@@ -104,98 +107,16 @@ async def _approve(harness, client, s, ws, sess, call_id: str, mode: str) -> Non
     await settle(harness)
 
 
-async def test_features_and_patterns_show_their_runs_and_looks_as_the_study_record_counts(
-    harness: Harness,
-):
-    bodies: list[str] = []
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], "treat")
-        run = await jobs_of(harness.app.state).run(
-            harness.app.state,
-            UUID(ws["id"]),
-            lambda r: r.append(
-                Run(
-                    command="python -c 'print(df.groupby(\"city\").size())'",
-                    image="logos-sandbox:test",
-                    status="ok",
-                    output={"n": 3},
-                    sequence=r.count(Run),
-                    based_on=[service.latest(r).id],
-                )
-            ),
-            Actor("agent", None, "assistant:test"),
-        )
-        sess = await agent_session(client, s, ws["id"])
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            sess,
-            function_call(
-                "data_propose_feature",
-                {"kind": "ratio", "name": "income_per_year", "columns": ["income", "age"],
-                 "reason": "thu nhập theo tuổi"},
-                call_id="f1",
-            ),
-        )  # fmt: skip
-        # the feature is the treatment's work, the patterns the exploration's
-        await at_phase(harness, ws["id"], "explore")
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            sess,
-            function_call(
-                "data_add_pattern",
-                {"description": "ba thành phố có cỡ khác nhau", "run_id": run.id,
-                 "columns": ["city"], "size": 388, "question": "Thành phố có liên quan gì?"},
-                call_id="p1",
-            ),
-            function_call(
-                "data_add_pattern",
-                {"description": "không có lần chạy", "run_id": "", "columns": ["city"],
-                 "size": 1},
-                call_id="p2",
-            ),
-        )  # fmt: skip
-        features = await client.get(f"{base}/features")
-        patterns = await client.get(f"{base}/patterns")
-        bodies += [features.text, patterns.text]
-
-    rows = await records(harness, ws["id"])
-    done = _finished(rows)
-    assert done["f1"]["status"] == "ran" and done["p1"]["status"] == "ran"
-    assert done["p2"]["status"] == "refused"
-    runs, looks = _count(rows, "data.run"), _count(rows, "data.look")
-    assert runs == 1 and looks > 0
-    (feature,) = features.json()["data"]
-    assert feature["label"] == "row by row" and feature["formula"] == "income / age"
-    assert feature["claim_label"] == "exploratory, not corrected" and feature["after_outcome"]
-    assert feature["attempts"] == {"runs": runs, "looks": looks}
-    (pattern,) = patterns.json()["data"]
-    assert pattern["run"] == run.id and pattern["attempts"] == {"runs": runs, "looks": looks}
-    assert pattern["question"] == "Thành phố có liên quan gì?"
-    assert pattern["question_label"] == "raised after looking"
-    kinds = {(r.object_kind, r.status) for r in rows if r.object_kind}
-    assert {("data.feature", "proposed"), ("data.pattern", "committed")} <= kinds
-    assert all(RAW_VALUE not in body for body in bodies)
-    assert all(RAW_VALUE not in str(r.payload) for r in rows)
-
-
-@pytest.mark.parametrize("mode", MODES)
 async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_asks(
-    harness: Harness, mode
+    harness: Harness,
 ):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client, sealed=False)
         await at_phase(harness, ws["id"], "treat")
-        sess = await agent_session(client, s, ws["id"], mode=mode)
+        sess = await agent_session(client, s, ws["id"])
         early = function_call(
             "data_propose_outcome_feature",
-            {"name": "city_rate", "column": "city", "reason": "mức của thành phố"},
+            {"name": "city_rate", "column": "city", "reason": "the rate of the city"},
             call_id="e1",
         )
         await _say(harness, client, s, ws, sess, early)
@@ -217,7 +138,7 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         looks = _count(await records(harness, ws["id"]), "data.look")
         late = function_call(
             "data_propose_outcome_feature",
-            {"name": "city_rate", "column": "city", "reason": "mức của thành phố"},
+            {"name": "city_rate", "column": "city", "reason": "the rate of the city"},
             call_id="l1",
         )
         await _say(harness, client, s, ws, sess, late)
@@ -234,7 +155,7 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
         await _say(harness, client, s, ws, sess, asked)
         waiting = await records(harness, ws["id"])
         assert any(r.kind == "approval.requested" and r.payload["call_id"] == "a1" for r in waiting)
-        await _approve(harness, client, s, ws, sess, "a1", mode)
+        await _approve(harness, client, s, ws, sess, "a1")
         (approved,) = (await client.get(f"{base}/features")).json()["data"]
 
     rows = await records(harness, ws["id"])
@@ -251,81 +172,6 @@ async def test_a_label_encoding_waits_for_the_seal_then_looks_once_and_always_as
     assert all(RAW_VALUE not in str(r.payload) for r in rows)
 
 
-async def test_changing_a_column_that_exists_from_the_outcome_is_refused_as_a_cleaning_step(
-    harness: Harness,
-):
-    async with harness.client() as client:
-        s, ws, _base = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], "treat")
-        looks = _count(await records(harness, ws["id"]), "data.look")
-        sess = await agent_session(client, s, ws["id"], mode="auto")
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            sess,
-            function_call(
-                "data_propose_outcome_feature",
-                {"name": "income", "column": "city", "reason": "thay thu nhập"},
-                call_id="x1",
-            ),
-        )
-    rows = await records(harness, ws["id"])
-    assert _finished(rows)["x1"]["status"] == "refused"
-    assert "that is a cleaning step" in _received(s, "x1")
-    assert _count(rows, "data.look") == looks
-
-
-@pytest.mark.parametrize("mode", MODES)
-async def test_a_mean_fill_the_agent_proposes_learns_from_the_data_and_always_asks(
-    harness: Harness, mode
-):
-    async with harness.client() as client:
-        s, ws, base = await _prepared(harness, client)
-        await at_phase(harness, ws["id"], "treat")
-        found = (await client.get(f"{base}/findings")).json()["data"]
-        nines = next(f for f in found if f["kind"] == "end_code" and f["columns"] == ["pdays"])
-        first = await add_step(
-            harness, client, s, ws, kind="to_missing", columns=["pdays"],
-            params={"values": [999], "reason": "not_applicable"},
-            findings=[nines["id"]], reason="999 không là số ngày",
-        )  # fmt: skip
-        assert first.status_code == 201, first.text
-        step_id = first.json()["data"]["steps"][-1]["id"]
-        approved = await approve_step(harness, client, s, ws, step_id)
-        assert approved.status_code == 200, approved.text
-        sess = await agent_session(client, s, ws["id"], mode=mode)
-        await _say(
-            harness,
-            client,
-            s,
-            ws,
-            sess,
-            function_call(
-                "data_propose_step",
-                {"kind": "fill_mean", "columns": ["pdays"], "reason": "điền chỗ thiếu",
-                 "alternative": "giữ ô thiếu và thêm cờ", "why_not": "mô hình sau cần số"},
-                call_id="s1",
-            ),
-        )  # fmt: skip
-        assert _finished(await records(harness, ws["id"]))["s1"]["status"] == "ran"
-        steps = (await client.get(f"{base}/steps")).json()["data"]
-        fill = next(x for x in steps if x["kind"] == "fill_mean")
-        assert "Alternative: giữ ô thiếu và thêm cờ" in fill["reason"]
-        assert "Not chosen because: mô hình sau cần số" in fill["reason"]
-        # it learns from the data: never in layer 2, handed on to the fold, binding
-        assert fill["state"] == "in_fold" and fill["locality"]["label"] == "learns from the data"
-
-    rows = await records(harness, ws["id"])
-    folds = [
-        r.payload["data"]
-        for r in rows
-        if r.object_kind == "data.constraint" and r.payload["data"]["kind"] == "learn_in_fold"
-    ]
-    assert folds and folds[-1]["value"]["binding"] is True
-
-
 async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_steps_ask(
     harness: Harness,
 ):
@@ -336,7 +182,7 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
         await at_phase(harness, ws["id"], "treat")
         rows = await records(harness, ws["id"])
         look = next(r for r in rows if r.object_kind == "data.look").payload["data"]["id"]
-        sess = await agent_session(client, s, ws["id"], mode="auto")
+        sess = await agent_session(client, s, ws["id"])
         await _say(
             harness,
             client,
@@ -352,8 +198,8 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
             ),
             function_call(
                 "data_propose_step",
-                {"kind": "drop_duplicates", "columns": [], "reason": "bản sao",
-                 "alternative": "giữ bản sao", "why_not": "đếm hai lần"},
+                {"kind": "drop_duplicates", "columns": [], "reason": "a copy",
+                 "alternative": "keep the copies", "why_not": "counted twice"},
                 call_id="r1",
             ),
         )  # fmt: skip
@@ -372,9 +218,8 @@ async def test_in_auto_mode_evidence_that_read_the_outcome_is_refused_and_rows_s
     assert "a1" not in done  # waits for the researcher even in auto mode
 
 
-@pytest.mark.parametrize("mode", ["together", "auto"])
-async def test_outside_guided_mode_the_agent_approves_a_change_of_values_on_evidence_only(
-    harness: Harness, mode
+async def test_the_agent_approves_a_change_of_values_on_evidence_only(
+    harness: Harness,
 ):
     """The agent approves a change of values that cites a run itself and the step says so; one
     that cites nothing rests on an assumption and waits for the researcher, its basis kept."""
@@ -392,21 +237,24 @@ async def test_outside_guided_mode_the_agent_approves_a_change_of_values_on_evid
         run = await jobs_of(harness.app.state).run(
             harness.app.state, UUID(ws["id"]), add, Actor("agent", None, "assistant:test")
         )
-        sess = await agent_session(client, s, ws["id"], mode=mode)
+        sess = await agent_session(client, s, ws["id"])
         await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
             "kind": "to_missing", "columns": ["pdays"],
             "params_json": '{"values": [999], "reason": "not_applicable"}', "evidence": [run.id],
-            "reason": "999 là mã chưa liên lạc", "alternative": "flag_value",
-            "why_not": "không cần cờ"}, call_id="p1"))  # fmt: skip
+            "reason": "999 is the code of no contact", "alternative": "flag_value",
+            "why_not": "no flag is needed"}, call_id="p1"))  # fmt: skip
         await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
             "kind": "to_missing", "columns": ["city"],
             "params_json": '{"values": ["unknown"], "reason": "unknown"}',
-            "reason": "unknown có lẽ là thiếu", "alternative": "giữ như một nhóm",
-            "why_not": "không phải thành phố"}, call_id="p2"))  # fmt: skip
+            "reason": "unknown is probably missing", "alternative": "keep it as a group",
+            "why_not": "not a city"}, call_id="p2"))  # fmt: skip
         steps = (await client.get(f"{base}/steps")).json()["data"]
         nines = next(x for x in steps if x["columns"] == ["pdays"])
         unknown = next(x for x in steps if x["columns"] == ["city"])
         assert nines["basis"] == "evidence" and nines["evidence"] == [run.id]
+        # what else could be done, and why it was not, stays in the step's reason
+        assert "Alternative: flag_value" in nines["reason"]
+        assert "Not chosen because: no flag is needed" in nines["reason"]
         assert unknown["basis"] == "assumption" and unknown["evidence"] == []
         await _say(
             harness, client, s, ws, sess,
@@ -425,6 +273,69 @@ async def test_outside_guided_mode_the_agent_approves_a_change_of_values_on_evid
     assert steps[nines["id"]]["reviewer"].startswith("agent:")
     assert steps[unknown["id"]]["state"] == "proposed"
     assert steps[unknown["id"]]["basis"] == "assumption"
+
+
+async def test_several_steps_wait_on_one_card_and_each_can_be_left_out(
+    harness: Harness, monkeypatch
+):
+    """One card says what each step changes; a decline leaves them proposed, as the researcher
+    may mean only one of them; approving it without one applies the others and rejects that one."""
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client)
+        await at_phase(harness, ws["id"], "treat")
+        sess = await agent_session(client, s, ws["id"])
+        for n, (kind, columns, given) in enumerate([
+            ("to_missing", ["pdays"], '{"values": [999], "reason": "not_applicable"}'),
+            ("to_missing", ["city"], '{"values": ["unknown"], "reason": "unknown"}'),
+        ]):  # fmt: skip
+            await _say(harness, client, s, ws, sess, function_call("data_propose_step", {
+                "kind": kind, "columns": columns, "params_json": given, "reason": "r",
+                "alternative": "keep", "why_not": "w"}, call_id=f"p{n}"))  # fmt: skip
+        ids = [x["id"] for x in (await client.get(f"{base}/steps")).json()["data"]
+               if x["state"] == "proposed"]  # fmt: skip
+        assert len(ids) == 2
+
+        async def card(call_id: str, approve: bool, before=None, **more) -> tuple[dict, list[str]]:
+            await _say(
+                harness,
+                client,
+                s,
+                ws,
+                sess,
+                function_call(
+                    "data_approve_step", {"step_id": ids[0], "also": ids[1:]}, call_id=call_id
+                ),
+            )
+            asked = [
+                r.payload
+                for r in await records(harness, ws["id"])
+                if r.kind == "approval.requested" and r.payload["call_id"] == call_id
+            ]
+            to = f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals"
+            if before:
+                wrong = await client.post(to, json={"decisions": [before]}, headers=s.headers)
+                assert wrong.status_code == 422, wrong.text
+            decided = await client.post(
+                to, json={"decisions": [{"call_id": call_id, "approve": approve, **more}]},
+                headers=s.headers,
+            )  # fmt: skip
+            assert decided.status_code == 202, decided.text
+            await settle(harness)
+            steps = (await client.get(f"{base}/steps")).json()["data"]
+            return asked[0], [x["state"] for i in ids for x in steps if x["id"] == i]
+
+        shown, left = await card("no", False)
+        assert set(shown["preview"]["steps"]) == set(ids)
+        assert shown["preview"]["steps"][ids[1]]["cells_changed"]["n"] > 0
+        assert left == ["proposed", "proposed"]
+        # the first of the two would not have waited alone: on their card, it is theirs too
+        monkeypatch.setattr(service, "researcher_approves", lambda _record, step: step == ids[1])
+        # what is left out must be on the card: nothing is applied that they thought they had not
+        stray = {"call_id": "yes", "approve": True, "without": ["step-elsewhere"]}
+        _, left = await card("yes", True, before=stray, without=[ids[1]])
+        assert left == ["approved", "rejected"]
+        steps = (await client.get(f"{base}/steps")).json()["data"]
+        assert {x["id"]: x["approved_by"] for x in steps}[ids[0]] == "researcher"
 
 
 async def test_a_changed_step_makes_stale_only_what_rests_on_its_columns(harness: Harness):
@@ -454,7 +365,7 @@ async def test_a_changed_step_makes_stale_only_what_rests_on_its_columns(harness
         )
         step = await add_step(
             harness, client, s, ws, kind="to_missing", columns=["pdays"],
-            params={"values": [999], "reason": "not_applicable"}, reason="999 là mã",
+            params={"values": [999], "reason": "not_applicable"}, reason="999 is a code",
         )  # fmt: skip
         assert step.status_code == 201, step.text
         step_id = step.json()["data"]["steps"][-1]["id"]

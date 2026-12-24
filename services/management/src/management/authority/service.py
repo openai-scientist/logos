@@ -11,7 +11,7 @@ import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.pdp import active_membership
@@ -27,14 +27,12 @@ from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.db.outbox import emit
 from management.notifications.service import notify_project_members
-from management.research.models import ConflictDeclaration, ReviewAssignment
 
 #: The policy of a project whose settings never published one: the safest rule, one approver
 #: who is not the requester, with the roles below.
 POLICY_VERSION = "approval-1"
 APPROVER_ROLES = {
     "scientific_commitment": [ProjectRole.MANAGER],
-    "independent_review": [ProjectRole.REVIEWER],
     "resource": [ProjectRole.MANAGER],
     "data_use": [ProjectRole.MANAGER],
     "data_release": [ProjectRole.MANAGER],
@@ -162,30 +160,11 @@ async def request_approval(
 
 
 async def eligible(db: AsyncSession, request: ApprovalRequest, user_id: UUID) -> bool:
-    """Whether the user may vote on the request now. An independent review is the assigned
-    reviewer's alone, and never theirs once they declared a conflict on the run."""
+    """Whether the user may vote on the request now."""
     if user_id == request.requested_by_user_id:
         return False
     membership = await active_membership(db, user_id, request.project_id)
-    if membership is None or membership.role_code not in request.approver_roles:
-        return False
-    if request.kind != "independent_review":
-        return True
-    run_id = await db.scalar(
-        select(ReviewAssignment.run_id).where(
-            ReviewAssignment.approval_request_id == request.id,
-            ReviewAssignment.reviewer_user_id == user_id,
-            ReviewAssignment.state == "assigned",
-        )
-    )
-    if run_id is None:
-        return False
-    conflict = await db.scalar(
-        select(ConflictDeclaration.id).where(
-            ConflictDeclaration.run_id == run_id, ConflictDeclaration.user_id == user_id
-        )
-    )
-    return conflict is None
+    return membership is not None and membership.role_code in request.approver_roles
 
 
 async def lock_request(db: AsyncSession, project_id: UUID, request_id: UUID) -> ApprovalRequest:
@@ -221,7 +200,7 @@ async def vote(
             403,
             "SELF_APPROVAL",
             "You asked for this approval, so someone else has to approve it.",
-            reason="M05.SOD_VIOLATION",
+            reason="SOD_VIOLATION",
         )
     if not await eligible(db, request, voter_user_id):
         raise APIError(403, "FORBIDDEN", "Your project role cannot approve this request.")
@@ -318,15 +297,6 @@ async def _settle(db: AsyncSession, request: ApprovalRequest, request_id_header)
         )
     else:
         request.state = "in_review"
-    if request.closed_at is not None and request.kind == "independent_review":
-        await db.execute(
-            update(ReviewAssignment)
-            .where(
-                ReviewAssignment.approval_request_id == request.id,
-                ReviewAssignment.state == "assigned",
-            )
-            .values(state="closed", closed_at=now)
-        )
 
 
 async def close_request(
@@ -522,28 +492,3 @@ async def apply_policy(
         details={"rules": rules, "stricter": stricter, "open_requests": applied},
     )
     return policy
-
-
-async def lock_needs_review(
-    db: AsyncSession, project_id: UUID, run_id: UUID, since: datetime | None
-) -> str | None:
-    """The policy version that asks for an independent review before the plan of this run is
-    locked, while no approved review of the run opened since the plan was finished (`since`)
-    proves it; None when the lock may go ahead. A review of an earlier state does not count."""
-    policy = await policy_in_force(db, project_id)
-    if policy is None or not policy.rules.get("review_before_lock"):
-        return None
-    reviews = await db.scalars(
-        select(ApprovalRequest.id).where(
-            ApprovalRequest.project_id == project_id,
-            ApprovalRequest.kind == "independent_review",
-            ApprovalRequest.subject_type == "research_run",
-            ApprovalRequest.subject_id == str(run_id),
-            ApprovalRequest.state == "approved",
-            *([ApprovalRequest.created_at >= since] if since else []),
-        )
-    )
-    for request_id in reviews.all():
-        if await approved(db, request_id):
-            return None
-    return policy.policy_version

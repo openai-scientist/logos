@@ -87,7 +87,7 @@ def _unsafe_name(name: str) -> bool:
 
 
 def _is_junk(name: str) -> bool:
-    """A macOS resource fork (`__MACOSX/`) or a hidden file; the engine skips them too."""
+    """A macOS resource fork (`__MACOSX/`) or a hidden file; never read."""
     path = PurePosixPath(name.replace("\\", "/"))
     return "__MACOSX" in path.parts[:-1] or path.name.startswith(".")
 
@@ -95,8 +95,7 @@ def _is_junk(name: str) -> bool:
 def zip_data_member(members: list[zipfile.ZipInfo]) -> zipfile.ZipInfo | None:
     """The data file of a zip: the largest data file that is not a macOS or hidden file.
 
-    The one rule for upload and preview; the dataset engine's copy is `_read_zip` in
-    `logos_dataset/reading.py`."""
+    The one rule for upload and preview."""
     candidates = [
         member
         for member in members

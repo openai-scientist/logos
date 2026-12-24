@@ -31,7 +31,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from agents.exceptions import AgentsException
-from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec, tool
+from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec, tool
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
 from logos_data.objects import Run
@@ -299,7 +299,6 @@ def _critic_runtime(
         instructions=instructions,
         record=trace,
         disclosure=OpenDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="critic",
         model_settings=settings,
@@ -354,12 +353,7 @@ def blind_ahead(app_state, workspace_id: UUID, user_id: UUID) -> None:
     if workspace_id in tasks:
         return
 
-    async def go() -> None:
-        from management.workspace import ready
-
-        # in guided mode nothing starts by itself: the review waits for the researcher
-        if await ready.guided(app_state, workspace_id):
-            return
+    async def review_when_ready() -> None:
         try:
             reviewer = await critic_of(app_state, workspace_id)
         except APIError:
@@ -373,7 +367,7 @@ def blind_ahead(app_state, workspace_id: UUID, user_id: UUID) -> None:
         context = _critic_context(app_state, workspace, user_id, reviewer.name)
         await _blind(app_state, workspace, record, reviewer, context, actor)
 
-    task = asyncio.create_task(go())
+    task = asyncio.create_task(review_when_ready())
     tasks[workspace_id] = task
 
     def done(t: asyncio.Task) -> None:
@@ -756,7 +750,7 @@ def _compare_tools(
     ) -> Result:
         """One finding on an id of the work (a question, a hypothesis, a card, a gap, the
         protocol), with the point of the checklist it fails (``check``: support, chain, refutable,
-        confounder, claim, measure, feasible or other), in plain words, citing the ids it rests on
+        confounder, claim, measure, feasible or other), citing the ids it rests on
         (``evidence``: cards, questions, hypotheses, gaps, papers you expected, the data
         handoff's items and leads, column:<name>).
         Rate impact high, medium or low. ``blocking`` only when the study cannot serve its

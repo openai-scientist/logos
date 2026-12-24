@@ -18,6 +18,8 @@ class APIError(Exception):
     # Structured facts a stage engine can act on, sent as ``detail`` in the engine-internal error
     # body only.
     detail: dict | None = None
+    # Each item the client can act on, sent as ``error.details`` (``{"field", "message"}``).
+    details: list[dict[str, str]] | None = None
 
     def __str__(self) -> str:
         return self.message

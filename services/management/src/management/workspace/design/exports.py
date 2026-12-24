@@ -1,4 +1,4 @@
-"""The files a design hands on (ED spec, section 9): the analysis plan in LaTeX and as a PDF, the
+"""The files a design hands on: the analysis plan in LaTeX and as a PDF, the
 notebook, and the machine-readable Protocol.
 
 The locked version is exported when there is one (with its hash); else the draft, marked "not

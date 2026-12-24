@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.workspace.models import WorkspaceExplorationStep, WorkspaceExplorationThread
 
-LABEL = "khám phá"
+LABEL = "exploratory"
 
 
 def step_item(step: WorkspaceExplorationStep) -> dict[str, Any]:

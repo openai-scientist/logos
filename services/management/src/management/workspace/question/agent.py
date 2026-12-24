@@ -12,15 +12,17 @@ core and writes what the core appended to the question Workspace.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import json
 import time
 from collections import Counter
+from inspect import cleandoc
 from typing import Any, Literal
 
 from logos_agent import Option, Refused, Result, ToolSpec, tool
 from logos_agent.framing import frame, nonce_for
-from logos_agent.questions import Context
+from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import Run, Stored
 from logos_data.reads import quoted
 from logos_question import (
@@ -37,13 +39,13 @@ from logos_question import (
     synthesis,
 )
 from logos_question import challenge as challenge_core
-from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING
+from logos_question.data_view import ATTRIBUTE, KNOWN_AFTER, KNOWN_BEFORE, ROW_ORDER, TIMING, VALUES
 from logos_question.families import Family
 from logos_question.handoff import REQUEST_BACK
 from logos_question.literature import fulltext, screening, trace
 from logos_question.literature import note as paper_note
 from logos_question.literature import work as review_work
-from logos_question.literature.models import make_paper_id, utc_now_iso
+from logos_question.literature.models import make_paper_id, normalise_doi, utc_now_iso
 from logos_question.literature.note import PaperAppraisal, PaperFinding
 from logos_question.objects import (
     Bearing,
@@ -55,19 +57,22 @@ from logos_question.objects import (
     GapKind,
     Prediction,
     ProposedSources,
+    Question,
     ScreeningRound,
     SearchRun,
+    Sesoi,
     Stance,
 )
 from pydantic import BaseModel
 
-from management.workspace import answer_check, intake, objects, runs
+from management.workspace import answer_check, intake, objects, report, runs
 from management.workspace import ask as ask_flow
 from management.workspace import context as context_engine
 from management.workspace.ask import Answered, Asked, AskPlan
 from management.workspace.models import Workspace
 from management.workspace.phases import PhaseAccess
 from management.workspace.question import expectations, store
+from management.workspace.question import results as question_results
 from management.workspace.question.literature import literature_of
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
@@ -88,6 +93,7 @@ STOPS = frozenset(
         ATTRIBUTE,
         ROW_ORDER,
         TIMING,
+        VALUES,
     }
 )
 
@@ -95,7 +101,10 @@ STOPS = frozenset(
 #: Where the question agent looks before it asks what it could find itself.
 #: The stops whose decision is about one named item (a checklist item, a column, a hypothesis),
 #: never the study as a whole.
-NAMED = frozenset({phases.ETHICS, ATTRIBUTE, phases.SESOI, TIMING})
+NAMED = frozenset({phases.ETHICS, ATTRIBUTE, phases.SESOI, TIMING, VALUES})
+#: The stops the agent settles itself, under its own name: they ask for
+#: research training, not for something only the researcher knows. They read them at the handoff.
+ASSISTANTS = frozenset({phases.GAP, phases.THEORY, phases.RIVALS})
 #: What the agent does with the researcher's own words at a stop.
 RECORD_ANSWER = (
     "the researcher answered in their own words: record it with question_record_answer, known "
@@ -125,10 +134,19 @@ PLACES = 25
 #: How long one run of the agent's code on the exploration rows may take.
 
 
+def _first(texts: list[Any]) -> dict[str, Any]:
+    """What a card says of a long list: how many, and the first three in words."""
+    return {"count": len(texts), "first": [str(x) for x in texts[:3]]}
+
+
 async def _pdf_text(data: bytes) -> str:
     """A fetched PDF's text, read as the project's documents are (``context.pages_of``)."""
     pages = await asyncio.to_thread(context_engine.pages_of, "pdf", "paper.pdf", data)
     return "\n".join(p.text for p in pages)
+
+
+#: how many open copies are fetched beside a page of abstracts
+FETCHED_AHEAD = 12
 
 
 async def _fetch_fulltext(url: str) -> str | None:
@@ -268,7 +286,13 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     async def note() -> str | None:
         async with study_reads(app_state, workspace.id) as db:
             record = await store.load(db, workspace)
-        lines = data_view.settled(record, data_view.read(record, None, record.facts))
+        # the steps of the data stage stand in what was settled before (``settled.note``), with who
+        # decided them and why; the critics, who do not read that, keep these lines
+        lines = [
+            x
+            for x in data_view.settled(record, data_view.read(record, None, record.facts))
+            if not x.startswith(data_view.CLEANED)
+        ]
         held = (
             "## What is settled of this study's data (read by code from the record before each "
             "call; read the items behind it with read_input)\n" + "\n".join(f"- {x}" for x in lines)
@@ -300,6 +324,15 @@ class Weighed(BaseModel):
     why_not: str
 
 
+class SizeThatMatters(Sesoi):
+    """The smallest difference that would change the researcher's decision, put on the card of the
+    question's choice. ``stated_by_researcher``: they gave it (their brief, a document, an
+    answer); False: your suggestion, from the literature or what is at stake, never from the effect
+    these data show."""
+
+    stated_by_researcher: bool
+
+
 class LeadNote(BaseModel):
     """Why a lead of the data handoff is not pursued (``question_note_leads``)."""
 
@@ -310,6 +343,13 @@ class LeadNote(BaseModel):
 def question_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
     by = f"agent:{context.role}"
+
+    async def overview() -> dict[str, Any] | None:
+        from management.workspace.question.reading import gathered
+
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+        return (await gathered(context.app_state, workspace, actor))["overview"]
 
     async def run(work) -> tuple[Any, list[dict[str, Any]]]:
         """Run ``work(record, data)`` on the record, with the data stage's readiness; a refusal of
@@ -380,6 +420,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_id: str,
         reason: str,
         weighed: list[Weighed] | None = None,
+        size: SizeThatMatters | None = None,
     ) -> Result:
         def build(record):
             options = proposals.questions(record)
@@ -402,6 +443,21 @@ def question_toolkit(context) -> list[ToolSpec]:
                 }  # fmt: skip
 
             return {
+                # what the card shows; the rest is there for who opens it
+                "brief": {
+                    "question": selected.text,
+                    "why_it_matters": selected.why_it_matters,
+                    "reason": reason,
+                    "weighed": [
+                        {"question": q.text, "why_not": why_not.get(q.id, "")}
+                        for q in options
+                        if q != selected
+                    ],
+                    "size": size.model_dump() if size else None,
+                    "doubts_of_the_reviewer": _first(
+                        [p["text"] for p in (reviewed(selected) or {}).get("points", [])]
+                    ),
+                },
                 "current": current.model_dump() if current else None,
                 "proposed": {
                     **selected.model_dump(),
@@ -423,6 +479,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "papers_no_question_takes_in": untaken,
                 "purpose": purpose.model_dump() if purpose else None,
                 "reason": reason,
+                "size": size.model_dump() if size else None,
             }
 
         return await preview_card(build)
@@ -460,6 +517,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_id: str,
         reason: str,
         weighed: list[Weighed] | None = None,
+        size: SizeThatMatters | None = None,
     ) -> Result:
         """Ask the researcher to choose the main question among the open ones, once the data
         handoff, your own analyses and the papers stand side by side. ``reason``: what this
@@ -468,15 +526,40 @@ def question_toolkit(context) -> list[ToolSpec]:
         ``weighed``: each other open question, with what it would teach and why it is not the
         main one; they stay directions of the study and go on with the handoff. The card shows
         the kept studies each question takes in and those none takes in. The researcher can
-        decline and choose a different one."""
+        decline and choose a different one. They read ``reason`` and each ``why_not`` on it and
+        may never have studied research: say what each question would tell them about what they
+        want to decide, without column names or terms of statistics.
+        Recommend the question whose number they would decide on, among those these rows can
+        answer; a better study that needs new data is advice for afterwards, said in ``reason``.
+        A way of working it out that
+        they mentioned ("just compare the averages") is a wish about the method, not the goal:
+        when it would mislead the decision, recommend the comparison that serves the goal, show
+        the one they asked for beside it, and say in one plain sentence why they differ.
+        ``size``: always give it for a question that compares or predicts: the smallest
+        difference that would change their decision, so they settle both at once: the one they
+        stated, or your suggestion
+        with what it would mean for them in ``source``. A suggestion they let stand stays yours.
+        The question's hypotheses take this size; do not ask for it again."""
         weighed = list(weighed or [])
         arguments = {"question_id": question_id, "weighed": [w.model_dump() for w in weighed]}
         if why := await refused_choice(arguments):
             raise Refused(why)
-        return await apply_card("question_request_choose", lambda r, d, key: proposals.choose(
-            r, d, question_id, by=str(context.user_id), reason=reason,
-            why_not={w.question_id: w.why_not for w in weighed}, approval_key=key,
-        ))  # fmt: skip
+
+        def work(record, data, key):
+            person = str(context.user_id)
+            chosen = proposals.choose(
+                record, data, question_id, by=person, reason=reason,
+                why_not={w.question_id: w.why_not for w in weighed}, approval_key=key,
+            )  # fmt: skip
+            if size is not None:
+                stated = size.stated_by_researcher
+                proposals.agree_size(
+                    record, chosen.id, Sesoi(**size.model_dump(exclude={"stated_by_researcher"})),
+                    by=person if stated else by, known=stated,
+                )  # fmt: skip
+            return chosen
+
+        return await apply_card("question_request_choose", work)
 
     def correction(text: str, done_when: str, unit: str, population: str, targets_json: str):
         return {
@@ -499,12 +582,20 @@ def question_toolkit(context) -> list[ToolSpec]:
         given = correction(text, done_when, unit, population, targets_json)
 
         def build(record):
-            current = proposals.find(record, question_id)
-            if not (current.main and current.chosen_by):
-                raise ValueError("Correct the chosen main question; propose another otherwise.")
+            data = data_view.read(record, None, record.facts)
+            current, changed = proposals.correction(record, data, question_id, **given)
+            columns = (
+                {"columns": {r: ", ".join(c) for r, c in changed["targets"].items()}}
+                if "targets" in changed else {}
+            )  # fmt: skip
             return {
-                "current": {k: getattr(current, k) for k in given},
-                "proposed": {k: v or getattr(current, k) for k, v in given.items()},
+                "brief": {
+                    "question": changed.get("text") or current.text,
+                    "what_was_wrong": reason,
+                    **columns,
+                },
+                "current": {k: getattr(current, k) for k in changed},
+                "proposed": changed,
                 "reason": reason,
             }
 
@@ -531,7 +622,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         block), columns that belong to the decision and were left out, a completion criterion
         nobody computes. Give only the fields that change, and in ``reason`` what was wrong and
         what shows it. The question stays chosen, and its hypotheses and candidates go on with
-        it: give a hypothesis its next version when the correction changes what it says."""
+        it: give a hypothesis its next version when the correction changes what it says.
+
+        Ask only when the answer would mean something else to the researcher, once for all that
+        is wrong, in the words they use. A further check goes to the design, and what the file
+        does not hold is a limitation: neither changes the question, so neither is asked here."""
         given = correction(text, done_when, unit, population, targets_json)
         return await apply_card("question_request_correct", lambda r, d, key: proposals.correct(
             r, d, question_id, by=str(context.user_id), reason=reason, approval_key=key, **given,
@@ -608,8 +703,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         confirmation are never read. Every look at the outcome is recorded in this study's look
         ledger, so a hypothesis on these columns is labelled as stated after looking and can be
         confirmed only on unseen rows. Nothing is written to the data Workspace. The run's id can
-        ground a candidate or a hypothesis. Refused when no handoff is pinned or the data stage
-        has moved past the pinned version."""
+        ground a candidate or a hypothesis. Refused when no handoff is pinned."""
         from logos_data.objects import Look
 
         from management.workspace import kinds
@@ -625,7 +719,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         mine = kinds.kind_of(source.kind).mine
         if mine is None:
             raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
-        found, lines = await mine(context.app_state, source.id, version, method, columns, actor)
+        clean = held.facts.get("clean_version") or version
+        found, lines = await mine(context.app_state, source.id, clean, method, columns, actor)
         kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
         run_ids = [item.id for item in kept if isinstance(item, Run)]
         _, refs = await run(lambda record, _data: [record.append(item) for item in kept])
@@ -689,6 +784,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             held = await store.load(db, workspace)
             source, version = held.data_workspace, (held.facts or {}).get("version")
+            clean = (held.facts or {}).get("clean_version") or version
             if source is None or not held.pinned or version is None:
                 raise Refused("No data handoff is pinned: there are no rows to analyse.")
             # the output answers to the data's own exposure, not to this Workspace's
@@ -723,7 +819,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             }
             read = [c for c in dict.fromkeys([*looked, *read]) if c not in outcomes]
         whole = f"{earlier}\n{code}" if earlier else code
-        given = await rows(context.app_state, source.id, version, read, comparisons, actor)
+        given = await rows(context.app_state, source.id, clean, read, comparisons, actor)
         tables = {"exploration.parquet": hashlib.sha256(given["table"]).hexdigest()}
         before = next(
             (r for r in held.items(Run) if r.command == whole and r.tables == tables
@@ -817,6 +913,10 @@ def question_toolkit(context) -> list[ToolSpec]:
                     or item.column not in data_view.timing_columns(answer.subject)
                 ):
                     raise ValueError(f"{item.ref} is not the researcher's answer on {item.column}")
+                plain = answer.choice.strip().lower()
+                before = {KNOWN_BEFORE: True, KNOWN_AFTER: False}.get(plain)
+                if before is not None and before != item.known_before:
+                    raise ValueError(f"the researcher answered {plain} for {item.column}")
             return [
                 record.append(Decision(
                     stop=TIMING, subject=item.column,
@@ -873,7 +973,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         return Result({"noted": len(made)}, refs=refs)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the settled data")
-    async def question_read_data() -> Result:
+    async def question_read_data(part: str = "") -> Result:
         """What the data stage settled, and its whole handoff at once (``package``): the
         dictionary, every finding by kind with its numbers (relations to the outcome, drift and
         change points over time, columns that move together, codes, limits), the patterns, the
@@ -886,7 +986,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         the checks it skipped for want of an outcome. Consult this when the Run has a data
         input. In a literature-only Run, frame a question from the selected documents and
         literature without dataset columns. Ask for a missing domain only when it matters to the
-        question."""
+        question. ``part``: once you have read the whole, one part of it by the name it has here
+        (such as ``package``, ``leads``, ``issues`` or ``dictionary``)."""
 
         def work(record, data):
             return {
@@ -950,7 +1051,9 @@ def question_toolkit(context) -> list[ToolSpec]:
             }
 
         found, _ = await run(work)
-        return Result(found)
+        if part and part not in found:
+            raise Refused(f"no part {part}: one of {', '.join(found)}")
+        return Result({part: found[part]} if part else found)
 
     @tool(
         reads_outcome=False,
@@ -975,8 +1078,13 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Record what the pinned Data publication could not answer and why it matters.
 
-        The need goes into requests_back in the HWS package. DSW can later run the work under
-        its own data rules and publish an updated result for review.
+        The need goes into requests_back in the question package. A Data Workspace can later run the
+        work under its own data rules and publish an updated result for review.
+
+        The need travels with the package and nobody acts on it before then. When recorded values
+        look wrong and the answer turns on them (its sign changes with how they are treated), ask
+        the researcher before more work is built on them (ask_researcher, stop values): show a few
+        of the values and ask what they know of how they were entered.
         """
         if not query.strip() or not reason.strip():
             raise Refused("Name the information needed and the decision it would inform.")
@@ -1016,16 +1124,24 @@ def question_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record the purpose")
     async def question_write_purpose(use: str, if_a: str, if_b: str, users: str = "") -> Result:
-        """Record, in the researcher's own words from their answer at the goal stop, what the
-        answer is for (``use``, for ``users``) and what answer A and answer B each lead to. Write
-        it once the researcher has said it; never invent it. When a tie or an undecided result is
+        """Record, in the researcher's own words, what the answer is for (``use``, for ``users``)
+        and what answer A and answer B each lead to. Their brief, what they told the data stage
+        and their answer at the goal stop all count as said: write it as soon as one of them says
+        it, without asking again; never invent it. When a tie or an undecided result is
         a likely answer, ask what they would do then and keep it in ``use``. Same action
         for A and B is kept and shown as a warning."""
-        made, refs = await run(
-            lambda r, _d: framing.write_purpose(
-                r, use=use, if_a=if_a, if_b=if_b, users=users, by=by
-            )
-        )
+
+        def write(r, _d):
+            if framing.purpose(r) is not None and any(
+                q.main and q.chosen_by for q in r.items(Question)
+            ):
+                raise ValueError(
+                    "the main question was chosen for the purpose on record: propose the change "
+                    "with question_request_refocus"
+                )
+            return framing.write_purpose(r, use=use, if_a=if_a, if_b=if_b, users=users, by=by)
+
+        made, refs = await run(write)
         return Result(
             {"purpose": made.id, "same_action": made.same_action},
             refs=refs,
@@ -1229,7 +1345,45 @@ def question_toolkit(context) -> list[ToolSpec]:
             purpose="citations",
             filters={"limit": max(1, limit)},
         )
+        followed = {i for i, _ in seeds}
+        if left := [i for i in paper_ids if i not in followed]:
+            out["not_followed"] = {"papers": left, "why": "they have no DOI"}
         return Result(out)
+
+    unreadable: set[str] = set()  # copies that could not be fetched: not tried again on every page
+
+    async def fetch_ahead(papers: list[FoundPaper], asked: list[str]) -> dict[str, str]:
+        """The open copies of ``papers`` nearest the questions, fetched side by side and kept on
+        the record: whether each can be read, by paper. One at a time, each chosen before anyone
+        knew, 12 of 14 readings of a live run failed."""
+        read, scoped_run = await look(lambda r: (review.fetched_texts(r), r.run_id))
+        near = screening.closeness(papers, asked)
+        wanted = sorted((p for p in papers if p.oa_url and p.id not in read
+                         and p.id not in unreadable),
+                        key=lambda p: -near[p.id])[:FETCHED_AHEAD]  # fmt: skip
+        fetch = getattr(context.app_state, "question_fulltext", None) or _fetch_fulltext
+        got = await asyncio.gather(*(fetch(p.oa_url) for p in wanted), return_exceptions=True)
+        texts = {
+            p.id: FullText(paper=p.id, url=p.oa_url, text=t, by=by, ahead=True)
+            for p, t in zip(wanted, got, strict=True)
+            if isinstance(t, str) and t
+        }
+
+        def save(record, _data):
+            if record.run_id == scoped_run:
+                kept = review.fetched_texts(record)
+                for i, made in texts.items():
+                    if i not in kept:
+                        record.append(made)
+
+        if texts:
+            await run(save)
+        unreadable.update(p.id for p in wanted if p.id not in texts)
+        return {
+            **{p.id: "ready" for p in papers if p.id in read},
+            **{p.id: "ready" for p in wanted if p.id in texts},
+            **{p.id: "not readable" for p in papers if p.id in unreadable},
+        }
 
     @tool(
         reads_outcome=False,
@@ -1246,15 +1400,20 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Read the papers the review found, with their abstracts, to screen them: by ``status``
         (not_screened first), a page at a time (``offset``, ``limit``), or the papers ``ids``.
-        With ``screening_round``, list reports eligible for the round and still needing a decision.
+        With ``screening_round``, list reports eligible for the round and still needing a decision;
+        for full_text those with an open copy closest to the open questions come first (an order,
+        not a limit: any eligible report can be read). With the abstracts, the open copies nearest
+        the questions are fetched together: ``full_text`` says "ready" (question_read_fulltext
+        opens it at once) or "not readable", so you choose what to read whole knowing it.
         After saving decisions, request the first page again because resolved reports drop out."""
 
         def work(record):
             plan = review.protocol(record)
             rounds = screening.decisions(record, plan.id) if plan else {}
-            return review.found(record), review.statuses(record), rounds
+            asked = [q.text for q in proposals.questions(record)]
+            return review.found(record), review.statuses(record), rounds, asked
 
-        found, status_of, rounds = await look(work)
+        found, status_of, rounds, asked = await look(work)
         status = status or ("all" if screening_round else "not_screened")
         page_start = max(0, offset)
         page_size = max(1, min(limit, 50))
@@ -1282,6 +1441,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                     )
                 )
             ]
+            if screening_round == "full_text":  # few are read whole: the closest come first
+                near = screening.closeness(eligible, asked)
+                eligible.sort(key=lambda p: (not p.oa_url, -near[p.id]))
             eligible.sort(key=lambda paper: "project_documents" not in paper.providers)
             chosen = eligible[page_start : page_start + page_size]
         counts = dict(sorted(Counter(status_of.values()).items()))
@@ -1291,6 +1453,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             else _read(p, code, status_of[p.id])
             for p in chosen
         ]
+        if screening_round != "title":
+            fetched = await fetch_ahead(chosen, asked)
+            papers = [{**shown, **({"full_text": fetched[p.id]} if p.id in fetched else {})}
+                      for shown, p in zip(papers, chosen, strict=True)]  # fmt: skip
         result = {"papers": papers, "counts": counts, "total": len(found)}
         if not ids:
             result["eligible"] = len(eligible)
@@ -1349,6 +1515,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         literature = await literature_of(context.app_state, context.workspace_id)
         report = await literature.lookup(wanted)
         out = await logged(report, [f"doi:{d}" for d in wanted], policy, purpose="lookup")
+        got = {normalise_doi(p.doi) for p in report.papers if p.doi}
+        if missing := [d for d in wanted if normalise_doi(d) not in got]:
+            out["not_found"] = missing
         return Result(out)
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Add a selected paper")
@@ -1444,6 +1613,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         if paper is None:
             raise Refused(f"no paper {paper_id} in this Workspace's searches")
         kept = read.get(paper_id)
+        ahead = None if kept else (await look(review.fetched_texts)).get(paper_id)
         if kept is None:
             local = next(
                 (source["source_id"] for source in paper.source_records
@@ -1451,7 +1621,9 @@ def question_toolkit(context) -> list[ToolSpec]:
                 None,
             )  # fmt: skip
             url = local or paper.oa_url
-            if local:
+            if ahead is not None:
+                url, text = ahead.url, ahead.text
+            elif local:
                 text = await context_engine.document_text(
                     context.app_state, context.workspace_id, local
                 )
@@ -1517,6 +1689,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         studies: list[screening.ScreeningInput],
     ) -> Result:
         """Save a batch of title, abstract or full-text decisions under the current protocol.
+        Papers set aside for one reason go in one item: the first as ``paper_id``, the others in
+        ``also``; a round of titles is then a few items, not one for each paper.
 
         Use criterion IDs like include_1 or exclude_2. A broad title may stay pending and move
         to abstract. A missing abstract or inaccessible full text is unavailable with a reason.
@@ -1584,20 +1758,32 @@ def question_toolkit(context) -> list[ToolSpec]:
         """Write the review's criteria before screening any study: what a study must be to be
         kept (``include``), what sets it aside (``exclude``), and the ``queries``. Say which kind
         of review the purpose calls for (``review_kind``: scoping, rapid or systematic) and why
-        (``review_reason``). Once studies were screened, a change keeps the old version and needs
-        ``reason``. Show the criteria to the researcher; they may change them."""
-        made, refs = await run(
-            lambda r, _d: review.write_protocol(
+        (``review_reason``). Once studies were screened, a change of a line sets their screening
+        aside: they are screened again on the new lines. Say in ``reason`` why. Show the
+        criteria to the researcher; they may change them."""
+
+        def work(r, _d):
+            def screened(protocol) -> set[str]:
+                return {p for p, _ in screening.decisions(r, protocol.id)} if protocol else set()
+
+            before = screened(review.protocol(r))
+            made = review.write_protocol(
                 r, include=list(include), exclude=list(exclude or []),
                 queries=list(queries or []), by=by, reason=reason, kind=review_kind,
                 kind_why=review_reason, stopping_rule=stopping_rule,
                 staged=r.question_intake is not None or bool(stopping_rule),
-            )
-        )  # fmt: skip
+            )  # fmt: skip
+            return made, sorted(before - screened(made))
+
+        (made, again), refs = await run(work)
         return Result(
-            {"protocol": made.id, "version": made.version, "criteria": screening.criteria(made)},
+            {
+                "protocol": made.id, "version": made.version,
+                "criteria": screening.criteria(made),
+                **({"to_screen_again": again} if again else {}),
+            },
             refs=refs,
-        )
+        )  # fmt: skip
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record the review scope")
     async def question_record_review_scope(reason: str) -> Result:
@@ -1654,7 +1840,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         measurement or new. ``sources``: the ids of the cards it rests on, each kept with a
         checked quote; a ``new`` gap cites the cards screened in the search that found nothing.
         ``scope``: the sources searched and up to when, so the gap claims only "not found within
-        this scope"; a gap without it stays open in the synthesis phase."""
+        this scope". ``justification``: what is known and which studies establish it, what remains
+        open and what shows it does, and what this study would add; a run needs both.
+        ``replaces``: the id of the gap this one is a new wording of."""
 
         def work(record, _data):
             if record.question_intake is not None and (justification is None or not scope.strip()):
@@ -1691,6 +1879,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         done_when: str = "",
         refs: list[str] | None = None,
         replaces: str = "",
+        assigned: str = "",
     ) -> Result:
         """Open a question, at any time: from the data handoff, from your own analysis, from a
         paper. Open each direction that could teach something different, not one question
@@ -1704,11 +1893,17 @@ def question_toolkit(context) -> list[ToolSpec]:
         predictors): the methods are not a column, so it is never a compare of groups.
         ``targets_json``: the columns by role, e.g. {"outcome": ["y"], "exposure": ["pdays"]};
         a predict question takes {"target": ["y"], "predictors": [...]}.
-        ``done_when``: what answer settles the question (its completion criteria), in plain
-        words; a question without it stays open in the question phase. Code sets the ceiling of
-        the claim and refuses a question the data cannot carry; it
-        tells you why. Propose, never choose: the researcher picks the main question after the
-        synthesis, and the others go on with the handoff."""
+        When the source says the exposure was given at random (an experiment, an A/B test), the
+        researcher's "does it raise, lower or change" is an effect question: ask it as they did,
+        with ``assigned`` the passage the data dictionary quotes for that column, word for word.
+        ``done_when``: what answer settles the question (its completion criteria); a question
+        without it stays open in the question phase. When the groups differ in what else drives the
+        outcome and the researcher will act on the difference, ask for the difference between
+        comparable units and name what is held equal in ``targets_json`` (``covariates``); the
+        plain averages go beside it. That no row can prove a cause limits what the answer means,
+        and is no reason to ask for less. Code sets the ceiling of the claim and refuses a question
+        the data cannot carry; it tells you why. Propose, never choose: the researcher picks the
+        main question after the synthesis, and the others go on with the handoff."""
         targets = _json(targets_json, "targets_json")
         opened_by = list(refs or [])
 
@@ -1728,6 +1923,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 proposed_by=by,
                 refs=opened_by,
                 replaces=replaces,
+                assigned=assigned.strip(),
             )
 
         made, refs = await run(work)
@@ -1752,10 +1948,11 @@ def question_toolkit(context) -> list[ToolSpec]:
     ) -> Result:
         """Give plausible answers to an open question, the main one above all.
 
-        Give the leading answer and its rivals, 1 to 4 in all, built from the data handoff and the
-        literature together; when the evidence leaves fewer real rivals, say which rival is weakest
-        and why rather than pad. Candidates differ in what explains the result and rest on
-        different parts of the evidence: "A wins", "B wins" and "no difference" are the outcomes of
+        Give the leading answer and each rival the evidence supports, up to 4 in all, built from
+        the data handoff and the literature together; when the evidence leaves fewer real rivals,
+        say which rival is weakest and why rather than pad. Candidates differ in what explains the
+        result and rest on different parts of the evidence: "A wins", "B wins" and "no difference"
+        are the outcomes of
         one test, so they are one candidate. Give each a mechanism, a predicted observation, what
         would distinguish it, and a feasible check. The independent challenge scores each.
         Before leading with one lead of the data handoff, weigh every lead on the same footing:
@@ -1806,7 +2003,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         sesoi_json: str = "",
         reasoning: list[str] | None = None,
         grounds: list[str] | None = None,
-        rival: bool = False,
+        rival: bool | None = None,
         rival_prediction: str = "",
         replaces: str = "",
         test_json: str = "",
@@ -1817,13 +2014,18 @@ def question_toolkit(context) -> list[ToolSpec]:
         shape) or equivalence (two things differ by less than what matters).
         ``theory`` with ``theory_grounds`` (ids of kept cards with a
         checked quote), the ``mechanism`` here, and ``secondary`` predictions nobody looked at.
-        ``prediction`` (one of "> 0", "< 0", "!= 0", "≈ 0") on the pair of columns of the question's
+        ``prediction`` (one of "> 0", "< 0", "!= 0"; "≈ 0", inside the size that matters on both
+        sides: "between -250 and 250"; or short of it on one side only, however far the other
+        way, "< size" and "> -size": "it brings in less than it costs")
+        on the pair of columns of the question's
         family (effect, associate, compare; a predict, describe or structure question has no pair:
         leave it out and give "direction" in ``test_json``): code then writes what would refute it,
         so leave ``refuted_if`` out; without a pair, state ``refuted_if`` in words. ``sesoi_json``:
-        {"value", "metric", "source"} only when the researcher gave the smallest effect that matters
-        to the decision;
-        never invent one. ``rival``: a rival explanation, with ``rival_prediction`` saying how
+        {"value", "metric", "source"}: the smallest effect that matters to the decision, as the
+        researcher gave it, or yours with where it comes from, never from the effect seen (a
+        cost the difference has to cover is one, in whichever hypothesis
+        measures that difference, whether or not the data can show a cause).
+        ``rival``: a rival explanation, with ``rival_prediction`` saying how
         its prediction differs. ``grounds``: kept cards with a checked quote, or the ids of the
         data handoff's analyses, findings and patterns it rests on; the result names those on
         its columns it does not rest on. Code computes whether it is stated before or after its
@@ -1836,18 +2038,36 @@ def question_toolkit(context) -> list[ToolSpec]:
         ``replaces``: to revise a hypothesis (new grounds, a sharper prediction, a source that
         left the review), the id of the current one: the new one is its next version, and the
         question still holds the same hypotheses. Without it, a new hypothesis is added.
-        ``test_json``: how design tests it, in the shape the question takes, {"quantity": what
-        is computed to judge it (a contrast, a model's score on held-out rows, a structure's
-        stability, a rate); "unit": what one independent unit is and how rows group; "rows":
+        ``test_json``: what design is to test, in the shape the question takes, {"quantity": what
+        is measured to judge it (a contrast and what it holds equal, a model's score on held-out
+        rows, a structure's stability, a rate), in its unit: the difference with those things
+        held equal, not how far it moved from the plain one, which nobody decides on; the model,
+        the interval and what to do with missing values are
+        design's to choose, so your pilot's stay in the pilot; "unit":
+        what one independent unit is and how rows group; "rows":
         which rows test
         it and whether their split allows it (say so plainly when it does not, and what data
-        would); "supports", "refutes", "undecided": the result for each; "decision": what each
+        would); "supports", "refutes", "undecided": the result for each, said of the
+        quantity alone: a doubt about the data that nothing at hand can settle (where a price came
+        from, a unit nobody wrote down) is an assumption the answer names, in "rows". Put as a
+        condition it leaves every result undecided, and the researcher without the answer their
+        rows give; what the quantity becomes if the assumption fails is a check design can run;
+        "decision": what each
         result changes for the purpose; "direction": which way the quantity is predicted to go
-        ("> 0", "< 0", "!= 0", "≈ 0"), required when no prediction is given, except for a
+        ("> 0", "< 0", "!= 0"; "≈ 0" when "supports" asks for both sides, inside -sesoi and
+        sesoi; "< size" or "> -size" for one side only,
+        never "< 0", which says the quantity is negative). Design writes the plan's rule from it
+        and nobody can change it there: when Design says the rule is not the question's, it is
+        this field you correct, with ``replaces``, and hand on. It is required
+        when no prediction is given, except for a
         structure; "expected": {"estimate", "low", "high", "run"}, where your own analysis puts
         the quantity, in the unit of the sesoi, whenever one ran; "needs_new_data": true when no
-        row of this study can test it}. The sesoi says what size would change the decision, never
-        what you predict: predict what your analysis and the papers show. When they show a
+        row of this study can test it; "against": for a model, the smaller sets of columns it
+        must also do better than, [{"id", "label", "columns"}], smallest first, each held by the
+        next and the last by the predictors: name here every rival that says fewer columns are
+        enough, since design compares only what is named here, not what "quantity" describes}.
+        The sesoi says what size would change the decision, never what you predict: predict what
+        your analysis and the papers show. When they show a
         difference too small to matter, that is the main hypothesis (form equivalence), as useful
         to the decision as a winner; code compares the two and says so (``reading``). When the
         precision these rows give leaves the test undecided whatever is true, change what is
@@ -1856,19 +2076,19 @@ def question_toolkit(context) -> list[ToolSpec]:
         "rows", and have "decision" name the option the researcher takes if the result is
         undecided. A unit on
         both sides of a split leaves the training rows: it does not stop the test. With a
-        direction and no sesoi, ask the researcher what size would change their decision
-        (ask_researcher, stop sesoi); if they do not know, set it yourself from the pilot,
-        the literature or what is at stake and say why in its ``source``. A rival
+        direction and no sesoi (none was settled with the question's choice, and no document or
+        answer of theirs gives one), ask the researcher what size would change their decision
+        (ask_researcher, stop sesoi); if they do not know, set it yourself from the literature or
+        what is at stake and say why in its ``source``. A rival
         worth a hypothesis is one whose prediction differs in what could be observed, not
         the main hypothesis with its sign flipped, and that cannot be true together with it on
         the rows this study has: name the observation that comes out
         differently if the rival's mechanism is the true one (the difference
         appears only in some periods, groups, sizes or models; it vanishes once
         something is held; another quantity moves), and test that. A pilot of the same quantity
-        (question_run_code) is the ground a comparison needs; offer the researcher sizes for the
-        sesoi from it, 2 or 3 options in the purpose's own terms (what each would mean for the
-        people, cost or cases at stake, beside the baseline and the pilot's uncertainty), never
-        an abstract number alone."""
+        (question_run_code) is the ground a comparison needs, never of the size that matters: that
+        one comes from the decision. A rival needs no size.
+        With ``replaces``, what you leave out is kept from the version it replaces."""
         columns = _json(columns_json, "columns_json")
         sesoi = _json(sesoi_json, "sesoi_json") if sesoi_json else None
         chain = {
@@ -1890,6 +2110,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         }
 
         near: dict[str, str] = {}
+        ideas: list[dict[str, str]] = []
 
         def work(record, data):
             made = proposals.new_hypothesis(
@@ -1911,6 +2132,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             )
             # what the data stage computed on its columns that it does not rest on
             near.update(data_view.on_columns(record, made.columns, made.grounds))
+            ideas.extend(
+                {k: c[k] for k in ("id", "statement", "distinguishes")}
+                for c in hypothesis_candidates.ungrown(record, question_id)
+            )
             return made
 
         made, refs = await run(work)
@@ -1922,6 +2147,8 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "refuted_if": made.refuted_if,
                 "reading": rules.against_pilot(made),
                 "package_on_its_columns": near,
+                # the study's other explanations, shown while they can still become rivals
+                **({"ideas_not_taken_up": ideas} if ideas else {}),
             },
             refs=refs,
         )
@@ -2033,11 +2260,11 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_id: str, threats: list[str], rivals: list[str] | None = None
     ) -> Result:
         """For a compare, associate or effect question: what else could explain its answer
-        (confounders, selection, reverse direction, measurement) and the rival theories. Then ask
-        the researcher to review them (stop ``rivals``)."""
+        (confounders, selection, reverse direction, measurement) and the rival theories
+        (left out: those named before stay). Then settle them (stop ``rivals``)."""
         made, refs = await run(
             lambda r, d: proposals.name_threats(
-                r, d, question_id, list(threats), list(rivals or [])
+                r, d, question_id, list(threats), None if rivals is None else list(rivals)
             )
         )
         return Result(
@@ -2063,16 +2290,25 @@ def question_toolkit(context) -> list[ToolSpec]:
             return
         if made.response not in ("method", "choose"):
             return
+        own = made.response == "method" and asked.extra["stop"] in ASSISTANTS
+        taken = next((o for o in asked.options if o.recommended), None)
         decision = Decision(
             stop=asked.extra["stop"],
             subject=_subject(asked.extra["stop"], asked.extra["subject"]),
             choice=made.text,
-            reason=asked.question,
-            known=True,
+            reason=taken.consequence if own and taken else asked.question,
+            known=not own,
             by=by if made.response == "method" else str(context_of_tool.user_id),
         )
-        saved, refs = await run(lambda r, _d: r.append(decision))
-        made.data |= {"answer": saved.choice, "known": True, "decision": saved.id}
+
+        def work(r, _d):
+            sized = proposals.size_said(r, decision.subject, made.text)
+            if decision.stop != phases.SESOI or sized is None:
+                return r.append(decision)
+            return r.append(decision.model_copy(update={"size": sized}))
+
+        saved, refs = await run(work)
+        made.data |= {"answer": saved.choice, "known": saved.known, "decision": saved.id}
         made.refs = refs
 
     @tool(
@@ -2082,7 +2318,13 @@ def question_toolkit(context) -> list[ToolSpec]:
         title="Record your answer",
     )
     async def question_record_answer(
-        question: str, stop: str, subject: str, known: bool, decide: str = "", because: str = ""
+        question: str,
+        stop: str,
+        subject: str,
+        known: bool,
+        decide: str = "",
+        because: str = "",
+        size: Sesoi | None = None,
     ) -> Result:
         """``question``: the text of your question as you asked it (never their answer).
         Record the researcher's answer in their own words (Other) to ``question`` as the
@@ -2098,7 +2340,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         from an earlier release counts as known). That no document confirms it is not a reason
         for after: after needs a reason it could not be known. When it stays close, take before
         and check whether your result holds without it. When the columns asked together differ,
-        call once per group, its columns in ``subject``."""
+        call once per group, its columns in ``subject``. At stop sesoi give ``size``: the number
+        their words give or confirm (or you decide), its unit and its source; the answer replaces
+        the size agreed before, so without ``size`` none is agreed any more."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         given = await ask_flow.own_words(context.app_state, context.workspace_id, question)
@@ -2115,10 +2359,14 @@ def question_toolkit(context) -> list[ToolSpec]:
             stop=stop, subject=subject, choice=words if known else decide,
             reason=question if known else because, known=known,
             by=str(context.user_id) if known else by,
+            size=size if stop == phases.SESOI else None,
         )  # fmt: skip
         saved, refs = await run(lambda r, _d: r.append(decision))
+        told = {} if stop != phases.SESOI else {
+            "size_agreed": saved.size.model_dump() if saved.size else None
+        }  # fmt: skip
         return Result(
-            {"decision": saved.id, "known": known, "answer": saved.choice},
+            {"decision": saved.id, "known": known, "answer": saved.choice, **told},
             refs=refs,
         )
 
@@ -2162,6 +2410,11 @@ def question_toolkit(context) -> list[ToolSpec]:
             "limitations": document.get("limitations", []),
             "data_handoff": draft.data_handoff.model_dump() if draft.data_handoff else None,
         }
+        if (document.get("critique") or {}).get("repair_note"):
+            data["hand_on_needs"] = (
+                "The study changed after its review. Hand it on with question_request_handoff, "
+                "whose summary says what changed; a researcher who hands it on writes it."
+            )
         return Result(data, words=_strings(data))
 
     @tool(
@@ -2172,15 +2425,32 @@ def question_toolkit(context) -> list[ToolSpec]:
         current=True,
     )
     async def question_preview_handoff() -> Result:
-        """Preview the current package and get its basis for question_request_handoff."""
-        # repairs after the review go with the request's summary, which is still to be written
-        return await handoff_preview("The summary comes with the request to hand on.")
+        """Preview the current package and get its basis for question_request_handoff, from the
+        Critique phase on."""
+        return await handoff_preview()
 
     async def preview_handoff_card(summary: str, basis: str) -> Result:
         proposed = await handoff_preview(summary)
         if proposed.data["basis"] != basis:
             raise Refused("Read the updated handoff before asking for approval.")
-        return proposed
+        question = proposed.data["question"] or {}
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            record = await store.load(db, await db.get(Workspace, context.workspace_id))
+        # the platform's own unmet checks stay in the package: they name nothing the person knows
+        checks = set(phases.PLAN.carried(record))
+        limits = [x for x in proposed.data["limitations"] if x not in checks]
+        # what the card shows beside the assistant's summary; the package is there to open
+        brief = {
+            "question": question.get("text"),
+            "why_it_matters": question.get("why_it_matters"),
+            "expects": [
+                {"statement": h["statement"], "wrong_if": h["refuted_if"],
+                 "size": {k: h["sesoi"][k] for k in ("value", "metric")} if h["sesoi"] else None}
+                for h in proposed.data["hypotheses"]
+            ],
+            "limitations": _first(limits),
+        }  # fmt: skip
+        return dataclasses.replace(proposed, data={"brief": brief, **proposed.data})
 
     @tool(
         reads_outcome=False,
@@ -2192,10 +2462,10 @@ def question_toolkit(context) -> list[ToolSpec]:
     )
     async def question_request_handoff(summary: str, basis: str) -> Result:
         """Ask the researcher to publish the research brief or hypothesis package in the handoff
-        phase. A brief carries the research forward but cannot start an ED design input.
-        ED evaluates the protocol, data permissions and confirmation level for a hypothesis.
-        ``summary``: in plain words, what is handed (the main question and its hypotheses, or
-        the stop and its reason) and the limits it carries. Use the basis returned by
+        phase. A brief carries the research forward but cannot start a design input.
+        The Design Workspace evaluates the protocol, data permissions and confirmation level for a
+        hypothesis. ``summary``: what is handed (the main question and its
+        hypotheses, or the stop and its reason) and the limits it carries. Use the basis returned by
         question_preview_handoff, so approval applies to the same package.
         On approval the platform publishes the package as the researcher does: an objection of
         the review still open goes in as a limitation, a study changed since the review says so,
@@ -2265,12 +2535,17 @@ def question_toolkit(context) -> list[ToolSpec]:
         action = actions.get(arguments.get("stop")) or actions.get(arguments.get("subject"))
         return f"Use {action} for that Workspace decision." if action else None
 
+    def settles(stop: str) -> bool:
+        return stop in ASSISTANTS
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
         asks=ask_flow.asks_for(context.app_state, context.workspace_id, plan),
-        waits=ask_flow.waits,
+        waits=lambda arguments: (
+            not settles(str(arguments.get("stop"))) and ask_flow.waits(arguments)
+        ),
         refuses=operational_question,
         title="Ask you",
     )
@@ -2286,44 +2561,56 @@ def question_toolkit(context) -> list[ToolSpec]:
         blocks: list[str] | None = None,
         detail: str | None = None,
         follows_check: str | None = None,
+        picture: Picture | None = None,
+        pick: Pick = "one",
     ) -> Result:
-        """Ask the researcher at a stop of the stage, in plain words for someone new to research:
-        ``stop`` is goal (what the answer is for), domain (what the data is about, when it is not
-        confirmed), sensitive ("yes" or "no": sensitive data or a vulnerable group; read the data
-        handoff first and name what it holds, such as personal, financial or demographic columns,
-        recommending the answer they support), ethics (one
-        of the five checklist items as ``subject``: purpose, identify, harm, overreach,
-        transparency), ethics_review (the checklist again before the handoff), attribute (a
-        column nobody can change, as ``subject``), timing (whether a column is known before the
-        outcome, the column as ``subject``, when no document says), row_order (whether the rows
-        are in time order), sesoi (the smallest difference that would change the decision, the
-        hypothesis or question as ``subject``), gap (which gap is worth the study), theory or
-        rivals. ``kind``: self_answerable (refused: look it up), method (you choose, as the
-        recommended option; it does not wait, the researcher may change it), fact or value
-        (options with their consequences, one recommended: the one you would take).
-        ``scope``: what the question is about; ``blocks``: the tools that wait if it is put
-        off; ``detail``: the
-        question explained in plain words (what is asked, why it matters, what each option
-        changes), short. The researcher may answer in their own words, "I don't know" too: record
-        it with ``question_record_answer``; where they do not know you decide, as your own
-        judgement with its reason, never as their answer. An answer of fact is checked by the
-        independent critic against the documents and the data stage's handoff; when your
-        instructions say it found the answer at odds with them, ask again in new words about the
-        context, showing its evidence, with ``follows_check`` set to that check's id. Never change
-        their answer yourself."""
+        """Ask the researcher at a stop of the stage: ``stop`` is goal (what the answer is for),
+        domain (what the data is about, when it is not confirmed), sensitive ("yes" or "no":
+        sensitive data or a vulnerable group; read the data handoff first and name what it holds,
+        such as personal, financial or demographic columns, recommending the answer they support).
+        Domain and sensitive are asked only in doubt: when the brief and the columns make them
+        plain (records of objects, no column about a person), use kind method with that answer; a
+        column about people is always asked. Never ask what the brief already says. ethics (one of
+        the five checklist items as ``subject``: purpose, identify, harm, overreach, transparency),
+        ethics_review (the checklist again before the handoff), attribute (a column nobody can
+        change, as ``subject``), timing (whether a column is known before the outcome, the column
+        as ``subject``, when no document says), values (what recorded values mean or how they were
+        entered, the column as ``subject``, when they look wrong and the answer turns on them),
+        row_order (whether the rows are in time order),
+        sesoi (the smallest difference that would change the decision, the hypothesis or question
+        as ``subject``: ask what acting on the answer costs them, or what gain would change what
+        they do, never beside the effect the data show; an amount you recommend comes from the
+        literature or what is at stake; ask it once for the study: the size of a side comparison
+        you set from the one they gave), gap
+        (which gap is worth the study), theory or rivals. Gap, theory and rivals ask for research
+        training: they do not wait, the option you recommend is recorded as your choice (its
+        consequence says why), and the researcher reads it at the handoff. ``kind``:
+        self_answerable (refused: look it up), method (you choose, as the recommended option; it
+        does not wait, the researcher may change it), fact or value (options with their
+        consequences, one recommended: the one you would take). ``scope``: what the question is
+        about; ``blocks``: the tools that wait if it is put off; ``detail``: the question explained
+        (what is asked, why it matters, what each option changes), short. The researcher may answer
+        in their own words, "I don't know" too: record it with ``question_record_answer``; where
+        they do not know you decide, as your own judgement with its reason, never as their answer.
+        An answer of fact is checked by the independent critic against the documents and the data
+        stage's handoff; when your instructions say it found the answer at odds with them, ask
+        again in new words about the context, showing its evidence, with ``follows_check`` set to
+        that check's id. Never change their answer yourself."""
         if refusal := operational_question({"stop": stop, "subject": subject}):
             raise Refused(refusal)
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         subject = _subject(stop, subject)
+        kind = "method" if settles(stop) else kind
         asked = Asked(
             question, kind, context, options, explanation, list(scope or []), list(blocks or []),
-            detail, follows_check, extra={"stop": stop, "subject": subject},
+            detail, follows_check, picture, pick, extra={"stop": stop, "subject": subject},
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return Result(made.data, refs=made.refs)
 
     context_of_tool = context
+    ask_researcher.fn.__doc__ = f"{cleandoc(ask_researcher.fn.__doc__ or '')}{EASY}"
 
     return [
         ask_researcher,
@@ -2365,4 +2652,5 @@ def question_toolkit(context) -> list[ToolSpec]:
         question_request_challenge,
         question_answer_challenge,
         *expectations.toolkit(context),
+        *report.tools("question", overview, context, question_results.SECTIONS),
     ]

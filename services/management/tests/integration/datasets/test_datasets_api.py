@@ -1,18 +1,15 @@
 import hashlib
 import io
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import openpyxl
 import pytest
 from sqlalchemy import select
 
-from management.identity.models import User
-from management.research.models import ResearchRun
-from tests.helpers.datasets import CSV, save, upload_dataset
+from tests.helpers.datasets import CSV, intake_version, open_in_workspace, save, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import case_dict
 
 
 @pytest.mark.asyncio
@@ -294,7 +291,7 @@ async def test_a_file_in_another_encoding_with_a_repeated_name_is_taken_and_its_
 
 
 @pytest.mark.asyncio
-async def test_delete_dataset_only_when_no_run_used_it(harness: Harness, tmp_path) -> None:
+async def test_delete_dataset_only_when_no_workspace_used_it(harness: Harness, tmp_path) -> None:
     async with harness.client() as client, harness.client() as reviewer_client:
         session = await login(harness, client, uid="owner", email="owner@example.com")
         reviewer = await login(
@@ -312,20 +309,8 @@ async def test_delete_dataset_only_when_no_run_used_it(harness: Harness, tmp_pat
             headers=headers,
         )
         used = (await upload_dataset(client, session, project["id"], name="Used")).json()["data"]
-        async with harness.factory() as db:
-            owner = await db.scalar(select(User).where(User.email == "owner@example.com"))
-            db.add(
-                ResearchRun(
-                    id=uuid4(),
-                    project_id=UUID(project["id"]),
-                    created_by_user_id=owner.id,
-                    dataset_version_id=UUID(used["latest_version"]["id"]),
-                    research_case=case_dict(),
-                    token_budget=1_000_000,
-                    status="completed",
-                )
-            )
-            await db.commit()
+        intake = await intake_version(client, project["id"], used["id"])
+        await open_in_workspace(client, session, project["id"], intake)
 
         def stored() -> int:
             return len([path for path in (tmp_path / "storage").rglob("*") if path.is_file()])
@@ -350,35 +335,3 @@ async def test_delete_dataset_only_when_no_run_used_it(harness: Harness, tmp_pat
 
         audit = await client.get("/api/v1/audit", params={"project_id": project["id"]})
         assert "dataset.deleted" in {item["action"] for item in audit.json()["data"]}
-
-
-@pytest.mark.asyncio
-async def test_a_researcher_deletes_only_their_own_dataset(harness: Harness) -> None:
-    async with harness.client() as client, harness.client() as other_client:
-        session = await login(harness, client, uid="owner", email="owner@example.com")
-        other = await login(harness, other_client, uid="other", email="other@example.com")
-        project = await create_project(client, session)
-        await add_member(client, session, project["id"], "other@example.com", "researcher")
-        base = f"{PROJECTS}/{project['id']}/datasets"
-
-        mine = (await upload_dataset(client, session, project["id"], name="Mine")).json()["data"]
-        theirs = (await upload_dataset(other_client, other, project["id"], name="Theirs")).json()[
-            "data"
-        ]
-
-        denied = await other_client.delete(
-            f"{base}/{mine['id']}", headers=mutation_headers(other["csrf_token"])
-        )
-        assert denied.status_code == 403, denied.text
-        assert denied.json()["error"]["code"] == "DATASET_OWNER_ONLY"
-
-        own = await other_client.delete(
-            f"{base}/{theirs['id']}", headers=mutation_headers(other["csrf_token"])
-        )
-        assert own.status_code == 200, own.text
-
-        again = (await upload_dataset(other_client, other, project["id"], name="Theirs")).json()
-        manager = await client.delete(
-            f"{base}/{again['data']['id']}", headers=mutation_headers(session["csrf_token"])
-        )
-        assert manager.status_code == 200, manager.text

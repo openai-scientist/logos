@@ -18,6 +18,8 @@ from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import CORE, Actor, append_record, parse, study_reads, study_writes
 
 COMPUTE = "design.compute"
+#: the first step of every notebook, kept with its code so the run can be made again
+LOADED = 'import pandas as pd\n\ndf = pd.read_parquet("exploration.parquet")'
 
 
 def toolkit(context) -> list[ToolSpec]:
@@ -32,7 +34,8 @@ def toolkit(context) -> list[ToolSpec]:
         purpose: str,
         continues: str = "",
     ) -> Result:
-        """Run Python on exploration.parquet. Print a JSON object of aggregate design evidence."""
+        """Run Python on the exploration rows: ``df`` holds the columns asked for, ready to use.
+        Print a JSON object of aggregate design evidence."""
         if not (code.strip() and purpose.strip() and (columns or continues)):
             raise Refused("Give the code, its purpose, and its columns or previous run ID.")
         backend = sandbox.client_and_options(context.app_state)
@@ -55,10 +58,10 @@ def toolkit(context) -> list[ToolSpec]:
                 publication = await db.get(DatasetVersion, UUID(d.publication_id))
                 if (
                     publication is None
-                    or publication.status != "active"
+                    or publication.status == "withdrawn"
                     or publication.sha256 != d.clean_sha256
                 ):
-                    raise Refused("The pinned publication changed or was withdrawn.")
+                    raise Refused("The pinned publication was withdrawn.")
                 contract = (publication.source_details or {}).get("research_contract") or {}
                 version = (contract.get("clean_version") or {}).get("id")
                 if not version:
@@ -81,7 +84,7 @@ def toolkit(context) -> list[ToolSpec]:
                 await kind.min_cell(context.app_state, db, source.id),
                 open_=await scope_of(db, source) == OPEN,
             )
-        earlier = prior["code"] if prior else ""
+        earlier = prior["code"] if prior else LOADED
         read = list(dict.fromkeys([*(prior["columns"] if prior else []), *columns]))
         forbidden = {
             c.name

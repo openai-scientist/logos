@@ -5,7 +5,6 @@ the Workspace: its moves are core lines (``PhaseEntered``, ``PhaseSummary``) kep
 
 from __future__ import annotations
 
-import json
 from uuid import UUID
 
 from logos_data.record import MemoryRecord
@@ -41,9 +40,16 @@ EXECUTION_INSTRUCTIONS = (
     "confirmation ran on its development rows with its code check passed. Once the family is "
     "read you may look at them too, for the forks and a few more times: choose on the "
     "development rows what is worth a look there.\n"
-    "Explain in plain words, with the numbers that matter: why a result is a lead and not a "
+    "Explain, with the numbers that matter: why a result is a lead and not a "
     "confirmation, what the adjustment for the family did, what the interval leaves open. A "
-    "conclusion is the researcher's; you draft it. A change from a locked plan is proposed with "
+    "conclusion is the researcher's; you draft it. Start it with the answer the code gives "
+    "(execution_reading, answers), never another one, in the terms of their decision: what the "
+    "numbers say to do, how sure that is, and what would change it. An assumption nobody could "
+    "check (where the values came from) stands beside the answer, with how far it could move it "
+    "when an analysis can tell: it does not take the answer back. When the answer is open, "
+    "explain its "
+    "causes with the numbers and what its second round would change; only the researcher "
+    "approves a second round. A change from a locked plan is proposed with "
     "execution_propose_deviation and waits for them: say before that it lowers the level of "
     "what it touches when a result was already seen. What only an earlier Workspace can fix is "
     "asked of it with execution_request.\n"
@@ -97,11 +103,10 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
             result = work(record, rows(progress))
             if write:
                 for line in record.lines[record.loaded :]:  # type: ignore[attr-defined]
-                    entry = json.loads(line)
                     await append_record(
                         db, workspace.id, kind=PHASE, actor_kind=actor.kind,
                         actor_user_id=actor.user_id, actor_label=actor.label,
-                        payload={CORE: line, "summary": f"Phase: {entry['type']}"},
+                        payload={CORE: line, "summary": "The step the work is at was updated."},
                     )  # fmt: skip
             return result
 

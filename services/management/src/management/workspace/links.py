@@ -34,7 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
-from management.workspace import intake, kinds, objects, products, runs
+from management.workspace import intake, kinds, objects, plain, products, runs, settled
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
@@ -311,7 +311,8 @@ async def request_link(
                    "run_title": run.data.get("title")},
         "target": {"workspace_id": str(target.id), "workspace_name": target.name,
                    "kind": target.kind},
-        "items": await _items(db, source, run, kind, items),
+        "items": (handed := await _items(db, source, run, kind, items)),
+        "settled": await settled.handed_on(db, source, handed),
         "message": message.strip(),
         "requested_by": str(actor_user_id),
         "requested_at": _now(),
@@ -491,6 +492,7 @@ async def revise(
     data["source"] = {**data["source"], "run_id": run.id, "run_number": run.number,
                       "run_title": run.data.get("title")}  # fmt: skip
     data["items"] = await _items(db, source, run, kind, items)
+    data["settled"] = await settled.handed_on(db, source, data["items"])
     if question_intake is not None:
         if (source.kind, target.kind, question_intake.mode) != ("data", "question", "dsw"):
             raise APIError(422, "INVALID_INTAKE", "Use data intake on a Data to Question Link")
@@ -591,7 +593,7 @@ async def respond(
             if state != "committed":
                 raise APIError(
                     409, "ITEM_SUPERSEDED",
-                    f"{i['kind']} v{i['version']} was replaced since the approval: withdraw this "
+                    f"The {plain.name(i['kind'])} was replaced since the approval: withdraw this "
                     "request and ask again from the Run that made the newer version",
                 )  # fmt: skip
         if receives_snapshot:

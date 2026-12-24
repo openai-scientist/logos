@@ -17,10 +17,7 @@ restart:
    researcher's conclusions once they are all written. The assistant takes up the first
    review's points, once.
 
-In ``guided`` mode (``agent.mode``) code starts none of it by itself: the phases move, and each
-step that is due is held for the researcher (``workspace.ready``, ``ready``) until they say to
-go on, which does that one step. Approvals are the researcher's in every
-mode."""
+Approvals are the researcher's."""
 
 from __future__ import annotations
 
@@ -33,16 +30,14 @@ from sqlalchemy import select
 
 from management.core.errors import APIError
 from management.workspace import phases
-from management.workspace.configuration import in_use
 from management.workspace.execution import service
-from management.workspace.models import AgentSession, Workspace
+from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
 logger = logging.getLogger("management.workspace.execution")
 
 #: the first words of a turn the platform asked for
 ASKED = "[platform]"
-#: a step code would take by itself, held for the researcher in guided mode
 #: every step running in this process
 tasks: set[asyncio.Task] = set()
 
@@ -63,7 +58,9 @@ DEVELOPED = (
     "result, which locked assumption the data strain. Choose what is worth knowing for this "
     "question; a few analyses that could change how the result is understood are worth more "
     "than many. Then tell the researcher, shortly, what you found, what it means for the "
-    "confirmation, and what opening the sealed rows would and would not settle."
+    "confirmation, and what opening the sealed rows would and would not settle. Say too that "
+    "nothing is confirmed while they stay closed, that they may stop at this first answer, and "
+    "what you advise."
 )
 READ = (
     "The family was read by its locked rules. Read the result, then do the research that gives "
@@ -76,8 +73,15 @@ REVIEWED = (
     "An independent reviewer read the work. Take up each point below on its merits: check it "
     "with an analysis where one can settle it (name the point in answers), correct the draft "
     "where the point is right (name the points it takes up), and where the reviewer is wrong, "
-    "say so in the draft with the evidence. A point you cannot settle stays open and is printed "
-    "as a limitation: say which. The points:\n"
+    "say so in the draft with the evidence. The sentences of the package are written by code "
+    "from the results, save the words of execution_write_report: a point on them alone is "
+    "answered by saying so. A point you cannot settle "
+    "stays open and is printed "
+    "as a limitation: say which. Then write the researcher the message they will act on, whole in "
+    "itself, as if they had read nothing before: the answer to their question first, with the "
+    "number, its interval and the rows it comes from; what it means for their decision; the one "
+    "or two doubts that could change it; what to do next. They never saw the review: do not tell "
+    "it, and name no point or run by its number. The points:\n"
 )
 
 
@@ -192,7 +196,7 @@ async def _ask(app_state, workspace: Workspace, user_id: UUID, moment: Moment, f
             actor_user_id=user_id,
             payload={"family": family.ref, "moment": moment.key, "on": moment.on,
                      "turn_id": turn_id, "session_id": str(session.id),
-                     "summary": f"Asked the assistant to look at: {moment.key}."},
+                     "summary": "Asked the assistant to go on with what just happened."},
         )  # fmt: skip
 
 
@@ -212,6 +216,26 @@ async def _turn(app_state, workspace_id: UUID) -> bool:
     return any(turns_of(app_state).busy(x.id) or x.status == "waiting_approval" for x in rows)
 
 
+async def _stopped(app_state, workspace_id: UUID) -> bool:
+    """Whether a person stopped the assistant's last turn and has done nothing here since: what
+    code does goes on, no turn of a model starts."""
+    async with study_reads(app_state, workspace_id) as db:
+        last = await db.scalar(
+            select(StudyRecord)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "turn.finished",
+                   StudyRecord.payload["role"].as_string() == "assistant")
+            .order_by(StudyRecord.seq.desc()).limit(1)
+        )  # fmt: skip
+        if last is None or last.payload.get("status") != "cancelled":
+            return False
+        since = await db.scalar(
+            select(StudyRecord.seq)
+            .where(StudyRecord.workspace_id == workspace_id, StudyRecord.seq > last.seq,
+                   StudyRecord.actor_kind == "user").limit(1)
+        )  # fmt: skip
+    return since is None
+
+
 # ---- the steps ---------------------------------------------------------------------------------
 
 
@@ -224,21 +248,8 @@ async def _state(app_state, workspace_id: UUID) -> tuple[Workspace, service.Stat
         return workspace, state, await data_readable(db, state)
 
 
-async def _held(app_state, workspace: Workspace, key: str, text: str) -> None:
-    """Say once what code would do now, and do nothing: the researcher says when (``ready``)."""
-    from management.workspace import ready
-
-    await ready.hold(app_state, workspace.id, f"execution:{key}", text)
-
-
-async def take_step(app_state, workspace_id: UUID, user_id: UUID, _argument: str) -> None:
-    """The researcher's go-on for a step held in guided mode: take the step that is due."""
-    go_on(app_state, workspace_id, user_id, asked=True)
-
-
-async def _step(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False) -> None:
-    """Do the step that is due. ``asked``: the researcher said to go on, so a step held in guided
-    mode is taken."""
+async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
+    """Do the step that is due."""
     from management.workspace.execution import critic
 
     workspace, state, data = await _state(app_state, workspace_id)
@@ -248,56 +259,31 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = F
     await phases.advance(app_state, workspace)
     if service.progress(state).broken_locks or data is False:
         return
-    async with study_reads(app_state, workspace_id) as db:
-        guided = (await in_use(db, workspace))["agent.mode"] == "guided"
-    held = guided and not asked
     for part in ("development", "sealed") if state.seal is not None else ("development",):
         waits = [
             d for d, p in state.needed()
             if p == part and (d, p) not in state.done and (d, p) not in state.running
         ]  # fmt: skip
-        if waits and held:
-            return await _held(
-                app_state, workspace, f"runs:{part}:{','.join(waits)}",
-                f"start the {part} runs of {', '.join(waits)}.",
-            )  # fmt: skip
         if waits:
             await service.start_runs(
                 app_state, workspace, part, waits, user_id=user_id, by_code=True
             )
             return
-    if readable(state) and held:
-        return await _held(
-            app_state, workspace, "read", "read the family by its locked rules: every result is in."
-        )
     if readable(state):
         await service.read_results(app_state, workspace, user_id=user_id, by_code=True)
         await phases.advance(app_state, workspace)
         workspace, state, _ = await _state(app_state, workspace_id)
-        held = guided  # the researcher's go-on took this step, not the next
-    if await _turn(app_state, workspace_id):
+    if await _turn(app_state, workspace_id) or await _stopped(app_state, workspace_id):
         return
     moment = due(state)
-    if moment is not None and held:
-        return await _held(
-            app_state, workspace, f"ask:{moment.key}:{moment.on}",
-            f"ask the assistant to look at what came in ({moment.key}).",
-        )  # fmt: skip
     if moment is not None:
         try:
             await _ask(app_state, workspace, user_id, moment, f)
         except APIError as error:
             # no model, the budget spent, or the researcher asked first: the work stands without
             logger.info("the assistant was not asked (%s): %s", moment.key, error.code)
-            if guided:
-                return  # the go-on was for this step: the next waits for the researcher
         else:
             return
-    if review_due(state) and held:
-        return await _held(
-            app_state, workspace, f"review:{stage_of(state)}",
-            f"start the independent review of the {stage_of(state)}.",
-        )  # fmt: skip
     if review_due(state):
         try:
             await critic.review(app_state, workspace, user_id=user_id)
@@ -309,29 +295,21 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = F
 
 _running: dict[UUID, asyncio.Task] = {}
 _again: dict[UUID, UUID] = {}
-_asked: set[UUID] = set()
 
 
-def go_on(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False) -> None:
+def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
     """Do what is due in the Workspace, in the background, one step at a time: called while a
-    step runs, it runs once more after it. ``asked``: the researcher said to go on, so the step
-    held for them in guided mode is taken (only that one)."""
+    step runs, it runs once more after it."""
     if workspace_id in _running:
         _again[workspace_id] = user_id
-        if asked:
-            _asked.add(workspace_id)
         return
-    if asked:
-        _asked.add(workspace_id)
 
     async def steps() -> None:
         by: UUID | None = user_id
         try:
             while by is not None:
                 try:
-                    taken = workspace_id in _asked
-                    _asked.discard(workspace_id)
-                    await _step(app_state, workspace_id, by, asked=taken)
+                    await _step(app_state, workspace_id, by)
                 except Exception:  # noqa: BLE001 - the Workspace still goes on by hand
                     logger.warning("execution did not go on by itself", exc_info=True)
                 by = _again.pop(workspace_id, None)

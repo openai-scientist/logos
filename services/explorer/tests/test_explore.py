@@ -110,12 +110,6 @@ def _body(**extra):
     }
 
 
-def test_rules_reach_the_agent(client):
-    client.post("/explore", json=_body(coding_rules="R", language_instruction="L"))
-    assert CALLS["init"]["agent_coding_rules"] == "R"
-    assert CALLS["init"]["language_instruction"] == "L"
-
-
 def test_multiple_tables_preserve_rules_and_measured_output(client):
     body = _body(coding_rules="R", language_instruction="L")
     del body["table"]
@@ -126,6 +120,7 @@ def test_multiple_tables_preserve_rules_and_measured_output(client):
     assert CALLS["table_names"] == ["a", "b"]
     assert CALLS["run"][0] == [{"name": "a"}, {"name": "b"}]
     assert CALLS["init"]["agent_coding_rules"] == "R"
+    assert CALLS["init"]["language_instruction"] == "L"
     assert out["model_saw"]["calls"] == 1
 
 
@@ -143,12 +138,6 @@ def test_explanation_call_does_not_change_agent_prompt_measurement(client, monke
     assert out["model_saw"]["calls"] == 1
 
 
-def test_without_dialog_runs(client):
-    out = client.post("/explore", json=_body()).json()
-    assert out["status"] == "ok"
-    assert "run" in CALLS and "followup" not in CALLS
-
-
 def test_with_dialog_follows_up_with_ten_sample_rows(client):
     sample = [{"a": i} for i in range(25)]
     client.post("/explore", json=_body(dialog=[{"role": "user"}], sample=sample))
@@ -163,6 +152,7 @@ def test_answer_shape(client):
         assert key in out
     assert out["dialog"] == [{"role": "user", "content": "q"}]
     assert len(out["dialog_digest"]) == 64
+    assert "run" in CALLS and "followup" not in CALLS
     assert out["output_variable"] == "result_df"
     assert out["model_saw"]["sample_rows"] == 5
     assert out["model_saw"]["calls"] == 1

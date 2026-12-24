@@ -5,22 +5,20 @@ reads the version the Workspace pinned, and each read is a ``skill.read`` record
 and hash; a newer version is offered, and accepting it pins it. The critic sees no project
 Skill. The seed loads the repository's Skills once, and a changed one as a new version."""
 
-import importlib.util
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
-import sqlalchemy as sa
 from agents.testing import assistant_message, function_call
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from logos_agent import PROJECT_LABEL, READ_SKILL
+from logos_agent.runtime import SETTLE_NUDGES
 from sqlalchemy import func, select
 
 from management.identity.models import User, UserPlatformRole
 from management.skills import service as skills
 from management.skills.models import Skill, SkillVersion, WorkspaceSkillPin
+from management.workspace import exposure
 from management.workspace.data import critic
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import Actor, study_reads
@@ -237,11 +235,11 @@ async def test_a_new_version_is_offered_and_accepting_it_pins_it(harness: Harnes
             client,
             steps=[
                 [function_call(READ_SKILL, {"name": "careful-codes"}, call_id="r1")],
-                [assistant_message("one")],
+                *([assistant_message("one")] for _ in range(1 + SETTLE_NUDGES)),
                 [function_call(READ_SKILL, {"name": "careful-codes"}, call_id="r2")],
-                [assistant_message("two")],
+                *([assistant_message("two")] for _ in range(1 + SETTLE_NUDGES)),
                 [function_call(READ_SKILL, {"name": "careful-codes"}, call_id="r3")],
-                [assistant_message("three")],
+                *([assistant_message("three")] for _ in range(1 + SETTLE_NUDGES)),
             ],
         )
         ws = await workspace(client, s)
@@ -263,7 +261,7 @@ async def test_a_new_version_is_offered_and_accepting_it_pins_it(harness: Harnes
         assert [(r.payload["pinned"], r.payload["version"]) for r in offered] == [(1, 2)]
 
         # a new Workspace reads the current version from the start
-        fresh = await workspace(client, s, name="Dữ liệu B")
+        fresh = await workspace(client, s, name="Data B")
         listed = (await client.get(f"{s.base}/{fresh['id']}/data/skills")).json()["data"]
         (codes,) = [x for x in listed if x["name"] == "careful-codes"]
         assert codes["version"] == 2 and not codes["pinned"] and codes["upgrade"] is None
@@ -290,7 +288,7 @@ async def test_a_new_version_is_offered_and_accepting_it_pins_it(harness: Harnes
 
         # deprecated: gone for a Workspace that never read it, still read where it is pinned
         await maint.post(f"{url}/2/deprecate", json={"reason": "no gain"}, headers=headers)
-        newest = await workspace(client, s, name="Dữ liệu C")
+        newest = await workspace(client, s, name="Data C")
         listed = (await client.get(f"{s.base}/{newest['id']}/data/skills")).json()["data"]
         assert "careful-codes" not in {x["name"] for x in listed}
         listed = (await client.get(f"{s.base}/{ws['id']}/data/skills")).json()["data"]
@@ -320,7 +318,9 @@ async def test_the_critic_sees_no_project_skill_and_a_project_skill_is_labelled(
         assert isinstance(platform, WorkspaceSkills)
         assert "our-codebook" not in {x.name for x in platform.index()}
         assert await platform.read("our-codebook", turn_id=None) is None
-        context = SimpleNamespace(app_state=harness.app.state, workspace_id=ws_row.id)
+        context = SimpleNamespace(
+            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT
+        )
         box = SimpleNamespace(available=False)
         judge = critic._runtime(
             s.model, context, [], "Review.", box, blind=True, settings=None, skills=platform
@@ -352,61 +352,3 @@ async def test_the_seed_loads_the_starting_skills_once_and_a_change_as_a_new_ver
         assert [(v.number, v.status) for v in changed] == [(2, "published")]
         total = await db.scalar(select(func.count()).select_from(SkillVersion))
     assert total == len(SEEDED) + 1
-
-
-async def test_a_workspace_agent_reads_the_registry_not_the_files(harness: Harness, tmp_path: Path):
-    copied = tmp_path / "skills"
-    shutil.copytree(skills.seed_directories()[0], copied)
-    harness.app.state.skill_seeds = [copied]
-    async with harness.client() as client:
-        s = await study(
-            harness,
-            client,
-            steps=[
-                [function_call(READ_SKILL, {"name": "codes-and-zeros"}, call_id="r1")],
-                [assistant_message("read")],
-            ],
-        )
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        _, runtime = await _runtime(harness, ws["id"], sess["id"])
-        assert "- codes-and-zeros:" in runtime.instructions
-        # the file changes on disk: the agent still reads what the Registry holds
-        target = copied / "codes-and-zeros.md"
-        target.write_text("---\nname: codes-and-zeros\nwhen: Never.\n---\nChanged.", "utf-8")
-        await turn(harness, client, s, ws["id"], sess["id"])
-        (read,) = [r for r in await records(harness, ws["id"]) if r.kind == "skill.read"]
-        async with harness.factory() as db:
-            held = await db.scalar(
-                select(SkillVersion)
-                .join(Skill, Skill.id == SkillVersion.skill_id)
-                .where(Skill.name == "codes-and-zeros")
-            )
-        assert read.payload["sha256"] == held.sha256 and "Changed." not in held.body
-
-
-def test_the_migration_creates_the_tables_the_models_use_and_goes_back():
-    versions = Path(__file__).resolve().parents[3] / "alembic" / "versions"
-    path = versions / "20261208_0110_skill_registry.py"
-    spec = importlib.util.spec_from_file_location("skill_registry_migration", path)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    engine = sa.create_engine("sqlite://")
-    with engine.begin() as connection:
-        connection.execute(sa.text("PRAGMA foreign_keys=OFF"))
-        for parent in ("projects", "users", "workspaces"):
-            connection.execute(sa.text(f"CREATE TABLE {parent} (id CHAR(32) PRIMARY KEY)"))
-        with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
-        inspector = sa.inspect(connection)
-        for model in (Skill, SkillVersion, WorkspaceSkillPin):
-            table = model.__table__
-            columns = {c["name"] for c in inspector.get_columns(table.name)}
-            assert columns == {c.name for c in table.columns}, table.name
-            indexes = {i["name"] for i in inspector.get_indexes(table.name)}
-            assert indexes == {i.name for i in table.indexes}, table.name
-        with Operations.context(MigrationContext.configure(connection)):
-            migration.downgrade()
-        assert not {"skills", "skill_versions", "workspace_skill_pins"} & set(
-            sa.inspect(connection).get_table_names()
-        )

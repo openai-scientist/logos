@@ -1,12 +1,8 @@
-"""What a turn after an unfinished one is told (from the Study Record), what pauses a turn (the
-project's budget), and what the data sandbox's tool says may be printed."""
+"""What a turn after an unfinished one is told, read from the Study Record."""
 
 from uuid import UUID
 
-from logos_data.params import Params
-
 from management.workspace.record import append_record, study_writes
-from management.workspace.sandbox import disclosure
 from management.workspace.turns import continuation
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace
@@ -61,9 +57,3 @@ async def test_continue_gets_a_summary_after_an_incomplete_or_interrupted_turn(h
     assert "ended interrupted" in await continuation(state, wid, "continue")
     # a turn still running in this process is not an interrupted one
     assert await continuation(state, wid, "go", frozenset({"t3"})) == "go"
-
-
-def test_what_code_may_print_is_the_guardrail_with_the_data_cores_min_cell():
-    policy = disclosure(5)
-    assert policy.min_cell == Params().min_cell
-    assert f"min_cell = {Params().min_cell}" in policy.policy()

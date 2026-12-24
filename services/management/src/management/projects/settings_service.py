@@ -125,7 +125,7 @@ async def patch_section(
     if not changed and section in stored:
         # Saving the same form again keeps the version, so other open tabs stay current. A first
         # save of a section is kept even at its defaults: the project then chose them, and a run
-        # does not fall back to guessing (the language of its problem).
+        # does not fall back to guessing.
         return _snapshot(row)
     row = await store.publish(
         db,
@@ -179,7 +179,7 @@ async def _version_values(db: AsyncSession, project_id: UUID, version: int) -> d
     """The stored values of one published version; version 0 is the defaults."""
     if version == 0:
         return {}
-    row = await store.at(db, "project", str(project_id), version)
+    row = await store.version_of(db, "project", str(project_id), version)
     if row is None:
         raise APIError(404, "NOT_FOUND", "This settings version does not exist")
     return row.values
@@ -193,7 +193,7 @@ async def version_snapshot(db: AsyncSession, project_id: UUID, version: int) -> 
     """One past version as it applied then, defaults filled in; every version stays readable."""
     if version == 0:
         return _snapshot(None)
-    row = await store.at(db, "project", str(project_id), version)
+    row = await store.version_of(db, "project", str(project_id), version)
     if row is None:
         raise APIError(404, "NOT_FOUND", "This settings version does not exist")
     return _snapshot(row)

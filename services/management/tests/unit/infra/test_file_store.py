@@ -21,8 +21,8 @@ def test_download_names_cannot_break_out_of_the_header() -> None:
     assert safe_filename("../../etc/pass\r\nwd", "x") == "passwd"
     assert safe_filename('C:\\data\\my "file".csv', "x") == "my file.csv"
     assert safe_filename("  ", "dataset.csv") == "dataset.csv"
-    headers = attachment_headers("điểm;1.csv")
+    headers = attachment_headers("été;1.csv")
     assert headers["X-Content-Type-Options"] == "nosniff"
     assert headers["Content-Disposition"].startswith('attachment; filename="')
     assert "\n" not in headers["Content-Disposition"]
-    assert "filename*=UTF-8''%C4%91i%E1%BB%83m%3B1.csv" in headers["Content-Disposition"]
+    assert "filename*=UTF-8''%C3%A9t%C3%A9%3B1.csv" in headers["Content-Disposition"]

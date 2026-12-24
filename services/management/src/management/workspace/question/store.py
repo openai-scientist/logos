@@ -135,8 +135,8 @@ async def data_workspace(db: AsyncSession, workspace: Workspace) -> Workspace | 
 async def pinned_at(db: AsyncSession, workspace: Workspace, data: Workspace) -> int | None:
     """Where the question stage's view of ``data`` ends: the record that made the version of the
     object it pinned from that Workspace (a data handoff); None when it pinned none, and then it
-    reads the data Workspace as it stands. A newer version published since is not read: the pin
-    says which one the study rests on, and moving it is the researcher's choice."""
+    reads the data Workspace as it stands. A newer version published since is not read: the
+    question stands on what it was asked of, and an open plan follows the newest by itself."""
     for pinned in reversed(await intake.inputs(db, workspace)):
         if pinned.source_workspace_id != data.id:
             continue
@@ -172,6 +172,8 @@ async def package_facts(
         frozen = payload.get("facts")
         contract = payload.get("research_contract", {})
         carried = {
+            # the rows this package was made of, whatever step the data stage takes next
+            "clean_version": (contract.get("clean_version") or {}).get("id"),
             "readiness": (contract.get("readiness") or {}).get("level"),
             "outcome": {
                 "column": contract.get("outcome"),

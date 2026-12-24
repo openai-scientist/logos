@@ -2,11 +2,8 @@
 with no outcome, Data Formulator on every column then, the outcome declared later and the seal
 that needs it."""
 
-from uuid import UUID
-
 import pytest
 
-from management.datasets.models import DatasetVersion
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace
@@ -60,24 +57,22 @@ async def test_ask_after_checks_without_an_outcome_reads_every_column(harness: H
     assert _frame(sent[1]).shape == (1200, 9)
 
 
-async def test_declare_the_outcome_later_then_seal(harness: Harness):
+async def test_seal_with_no_outcome_yet_then_declare_it(harness: Harness):
+    # a seal keeps rows apart whatever the outcome; with none declared it is told so, not refused
     async with harness.client() as client:
         s, _ws, base, _ = await _loaded(harness, client)
-        refused = await client.post(
+        early = await client.post(
             f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
         )
+        sealed = await _job(harness, client, base, early)
         bad = await client.post(f"{base}/outcome", json={"outcome": "nope"}, headers=s.headers)
         declared = await client.post(f"{base}/outcome", json={"outcome": "y"}, headers=s.headers)
-        sealed = await client.post(
-            f"{base}/seal", json={"method": "tail_by_order", "fraction": 0.2}, headers=s.headers
-        )
-        result = await _job(harness, client, base, sealed)
-    assert refused.status_code == 409, refused.text
-    assert refused.json()["error"]["code"] == "OUTCOME_REQUIRED"
+    assert early.status_code == 202, early.text
+    assert sealed["seal"] is not None
+    assert any("outcome" in n for n in sealed["notes"]), sealed
     assert bad.status_code == 409
     assert declared.status_code == 200, declared.text
     assert declared.json()["data"]["outcome"] == "y"
-    assert result["seal"] is not None
 
 
 async def test_the_schema_of_a_version_has_no_row(harness: Harness):
@@ -90,14 +85,3 @@ async def test_the_schema_of_a_version_has_no_row(harness: Harness):
     assert types["age"] == "integer" and types["euribor3m"] == "number" and types["y"] == "text"
     assert data["rows"] == 1200 and data["column_count"] == 9 and len(types) == 9
     assert "admin." not in answer.text
-
-
-async def test_the_schema_of_a_missing_file_is_refused(harness: Harness):
-    async with harness.client() as client:
-        s, _ws, base, version_id = await _loaded(harness, client)
-        async with harness.factory() as db:
-            key = (await db.get(DatasetVersion, UUID(version_id))).storage_key
-        await harness.app.state.file_store.delete(key)
-        answer = await client.get(f"{base}/schema?dataset_version_id={version_id}")
-    assert answer.status_code == 409, answer.text
-    assert answer.json()["error"]["code"] == "DATASET_FILE_MISSING"

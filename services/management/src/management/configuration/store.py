@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.configuration.models import ConfigSnapshot, ConfigVersion
+from management.configuration.models import ConfigVersion
 from management.core.errors import APIError
 
 
@@ -28,7 +28,7 @@ async def head(db: AsyncSession, scope_type: str, scope_id: str) -> ConfigVersio
     )
 
 
-async def at(
+async def version_of(
     db: AsyncSession, scope_type: str, scope_id: str, version: int
 ) -> ConfigVersion | None:
     return await db.scalar(
@@ -81,7 +81,3 @@ async def publish(
             409, "CONFLICT", "The settings changed since you read them. Reload them."
         ) from None
     return row
-
-
-async def snapshot_of(db: AsyncSession, run_id: UUID) -> ConfigSnapshot | None:
-    return await db.scalar(select(ConfigSnapshot).where(ConfigSnapshot.run_id == run_id))
