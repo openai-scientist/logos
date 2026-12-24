@@ -20,7 +20,7 @@ np = pytest.importorskip("numpy")
 from logos_design import fill  # noqa: E402
 from logos_design.check import plan, report, sandbox_files, twin_splits  # noqa: E402
 from logos_design.model import ColumnFact, OwnMethod  # noqa: E402
-from logos_design.runfn import source  # noqa: E402
+from logos_design.runfn import configs, source, tuned  # noqa: E402
 from tests.fixtures import (  # noqa: E402
     bank_data,
     bank_decisions,
@@ -94,6 +94,64 @@ def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
     assert dry.splits_total == 5 and dry.estimate_seconds > 0
     assert "not results" in dry.note
     assert all(f[0]["average_precision"] is not None for f in scores["configs"].values())
+
+
+def _scores_protocol():
+    """A number predicted by the standard's own menu, tuned as the standard says."""
+    data = bank_data(
+        rows=240,
+        outcome="score",
+        outcome_kind="continuous",
+        positive_class=None,
+        sealed=None,
+        constraints=[],
+        columns=[
+            ColumnFact(name="score", role="outcome"),
+            ColumnFact(name="hours"),
+            ColumnFact(name="pretest"),
+        ],
+    )
+    chosen = bank_decisions(
+        outcome="score",
+        primary_metric="rmse",
+        sesoi=1.0,
+        arms=[],
+        sesoi_source="A teacher acts on a gain of one point.",
+        known_before="Only the column list; no relation to the outcome.",
+    )
+    return fill(bank_question(question_type="predict"), data, chosen).protocol
+
+
+def _scores_table(n: int = 240) -> pd.DataFrame:
+    rng = np.random.default_rng(7)
+    hours, pretest = rng.uniform(0, 20, n), rng.normal(50, 10, n)
+    score = 20 + 1.2 * hours + 0.6 * pretest + rng.normal(0, 5, n)
+    return pd.DataFrame({"score": score, "hours": hours, "pretest": pretest})
+
+
+def test_a_model_with_nothing_to_search_passes_beside_the_tuned_ones(tmp_path):
+    protocol = _scores_protocol()
+    assert protocol.validation.tuning == "small_random_search"
+    by_model = {c.model: c for c in protocol.matrix}
+    assert not tuned(protocol, by_model["linear_regression"])
+    assert tuned(protocol, by_model["random_forest"])
+    assert {i: c["tuned"] for i, c in configs(protocol).items()} == {
+        c.id: tuned(protocol, c) for c in protocol.matrix
+    }
+    dry, _ = _run(tmp_path, protocol, _scores_table(), source(protocol))
+    assert dry.status == "passed", [p.message for p in dry.problems]
+
+
+def test_a_model_with_settings_to_search_is_still_refused_untuned(tmp_path):
+    protocol = _scores_protocol()
+    untuned = protocol.validation.model_copy(update={"tuning": "none"})
+    written = source(protocol.model_copy(update={"validation": untuned}))
+    dry, _ = _run(tmp_path, protocol, _scores_table(), written)
+    refused = {p.message for p in dry.problems if "tunes this configuration" in p.message}
+    forest = next(c.id for c in protocol.matrix if c.model == "random_forest")
+    linear = next(c.id for c in protocol.matrix if c.model == "linear_regression")
+    assert any(forest in m for m in refused)
+    assert not any(linear in m for m in refused)
 
 
 def test_rows_in_order_with_no_column_that_names_it_are_split_in_their_order(tmp_path):

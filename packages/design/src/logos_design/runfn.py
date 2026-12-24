@@ -43,7 +43,9 @@ def tuned(protocol: Protocol, config: Config) -> bool:
         return "search" in config.steps
     if tuning == "per_arm":
         return config.arm == "tuning:search"
-    return tuning == "small_random_search"
+    # A model the standard gives no settings to search (linear regression) has nothing to tune.
+    model, _ = _base_model(config)
+    return tuning == "small_random_search" and bool(standard_of(protocol).search_space(model))
 
 
 def _base_model(config: Config) -> tuple[str, int | None]:
