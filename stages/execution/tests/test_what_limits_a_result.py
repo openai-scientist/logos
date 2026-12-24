@@ -6,6 +6,7 @@ from __future__ import annotations
 import pytest
 from test_family_run import _protocols
 
+from logos_execution.answer import answers
 from logos_execution.evidence import bootstrap, fewest_units, registered
 from logos_execution.family import (
     Member,
@@ -103,6 +104,32 @@ def test_a_locked_analysis_that_disagrees_makes_the_result_fragile_wherever_it_i
     )  # fmt: skip
     results, ours = text.split("## 3. Results")[1], text.split("## 6. ")[1]
     assert "fragile" in results.split("## 4.")[0] and "fragile" in ours
+
+
+def test_the_first_lines_say_when_the_analyses_beside_the_number_conclude_otherwise():
+    """A live report opened on 1,573 while the fair comparisons, far below, said about zero."""
+    p, _, readings = _read(100)
+    key = readings[0].key
+    d = readings[0].decision
+
+    def beside(name: str, at: float, holds: bool) -> ForkReading:
+        return ForkReading(
+            design="D-H1", member="H1", part="sealed", fork=name, name=name, kind="run",
+            key=key.rsplit("/", 1)[-1], holds=holds,
+            decision=d.model_copy(update={"estimate": at, "interval": (at - 1, at + 1)}),
+        )  # fmt: skip
+
+    def top(forks) -> str:
+        return render(
+            title="T", products=[], protocols={"D-H1": p}, readings=readings, deviations=[],
+            conclusions={}, limitations=[], not_computed=[], forks=forks,
+            answers=answers({"D-H1": p}, {"D-H1": "H1"}, readings, {}),
+        ).split("## 1.")[0]  # fmt: skip
+
+    held = beside("same", d.estimate, True)
+    said = top(iter([held, beside("near", 2.0, False), beside("far", -51.0, False)]))
+    assert "2 of the 3 analyses" in said and "(far) gives -51" in said
+    assert "Do not read this number alone" not in top([held])
 
 
 def _group_item(a: int, b: int) -> Item:

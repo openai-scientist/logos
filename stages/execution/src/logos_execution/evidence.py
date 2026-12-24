@@ -6,7 +6,12 @@ names for the scheme the design locked:
 - ``corrected_resampled_t``: the differences of the folds of repeated cross-validation. Folds
   share training rows, so their variance is corrected by ``n_test / n_train`` (Nadeau & Bengio
   2003; Bouckaert & Frank 2004): the standard error of the mean is
-  ``sd * sqrt(1 / J + n_test / n_train)`` over ``J`` folds, with ``J - 1`` degrees of freedom.
+  ``sd * sqrt(1 / J + n_test / n_train)`` over ``J`` folds of ``R`` repeats, with the degrees
+  of freedom of one repeat, ``J / R - 1`` (Bouckaert 2003: the folds of the repeats read the
+  same rows again, so their spread is known from far fewer independent values than ``J``).
+  With ``J - 1``, the interval implied a spread of 0.031 where the estimates of two models that
+  know nothing spread 0.037, and held 0 in 354 of 400 studies (the bench's calibration, 1000
+  rows, 5 folds of 5 repeats).
 - ``paired_bootstrap``: the difference on the sealed rows, scored once, and its bootstrap draws
   (both models scored on the same draw). A one-sided p-value is the share of draws on the other
   side, counted with the observed one (Davison & Hinkley 1997, eq. 4.11).
@@ -96,8 +101,9 @@ class Evidence(BaseModel):
         return (self.estimate - q * self.se, self.estimate + q * self.se)
 
 
-def corrected_t(differences: list[float], test_over_train: float) -> Evidence:
-    """The corrected resampled t of the fold differences (Nadeau & Bengio 2003)."""
+def corrected_t(differences: list[float], test_over_train: float, repeats: int = 1) -> Evidence:
+    """The corrected resampled t of the fold differences (Nadeau & Bengio 2003), the folds of
+    ``repeats`` repeats of a k-fold split of the same rows."""
     j = len(differences)
     if j < 2:
         raise ValueError("a corrected t needs at least two folds")
@@ -108,7 +114,7 @@ def corrected_t(differences: list[float], test_over_train: float) -> Evidence:
         method="corrected_resampled_t",
         estimate=mean,
         se=se,
-        df=j - 1,
+        df=max(1, j // max(1, repeats) - 1),
         n=j,
         values=list(differences),
     )

@@ -7,7 +7,27 @@ writes them with the run's plan and code in an empty folder, runs the platform's
 scorer (``code/platform/``) as the platform did, and compares every number with the frozen
 result in ``results/``. It needs the packages the harness imports (pandas, pyarrow,
 scikit-learn, statsmodels, SciPy); another version of them may change a digit, so a difference
-is printed with both values. It exits 0 only when every number agrees."""
+is printed with both values. It exits 0 only when every number agrees.
+
+Two numbers agree when ``|then - now| <= absolute + relative * size`` (``TOLERANCE``, by kind
+of number); ``size`` is the number itself, or for a difference of two scores the larger of the
+two scores it subtracts (fold by fold for a fold's difference). The same code on the same rows
+and seed does not give the same last digits every time: a random forest's average precision
+moved by about 1e-6 in one fold between two runs on one machine (LOGOS's bench, run real-3:
+-0.014808384 then -0.014809380; probably its trees summed by several threads in another order),
+and a gradient boosting or a solver stopped on a tolerance can do the same. So:
+
+* a ``score`` (a metric of a model) and a ``difference`` of two scores (a fold's difference, a
+  paired estimate, a quantile of its bootstrap) agree to 1e-5 absolute plus 1e-5 of their size:
+  ten times that jitter. A difference carries the jitter of the scores it subtracts, not a share
+  of itself, so its size is theirs: two RMSEs near 10,000 that differ by 50 may move by 0.1;
+* the ``width`` of an interval (a standard error times a quantile) agrees to 1e-5 absolute plus
+  1e-4 of its value: the standard error of a few fold differences carries their jitter, magnified.
+
+A real difference is still found: a score or a difference below 1 that moves by 0.0001, the
+fourth decimal a report shows, is past its tolerance (at most 2e-5), and every smallest
+difference that matters a plan states is larger still. A number past the tolerance is printed,
+with both values and the tolerance it missed."""
 
 from __future__ import annotations
 
@@ -23,8 +43,12 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-#: two runs of one computation agree to the rounding of floating point
-TOLERANCE = 1e-6
+#: how far a number run again may move and still be the same number, by kind (see above)
+TOLERANCE = {
+    "score": {"absolute": 1e-5, "relative": 1e-5},
+    "difference": {"absolute": 1e-5, "relative": 1e-5},
+    "width": {"absolute": 1e-5, "relative": 1e-4},
+}
 Z95 = 1.959963984540054
 
 
@@ -42,49 +66,69 @@ def differences(result: dict, scores: dict) -> list[str]:
     """Every number of the frozen result the new run does not give again."""
     found = []
 
-    def same(name: str, was: float, now: float | None) -> None:
-        if now is None or abs(was - now) > TOLERANCE * max(1.0, abs(was)):
-            found.append(f"{name}: {was} in the package, {now} now")
+    configs = scores.get("configs") or {}
+
+    def size(metric: str | None, *names: str | None) -> float | None:
+        """The larger mean score of the configurations a difference subtracts."""
+        means = []
+        for name in names:
+            values = [f[metric] for f in configs.get(name) or [] if f.get(metric) is not None]
+            means += [abs(sum(values) / len(values))] if values else []
+        return max(means) if means and metric else None
+
+    def same(name: str, was: float, now: float | None, kind: str = "difference",
+             of: float | None = None) -> None:  # fmt: skip
+        scale = max(abs(was), of or 0.0)
+        allowed = TOLERANCE[kind]["absolute"] + TOLERANCE[kind]["relative"] * scale
+        if now is None or abs(was - now) > allowed:
+            found.append(
+                f"{name}: {was} in the package, {now} now (a {kind}: it may move by {allowed:.2g})"
+            )
 
     for arm in result.get("arms") or []:
         folds = (scores.get("configs") or {}).get(arm["config"]) or []
         values = [f[arm["metric"]] for f in folds if f.get(arm["metric"]) is not None]
-        same(arm["name"], arm["value"], sum(values) / len(values) if values else None)
+        same(arm["name"], arm["value"], sum(values) / len(values) if values else None, "score")
     paired = {f"{p['compared']}-{p['reference']}": p for p in scores.get("paired") or [] if p}
+    metrics = [a["metric"] for a in result.get("arms") or [] if a.get("metric")]
     for item in result["items"]:
         was = item["evidence"]
+        metric = item.get("metric") or (metrics[0] if metrics else None)
         if was["method"] == "paired_bootstrap":
             now = paired.get(item["key"])
-            same(item["label"], was["estimate"], now and now["estimate"])
+            of = now and size(metric, now.get("compared"), now.get("reference"))
+            same(item["label"], was["estimate"], now and now["estimate"], of=of)
             if now and len(now["draws"]) == len(was["draws"]):
                 for q in (0.025, 0.975):
                     same(
                         f"{item['label']} (quantile {q})",
                         float(np.quantile(was["draws"], q)),
                         float(np.quantile(now["draws"], q)),
+                        of=of,
                     )
             else:
                 found.append(f"{item['label']}: the bootstrap draws differ in number")
         elif was["method"] in ("corrected_resampled_t", "spread"):
             metric, folds = item["metric"], scores.get("configs") or {}
             base = {(f["repeat"], f["fold"]): f.get(metric) for f in folds[item["reference"]]}
-            now = [
-                f[metric] - base[(f["repeat"], f["fold"])]
+            pairs = [
+                (f[metric], base[(f["repeat"], f["fold"])])
                 for f in folds[item["compared"]]
                 if f.get(metric) is not None and base.get((f["repeat"], f["fold"])) is not None
             ]
-            if len(now) != len(was["values"]):
-                found.append(f"{item['label']}: {len(was['values'])} folds then, {len(now)} now")
+            if len(pairs) != len(was["values"]):
+                found.append(f"{item['label']}: {len(was['values'])} folds then, {len(pairs)} now")
                 continue
-            for i, (before, after) in enumerate(zip(was["values"], now, strict=True), start=1):
-                same(f"{item['label']} (fold {i})", before, after)
+            for i, (before, (a, b)) in enumerate(zip(was["values"], pairs, strict=True), start=1):
+                same(f"{item['label']} (fold {i})", before, a - b, of=max(abs(a), abs(b)))
         elif was["method"] == "registered_interval":
             values = (scores.get("estimate") or {}).get("values")
-            same(item["label"], was["estimate"], values and values[0])
+            of = size(metric, item.get("compared"), item.get("reference"))
+            same(item["label"], was["estimate"], values and values[0], of=of)
             if values:
                 q = Z95 if was.get("df") is None else float(stats.t.ppf(0.975, was["df"]))
                 same(f"{item['label']} (width of the interval)", was["se"] * 2 * q,
-                     values[2] - values[1])  # fmt: skip
+                     values[2] - values[1], "width")  # fmt: skip
     return found
 
 

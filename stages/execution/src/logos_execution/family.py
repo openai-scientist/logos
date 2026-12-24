@@ -28,11 +28,11 @@ ADJUSTMENTS: dict[str, Adjustment] = {
 }
 
 
-class _M(BaseModel):
+class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class Member(_M):
+class Member(_Frozen):
     """One frozen result of one design of the family, with its label."""
 
     design: str
@@ -41,7 +41,7 @@ class Member(_M):
     label: Label
 
 
-class Reading(_M):
+class Reading(_Frozen):
     design: str
     member: str
     part: str
@@ -49,6 +49,8 @@ class Reading(_M):
     item: str
     level: str
     reasons: list[str]
+    #: what the conclusion takes as given, stated beside it
+    conditions: list[str] = []
     decision: Decision | None
     why_no_conclusion: str | None = None
     #: what the design could have seen if the true difference were the margin (type S and M)
@@ -255,6 +257,7 @@ def read_family(members: list[Member]) -> list[Reading]:
                     design=m.design, member=m.result.member, part=m.result.part,
                     key=decision.key, item=item.label, level=level, reasons=why[decision.key],
                     decision=decision, notes=notes[decision.key],
+                    conditions=m.label.conditions,
                     units=_units(item), loss_only=item.key in room,
                     sensitivity=_sensitivity(m.protocol, item, alpha) if decision.p else None,
                 )

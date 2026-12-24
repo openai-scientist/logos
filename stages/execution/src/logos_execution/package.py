@@ -28,11 +28,11 @@ CRATE = "https://w3id.org/ro/crate/1.1"
 PROCESS_RUN = "https://w3id.org/ro/wfrun/process/0.5"
 
 
-class _M(BaseModel):
+class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class Product(_M):
+class Product(_Frozen):
     """One product of a Workspace as it was handed on: its stage, kind, title and hash, and where
     it lives (object id, version, Workspace and Run) so a reader can find it."""
 
@@ -49,7 +49,7 @@ class Product(_M):
         return self.current_sha256 is not None and self.current_sha256 != self.sha256
 
 
-class Action(_M):
+class Action(_Frozen):
     """One run of Execution: what it read, what ran it, what it made."""
 
     id: str

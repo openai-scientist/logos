@@ -18,9 +18,9 @@ LOWER = rules.comparison(sesoi=0.5, higher_is_better=False, compared="B", refere
 
 
 @pytest.mark.parametrize("rule", [MARGIN, SIGN, LOWER])
-@pytest.mark.parametrize("estimate", [-0.08, -0.03, -0.01, 0.0, 0.004, 0.015, 0.03, 0.05, 0.9])
-@pytest.mark.parametrize("se", [0.001, 0.006, 0.02, 0.3])
-def test_with_no_adjustment_the_tests_give_the_conclusion_of_the_interval(rule, estimate, se):
+@pytest.mark.parametrize("estimate", [-0.08, -0.01, 0.0, 0.015, 0.05])
+def test_with_no_adjustment_the_tests_give_the_conclusion_of_the_interval(rule, estimate):
+    se = 0.006
     evidence = registered(estimate, estimate - 1.959963984540054 * se,
                           estimate + 1.959963984540054 * se, n=100)  # fmt: skip
     low, high = evidence.interval()

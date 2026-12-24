@@ -1,13 +1,16 @@
-"""A family of two locked designs run as Execution runs them: the platform's harness and scorer in
-a folder (two processes, as the sandbox runs them), every fold of the development rows, then the
-one scoring of the sealed rows with its paired bootstrap; each result read with its level, the
-family adjusted by Holm, the report written and the package assembled with its checksums."""
+"""A family of two locked designs of one plan, run once as Execution runs it: the platform's
+harness and scorer in a folder (here in this process, which loads the libraries once), every fold of
+the development rows, then the one scoring of the sealed rows with its paired bootstrap; each result
+read with its level, the family adjusted by Holm, the report written and the package assembled
+with its checksums."""
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
-import subprocess
-import sys
+import runpy
+import warnings
 from pathlib import Path
 
 import pytest
@@ -32,7 +35,7 @@ from logos_design.model import (  # noqa: E402
 )
 from logos_design.runfn import source  # noqa: E402
 
-from logos_execution import package, report  # noqa: E402
+from logos_execution import contents, package, report  # noqa: E402
 from logos_execution.family import Member, read_family  # noqa: E402
 from logos_execution.label import Deviation as Departure  # noqa: E402
 from logos_execution.label import label  # noqa: E402
@@ -102,15 +105,15 @@ def _run(folder: Path, plan: dict, table: pd.DataFrame, run_source: str):
     for name, body in sandbox_files().items():
         (folder / name).write_bytes(body)
     (folder / "runfn.py").write_text(run_source)
+    if plan.get("paired"):  # enough draws to read an interval; production draws more
+        plan = {**plan, "paired": {**plan["paired"], "draws": 500}}
     (folder / "plan.json").write_text(json.dumps(plan))
     table.to_parquet(folder / "table.parquet")
     (folder / "curves.py").write_bytes(CURVES.read_bytes())
     (folder / "curves_plan.json").write_text(json.dumps({"min_rows": 10}))
     for script in ("harness.py", "score.py", "curves.py"):
-        done = subprocess.run(
-            [sys.executable, script], cwd=folder, capture_output=True, text=True, timeout=900
-        )
-        assert done.returncode == 0, done.stderr[-2000:]
+        with contextlib.chdir(folder), warnings.catch_warnings():
+            runpy.run_path(script, run_name="__main__")
     return (
         json.loads((folder / "facts.json").read_text()),
         json.loads((folder / "scores.json").read_text()),
@@ -122,18 +125,20 @@ def _run(folder: Path, plan: dict, table: pd.DataFrame, run_source: str):
 def family_run(tmp_path_factory):
     protocols = _protocols()
     table = _table()
+    (one, code), *others = [(p, source(p)) for p in protocols.values()]
     members = []
-    for design, protocol in protocols.items():
-        member = protocol.question.hypothesis["id"]
-        code = source(protocol)
-        for part, rows, extra in (
-            ("development", table.iloc[:DEV], {}),
-            ("sealed", table, {"train_rows": DEV}),
-        ):
-            plan = run_plan(protocol, part, **extra)
-            facts, scores, curves = _run(
-                tmp_path_factory.mktemp(design) / part, plan, rows.reset_index(drop=True), code
-            )
+    for part, rows, extra in (
+        ("development", table.iloc[:DEV], {}),
+        ("sealed", table, {"train_rows": DEV}),
+    ):
+        # the two designs differ by their hypothesis only: the same plan and code run once
+        plan = run_plan(one, part, **extra)
+        assert all(run_plan(p, part, **extra) == plan and c == code for p, c in others)
+        facts, scores, curves = _run(
+            tmp_path_factory.mktemp("run") / part, plan, rows.reset_index(drop=True), code
+        )
+        for design, protocol in protocols.items():
+            member = protocol.question.hypothesis["id"]
             scored = table.iloc[DEV:] if part == "sealed" else table.iloc[:DEV]
             SHOWN[(design, part)] = {
                 "rows": describe(protocol, scored, rows_total=DEV + SEALED, rows_sealed=SEALED,
@@ -301,6 +306,28 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     assert "power at the margin 4%" in text
 
 
+@pytest.mark.parametrize(
+    ("method", "low", "source", "displayed"),
+    [
+        ("analytic", None, "From group sizes and outcome spread.", "58%"),
+        ("twin_folds", 0.23, "From shuffled-outcome folds.", "23%–58%"),
+    ],
+)
+def test_the_report_keeps_the_planning_diagnosis_method_and_power_band(
+    method, low, source, displayed
+):
+    from logos_design.model import Diagnosis
+
+    protocol = _protocols()["D-H1"]
+    planned = protocol.model_copy(update={"diagnosis": Diagnosis(
+        method=method, power_at_sesoi=0.58, power_at_sesoi_low=low, adequate=False, note=source,
+    )})  # fmt: skip
+    diagnostic = next(x for x in report.carried(planned) if "diagnosis" in x)
+    assert f"power at the margin {displayed}" in diagnostic
+    assert source in diagnostic
+    assert "the power in section 3" not in diagnostic
+
+
 def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_holds(
     family_run, tmp_path
 ):
@@ -361,8 +388,7 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     assert same.kind == "same" and same.why
 
 
-def _contents(family_run, question=None):
-    from logos_execution import contents
+def _contents(family_run, question=None, sources=None):
     from logos_execution.results import Result
 
     protocols, members = family_run
@@ -377,8 +403,9 @@ def _contents(family_run, question=None):
         },
         readings=read_family(members),
     )
-    sources = contents.Sources(question=question, question_why=None if question else "typed_in",
-                               data_why="not_published")  # fmt: skip
+    sources = sources or contents.Sources(
+        question=question, question_why=None if question else "typed_in", data_why="not_published"
+    )
     return contents.build(work, sources, title="Can x predict y?", trace={})
 
 
@@ -408,12 +435,9 @@ def test_the_contents_deliver_each_figure_the_plan_promised_or_say_why(family_ru
     }
     assert found["question"] == {"state": "not_delivered", "why": "typed_in"}
     assert found["data"]["state"] == "not_delivered"
-    files = __import__("logos_execution.contents", fromlist=["exported"]).exported(found)
-    assert (
-        "contents.json" in files
-        and "figures/D-H1/F1.csv" in files
-        or any(k.startswith("figures/D-H1/") for k in files)
-    )
+    files = contents.exported(found)
+    assert "contents.json" in files
+    assert any(name.startswith("figures/D-H1/") for name in files)
 
 
 def test_the_contents_carry_the_question_workspace_without_its_ids(family_run):
@@ -435,3 +459,16 @@ def test_the_contents_carry_the_question_workspace_without_its_ids(family_run):
     assert q["papers"][0]["why"] == "Same task as paper 1."
     assert q["gaps"][0]["papers"] == ["paper 1"]
     assert "sourcecard-" not in json.dumps(q) and "look-" not in json.dumps(q)
+
+
+def test_the_contents_carry_the_text_of_a_cleaning_step_written_as_code(family_run):
+    code = "def step(df):\n    return df[df['x'] > 0]\n"
+    step = {
+        "kind": "code",
+        "columns": ["x"],
+        "reason": "drop the zero widths",
+        "params": {"code": code, "code_sha256": hashlib.sha256(code.encode()).hexdigest()},
+    }
+    sources = contents.Sources(question_why="typed_in", data={}, recipe=[step])  # fmt: skip
+    (listed,) = _contents(family_run, sources=sources)["data"]["cleaning"]
+    assert listed["params"] == step["params"]
