@@ -77,3 +77,11 @@ def test_a_note_that_does_not_hold_writes_nothing_and_says_why():
                reason="r", by=BY, no_finding="it reports no grade")  # fmt: skip
     (limit,) = record.items(ExtractionLimit)
     assert limit.reason == "it reports no grade"
+
+
+def test_a_text_fetched_ahead_and_not_opened_is_no_ground_for_a_full_text_decision():
+    record = MemoryRecord()
+    record.append(FullText(paper="p", url="u", text="Results", by="agent:a", ahead=True))
+    assert "p" in review.fetched_texts(record) and "p" not in review.full_texts(record)
+    record.append(FullText(paper="p", url="u", text="Results", by="agent:a"))
+    assert review.full_texts(record)["p"].text == "Results"

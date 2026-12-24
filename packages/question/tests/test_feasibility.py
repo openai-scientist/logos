@@ -141,28 +141,39 @@ def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
     wrong = record.append(_finding("exact_duplicates", ["gpa"]))
     record.append(_finding("exact_duplicates", ["gpa"], source="rejected", based_on=[wrong.id]))
     record.append(_finding("skipped", [], check="leakage"))
+    record.append(_finding("clear", ["gpa"], check="constant"))  # nothing was found: no limit
     record.append(_finding("unit_candidate", ["year"]))
     view = data_view.read(record)
     assert {i.kind for i in view.issues} == {"drift", "missing_word"}  # rejected, suggestion out
     assert view.skipped == frozenset({"leakage"})
     question = _question()  # an effect question: work_hours -> gpa
     lines = issues_for(question, [], view)
-    assert "data stage found missing_word on work_hours" in lines
+    assert "data stage found words that stand for a missing value on work_hours" in lines
     # one line per kind, however many findings of it name the question's columns
     record.append(_finding("missing_word", ["gpa"], check="missing_words"))
     grouped = issues_for(question, [], data_view.read(record))
-    assert [x for x in grouped if "missing_word" in x] == [
-        "data stage found missing_word on gpa, work_hours"
+    assert [x for x in grouped if "missing value" in x] == [
+        "data stage found words that stand for a missing value on gpa, work_hours"
     ]
     assert not any("other" in line for line in lines)  # a column the question does not name
-    assert any("drift in the table" in line for line in lines)
-    assert any("skipped leakage" in line for line in lines)
+    assert any("drift along the rows in the table" in line for line in lines)
+    assert any("did not check whether a column gives the outcome away" in line for line in lines)
     data = _data(issues=view.issues, skipped=view.skipped)
     met = _met(feasibility(question, [], data))
     assert met["order"] is None and met["outcome_checks"] is None
     record.append(Decision(stop=ROW_ORDER, subject="study", choice="sorted by date", by="dat"))
     verified = _data(issues=view.issues, order_verified=data_view.read(record).order_verified)
     assert _met(feasibility(question, [], verified))["order"] is True
+    unsure = Decision(stop=ROW_ORDER, subject="study", choice="Not sure", by="dat")
+    record.append(unsure)
+    view = data_view.read(record)  # settles nothing: neither a no nor a person's yes
+    assert not view.order_refused and not view.order_verified
+    # a later no takes the place of the yes
+    record.append(Decision(stop=ROW_ORDER, subject="study", choice="No, shuffled", by="dat"))
+    view = data_view.read(record)
+    denied = _data(issues=view.issues, order_verified=view.order_verified,
+                   order_refused=view.order_refused)  # fmt: skip
+    assert _met(feasibility(question, [], denied))["order"] is False
 
 
 def test_the_order_and_timing_settled_from_a_source_need_no_second_answer():

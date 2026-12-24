@@ -5,7 +5,7 @@ import pytest
 
 from logos_data.objects import DatasetVersion
 from logos_question import data_view, hypothesis_candidates, proposals, synthesis
-from logos_question.objects import Decision
+from logos_question.objects import Decision, Sesoi
 from tests.test_rules import _record
 
 BY = "person:dat"
@@ -203,7 +203,16 @@ def test_code_writes_the_refutation_from_the_prediction_and_the_smallest_effect(
         sesoi={"value": 0.15, "metric": "GPA points", "source": "the fund acts below 0.15"},
     )  # fmt: skip
     assert made.refuted_if.startswith("The claim is wrong if the association of work_hours")
-    assert made.zone == [-0.15, None] and made.unit == "GPA points"
+    # what refutes "it falls" and what is too small to act on are two results, never one
+    assert made.zone == [0.0, None] and made.unit == "GPA points"
+    assert "is zero or above zero." in made.refuted_if
+    assert "not larger in size than 0.15 (GPA points), the claim holds but" in made.refuted_if
+    # a new version that leaves the size out keeps it
+    again = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", statement="More work, lower GPA.",
+        chain=chain, prediction="< 0", columns=pair, proposed_by=BY, replaces=made.id,
+    )  # fmt: skip
+    assert again.sesoi == made.sesoi and "0.15" in again.refuted_if
     with pytest.raises(ValueError, match="code writes refuted_if"):
         proposals.new_hypothesis(
             record, data, question_id=effect.id, form="effect", statement="x", chain=chain,
@@ -459,6 +468,32 @@ def test_a_directed_hypothesis_asks_the_researcher_how_large_an_effect_matters()
     assert sized.sesoi is not None and magnitude().state == "pass"
 
 
+def test_a_claim_read_on_one_side_only_is_said_to_who_writes_it():
+    """Live, a test plan asked for an interval inside -250 to 250 and gave the direction "< size":
+    Design wrote the one-sided rule, nobody there could change it, and the study stopped."""
+    from logos_question import rules
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    plan = {"quantity": "video minus photos", "unit": "a stone", "rows": "the sealed rows",
+            "supports": "the interval is inside -250 to 250", "refutes": "it is beyond",
+            "undecided": "it crosses a bound"}  # fmt: skip
+
+    def said(direction):
+        made = proposals.new_hypothesis(
+            record, data, question_id=effect.id, form="equivalence", proposed_by=BY,
+            statement="The difference is too small to matter.", refuted_if="it is 250 or more",
+            chain={"theory": "Like stones sell alike", "mechanism": "Buyers read the grades"},
+            sesoi={"value": 250, "metric": "USD", "source": "the researcher"},
+            test={**plan, "direction": direction},
+        )  # fmt: skip
+        return " ".join(rules.against_pilot(made))
+
+    assert "one side only" in said("< size") and "≈ 0" in said("< size")
+    assert "one side only" not in said("≈ 0")
+
+
 def test_a_test_plan_direction_counts_as_the_prediction_and_asks_for_the_size_too():
     """A hypothesis no pair of columns can carry (a model against a baseline) predicts through
     its test plan's direction; a structure predicts none."""
@@ -500,11 +535,18 @@ def test_a_prediction_reads_the_pair_by_its_roles_and_says_which_when_misnamed()
     data = data_view.read(record)
     effect = _effect(record, data)
     fields = dict(form="effect", statement="More hours, lower GPA.", prediction="< 0")
-    # named under other roles: refused with the two roles and the question's own map
+    # named under another family's roles: read, and kept under its own
+    for named in ("measure", "outcome"):  # and one side under each family's name
+        other = proposals.new_hypothesis(
+            record, data, question_id=effect.id, columns={"group": ["work_hours"],
+            named: ["gpa"]}, proposed_by=BY, **fields,
+        )  # fmt: skip
+        assert other.columns == {"exposure": ["work_hours"], "outcome": ["gpa"]}
+    # one side only: refused with the two roles and the question's own map
     with pytest.raises(ValueError, match="'exposure' and 'outcome'.*name its columns by"):
         proposals.new_hypothesis(
-            record, data, question_id=effect.id, columns={"group": ["work_hours"],
-            "measure": ["gpa"]}, proposed_by=BY, **fields,
+            record, data, question_id=effect.id, columns={"group": ["work_hours"]},
+            proposed_by=BY, **fields,
         )  # fmt: skip
     # named none: it reads the question's, and code writes what refutes it
     made = proposals.new_hypothesis(record, data, question_id=effect.id, proposed_by=BY, **fields)
@@ -536,3 +578,62 @@ def test_what_the_data_stage_computed_on_a_columns_is_named_and_leads_left_come_
     left = data_view.unused_by_part(record)
     assert {k: v["leads"] for k, v in left.items()} == {"pattern": 1, "drift": 2}
     assert left["drift"]["one"] == "finding-a: drift on a"
+
+
+def test_the_size_settled_with_the_question_goes_to_its_hypothesis_and_never_to_a_rival():
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    size = Sesoi(value=0.2, metric="GPA points", source="It moves a scholarship")
+    proposals.agree_size(record, effect.id, size, by=BY, known=False)
+    fields = dict(form="effect", prediction="< 0", question_id=effect.id, proposed_by=BY)
+    main = proposals.new_hypothesis(record, data, statement="More hours, lower GPA.", **fields)
+    assert main.sesoi == size
+    rival = proposals.new_hypothesis(
+        record, data, statement="Weak students work more.", rival=True,
+        rival_prediction="The GPA before the job already differs.", **fields,
+    )  # fmt: skip
+    assert rival.sesoi is None
+    # a new wording keeps what it leaves out, that it is a rival included
+    reworded = proposals.new_hypothesis(
+        record, data, question_id=effect.id, form="effect", proposed_by=BY, replaces=rival.id,
+        statement="Students with a weak start take on more hours.",
+    )  # fmt: skip
+    assert reworded.rival and reworded.rival_prediction == rival.rival_prediction
+    assert reworded.prediction == rival.prediction and reworded.columns == rival.columns
+    # an option gives the size only in the unit agreed before
+    assert proposals.size_said(record, main.id, "0.3 GPA points").value == 0.3
+    assert proposals.size_said(record, main.id, "5%") is None
+    assert proposals.size_said(record, main.id, "0") is None
+    # words about one hypothesis that give no size leave the agreed one
+    record.append(Decision(stop="sesoi", subject=main.id, choice="5% or so", by=BY))
+    assert proposals.agreed_size(record, effect.id) == size
+    # a later answer at the stop takes its place
+    record.append(Decision(stop="sesoi", subject=effect.id, choice="the design sets it", by=BY))
+    assert proposals.agreed_size(record, effect.id) is None
+
+
+def test_the_size_settled_with_a_question_follows_it_through_a_correction_of_its_words():
+    from logos_question import phases
+
+    record = _record()
+    data = data_view.read(record)
+    effect = _effect(record, data)
+    size = {"value": 0.15, "metric": "GPA points", "source": "the fund"}
+    record.append(Decision(stop=phases.SESOI, subject=effect.id, choice="0.15", size=size,
+                           by="user:r"))  # fmt: skip
+    reworded = proposals.revise_question(record, data, effect.id, text="Do long hours cost GPA?")
+    assert proposals.agreed_size(record, reworded.id).value == 0.15
+    moved = proposals.revise_question(
+        record, data, reworded.id, targets={**effect.targets, "exposure": ["year"]}
+    )
+    assert proposals.agreed_size(record, moved.id) is None
+
+
+def test_a_correction_that_names_one_role_keeps_the_others():
+    record = _record()
+    data = data_view.read(record)
+    chosen = proposals.choose(record, data, _effect(record, data).id, by="user:r", reason="ours")
+    made = proposals.correct(record, data, chosen.id, by="user:r", reason="year differs too",
+                             targets={"covariates": ["year"]})  # fmt: skip
+    assert made.targets == {**chosen.targets, "covariates": ["year"]}

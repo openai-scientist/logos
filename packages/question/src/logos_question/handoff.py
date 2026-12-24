@@ -48,7 +48,14 @@ from logos_question.feasibility import (
 )
 from logos_question.literature import screening
 from logos_question.literature import work as review_work
-from logos_question.objects import DataHandoffRef, Decision, Handed, Question, SearchRun
+from logos_question.objects import (
+    DataHandoffRef,
+    Decision,
+    EvidenceFinding,
+    Handed,
+    Question,
+    SearchRun,
+)
 from logos_question.phases import (
     PLAN,
     critique_of,
@@ -98,6 +105,8 @@ class HandedQuestion(_Strict):
     population: str
     targets: dict[str, list[str]]
     done_when: str
+    #: the source's words saying the exposure was assigned at random; empty when none does
+    assigned: str = Field(default="", exclude_if=lambda value: not value)
     ceiling: str
     ceiling_reasons: list[str]
     threats: list[str]
@@ -128,6 +137,9 @@ class HandedHypothesis(_Strict):
     columns: dict[str, list[str]]
     look: Literal["before", "after"]
     looked: list[str]
+    #: the looks at its columns taken after it was stated (a critique's recheck, a repair): they
+    #: never change its label, and the denominator names them
+    looked_after: list[str] = Field(default=[], exclude_if=lambda value: not value)
     grounds: list[str]
     dag_reviewed_by: str | None
     limits: list[str]
@@ -141,6 +153,17 @@ class HandedHypothesis(_Strict):
     score: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
     #: what is not known about it, from those numbers and its look; none is judged here
     uncertainty: list[str]
+
+
+class HandedLook(_Strict):
+    """One read of the outcome in the ledger: its id, the check or code that read it, the
+    columns, the rows read and what it rests on (the run of code that took it)."""
+
+    id: str
+    check: str
+    columns: list[str]
+    rows_read: int
+    based_on: list[str]
 
 
 class Considered(_Strict):
@@ -234,6 +257,9 @@ class Handoff(_Strict):
     #: What the answer is for and what answer A and B lead to; None when never stated.
     purpose: dict[str, Any] | None
     hypotheses: list[HandedHypothesis]
+    #: every look of the ledger the study stands on, by id, with the run that took it: the
+    #: denominator of looks, matched by id and not by count
+    looks: list[HandedLook] = Field(default=[], exclude_if=lambda value: not value)
     hypothesis_candidates: list[dict[str, Any]] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
@@ -277,6 +303,14 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
 
 #: What of a data item the handoff shows beside a hypothesis: its numbers, not its rows.
 _SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "part", "command")
+
+
+def _looked_after(h: Any, data: DataView | None) -> list[str]:
+    """The looks at the columns of ``h`` the ledger holds that its label does not name."""
+    if data is None:
+        return []
+    return [i for i in data.looks_of({c for cols in h.columns.values() for c in cols})
+            if i not in h.looked]  # fmt: skip
 
 
 def _standing(
@@ -431,10 +465,12 @@ def _unscreened(record: StudyRecord) -> list[str]:
     judgement, what it left is shown."""
     left = review.prisma(record)["not_screened"]
     scoped = review.scoped(record)
+    # a card keeps the depth it was first written at; a later note may have read the full text
+    read = {f.card for f in record.items(EvidenceFinding) if f.evidence_depth == "full_text"}  # type: ignore[attr-defined]
     on_abstract = sorted(
         c.paper or c.id
         for c in current_cards(record)
-        if c.included and c.evidence_depth == "abstract"
+        if c.included and c.evidence_depth == "abstract" and c.id not in read
     )
     return (
         ([f"literature: {left} papers the searches found were not screened"] if left else [])
@@ -489,11 +525,11 @@ def _unsound(record: StudyRecord, mine: list[Any]) -> list[str]:
 
 
 def _judged(record: StudyRecord) -> list[str]:
-    """What the assistant decided where the researcher does not know, with its reason: whoever
+    """What the assistant decided in the researcher's place, with its reason: whoever
     takes the study on reads whose call it was. Column timing has its own line (``issues_for``)."""
     latest = {(d.stop, d.subject): d for d in record.items(Decision)}
     return [
-        f"{d.stop} ({d.subject}): the researcher does not know; the assistant decided "
+        f"{d.stop} ({d.subject}): decided by the assistant, not by the researcher: "
         f"{d.choice!r}, because {d.reason}"
         for d in latest.values()
         if not d.known and d.stop != TIMING
@@ -557,7 +593,13 @@ def readiness(
         _condition("critique", state == "done" or (repaired and not unread),
                    "review and repairs recorded" if repaired else "this version was reviewed",
                    "the independent review did not read what is handed: "
-                   + (", ".join(unread) or "no review of this version")),
+                   + (f"{', '.join(unread)}. When the change answers a point of the review, record "
+                      "it as fixed (record_finding_recheck); else ask for another review "
+                      "(run_final_review)" if unread else (
+                       "the study changed after it and no repair is restated: record the finding "
+                       "it answers as fixed, with what you made, then say what changed when you "
+                       "hand on (summary)" if state == "stale"
+                       else "no review of this version"))),
         _condition("data", getattr(record, "data_handoff", None) is not None,
                    "the data stage's package is pinned",
                    "no data stage's package is pinned: design reads the data from it"),
@@ -694,10 +736,23 @@ def handoff(
                     score=None
                     if (s := challenge.score_of(record, h.id)) is None
                     else s.model_dump(),
+                    looked_after=_looked_after(h, data),
                     **_standing(record, h, where, data),
                 )
             )
             for h in mine
+        ],
+        looks=[]
+        if data is None
+        else [
+            HandedLook(
+                id=k.id,
+                check=k.check,
+                columns=list(k.columns),
+                rows_read=k.rows_read,
+                based_on=list(k.based_on),
+            )  # fmt: skip
+            for k in data.looks
         ],
         considered=considered,
         requests_back=requests,

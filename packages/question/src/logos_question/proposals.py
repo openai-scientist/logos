@@ -4,6 +4,7 @@ and refuses with the reasons (``ValueError``). A change is a new version based o
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from logos_data.record import StudyRecord
@@ -18,8 +19,8 @@ from logos_question import (
 )
 from logos_question.data_view import DataView, evidence_ids, package_ids
 from logos_question.falsification import PAIRS, falsification, pair
-from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question
-from logos_question.phases import current_hypotheses, current_questions
+from logos_question.objects import Decision, EvidenceFinding, Hypothesis, Question, Sesoi
+from logos_question.phases import SESOI, current_hypotheses, current_questions
 
 
 def questions(record: StudyRecord) -> list[Question]:
@@ -47,28 +48,6 @@ def find(record: StudyRecord, question_id: str) -> Question:
                     f"question is {item.id}, use that id"
                 )
     raise ValueError(f"no question {question_id}: name the latest version of a question")
-
-
-def find_for_deferral(record: StudyRecord, question_id: str) -> Question:
-    """Resolve an unchanged predecessor when only the choice created a new version."""
-    current = next((q for q in questions(record) if q.main and q.chosen_by), None)
-    if current is None:
-        raise ValueError("Choose a primary question before deferring its hypothesis.")
-    if current.id == question_id:
-        return current
-    by_id = {q.id: q for q in record.items(Question)}
-    old = by_id.get(question_id)
-    prior = current
-    while prior.based_on and prior.based_on[0] in by_id:
-        prior = by_id[prior.based_on[0]]
-        if prior.id == question_id:
-            changed_by_choice = {"id", "version", "based_on", "main", "chosen_by", "source"}
-            if old.model_dump(exclude=changed_by_choice) == current.model_dump(
-                exclude=changed_by_choice
-            ):
-                return current
-            break
-    raise ValueError("Use the current primary question for this decision.")
 
 
 def choose(
@@ -115,9 +94,67 @@ def choose(
     return chosen
 
 
+def agree_size(record: StudyRecord, question_id: str, size: Sesoi, *, by: str, known: bool):
+    """The smallest difference that matters to the question, settled with its choice. ``known``
+    False: the assistant's own suggestion, which the researcher saw and may not have judged."""
+    return record.append(
+        Decision(
+            stop=SESOI,
+            subject=question_id,
+            choice=f"{size.value:g} {size.metric}",
+            reason=size.source,
+            known=known,
+            by=by,
+            size=size,
+        )
+    )
+
+
+def agreed_size(record: StudyRecord, question_id: str) -> Sesoi | None:
+    """The size settled with the choice of the question, unless a later answer took its place; a
+    question corrected since keeps it while it reads the same columns."""
+    by_id = {q.id: q for q in record.items(Question)}
+    asked = question = by_id.get(question_id)
+    while question is not None and question.targets == asked.targets:
+        # a size given for one of its hypotheses is the question's too
+        members = {h.id for h in record.items(Hypothesis) if h.question == question.id}
+        said = [
+            d
+            for d in record.items(Decision)
+            if d.stop == SESOI and (d.subject == question.id or (d.subject in members and d.size))
+        ]
+        if said:
+            return said[-1].size
+        question = by_id.get(question.based_on[0]) if question.based_on else None
+    return None
+
+
+def size_said(record: StudyRecord, subject: str, text: str) -> Sesoi | None:
+    """The size an option chosen at that stop names: its one number, alone or beside the unit
+    agreed before. None when nothing was agreed before, or the option says another unit ("5%" of a
+    size agreed as a share), no single number or zero."""
+    held = next((h.question for h in hypotheses(record) if h.id == subject), subject)
+    agreed, numbers = agreed_size(record, held), re.findall(r"\d+(?:\.\d+)?", text)
+    if agreed is None or len(numbers) != 1 or float(numbers[0]) <= 0:
+        return None
+    beside = text.replace(numbers[0], "").strip().lower()
+    if beside and agreed.metric.lower() not in beside:
+        return None
+    return agreed.model_copy(update={"value": float(numbers[0]), "source": text.strip()})
+
+
 def _framed(fields: dict[str, Any], data: DataView | None) -> Question:
-    claim, reasons = rules.ceiling(fields["family"], data)
-    question = Question(**{**fields, "ceiling": claim, "ceiling_reasons": reasons})
+    question = Question(**{**fields, "ceiling": "describe", "ceiling_reasons": []})
+    assigned = rules.randomised(question, data)
+    claim, reasons = rules.ceiling(question.family, data, randomised=assigned)
+    if question.assigned and not assigned:
+        said = [q for c in question.targets.get("exposure", []) for q in data.quotes.get(c, ())]
+        reasons = [
+            *reasons,
+            "the question stands; for a causal claim give assigned word for word from what the "
+            f"data dictionary quotes for the exposure: {said or 'nothing'}",
+        ]
+    question = question.model_copy(update={"ceiling": claim, "ceiling_reasons": reasons})
     if problems := rules.question_problems(question, data):
         raise ValueError("; ".join(problems))
     return question
@@ -158,8 +195,16 @@ def new_question(
     if old.source != "agent":
         raise ValueError(f"{replaces} is the researcher's question: propose yours beside it")
     changes = {k: v for k, v in fields.items() if v and k != "proposed_by"}
+    if "targets" in changes and changes.get("family", old.family) == old.family:
+        changes["targets"] = _targets(old, changes["targets"])
     merged = list(dict.fromkeys([*old.refs, *opened]))
     return revise_question(record, data, old.id, **changes, refs=merged)
+
+
+def _targets(old: Question, given: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The columns of a question by role after a change: a role not named stays, and one given an
+    empty list goes."""
+    return {role: cs for role, cs in {**old.targets, **given}.items() if cs}
 
 
 def withdraw_question(record: StudyRecord, question_id: str, reason: str, by: str) -> Decision:
@@ -197,6 +242,24 @@ def revise_question(
     return record.append(_framed(fields, data))  # type: ignore[return-value]
 
 
+def correction(
+    record: StudyRecord, data: DataView | None, question_id: str, **changes: Any
+) -> tuple[Question, dict[str, Any]]:
+    """The chosen question and what a correction changes in it, once the corrected question holds:
+    known before a person is asked to approve it."""
+    old = find(record, question_id)
+    if not (old.main and old.chosen_by):
+        raise ValueError("Correct the chosen main question; propose another one otherwise.")
+    if changes.get("targets"):
+        changes["targets"] = _targets(old, changes["targets"])
+    changed = {k: v for k, v in changes.items() if v and v != getattr(old, k)}
+    if not changed:
+        raise ValueError("Change at least one field of the question.")
+    kept = old.model_dump(exclude={"id", "ceiling", "ceiling_reasons"})
+    _framed({**kept, **changed}, data)
+    return old, changed
+
+
 def correct(
     record: StudyRecord,
     data: DataView | None,
@@ -209,12 +272,7 @@ def correct(
 ) -> Question:
     """The chosen question with its words or scope corrected, as a person approved: it stays the
     one chosen, and the hypotheses and candidates built on it go on with it."""
-    old = find(record, question_id)
-    if not (old.main and old.chosen_by):
-        raise ValueError("Correct the chosen main question; propose another one otherwise.")
-    changed = {k: v for k, v in changes.items() if v and v != getattr(old, k)}
-    if not changed:
-        raise ValueError("Change at least one field of the question.")
+    old, changed = correction(record, data, question_id, **changes)
     made = revise_question(
         record, data, old.id, **changed, main=True, chosen_by=old.chosen_by, source=old.source
     )
@@ -237,10 +295,12 @@ def name_threats(
     data: DataView | None,
     question_id: str,
     threats: list[str],
-    rivals: list[str],
+    rivals: list[str] | None,
 ) -> Question:
-    """What else could explain the answer of a question (``threats``) and the rival theories."""
-    return revise_question(record, data, question_id, threats=threats, rivals=rivals)
+    """What else could explain the answer of a question (``threats``) and the rival theories;
+    ``rivals`` None keeps those it has."""
+    given = {} if rivals is None else {"rivals": rivals}
+    return revise_question(record, data, question_id, threats=threats, **given)
 
 
 def _standing(record: StudyRecord, refs: list[str]) -> list[str]:
@@ -311,6 +371,40 @@ def withdraw_hypothesis(record: StudyRecord, hypothesis_id: str, reason: str, by
     )
 
 
+def _nested(test: Any, predictors: list[str]) -> None:
+    """The sets a model must do better than, each held by the next and the last by its own."""
+    test = test.model_dump() if hasattr(test, "model_dump") else test or {}
+    sets = [(s["id"], s["columns"]) for s in test.get("against") or []]
+    if not sets:
+        return
+    if "full" in (names := [name for name, _ in sets]) or len(set(names)) < len(names):
+        raise ValueError('each set in "against" needs its own id, and "full" is the main model')
+    for (name, held), (after, wider) in zip(
+        sets, [*sets[1:], ("the hypothesis's predictors", predictors)], strict=True
+    ):
+        if not set(held) < set(wider):
+            raise ValueError(f"{after} must hold every column of the set {name!r} and add one")
+
+
+def _kept(old: Hypothesis, fields: dict[str, Any]) -> dict[str, Any]:
+    """The fields of a new version, with what it leaves out as the old one had it."""
+    out = dict(fields)
+    if out.get("rival") is None:
+        out["rival"] = old.rival
+    for key in ("reasoning", "rival_prediction", "limits", "test", "columns"):
+        if not out.get(key):
+            out[key] = getattr(old, key)
+    chain, before = out.get("chain") or {}, old.chain.model_dump() if old.chain else {}
+    chain = chain if isinstance(chain, dict) else chain.model_dump()
+    out["chain"] = {**before, **{k: v for k, v in chain.items() if v}} or None
+    if not out.get("prediction") and not out.get("refuted_if"):
+        if old.prediction is not None:
+            out["prediction"] = old.prediction
+        else:
+            out["refuted_if"] = old.refuted_if
+    return out
+
+
 def new_hypothesis(
     record: StudyRecord, data: DataView | None, *, question_id: str, **fields: Any
 ) -> Hypothesis:
@@ -318,7 +412,8 @@ def new_hypothesis(
     the sources of its theory are cards that may be cited and that its question's family takes one
     more. With a ``prediction`` on the pair of its family, code writes ``refuted_if``, its zone and
     unit, so no one words the refutation to fit; without one, the writer states it.
-    ``replaces``: the id of a current hypothesis of the question this one is a new version of."""
+    ``replaces``: the id of a current hypothesis of the question this one is a new version of:
+    what is left out is kept from it (``rival`` None: as it was)."""
     question = find(record, question_id)
     held = [h for h in hypotheses(record) if h.question == question_id]
     replaced = None
@@ -332,6 +427,9 @@ def new_hypothesis(
         held = [h for h in held if h.id != replaces]
     if candidate := fields.pop("candidate", None):
         fields = _grown_from(record, question_id, candidate, fields)
+    if replaced is not None:  # after the candidate: what it gives is not the old version's
+        fields = _kept(replaced, fields)
+    fields["rival"] = bool(fields.get("rival"))
     if not str(fields.get("statement") or "").strip():
         raise ValueError("a hypothesis states what it expects (statement)")
     grounds = list(fields.pop("grounds", None) or [])
@@ -366,9 +464,23 @@ def new_hypothesis(
         named = {c for cs in columns.values() for c in cs}
         if unknown := sorted(named - data.columns):
             raise ValueError(f"these columns are not in the data version: {unknown}")
+    sized = not fields.get("rival") and fields.get("form") != "structure"
+    if not sized and not fields.get("sesoi") and replaced is not None and replaced.sesoi:
+        fields["sesoi"] = replaced.sesoi
+    if sized and not fields.get("sesoi"):
+        # settled with the question or given to the version this one replaces: never lost
+        size = agreed_size(record, question_id) or (replaced.sesoi if replaced else None)
+        if size is not None:
+            fields["sesoi"] = size
     prediction = fields.get("prediction")
     if prediction is not None:
         sides = pair(question.family, columns)
+        if sides is not None:  # kept under the family's own names: later stages read by them
+            named = {role for roles in PAIRS.values() for role in roles}
+            columns = {
+                **{role: cs for role, cs in columns.items() if role not in named},
+                **dict(zip(PAIRS[question.family], sides, strict=True)),
+            }
         if sides is None and question.family in PAIRS:
             roles = PAIRS[question.family]
             raise ValueError(
@@ -390,6 +502,7 @@ def new_hypothesis(
         fields.update(refuted_if=made["text"], zone=made["zone"], unit=made["unit"])
     elif not fields.get("refuted_if"):
         raise ValueError("a hypothesis says what result would show it wrong (refuted_if)")
+    _nested(fields.get("test"), columns.get("predictors", []))
     look, looked = rules.look_of(columns, data)
     if replaced is not None:
         # a new version: the old one's bases, then the old one, then what this one adds

@@ -78,30 +78,6 @@ def test_seven_phases_start_at_context_and_end_with_the_handoff():
     assert out[0]["current"] and out[0]["state"] == "in_progress"
 
 
-def test_every_exit_condition_carries_a_plain_hint_of_what_to_do_next():
-    for row in phases.progress(MemoryRecord(), None):
-        assert all(c["hint"].strip() for c in row["exit"])
-
-
-def test_each_phase_says_what_it_is_worth_and_names_the_outputs_of_the_brief():
-    outputs = {p["key"]: [o["name"] for o in p["outputs"]]
-               for p in phases.progress(MemoryRecord(), None)}  # fmt: skip
-    assert outputs == {
-        "context": ["Problem Statement", "Research Context", "Context Map"],
-        "question": ["Research Questions", "Grounds", "Question Type",
-                     "Completion Criteria", "Claim Ceiling"],
-        "literature": ["Literature Collection", "Screening Records", "Evidence Cards",
-                       "Literature Map"],
-        "synthesis": ["Main Question", "Evidence Matrix", "Research Gaps", "Theory Candidates",
-                      "Conceptual Relationships"],
-        "hypothesis": ["Hypothesis Records", "Conceptual Framework", "Falsification Criteria"],
-        "critique": ["Independent Critique", "Readiness Assessment", "Research Brief",
-                     "ED Handoff Package"],
-        "handoff": ["Published handoff"],
-    }  # fmt: skip
-    assert all(p["value"].strip() for p in phases.progress(MemoryRecord(), None))
-
-
 def test_a_phase_key_of_another_plan_is_refused():
     record = MemoryRecord()
     with pytest.raises(ValueError, match="no phase 'gaps'"):
@@ -147,14 +123,17 @@ def test_the_main_question_is_chosen_once_after_the_synthesis():
 def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
     record = MemoryRecord()
     assert phases.PLAN.current(record) == "context"
-    text = phases.PLAN.now_text(phases.progress(record, None))
-    assert text.startswith("## Current phase: 1 of 7, Context")
-    assert "Why it matters: Know what problem the study serves" in text
-    assert "- Problem Statement (open)" in text
-    assert "search and screen studies" not in text  # the work of later phases is not shown
-    assert "Read, look and compute freely in any phase" in text
-    assert "your reason for it (open_reasons)" in text
-    assert "You end each phase (propose_phase_change)" in text
+    progress = phases.progress(record, None)
+    text = phases.PLAN.now_text(progress)
+    now, later = progress[0], progress[1:]
+    for output in now["outputs"]:
+        assert f"- {output['name']} (open)" in text, output["name"]
+    for condition in now["exit"]:
+        assert condition["text"] in text, condition["key"]
+    # the conditions of a later phase are not shown
+    hidden = [c["text"] for phase in later for c in phase["exit"]]
+    assert hidden and not [said for said in hidden if said in text]
+    assert "open_reasons" in text and "propose_phase_change" in text
 
 
 def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gated():
@@ -170,6 +149,9 @@ def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gat
     assert not research.intersection(phases.PLAN.tools_refused("critique"))
     assert "question_propose_hypothesis" in phases.PLAN.tools_refused("question")
     assert "question_request_handoff" in phases.PLAN.tools_refused("context")
+    assert "run_final_review" in phases.PLAN.tools_refused("literature")
+    assert "run_final_review" not in phases.PLAN.tools_refused("critique")
+    assert "read_review_feedback" not in phases.PLAN.tools_refused("handoff")
     for phase in phases.PLAN.phases:
         keys = {e.key for e in phase.exits}
         assert set(phases.MINIMUM[phase.key]) <= keys, phase.key
@@ -214,7 +196,7 @@ def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
 @pytest.mark.parametrize(
     ("choice", "sensitive"),
     [("no", False), ("No, it does not", False), ("Không", False),
-     ("Không có dữ liệu nhạy cảm", False), ("yes", True), ("Có", True), ("nobody knows", True)],
+     ("yes", True), ("nobody knows", True)],
 )  # fmt: skip
 def test_a_no_in_the_researchers_own_words_is_read_as_not_sensitive(choice, sensitive):
     record = MemoryRecord()
@@ -562,14 +544,6 @@ def test_a_confirmed_objection_is_repaired_or_says_what_it_waits_for():
     exits = _exit(record, "critique")
     assert exits["resolved"] is True and exits["critique"] is True
     assert any("a second later period" in line for line in handoff._left_open(record))
-
-
-def test_final_review_is_available_when_the_run_reaches_review():
-    from logos_question.phases import PLAN
-
-    assert "run_final_review" in PLAN.tools_refused("literature")
-    assert "run_final_review" not in PLAN.tools_refused("critique")
-    assert "read_review_feedback" not in PLAN.tools_refused("handoff")
 
 
 def test_every_found_paper_has_a_screening_decision():

@@ -7,8 +7,8 @@ phases: [context, critique]
 
 # Five questions before the study goes on
 
-Show them as a checklist, in plain words. Ask each at the `ethics` stop with `ask_researcher`,
-the item's key as the subject; the phase passes only when all five are answered.
+Show them as a checklist. Ask each at the `ethics` stop with `ask_researcher`,
+the item's key as the subject; an item left without an answer goes on as a limitation.
 
 1. `purpose`: is the data allowed to be used for this purpose? Compare the question with why
    the data was collected and what people consented to. If new data will be collected from
@@ -23,4 +23,5 @@ the item's key as the subject; the phase passes only when all five are answered.
 
 The system reminds and records; it does not judge for the researcher, the supervisor or the
 board. The only hard block is code's: private data never leaves the environment allowed for it.
-Before the handoff, the researcher looks at the answers again (`ethics_review` stop).
+When the data are sensitive, the researcher looks at the answers again before the handoff
+(`ethics_review` stop); otherwise nobody is asked.

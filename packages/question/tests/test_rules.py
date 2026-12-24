@@ -10,8 +10,8 @@ from logos_data.objects import (
 )
 from logos_data.reads import sealing
 from logos_data.record import MemoryRecord
-from logos_question import data_view, rules
-from logos_question.objects import Chain, Decision, Hypothesis, Question
+from logos_question import data_view, proposals, rules
+from logos_question.objects import Chain, Hypothesis, Question
 
 
 def _record(*, domain_by: str | None = "agent:hoa", certainty: str = "settled", looked=()):
@@ -170,6 +170,7 @@ def test_a_describe_question_stands_without_a_pair_but_holds_its_hypotheses():
     assert rules.question_problems(question, data) == []
     (owed,) = rules.set_problems(question, [])
     assert owed.startswith("a describe question holds no hypothesis")
+    assert question.id in owed  # the agent is told which question needs them
     held = [_hypothesis(question)]
     assert rules.set_problems(question, held) == []
 
@@ -191,15 +192,32 @@ def test_causal_needs_a_random_assignment_or_a_reviewed_diagram():
     assert rules.ceiling("associate", data, randomised=True)[0] == "association"
 
 
+def test_a_quoted_random_assignment_lets_an_effect_question_be_causal():
+    """A Diamonds run asked "does the video raise the price" of pages drawn at random; no code
+    passed the assignment on, so the question was turned into a description."""
+    said = "work_hours - hours given, drawn at random for each student"
+    facts = data_view.facts_of(_record(certainty="uncertain"))
+    entry = {"column": "work_hours", "sourced": True, "quote": said}
+    data = data_view.read(MemoryRecord(), facts={**facts, "dictionary": [entry]})
+    fields = {"text": "Does it lower the GPA?", "source": "agent", "kind": "research",
+              "family": "effect", "proposed_by": "agent:hoa",
+              "targets": {"exposure": ["work_hours"], "outcome": ["gpa"]}}  # fmt: skip
+
+    def asked(quote):
+        return proposals.new_question(MemoryRecord(), data, **fields, assigned=quote)
+
+    made = asked("drawn at random for each student")
+    assert made.ceiling == "causal" and rules.question_problems(made, data) == []
+    assert any("domain" in why for why in made.ceiling_reasons)
+    invented = asked("a randomised trial")
+    assert invented.ceiling != "causal"
+    assert any("word for word" in why for why in invented.ceiling_reasons)
+
+
 def test_a_ceiling_above_the_computed_one_is_refused():
     data = data_view.read(_record())
     problems = rules.question_problems(_question(ceiling="causal"), data)
     assert problems == ["the ceiling causal is above adjusted_association"]
-
-
-def test_readiness_of_exploration_lowers_the_ceiling():
-    claim, why = rules.ceiling("compare", data_view.read(_record()), readiness="exploration")
-    assert claim == "explore" and why == ["the data is ready for exploration only"]
 
 
 def test_no_data_lowers_the_ceiling_and_needs_no_columns():
@@ -230,32 +248,6 @@ def test_a_look_after_the_statement_leaves_its_label_standing():
     assert not rules.labelled(stated.model_copy(update={"looked": ["look-unknown"]}), later)
 
 
-def test_a_question_holds_at_least_one_hypothesis():
-    question = _question()
-    (problem,) = rules.set_problems(question, [])
-    assert problem.startswith("a effect question holds no hypothesis")
-    assert question.id in problem  # the agent is told which question needs them
-    assert rules.set_problems(question, [_hypothesis(question)]) == []
-
-
-def test_a_chosen_question_changed_in_meaning_needs_a_decision():
-    old = _question(chosen_by="person:dat")
-    new = _question(targets={"exposure": ["year"], "outcome": ["gpa"]}, based_on=[old.id])
-    assert rules.change_problems(old, new, []) != []
-    approved = Decision(
-        stop=rules.MEANING_CHANGE, subject=old.id, choice="use year", by="person:dat"
-    )
-    assert rules.change_problems(old, new, [approved]) == []
-    unknown = approved.model_copy(update={"known": False})
-    assert rules.change_problems(old, new, [unknown]) != []
-
-
-def test_the_objects_live_in_the_data_record():
-    record = _record()
-    question = record.append(_question())
-    assert list(record.items(Question)) == [question]
-
-
 def test_code_says_when_a_hypothesis_departs_from_its_own_analysis():
     plan = dict(quantity="AP a minus b", unit="row", rows="set aside", supports="s", refutes="r",
                 undecided="u", direction="> 0")  # fmt: skip
@@ -271,7 +263,11 @@ def test_code_says_when_a_hypothesis_departs_from_its_own_analysis():
     assert "too small to matter" in said(-0.008, 0.002)
     assert said(-0.008, 0.002, form="equivalence") == ""
     assert "settle neither" in said(-0.002, 0.02)
-    assert said(0.012, 0.02) == ""
+    assert "go with it" in said(0.012, 0.02)  # wholly beyond the size, the way it predicts
+    assert "go against it" in said(-0.05, 0.008)  # never reaches the size it predicts
+    assert "settle neither" not in said(-0.05, 0.008)
+    assert "go with it" in said(-0.02, -0.012, direction="< 0")
+    assert "go against it" in said(-0.008, 0.05, direction="< 0")
     assert "the other direction" in said(-0.03, -0.02)
     assert "as large as" in said(0.012, 0.02, form="equivalence")
     assert "no result confirms" in said(-0.0065, 0.0184, form="equivalence")

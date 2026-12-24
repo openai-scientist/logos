@@ -41,7 +41,6 @@ known-first-party = ["logos_question", "logos_data", "logos_dataset"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
-addopts = "-ra -m 'not live'"
+addopts = "-ra"
 pythonpath = ["."]
-markers = ["live: calls a real service; opt-in"]
 xfail_strict = true

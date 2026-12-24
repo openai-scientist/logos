@@ -17,7 +17,7 @@ FINDING_ID = re.compile(r"(?<![\w~-])evidencefinding-[0-9a-f]{16}(?![\w~-])")
 
 
 class ComparisonInput(BaseModel):
-    """The common focus, observed relationship, and limits stated by the researcher."""
+    """The common focus, observed relationship, and limits, as the assistant judged them."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 

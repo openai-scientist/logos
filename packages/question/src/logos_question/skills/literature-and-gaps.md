@@ -24,7 +24,13 @@ with the criterion ID and reason for each decision. Pass the current round to
 `question_read_papers` so it shows only eligible reports that still need that decision.
 Use `question_review_work` to resume and find the most useful work. Batch decisions and read the
 next unresolved reports after saving them. Use `question_read_fulltext` for eligible
-reports. Record why the text is unavailable when it cannot be read. A systematic review assesses
+reports: the list for the full-text round starts with the open copies closest to the questions, so
+read from its top, before the hypotheses are written. That order is a help, not a limit: also read
+one from further away when it could bring a mechanism or a method nobody here has thought of.
+The page of abstracts says which copies are `ready`: read several of them in one turn, at their
+results, and let what they say send you further (the studies they cite, the term their field uses,
+the result that goes against yours). When the closest studies have no copy to read, search for
+others that measured the same thing: another setting, a preprint, a review that tabulates them. Record why the text is unavailable when it cannot be read. A systematic review assesses
 every eligible report in its corpus. A rapid review may assess a narrower group and report the
 remainder. While reading, use `question_note_paper` to save the passage and finding together.
 Search for every open question and for what the data showed (a signal, a group, a change over
@@ -62,7 +68,7 @@ papers show and disagree on, beside what the data showed. Name its kind and cite
 For each gap, answer what is known, who established it, what remains unresolved, what evidence
 shows it is unresolved, and how this research could contribute. Tie the gap to the search scope
 and current evidence matrix. If the evidence does not support a gap, record the review scope
-and its limits. Ask the researcher which defensible gap is worth pursuing.
+and its limits. Take the defensible gap most worth pursuing at the `gap` stop, and say why.
 
 ## Studies from another context
 

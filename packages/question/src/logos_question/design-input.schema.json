@@ -580,6 +580,8 @@
             "decrease",
             "differ",
             "no_difference",
+            "below_size",
+            "above_minus_size",
             "none"
           ],
           "title": "Direction",
@@ -724,6 +726,28 @@
           ],
           "default": null,
           "title": "Mechanism"
+        },
+        "test": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TestAsked"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "asked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuestionAsked"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -781,7 +805,7 @@
         },
         "note": {
           "default": "",
-          "maxLength": 400,
+          "maxLength": 1000,
           "title": "Note",
           "type": "string"
         }
@@ -1007,6 +1031,142 @@
       "title": "PriorEffect",
       "type": "object"
     },
+    "QuestionAsked": {
+      "additionalProperties": false,
+      "description": "What the question stage handed on for this hypothesis, copied by code from its snapshot,\nnever by whoever fills in the design fields: the plan is read against it before it is locked\n(``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when\nthe hypothesis was stated after looking; ``confirm_on``: the rows its answer is read on;\n``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,\n``< size``, ``> -size``); ``answered_when``:\nthe question's criterion of done; ``confounders``: the causes of the question's causal sketch\nthat point into both an exposure and the outcome. Empty: the question named none.",
+      "properties": {
+        "claim_kind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Claim Kind"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "enum": [
+                "confirmatory",
+                "exploratory"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Level"
+        },
+        "confirm_on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Confirm On"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outcome"
+        },
+        "population": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Population"
+        },
+        "contrast": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contrast"
+        },
+        "answered_when": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Answered When"
+        },
+        "rivals": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Rivals",
+          "type": "array"
+        },
+        "confounders": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Confounders",
+          "type": "array"
+        },
+        "direction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Direction"
+        },
+        "sesoi": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi"
+        }
+      },
+      "title": "QuestionAsked",
+      "type": "object"
+    },
     "Researcher": {
       "additionalProperties": false,
       "properties": {
@@ -1050,12 +1210,14 @@
     },
     "RivalCheck": {
       "additionalProperties": false,
+      "description": "How the plan tells a rival apart: a column it adjusts for or restricts on, an outcome the\nexposure cannot change, or (``model``) another model run on the same folds (``arm``, an arm\nof the standard such as model:random_forest).",
       "properties": {
         "kind": {
           "enum": [
             "adjust_for",
             "restrict",
             "negative_control_outcome",
+            "model",
             "none"
           ],
           "title": "Kind",
@@ -1083,6 +1245,18 @@
             }
           ],
           "default": null
+        },
+        "arm": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Arm"
         }
       },
       "required": [
@@ -1093,6 +1267,7 @@
     },
     "RivalSpec": {
       "additionalProperties": false,
+      "description": "Another explanation the design must answer: tell it apart (``check``) or say why not\n(``why_not``). ``id``, ``source`` and ``prediction`` are copied by code from the question\nstage: where it was named (a rival hypothesis, the question's rivals, a threat) and what it\npredicts instead.",
       "properties": {
         "statement": {
           "minLength": 5,
@@ -1104,8 +1279,64 @@
           "default": {
             "kind": "none",
             "column": null,
-            "filter": null
+            "filter": null,
+            "arm": null
           }
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "enum": [
+                "hypothesis",
+                "question",
+                "threat",
+                "design"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        },
+        "prediction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prediction"
+        },
+        "why_not": {
+          "anyOf": [
+            {
+              "minLength": 3,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Why Not"
         }
       },
       "required": [
@@ -1205,6 +1436,34 @@
         "source"
       ],
       "title": "SesoiSuggestion",
+      "type": "object"
+    },
+    "TestAsked": {
+      "additionalProperties": false,
+      "description": "How the question stage asked for the hypothesis to be judged, in its own words: what is\ncomputed, what supports it, what leaves it undecided, what each result changes.",
+      "properties": {
+        "quantity": {
+          "default": "",
+          "title": "Quantity",
+          "type": "string"
+        },
+        "supports": {
+          "default": "",
+          "title": "Supports",
+          "type": "string"
+        },
+        "undecided": {
+          "default": "",
+          "title": "Undecided",
+          "type": "string"
+        },
+        "decision": {
+          "default": "",
+          "title": "Decision",
+          "type": "string"
+        }
+      },
+      "title": "TestAsked",
       "type": "object"
     }
   },

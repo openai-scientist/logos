@@ -63,6 +63,8 @@ async def test_file_cache_round_trips_papers_and_ignores_bad_or_stale_entries(
     cache.put("demo", " Query ", 5, 2010, [paper], date(2020, 1, 2))
     assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2))[0].title == "Cached"
     assert cache.get("demo", "different", 5, 2010) is None
+    assert cache.get("demo", "query", 5, 2010) is None  # no date cut: another search
+    assert cache.get("demo", "query", 5, 2010, date(2021, 1, 2)) is None
     path = cache._path("demo", "query", 5, 2010, date(2020, 1, 2))
     path.write_text("not json", encoding="utf-8")
     assert cache.get("demo", "query", 5, 2010, date(2020, 1, 2)) is None

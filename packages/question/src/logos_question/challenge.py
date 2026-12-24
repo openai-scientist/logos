@@ -117,6 +117,12 @@ def snapshot(record: StudyRecord, data: DataView | None) -> dict[str, Any]:
         if d.stop == data_view.LEAD  # type: ignore[attr-defined]
     }
     return {
+        # what the researcher settled in their own words: a reviewer weighs it, never reopens it
+        "researcher_settled": [
+            {"stop": d.stop, "on": d.subject, "choice": d.choice, "why": d.reason}  # type: ignore[attr-defined]
+            for d in record.items(Decision)
+            if d.known and not d.by.startswith("agent")  # type: ignore[attr-defined]
+        ],
         "purpose": purpose[-1].model_dump(mode="json") if purpose else None,
         "questions": [q.model_dump(mode="json") for q in questions],
         "leads": [

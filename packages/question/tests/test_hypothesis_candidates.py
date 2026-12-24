@@ -45,6 +45,25 @@ def test_four_early_candidates_need_no_literature_and_leave_formal_hypotheses_un
     assert list(restored.items(HypothesisCandidate)) == made
 
 
+def test_an_idea_no_hypothesis_grew_from_is_told_until_one_does():
+    record = MemoryRecord()
+    question = _question(record)
+    first, second = candidates.propose(
+        record, None, question.id, [_input("Financial need"), _input("Peer norms")], by="agent:test"
+    )
+    record.append(
+        proposals.new_hypothesis(
+            record,
+            None,
+            question_id=question.id,
+            candidate=first.id,
+            form="directional",
+            proposed_by="agent:test",
+        )
+    )
+    assert [c["id"] for c in candidates.ungrown(record, question.id)] == [second.id]
+
+
 def test_retries_and_normalized_statements_do_not_duplicate_candidates():
     record = MemoryRecord()
     question = _question(record)

@@ -22,7 +22,9 @@ QuestionSource = Literal["researcher", "researcher_edited", "proposal_kept", "ag
 #: Whether a hypothesis was stated before its columns were looked at, or after.
 Look = Literal["before", "after"]
 #: The sign of the effect a hypothesis predicts: up, down, some change, or none that matters.
-Prediction = Literal["> 0", "< 0", "!= 0", "≈ 0"]
+#: ``< size`` and ``> -size``: short of the size that matters, whatever the side of zero ("the gain
+#: is less than what it costs")
+Prediction = Literal["> 0", "< 0", "!= 0", "≈ 0", "< size", "> -size"]
 
 
 class Chain(BaseModel):
@@ -62,6 +64,17 @@ class Expected(BaseModel):
     run: str = Field(min_length=1)
 
 
+class ColumnSet(BaseModel):
+    """Columns a smaller version of the main model reads, which the main one must do better than:
+    a rival that says those columns are enough."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    label: str = Field(min_length=1, max_length=80)
+    columns: list[str] = Field(min_length=1)
+
+
 class TestPlan(BaseModel):
     """How the design stage tests a hypothesis as handed, in the shape its question takes (an
     effect, a comparison of methods, a structure, a description): what is computed to judge it
@@ -71,7 +84,9 @@ class TestPlan(BaseModel):
     and what each changes for the purpose. ``direction``: which way ``quantity`` is predicted to
     go, for a hypothesis whose question has no pair of columns a ``prediction`` reads (a model
     against a baseline: "> 0" on the difference of their scores). ``expected``: where the study's
-    own analysis puts ``quantity``. ``needs_new_data``: no row of this study can test it."""
+    own analysis puts ``quantity``. ``needs_new_data``: no row of this study can test it.
+    ``against``: for a model, the smaller sets of columns it must also do better than, smallest
+    first, each held by the next and the last by the hypothesis's own predictors."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -85,6 +100,7 @@ class TestPlan(BaseModel):
     direction: Prediction | None = None
     expected: Expected | None = Field(default=None, exclude_if=lambda value: value is None)
     needs_new_data: bool = Field(default=False, exclude_if=lambda value: not value)
+    against: list[ColumnSet] = Field(default=[], exclude_if=lambda value: not value)
 
 
 class Question(Stored):
@@ -101,6 +117,8 @@ class Question(Stored):
     population: str = ""
     targets: dict[str, list[str]] = {}
     done_when: str = ""
+    #: the source's words saying the exposure was assigned at random (``rules.randomised``)
+    assigned: str = Field(default="", exclude_if=lambda value: not value)
     #: what opened the question: items of the data handoff, this study's own analyses, cards
     refs: list[str] = Field(default=[], exclude_if=lambda value: not value)
     ceiling: Claim
@@ -170,6 +188,8 @@ class Decision(Stored):
     known: bool = True
     by: str = Field(min_length=1)
     approval_key: str = Field(default="", exclude_if=lambda value: not value)
+    #: the smallest difference that matters, when it was settled with the choice of the question
+    size: Sesoi | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 #: Whether a study goes with the expected answer, against it, both, or says nothing of it.
@@ -257,6 +277,8 @@ class FullText(Stored):
     url: str = Field(min_length=1)
     text: str = Field(min_length=1)
     by: str = Field(min_length=1)
+    #: fetched beside the abstracts and opened by nobody yet: no decision or quote rests on it
+    ahead: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 ScreeningRound = Literal["title", "abstract", "full_text"]

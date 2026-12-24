@@ -30,8 +30,8 @@ under one. Then grow them into hypotheses with `question_propose_hypothesis` and
 only be confirmed on unseen rows. The papers are evidence of their own: they give the theory and
 the mechanism, and they can overturn a candidate or the question itself; revise it then.
 
-The main question holds 2 to 4 hypotheses: one main and its rivals, in the shape the question
-takes (what a description will show, which method does better, which structure holds, an
+The main question holds one main hypothesis and each rival the evidence supports, up to 4 in all,
+in the shape the question takes (what a description will show, which method does better, which structure holds, an
 effect); not one exposure and one outcome by default. On compare and
 predict it is often a `performance` claim (model A beats B by at least a stated margin) or an
 `equivalence` claim (they differ by less than a stated margin): even "no difference" is a claim
@@ -39,9 +39,9 @@ that could fail.
 
 ## Theory
 
-Propose one to three theories from checked cards. The researcher chooses one and says, in their
-own words, why it applies here; record it as the `theory` decision. If they cannot choose, use
-yours with the label "chosen by the agent" (the ceiling drops one step).
+Weigh one to three theories from checked cards and take the one the evidence fits best, with why
+it applies here, at the `theory` stop. It is recorded as your choice; the researcher reads it at
+the handoff and may name another.
 
 Example: time allocation (Becker): a week has fixed hours -> hours of paid work take hours of
 study -> less study, lower GPA. Side prediction: the effect is larger for students who study
@@ -54,21 +54,29 @@ measurement. A rival theory must predict something different, or it is no rival 
 choose to work: then GPA before the job already differs). Sketch a causal diagram for an effect,
 each arrow with a source or "no source yet"; a causal claim needs a person with the expertise to
 review it (the `rivals` decision). Record them with `question_name_threats` and draw the graph
-with `question_draw_dag` (a source is a kept card id, or null; no cycle), then ask the
-researcher at the `rivals` stop.
+with `question_draw_dag` (a source is a kept card id, or null; no cycle), then settle
+them at the `rivals` stop: the handoff says no person reviewed them unless the researcher did.
 
 ## Hypotheses
 
-One main hypothesis and one to three rivals for the main question; the other directions go on
-without any, because the rows held out are read once. Code labels each before or after
+One main hypothesis for the main question, and beside it each rival worth testing; the other
+directions go on without any, because the rows held out are read once. Repeating the researcher's
+question as the only hypothesis adds nothing they did not know: before you hand on, go back to every
+candidate and to the reviewer's stronger leads. Does the effect hold in every period and group?
+Does it vanish once something is held? Is another mechanism at work? A candidate that predicts
+something else on these rows becomes a rival; for any other, one line in the rivals says why not.
+A rival may be tested on the exploration rows only (say so in the test's "rows"), so the main test
+keeps its precision on the rows held out. None is made up to reach a number. Code labels each before or after
 looking from the look ledger; never claim a hypothesis was stated before when its columns were
 looked at. Propose each with `question_propose_hypothesis` as the last link of its chain: the
 theory with its kept cards (`theory_grounds`), the mechanism here, and secondary predictions
 nobody looked at. Without the chain it is a question, not a hypothesis.
-On a pair of columns give the `prediction` ("> 0", "< 0", "!= 0", "≈ 0") and leave the
+On a pair of columns give the `prediction` ("> 0", "< 0", "!= 0"; "≈ 0": inside
+the size that matters on both sides; "< size" or "> -size": short of it on one side only, as in "the
+gain does not cover its cost") and leave the
 refutation to code; without a pair, say in words what result would refute it. Pass the smallest
-effect that matters (`sesoi_json`) only when the researcher named it from the decision; never
-invent one, the design stage sets it otherwise. A rival says how its prediction differs
+effect that matters (`sesoi_json`) as the researcher named it from the decision; when they do not
+know it, set it yourself from what is at stake or the literature and say so in its source. A rival says how its prediction differs
 (`rival_prediction`); a rival that only flips the main one's sign is not another explanation.
 Cite as grounds kept cards with a checked quote, or the data handoff's analyses, findings and
 patterns; a theory rests on cards only.
@@ -76,7 +84,9 @@ patterns; a theory rests on cards only.
 Give each hypothesis its test plan (`test_json`) as design would run it: what is computed to
 judge it, the unit of analysis, which rows test it and whether their split allows it (say so
 plainly when it does not, and what data would), what result supports, refutes or leaves it
-undecided, and what each result changes for the researcher's purpose.
+undecided, and what each result changes for the researcher's purpose. A doubt no document can settle
+is an assumption named beside the answer, never a condition of it: test what the answer becomes if
+the assumption fails.
 
 ## The independent challenge
 
@@ -88,4 +98,4 @@ the data and answer it (`question_answer_challenge`): accepted once the work cha
 rejected with what the recheck found. Show the researcher the score table as the reviewer gave
 it when they choose; never score your own work. Ask again after the candidates or hypotheses
 changed, so the new versions are scored. The critic of the critique phase reviews the result
-later; its objections change nothing until the researcher decides.
+later: repair what it shows wrong, and answer the rest with your evidence.

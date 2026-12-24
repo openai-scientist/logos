@@ -1,5 +1,7 @@
 """Versioned title, abstract and full-text decisions for the literature corpus."""
 
+import math
+import re
 from collections import Counter
 from typing import Any
 
@@ -19,6 +21,8 @@ class ScreeningInput(BaseModel):
     criterion: str
     reason: str = Field(min_length=1)
     locator: str = ""
+    #: other papers decided the same way for the same reason; each keeps its own decision
+    also: list[str] = []
 
 
 def compatible_protocols(record: StudyRecord, protocol_id: str) -> set[str]:
@@ -38,6 +42,20 @@ def compatible_protocols(record: StudyRecord, protocol_id: str) -> set[str]:
         compatible.add(earlier.id)
         plan = earlier
     return compatible
+
+
+def _words(text: str) -> set[str]:
+    """The content words of ``text``, a plural read as its singular."""
+    return {w.rstrip("s") for w in re.findall(r"[^\W\d_]{4,}", text.lower())}
+
+
+def closeness(papers: list[Any], questions: list[str]) -> dict[str, float]:
+    """How much of the questions' wording each paper's title and abstract share, a word few of
+    the papers use counting more: an order to read in, never a reason to set a paper aside."""
+    asked = set().union(*(_words(q) for q in questions)) if questions else set()
+    shared = {p.id: _words(f"{p.title} {p.abstract}") & asked for p in papers}
+    used = Counter(w for words in shared.values() for w in words)
+    return {i: sum(math.log(1 + len(papers) / used[w]) for w in ws) for i, ws in shared.items()}
 
 
 def decisions(record: StudyRecord, protocol_id: str) -> dict[tuple[str, str], ScreeningDecision]:
@@ -135,8 +153,16 @@ def batch(
     current = decisions(record, protocol.id)
     rule_ids = criteria(protocol)
     saved, refused = [], []
-    for raw in items:
-        item = raw if isinstance(raw, ScreeningInput) else ScreeningInput.model_validate(raw)
+    given = [
+        raw if isinstance(raw, ScreeningInput) else ScreeningInput.model_validate(raw)
+        for raw in items
+    ]
+    each = [
+        item.model_copy(update={"paper_id": paper_id})
+        for item in given
+        for paper_id in dict.fromkeys([item.paper_id, *item.also])
+    ]
+    for item in each:
         paper_id = item.paper_id
         paper = found.get(paper_id)
         why = ""
@@ -159,7 +185,7 @@ def batch(
         if why:
             refused.append({"paper_id": paper_id, "why": why})
             continue
-        fields = item.model_dump()
+        fields = item.model_dump(exclude={"also"})
         if paper.retracted:
             fields.update(outcome="exclude", reason=RETRACTED)
         old = current.get((paper_id, round_name))
