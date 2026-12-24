@@ -34,6 +34,10 @@ GIT_IGNORED = (".env", ".env.*", "*.env.local", "!.env.example", "plans/")
 ROOT_USER = {
     "deploy/backup/Dockerfile": "reads the Platform's file volume; no restore drill has run it as "
     "another user yet",
+    "deploy/postgres/Dockerfile": "the official entrypoint prepares the data folder as root, then "
+    "runs the server as postgres",
+    "services/papers/Dockerfile": "its model volume was written by root; another user could not add "
+    "a model to it",
 }
 
 

@@ -1,8 +1,6 @@
-# Dev stack: Platform (management) + Postgres + the engines + oversight, built from the monorepo root.
+# Dev stack: Platform (management) + Postgres + papers and explorer, built from the monorepo root.
 # Keys below are local-only service keys. Model keys are set in the Platform (admin models), never here.
 # Start: docker compose --env-file .env.local -f deploy/docker-compose.dev.yml up -d --build
-# Own-code nodes of the experiment tree need the runner and sandboxd below, and the sandbox image
-# they start, which only a docker build makes (docker compose ... --profile images build sandbox-image).
 # The data agent runs its code in containers of logos-data-sandbox (task sandbox:data-image), which
 # management starts through docker-proxy. A first start saves the LOGOS_AGENT_BASE_URL, _API_KEY, _MODEL and
 # _CRITIC_MODEL of the --env-file (or .env.local) as the models of its agents; a 9Router on this machine is
@@ -10,12 +8,6 @@
 # The --env-file is what fills the ${VAR} settings below (CONNECTION_SECRET_KEY, DEFAULT_ADMIN_EMAIL,
 # STORAGE_BACKEND). Without it they fall back to their defaults.
 name: logos-dev
-
-x-keys: &keys
-  HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}
-  WRITING_SERVICE_KEY: ${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}
-  RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
-  OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}
 
 services:
   db:
@@ -44,7 +36,6 @@ services:
       dockerfile: services/management/Dockerfile
     command: ["sh", "-c", "alembic upgrade head && uvicorn management.main:app --host 0.0.0.0 --port 8080"]
     environment: &management-environment
-      <<: *keys
       APP_ENV: local
       DEBUG: "true"
       DATABASE_URL: postgresql+asyncpg://platform:platform-local-only@db:5432/platform
@@ -87,21 +78,6 @@ services:
       OTP_MAX_SENDS_PER_HOUR: ${OTP_MAX_SENDS_PER_HOUR:-5}
       OTP_RESEND_COOLDOWN_SECONDS: ${OTP_RESEND_COOLDOWN_SECONDS:-60}
       REAUTH_WINDOW_SECONDS: ${REAUTH_WINDOW_SECONDS:-300}
-      ENGINES: >-
-        {"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:-local-only-hypothesis-service-key-0123456789}","timeout_seconds":30},
-         "writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:-local-only-writing-service-key-0123456789012}","timeout_seconds":30}}
-      PIPELINES: >-
-        {"default":[{"stage_key":"hypothesis","engine":"hypothesis"}],
-         "dataset_first":[{"stage_key":"hypothesis","engine":"hypothesis"}],
-         "research":[{"stage_key":"hypothesis","engine":"hypothesis"}],
-         "manuscript":[{"stage_key":"writing","engine":"writing"}],
-         "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}],
-         "writing_draft":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft"}}],
-         "writing_guided":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft","stage_reviews":true}}]}
-      # The lead scientist (the PI) is on: it advises in light mode and decides in auto mode, never
-      # the lock. Set PI_SERVICE=null to run without it, as the with/without measure does.
-      PI_SERVICE: >-
-        ${PI_SERVICE:-{"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:-local-only-oversight-service-key-01234567890}","timeout_seconds":30}}
     depends_on:
       db:
         condition: service_healthy
@@ -135,60 +111,6 @@ services:
       - ./docker-proxy/haproxy.cfg.template:/usr/local/etc/haproxy/haproxy.cfg.template:ro
     networks:
       - docker
-
-  hypothesis:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: stages/hypothesis/Dockerfile
-    environment:
-      <<: *keys
-    ports:
-      - "127.0.0.1:${HYPOTHESIS_PORT:-8001}:8000"
-    volumes:
-      # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
-      - logos_hypothesis_runs:/app/project/runs
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
-
-  writing:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: stages/writing/Dockerfile
-    environment:
-      <<: *keys
-      WRITING_PORT: "8000"
-    ports:
-      - "127.0.0.1:${WRITING_PORT:-8007}:8000"
-    volumes:
-      # Engine run stores survive a rebuild; a lost run otherwise stays RUNNING on the Platform.
-      - logos_writing_runs:/app/project/runs
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
-
-  oversight:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: services/oversight/Dockerfile
-    environment:
-      <<: *keys
-      OVERSIGHT_HOST: 0.0.0.0
-      OVERSIGHT_PORT: "8003"
-    ports:
-      - "127.0.0.1:${OVERSIGHT_PORT:-8003}:8003"
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
 
   papers:
     restart: unless-stopped
@@ -225,80 +147,6 @@ services:
       timeout: 3s
       retries: 20
 
-  # The cloud runner: claims the jobs of Platform-stored files (every upload) with the Platform's
-  # service key, reads each file from the Platform for the length of its job, and runs
-  # RUNNER_CONCURRENCY jobs at once. It holds no docker socket: bundles go to sandboxd.
-  runner:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: services/runner/Dockerfile
-    environment:
-      RUNNER_PLATFORM_URL: http://management:8080/api/v1
-      RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:-local-only-runner-service-key-012345678901234}
-      RUNNER_CONCURRENCY: ${RUNNER_CONCURRENCY:-2}
-      RUNNER_SANDBOX_URL: http://sandboxd:8080
-      RUNNER_SANDBOX_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
-    depends_on:
-      management:
-        condition: service_healthy
-      sandboxd:
-        condition: service_started
-    networks:
-      - default
-      - sandbox
-
-  # sandboxd holds the docker socket and starts one sandbox container per bundle, SANDBOXD_SLOTS at
-  # a time (each holds SANDBOXD_MEMORY: slots x memory must fit the host). Dev only: it runs as
-  # root so that it can use the socket of Docker Desktop, and it sits on the internal network.
-  sandboxd:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: services/runner/sandboxd/Dockerfile
-    user: "0:0"
-    environment:
-      SANDBOXD_KEY: ${SANDBOX_KEY:-local-only-sandbox-key-0123456789012345678}
-      SANDBOXD_IMAGE: logos-sandbox:dev
-      SANDBOXD_MEMORY: ${SANDBOXD_MEMORY:-512m}
-      SANDBOXD_SLOTS: ${SANDBOXD_SLOTS:-2}
-      SANDBOXD_QUEUE_SECONDS: ${SANDBOXD_QUEUE_SECONDS:-300}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    networks:
-      - sandbox
-
-  # kernel-host holds the docker socket and runs one persistent kernel container per study for the
-  # agent's own code (KERNEL_HOST_MAX_KERNELS at a time, each holds KERNEL_HOST_MEMORY), from the
-  # logos-kernel image that `task exec:image` builds. Dev only: it runs as root so that it can use
-  # the socket of Docker Desktop, and it sits on its own internal network; management joins it
-  # when its tool is wired.
-  kernel-host:
-    restart: unless-stopped
-    build:
-      context: ..
-      dockerfile: packages/exec/host/Dockerfile
-    user: "0:0"
-    environment:
-      KERNEL_HOST_KEY: ${KERNEL_HOST_KEY:-local-only-kernel-host-key-0123456789012345}
-      KERNEL_HOST_IMAGE: logos-kernel:latest
-      KERNEL_HOST_MEMORY: ${KERNEL_HOST_MEMORY:-1g}
-      KERNEL_HOST_MAX_KERNELS: ${KERNEL_HOST_MAX_KERNELS:-2}
-      KERNEL_HOST_IDLE_SECONDS: ${KERNEL_HOST_IDLE_SECONDS:-1800}
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    networks:
-      - kernel
-
-  # Builds the image of a sandbox container (docker compose ... --profile images build sandbox-image);
-  # it is never started.
-  sandbox-image:
-    profiles: ["images"]
-    image: logos-sandbox:dev
-    build:
-      context: ..
-      dockerfile: services/runner/sandbox/Dockerfile
-
   # The image of the data agent's sandbox containers; never started.
   data-sandbox-image:
     profiles: ["images"]
@@ -311,16 +159,8 @@ networks:
   # No route out: management and the Docker API proxy.
   docker:
     internal: true
-  # No route out: sandboxd and the runner reach each other, nothing else.
-  sandbox:
-    internal: true
-  # No route out: the kernel host and the services that call it.
-  kernel:
-    internal: true
 
 volumes:
   papers_models:
   logos_db_data:
   logos_storage:
-  logos_hypothesis_runs:
-  logos_writing_runs:

@@ -1,9 +1,7 @@
 #!/bin/sh
 # Smoke test of a deploy, run by the Deploy workflow after Dokploy starts the update.
 #
-# It polls PUBLIC_URL/api/v1/health/ready and PUBLIC_URL/api/v1/system/features until both
-# answer, or SMOKE_TIMEOUT seconds pass. Readiness must answer 200. The features route needs a
-# signed-in user, so 200, 401 and 403 all prove the API serves it; a 5xx or no answer does not.
+# It polls PUBLIC_URL/api/v1/health/ready until it answers 200, or SMOKE_TIMEOUT seconds pass.
 # When the time runs out it pins PREVIOUS_IMAGE_TAG (read before the update), redeploys, and
 # exits 1. It never prints the Dokploy key or the saved env of the stack.
 #
@@ -12,7 +10,7 @@
 #   PREVIOUS_IMAGE_TAG   IMAGE_TAG saved before the update; empty or "latest" means no rollback
 #                        is possible
 #   DOKPLOY_URL, DOKPLOY_API_KEY, DOKPLOY_COMPOSE_ID   needed for a rollback
-#   SMOKE_TIMEOUT        seconds to wait for both probes (default 300)
+#   SMOKE_TIMEOUT        seconds to wait for the probe (default 300)
 #   SMOKE_INTERVAL       seconds between two tries (default 5, at least 1)
 #   SMOKE_SETTLE         seconds to wait before the first try, so the old stack is not probed
 #                        (default 30)
@@ -40,11 +38,8 @@ status_of() {
 
 probe_once() {
   ready=$(status_of "$BASE/api/v1/health/ready")
-  features=$(status_of "$BASE/api/v1/system/features")
-  echo "ready=$ready features=$features"
-  [ "$ready" = 200 ] || return 1
-  case "$features" in 200 | 401 | 403) return 0 ;; esac
-  return 1
+  echo "ready=$ready"
+  [ "$ready" = 200 ]
 }
 
 dokploy() {

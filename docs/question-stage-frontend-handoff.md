@@ -44,14 +44,14 @@ Changing the intake requires a fresh version for review. The Run detail also car
 
 `GET /question/progress` exposes `data.pin_status` (`pass`, `fail`, `na`), `pin_reason` and
 `handoff`. `GET /question/canvas` includes the chosen intake. For the researcher, show the
-version and reason when an input is missing or withdrawn. A newer DSW publication can be
-viewed as an alternative while the active HWS Run still relies on its original input.
+version and reason when an input is missing or withdrawn. A newer Data Workspace publication can be
+viewed as an alternative while the active Question Workspace Run still relies on its original input.
 
 Source scope values are `selected_only`, `search_allowed` and `propose_first`. Under
 `propose_first`, search results enter the evidence corpus after the researcher approves
 the proposed papers. New Runs default to `propose_first` when no scope is supplied. Selected
 papers have priority within all three scopes. In a Run with public search, show the selected
-papers and the public search trace together. The agent can consult the accepted DSW publication through `read_input`
+papers and the public search trace together. The agent can consult the accepted Data Workspace publication through `read_input`
 using the reference from the context index and a topic such as `dictionary` or `findings`.
 
 The learner's journey has six phases. Keep `handoff` as the publish action inside Critique &
@@ -201,18 +201,16 @@ readable page:
   each rests on in `refs` and why it was not chosen or was taken back in `why_not`), `requests_back[]` (what goes back to the data stage), `limitations[]`
   (including what the data stage found), and `data_version`.
 
-## Relation to the current run screen
+## Relation to the old run screen
 
-The current Hypothesis screen (run steps 2.1 Search to 2.5 Hypothesize,
-`run-studio/scenes/hypothesize-scene.tsx` and `logos-hypothesis-artifacts.tsx`) reads the run
-stream and the run's artifacts. The question Workspace writes neither: it keeps a Study Record
-and serves it at `/question/*`, and the frontend calls no `/question/*` route yet. So the old
-screen keeps working as it is, and it never shows the new stage. The new stage needs its own
+The old Hypothesis screen (`run-studio/scenes/hypothesize-scene.tsx` and
+`logos-hypothesis-artifacts.tsx`) read runs of the retired pipeline, whose routes are gone. The
+question Workspace keeps a Study Record and serves it at `/question/*`, so the stage needs its own
 data hooks.
 
 Components worth reusing, with the field that feeds them:
 
-| Current component | Current field | New field |
+| Old component | Old field | New field |
 |---|---|---|
 | Hypothesis card, "Claim" | `statement` | `hypotheses[].statement` |
 | `FalsifyLine`, "Wrong if" | `falsify` | `hypotheses[].refuted_if`, `sesoi` |

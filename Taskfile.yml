@@ -5,23 +5,15 @@ vars:
   N: '{{.N | default 4}}'
   # Projects of the workspace: name -> directory. `task test P=<name>` runs one project's tests.
   DIR_management: services/management
-  DIR_logos-oversight: services/oversight
-  DIR_logos-hypothesis: stages/hypothesis
   DIR_logos-dataset: stages/dataset
-  DIR_logos-writing: stages/writing
   DIR_logos-contract: packages/contract
-  DIR_logos-engine: packages/engine
   DIR_logos-eval: eval
-  DIR_logos-tables: packages/tables
   DIR_logos-data: packages/data
   DIR_logos-question: packages/question
-  DIR_logos-runner: services/runner
-  DIR_logos-discovery: packages/discovery
   DIR_logos-analysis: packages/analysis
-  DIR_logos-connectors: packages/connectors
-  DIR_logos-recompute: packages/recompute
   DIR_logos-agent: packages/agent
-  DIR_logos-exec: packages/exec
+  DIR_logos-design: packages/design
+  DIR_logos-execution: stages/execution
 
 includes:
   platform:
@@ -41,29 +33,28 @@ tasks:
       - cd services/management && uv run lint-imports
 
   ruff:
-    desc: Ruff on every project (each file uses its project's ruff config), the code-text check and the check of word lists in the writing code
+    desc: Ruff on every project (each file uses its project's ruff config) and the code-text check
     cmds:
       - uv run ruff check services stages packages eval scripts
       - python scripts/check_text.py
-      - python scripts/check_writing_words.py
 
   test:
-    desc: "Quick tests of one project (not slow, second_loop, db, live or bench): task test P=<project> (extra pytest args after --)"
+    desc: "Quick tests of one project (not slow, second_loop, db or live): task test P=<project> (extra pytest args after --)"
     requires:
       vars: [P]
     dir: '{{index . (print "DIR_" .P)}}'
     cmds:
-      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live and not bench" {{.CLI_ARGS}}
+      - uv run --package {{.P}} pytest -q -n {{.N}} -p no:cacheprovider -m "not slow and not second_loop and not db and not live" {{.CLI_ARGS}}
 
   # Test tiers of the whole workspace, picked from what changed by the import graph
-  # (scripts/lanes.py, map in scripts/lanes.toml; docs/testing.md). Workers: $N, default 4.
+  # (scripts/lanes.py, map in scripts/lanes.toml). Workers: $N, default 4.
   test:light:
     desc: "Tests that import what you changed, uncommitted work (seconds; every edit)"
     cmds:
       - uv run python scripts/lanes.py run --local --tier light {{.CLI_ARGS}}
 
   test:papers:
-    desc: "Standalone paper service tests; set PAPERS_TEST_DATABASE_URL for PostgreSQL and PAPERS_PARSE_TESTS=1 for Docling"
+    desc: "Standalone paper service tests; set PAPERS_TEST_DATABASE_URL for PostgreSQL"
     cmds:
       - uv run --project services/papers --with pytest pytest services/papers {{.CLI_ARGS}}
 
@@ -105,15 +96,13 @@ tasks:
         vars: {P: '{{.P}}'}
 
   verify:contract:
-    desc: "After a contract change: import rules, the contract package, the exported JSON, every tests/contract"
+    desc: "After a contract change: import rules and the contract package"
     cmds:
       - uv run lint-imports
       - uv run --package logos-contract pytest -q -n {{.N}} -p no:cacheprovider packages/contract/tests
-      - cd services/management && uv run --package management pytest -q -p no:cacheprovider tests/unit/research/contracts
-      - cd services/oversight && uv run --package logos-oversight pytest -q -n {{.N}} -p no:cacheprovider tests/contract
 
   test:concurrency:
-    desc: "Data Workspaces at once on Postgres and the count of heavy work, no model: before a paid live run, and after a change to locks, the Study Record or table loading. Needs PLATFORM_POSTGRES_TEST_URL"
+    desc: "Data Workspaces at once on Postgres and the count of heavy work, no model: after a change to locks, the Study Record or table loading. Needs PLATFORM_POSTGRES_TEST_URL"
     preconditions:
       - sh: test -n "$PLATFORM_POSTGRES_TEST_URL"
         msg: set PLATFORM_POSTGRES_TEST_URL (postgresql+asyncpg://...), else the tests are skipped
@@ -121,71 +110,17 @@ tasks:
       - uv run --package management pytest services/management/tests -q -k "concurrency or heavy_work" -p no:cacheprovider -p no:xdist {{.CLI_ARGS}}
 
   bench:
-    desc: "One runner for every bench suite, run by hand, in no test tier: task bench -- run --suite S --tier small|medium|large (--fake-model | --max-usd X) [--repeats K] [--jobs N] [--case ID...] [--run NAME] (needs a running stack; a real model costs money) | estimate --suite S --tier T [--from RUN] | register --suite S | report --run NAME [--before NAME] [--baseline NAME] | rescore --run NAME | salt --to FILE | fetch | packet --run NAME... --to DIR | marks --packet DIR --first A --second B; suites s1, s1-library, s2, s2-plain, s2-sheet; see eval/BENCHMARKS.md"
+    desc: "The benchmark, run by hand, in no test tier: task bench -- fetch | build CASE | verify [CASE] | run CODE --max-usd N [--workspace W] | answer CODE [JSON] | import FOLDER | score RUN | report; see eval/README.md"
     cmds:
-      - uv run --package logos-eval python -m logos_eval.bench {{.CLI_ARGS}}
-
-  chain:
-    desc: "The four Workspaces in a chain, each run K times on the same package of the one before, its last package handed on; then a stability summary in the terminal (repeats ending in a package, time, tokens, server faults, chain integrity). Run by hand, in no test tier: task chain -- run --stack NAME [--fake-model] [--max-usd X] [--repeats 3 | data=2,question=3,...] [--data bank|generated-N] [--run NAME] (the same --run goes on where it stopped) | report --run NAME | list; a real model costs money"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.chain {{.CLI_ARGS}}
-
-  bench:s1:
-    desc: "S1 bench (data understanding) on the frozen answer key, run by hand, in no test tier (logos and plain_agent call real models and cost money): task bench:s1 -- fetch | run --system fake|library|logos|plain_agent | report; see eval/BENCHMARKS.md"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.s1 {{.CLI_ARGS}}
-
-  bench:s2:
-    desc: "S2 bench (question stage) on the frozen answer key, run by hand, in no test tier: task bench:s2 -- run --system sheet | report --system sheet; needs task bench:s1 -- fetch; see eval/BENCHMARKS.md"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.s2 {{.CLI_ARGS}}
-
-  bench:value:
-    desc: "Value experiment of the Data workspace (three arms, locked modelling), in no test tier: task bench:value -- build-dev | build-official | estimate | run --arm NAME --set dev|official | report | stages; see eval/BENCHMARKS.md"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.value_bench {{.CLI_ARGS}}
-
-  bench:trust:
-    desc: "Scorer of research packages (bench.claims/v1), no model and no network: task bench:trust -- selftest | score PACKAGE [--truth T] | report PACKAGE... [--truth T...] | build --xlsx FILE | split [--check] (the sixty topics and the held-out set) | perf [--fake-model] [--out FILE] | load --studies 1,5,10 [--fake-model] | grid [--fake-model] | compare OLD_DIR NEW_DIR (software numbers; perf, load and grid need a running stack) | prepare [--quick] (twins with a known truth, reference systems, the six-item exit gate); see eval/BENCHMARKS.md"
-    cmds:
-      # the scorer imports no system; perf, load, grid and compare drive the live client, in live/
-      - uv run --package logos-eval python -m logos_eval.{{if or (hasPrefix "perf" .CLI_ARGS) (hasPrefix "load" .CLI_ARGS) (hasPrefix "grid" .CLI_ARGS) (hasPrefix "compare" .CLI_ARGS)}}live.perfrun{{else}}trust{{end}} {{.CLI_ARGS}}
-
-  bench:bridge:
-    desc: "Data Workspace as packages the trust scorer grades: task bench:bridge -- run --tier p60|planted|mvp [--topic ID...] [--repeats K] [--transform rows|columns] (--fake-model | --max-usd X) [--round confirm] (needs a running stack; a real model costs money) | project RAW_DIR | truth --tier T (both free, no network); see eval/BENCHMARKS.md"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.bridge {{.CLI_ARGS}}
-
-  live:data:
-    desc: "Data Workspace on a running stack with the real agent and model, run by hand (costs money), in no test tier: task live:data -- 1..6; log in .cache/live/<run>/summary.log. Free, with a scripted model, before a paid run: task live:data -- 1 --fake-model [--parallel 3]"
-    cmds:
-      - uv run --package logos-eval python -m logos_eval.live {{.CLI_ARGS}}
+      - uv run --package logos-eval python -m logos_eval.cli {{.CLI_ARGS}}
 
   restore:drill:
     desc: "Backup and restore drill in a scratch Compose project (logos-drill): migrate, seed, back up, drop, restore, verify, and prove that a changed object and a deleted row fail verification"
     cmds:
       - bash deploy/backup/drill/drill.sh
 
-  sandbox:image:
-    desc: "Build the sandbox image that runs own-code analyses (the stack's up --build skips it): task sandbox:image"
-    cmds:
-      - docker build -f services/runner/sandbox/Dockerfile -t logos-sandbox:dev -t logos-sandbox:latest .
-
   sandbox:data-image:
     desc: "Build the image of the data agent's sandbox (the stack's up --build skips it): task sandbox:data-image"
     cmds:
       - docker compose -f deploy/docker-compose.dev.yml --profile images build data-sandbox-image
 
-  exec:image:
-    desc: "Build the kernel image that runs the agent's own code, one container per study: task exec:image"
-    cmds:
-      - docker build -f packages/exec/image/Dockerfile -t logos-kernel:latest .
-
-  exec:host:
-    desc: "Run the kernel host on this machine (needs docker and task exec:image): task exec:host"
-    env:
-      KERNEL_HOST_KEY: '{{.KERNEL_HOST_KEY | default "local-only-kernel-host-key-0123456789012345"}}'
-      KERNEL_HOST_HOST: 127.0.0.1
-      KERNEL_HOST_PORT: '{{.KERNEL_HOST_PORT | default "8090"}}'
-    cmds:
-      - uv run --package logos-exec kernel-host

@@ -1,5 +1,5 @@
 # Production stack deployed by Dokploy from images on Docker Hub: the Platform (management API,
-# and its migration job), Postgres, the stage engines and oversight (the AI PI).
+# and its migration job), Postgres, papers, backup and the writing stage.
 # The web app runs on its own and reaches the API as `api` over the shared external network
 # `capstone-net`. Create the network once on the server: docker network create capstone-net
 # Environment: see deploy/.env.example.
@@ -17,7 +17,7 @@ x-service: &service
       max-size: 10m
       max-file: "3"
 
-x-engine-health: &engine-health
+x-writing-health: &writing-health
   test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
   interval: 10s
   timeout: 3s
@@ -54,9 +54,8 @@ x-platform-environment: &platform-environment
   R2_BUCKET: ${R2_BUCKET:-}
   R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
   R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
-  DATASET_MAX_UPLOAD_BYTES: ${DATASET_MAX_UPLOAD_BYTES:-52428800}
+  DATASET_MAX_UPLOAD_BYTES: ${DATASET_MAX_UPLOAD_BYTES:-104857600}
   DATASET_PACKAGE_MAX_UPLOAD_BYTES: ${DATASET_PACKAGE_MAX_UPLOAD_BYTES:-268435456}
-  ARTIFACT_MAX_UPLOAD_BYTES: ${ARTIFACT_MAX_UPLOAD_BYTES:-52428800}
   PROJECT_FILE_MAX_UPLOAD_BYTES: ${PROJECT_FILE_MAX_UPLOAD_BYTES:-52428800}
   AVATAR_MAX_UPLOAD_BYTES: ${AVATAR_MAX_UPLOAD_BYTES:-4194304}
   RESEND_API_KEY: ${RESEND_API_KEY:?Set RESEND_API_KEY}
@@ -72,22 +71,11 @@ x-platform-environment: &platform-environment
   # An empty value would read as "no bank", so the default repeats the Platform's own.
   WRITING_BANK_URL: ${WRITING_BANK_URL:-https://writingbank-worker.hyperdatalab.workers.dev}
   WRITING_BANK_KEY: ${WRITING_BANK_KEY:-}
-  # Every model a run leases thinks at this effort unless its profile sets its own.
-  MODEL_REASONING_EFFORT: ${MODEL_REASONING_EFFORT:-low}
+  LOGOS_OPENALEX_API_KEY: ${LOGOS_OPENALEX_API_KEY:-}
+  LOGOS_SEMANTIC_SCHOLAR_API_KEY: ${LOGOS_SEMANTIC_SCHOLAR_API_KEY:-}
   PROJECT_INVITE_TTL_HOURS: ${PROJECT_INVITE_TTL_HOURS:-720}
   INVITE_RESEND_COOLDOWN_SECONDS: ${INVITE_RESEND_COOLDOWN_SECONDS:-60}
-  # Engines and the AI PI, as JSON. Their addresses are the service names below; the service
-  # keys must equal the *_SERVICE_KEY values given to each service. Unset: the full stack.
-  ENGINES: ${ENGINES:-{"hypothesis":{"base_url":"http://hypothesis:8000","service_key":"${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}","timeout_seconds":30},"writing":{"base_url":"http://writing:8000","service_key":"${WRITING_SERVICE_KEY:?Set WRITING_SERVICE_KEY}","timeout_seconds":30}}}
-  PIPELINES: ${PIPELINES:-{"default":[{"stage_key":"hypothesis","engine":"hypothesis"}],"dataset_first":[{"stage_key":"hypothesis","engine":"hypothesis"}],"research":[{"stage_key":"hypothesis","engine":"hypothesis"}],"manuscript":[{"stage_key":"writing","engine":"writing"}]}}
-  DEFAULT_PIPELINE: ${DEFAULT_PIPELINE:-dataset_first}
-  DATASET_PIPELINE: ${DATASET_PIPELINE:-dataset_first}
-  # The lead scientist (the PI) is on: it advises in light mode and decides in auto mode, never the
-  # lock. Set PI_SERVICE=null to run without it.
-  PI_SERVICE: ${PI_SERVICE:-{"base_url":"http://oversight:8003","service_key":"${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}","timeout_seconds":30}}
-  # The Platform still reads this key for the runner routes and its feature check.
-  RUNNER_SERVICE_KEY: ${RUNNER_SERVICE_KEY:?Set RUNNER_SERVICE_KEY}
-  # Engines call back over the stack network, not through the public address.
+  # Workspace sandboxes call the model gateway over the stack network.
   PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://api:8080}
   ENGINE_CALLBACK_BASE_URL: ${ENGINE_CALLBACK_BASE_URL:-http://api:8080}
   CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:?Set CONNECTION_SECRET_KEY}
@@ -123,7 +111,7 @@ services:
       timeout: 3s
       retries: 20
 
-  # Brings the schema to the latest migration, then exits. The API and the worker start after it.
+  # Brings the schema to the latest migration, then exits. The API and papers start after it.
   migrate:
     image: *platform-image
     pull_policy: always
@@ -144,7 +132,8 @@ services:
       - capstone-net
     # A read from an external database can return a value of up to 1 GB. With a limit, only
     # this container is stopped and restarted; without one the whole host runs out of memory.
-    mem_limit: ${API_MEMORY_LIMIT:-1g}
+    # A table of a million rows and 12 columns takes about 1.8 GB: give 4g where such tables are usual.
+    mem_limit: ${API_MEMORY_LIMIT:-2g}
     stop_grace_period: 40s
     environment:
       <<: *platform-environment
@@ -189,7 +178,7 @@ services:
   # Every night: a pg_dump of the database, a copy of the stored files (local storage only), a
   # manifest, an upload off the host with rclone, and the deletion of sets older than
   # BACKUP_KEEP_DAYS. It never holds CONNECTION_SECRET_KEY: keep that key apart from the backup,
-  # or the backup opens every saved model key. Engine run volumes are not backed up.
+  # or the backup opens every saved model key. The run volume of writing is not backed up.
   backup:
     <<: *service
     pull_policy: build
@@ -229,19 +218,6 @@ services:
       timeout: 5s
       retries: 1
 
-  hypothesis:
-    <<: *service
-    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-hypothesis:${IMAGE_TAG:-latest}
-    stop_grace_period: 60s
-    mem_limit: ${HYPOTHESIS_MEMORY_LIMIT:-1g}
-    environment:
-      HYPOTHESIS_SERVICE_KEY: ${HYPOTHESIS_SERVICE_KEY:?Set HYPOTHESIS_SERVICE_KEY}
-      HYPOTHESIS_PORT: "8000"
-      HYPOTHESIS_RUNS_ROOT: /app/project/runs
-    volumes:
-      - hypothesis_runs:/app/project/runs
-    healthcheck: *engine-health
-
   writing:
     <<: *service
     image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-writing:${IMAGE_TAG:-latest}
@@ -253,25 +229,7 @@ services:
       WRITING_RUNS_ROOT: /app/project/runs
     volumes:
       - writing_runs:/app/project/runs
-    healthcheck: *engine-health
-
-  oversight:
-    <<: *service
-    image: ${DOCKER_USERNAME:?Set DOCKER_USERNAME}/capstone-oversight:${IMAGE_TAG:-latest}
-    stop_grace_period: 60s
-    mem_limit: ${OVERSIGHT_MEMORY_LIMIT:-512m}
-    environment:
-      OVERSIGHT_SERVICE_KEY: ${OVERSIGHT_SERVICE_KEY:?Set OVERSIGHT_SERVICE_KEY}
-      OVERSIGHT_HOST: 0.0.0.0
-      OVERSIGHT_PORT: "8003"
-      OVERSIGHT_STORE_DIR: /app/project/runs
-    volumes:
-      - oversight_runs:/app/project/runs
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 20
+    healthcheck: *writing-health
 
 networks:
   default:
@@ -283,6 +241,4 @@ volumes:
   platform_db_data:
   platform_storage:
   backup_work:
-  hypothesis_runs:
   writing_runs:
-  oversight_runs:

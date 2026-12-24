@@ -83,10 +83,10 @@ migration even when the optional service is disabled.
 Documents are embedded on a remote provider; nothing runs a model on the server. Platform admins
 choose it in **Models & Providers → Connections → Embedding model**: a provider, a model and that
 provider's key. Providers: Hugging Face (Inference API; its key is the platform's `huggingface`
-integration key, which research runs use too), OpenAI, Google Gemini, Jina AI, and any
+integration key), OpenAI, Google Gemini, Jina AI, and any
 OpenAI-compatible `/embeddings` endpoint (base URL, key optional: Ollama, vLLM, …). The other
 providers' keys are kept as `embedding_<provider>` integration secrets that only Papers reads; they
-are not listed with the integrations nor given to research runs.
+are not listed with the integrations.
 
 | Route | Notes |
 | --- | --- |

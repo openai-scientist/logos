@@ -1,10 +1,10 @@
 # Kế hoạch nâng chất lượng RAG trong Explore Papers
 
-**Trạng thái** · Đang triển khai, chưa nghiệm thu. Mốc đối chiếu là backend `d201c6c6d`; kết quả truy xuất của `3c9b47c4c` trên 11 câu gốc và giới hạn đo được ghi trong [báo cáo đánh giá](../services/management/tests/papers_eval/README.md).
+**Trạng thái** · Đang triển khai, chưa nghiệm thu. Mốc đối chiếu là backend `d201c6c6d`; kết quả truy xuất của `3c9b47c4c` trên 11 câu gốc và giới hạn đo được ghi trong lịch sử git (`services/management/tests/papers_eval`, đã gỡ).
 
 **Điểm kết thúc** · Người dùng chọn paper, hỏi bằng tiếng Việt hoặc tiếng Anh, nhận câu trả lời đúng trọng tâm trong Explore và bấm citation để kiểm tra đoạn PDF. Câu hỏi tiếp theo vẫn hiểu đúng đối tượng và phạm vi nguồn.
 
-Chỉ triển khai hỏi đáp và tổng hợp theo yêu cầu trong chat. Giữ cơ chế phiên, phân quyền, xác nhận evidence và huỷ yêu cầu hiện có. Ngoài phạm vi gồm Notebook, trình sửa artifact, kho ghi chú, xuất gói tri thức, HWS, DSW và Explore Data.
+Chỉ triển khai hỏi đáp và tổng hợp theo yêu cầu trong chat. Giữ cơ chế phiên, phân quyền, xác nhận evidence và huỷ yêu cầu hiện có. Ngoài phạm vi gồm Notebook, trình sửa artifact, kho ghi chú, xuất gói tri thức, Question Workspace, Data Workspace và Explore Data.
 
 ## 1. Mốc đối chiếu và ca hồi quy đầu tiên
 

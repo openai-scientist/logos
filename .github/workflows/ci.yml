@@ -26,10 +26,8 @@ jobs:
     name: checks
     runs-on: ubuntu-latest
     steps:
-      - name: Check out every commit
+      - name: Check out
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0  # the encoding check reads the commits since the first one it covers
       - name: Set up uv
         uses: astral-sh/setup-uv@v6
         with:
@@ -50,10 +48,6 @@ jobs:
         run: python scripts/lanes.py doctor
       - name: Code text cites nothing outside the repository
         run: python scripts/check_text.py
-      - name: The writing code holds no new list of words
-        run: python scripts/check_writing_words.py
-      - name: No commit changes both the table encoding and the independent recompute
-        run: python scripts/check_encoding_commits.py
       - name: Every wheel carries the data files of its package
         run: python scripts/check_wheels.py
       - name: Workflows, Taskfiles, Dockerfiles and ignore files follow the shared pattern
@@ -133,9 +127,6 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v4
-        with:
-          # the tooling tests read the history since the first commit the encoding check covers
-          fetch-depth: ${{ matrix.project == 'tooling' && '0' || '1' }}  # a number 0 reads as false
       - name: Fetch the plan
         uses: actions/download-artifact@v4
         with:
@@ -156,9 +147,6 @@ jobs:
         working-directory: services/management
         run: uv run alembic check
       - name: Tests
-        # The writing stage is owned by another team and its run tests fail on hosted runners
-        # in ways they do not locally; they still run and show red, without holding the gate.
-        continue-on-error: ${{ matrix.project == 'logos-writing' }}
         env:
           # A whole management run is split across its shards (scripts/lanes.toml `shards`).
           SPLIT_ARGS: ${{ matrix.shard && format('--splits {0} --group {1}', matrix.shards, matrix.shard) || '' }}
@@ -173,12 +161,6 @@ jobs:
       matrix:
         include:
           - { image: management, dockerfile: services/management/Dockerfile, context: . }
-          - { image: oversight, dockerfile: services/oversight/Dockerfile, context: . }
-          - { image: runner, dockerfile: services/runner/Dockerfile, context: . }
-          - { image: sandbox, dockerfile: services/runner/sandbox/Dockerfile, context: . }
-          - { image: sandboxd, dockerfile: services/runner/sandboxd/Dockerfile, context: . }
-          - { image: hypothesis, dockerfile: stages/hypothesis/Dockerfile, context: . }
-          - { image: writing, dockerfile: stages/writing/Dockerfile, context: . }
           # the backup image builds from its own folder, as the production Compose file builds it
           - { image: backup, dockerfile: deploy/backup/Dockerfile, context: deploy/backup }
     steps:

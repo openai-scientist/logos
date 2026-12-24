@@ -1,6 +1,6 @@
 # Hypothesis Workspace — phương pháp và quy trình sáu pha
 
-HWS chuyển tài liệu và bằng chứng thành câu hỏi nghiên cứu có căn cứ, thiết kế sơ bộ và, khi phù hợp, giả thuyết có thể kiểm chứng. Người dùng chọn Project Documents ngay từ đầu, gồm tài liệu trả phí mà họ có quyền sử dụng. Agent đọc tập được chọn, mở rộng bằng nguồn public phù hợp và lưu những phần đã tiếp cận, đã kiểm và còn thiếu. HWS có thể kết thúc bằng một câu hỏi mở hoặc một kết quả dừng có lý do.
+Question Workspace chuyển tài liệu và bằng chứng thành câu hỏi nghiên cứu có căn cứ, thiết kế sơ bộ và, khi phù hợp, giả thuyết có thể kiểm chứng. Người dùng chọn Project Documents ngay từ đầu, gồm tài liệu trả phí mà họ có quyền sử dụng. Agent đọc tập được chọn, mở rộng bằng nguồn public phù hợp và lưu những phần đã tiếp cận, đã kiểm và còn thiếu. Question Workspace có thể kết thúc bằng một câu hỏi mở hoặc một kết quả dừng có lý do.
 
 ## 1. Nền phương pháp
 
@@ -11,7 +11,7 @@ HWS chuyển tài liệu và bằng chứng thành câu hỏi nghiên cứu có 
 | Báo cáo tổng quan | PRISMA 2020 cho systematic review, PRISMA-ScR cho scoping review, PRISMA-S cho phần báo cáo tìm kiếm khi phù hợp. SWiM hướng dẫn báo cáo tổng hợp định lượng không gộp ước lượng hiệu ứng trong phạm vi áp dụng. | Checklist và flow có thể dựng từ hồ sơ. Người rà soát xác nhận nội dung báo cáo và các giới hạn. |
 | Đánh giá nghiên cứu | RoB 2 cho kết quả cụ thể của thử nghiệm ngẫu nhiên. ROBINS-I cho kết quả của nghiên cứu can thiệp không ngẫu nhiên trong phạm vi phiên bản dùng. QUADAS-3 cho ước lượng độ chính xác của xét nghiệm. JBI hoặc MMAT khi phù hợp thiết kế. | Lưu đối tượng đánh giá, phiên bản công cụ, phán đoán từng miền, nguồn và người xác nhận. Hồ sơ cũ giữ công cụ đã dùng. Ghi rõ ROBINS-I V2 tháng 11/2025 là bản draft nếu chọn dùng. |
 | Tổng hợp và đánh giá độ chắc chắn | Meta-analysis khi đại lượng, thiết kế và dữ liệu đủ tương thích. Khi không gộp, chọn phương pháp tổng hợp có căn cứ. Thematic hoặc framework synthesis khi phù hợp dữ liệu định tính. GRADE theo outcome, GRADE-CERQual theo từng finding tổng hợp định tính. | Agent đề xuất nhóm kết quả và phương pháp. Người rà soát xác nhận phán đoán và giới hạn như khác biệt phép đo, độ bất định, sự phụ thuộc hoặc bằng chứng thiếu. |
-| Xây dựng và kiểm chứng giả thuyết | Thao tác hóa, dự đoán phân biệt các giải thích cạnh tranh, điều kiện phản bác, preregistration khi phù hợp. TOST là một phương án kiểm định tương đương khi thiết kế và giả định cho phép. | Người dùng xác nhận điều kiện kiểm chứng và giới hạn. ED hoàn thiện thiết kế. |
+| Xây dựng và kiểm chứng giả thuyết | Thao tác hóa, dự đoán phân biệt các giải thích cạnh tranh, điều kiện phản bác, preregistration khi phù hợp. TOST là một phương án kiểm định tương đương khi thiết kế và giả định cho phép. | Người dùng xác nhận điều kiện kiểm chứng và giới hạn. Design hoàn thiện thiết kế. |
 
 OpenAlex, Crossref, Semantic Scholar, arXiv và nguồn chuyên ngành phục vụ tìm metadata hoặc báo cáo. GROBID, PyMuPDF, OCRmyPDF và Tesseract hỗ trợ đọc tài liệu. ASReview hoặc Rayyan hỗ trợ ưu tiên sàng lọc. R `meta` hoặc `metafor` hỗ trợ tính toán khi gộp được. Danh mục là các lựa chọn của đặc tả. Khả năng chạy, phạm vi connector, quyền truy cập và độ chính xác của từng lựa chọn phải có kết quả kiểm riêng trước khi công bố hỗ trợ.
 
@@ -32,11 +32,11 @@ Các tiêu chí của mỗi pha có `pass`, `fail`, `unknown` hoặc `na`, kèm 
 
 ### Pha 1 · Định hướng
 
-- **Code** ghi lựa chọn tài liệu, phiên bản, hash hoặc định danh nguồn, trạng thái truy cập và phần chưa đọc. Nếu nghiên cứu dựa trên DSW, ghim phiên bản `data.handoff` và hiện các ràng buộc đi kèm.
+- **Code** ghi lựa chọn tài liệu, phiên bản, hash hoặc định danh nguồn, trạng thái truy cập và phần chưa đọc. Nếu nghiên cứu dựa trên Data Workspace, ghim phiên bản `data.handoff` và hiện các ràng buộc đi kèm.
 - **Agent** đọc metadata và nội dung có thể truy cập, đề xuất cách nhóm tài liệu, phạm vi và các câu hỏi cần làm rõ.
 - **Người dùng** xác nhận mục đích, lộ trình, tài liệu ưu tiên và bối cảnh đạo đức hoặc nhạy cảm khi có liên quan.
 - **Người mới thấy** Canvas v0, hồ sơ tài liệu đã chọn và lý do một tài liệu chưa thể dùng.
-- **Xong khi** mục đích, phạm vi và lựa chọn đầu vào đã ghi. Tài liệu đã chọn có trạng thái đọc hoặc lý do chưa đọc. Dữ liệu DSW được ghim khi là căn cứ nghiên cứu.
+- **Xong khi** mục đích, phạm vi và lựa chọn đầu vào đã ghi. Tài liệu đã chọn có trạng thái đọc hoặc lý do chưa đọc. Dữ liệu Data Workspace được ghim khi là căn cứ nghiên cứu.
 
 ### Pha 2 · Hiểu tài liệu
 
@@ -99,41 +99,41 @@ Khi có báo cáo mới bác một gap, quay lại R3–R5 và đánh dấu câu
 
 | Khóa hiện tại | Vị trí trong đặc tả | Hợp đồng cần kiểm tra khi triển khai |
 |---|---|---|
-| `context` | Pha 1 và phần nhập tài liệu của pha 2 | Intake, file đã chọn, trạng thái đọc, ethics và pin DSW khi sử dụng |
+| `context` | Pha 1 và phần nhập tài liệu của pha 2 | Intake, file đã chọn, trạng thái đọc, ethics và pin Data Workspace khi sử dụng |
 | `question` | Câu hỏi tạm ở lộ trình câu hỏi trước, câu hỏi chính tại pha 5 | Tránh ép lộ trình tài liệu trước phải có câu hỏi chính sớm. Giữ claim ceiling và quyết định của người dùng. |
 | `literature` | Pha 2 và 3 | Hỗ trợ đọc tài liệu đã chọn, protocol theo loại tổng quan và liên kết giữa các báo cáo |
 | `synthesis` | Pha 4 và phần gap của pha 5 | Làm rõ lúc gap đủ căn cứ, lúc không áp dụng và cách mở lại theo phiên bản corpus |
 | `hypothesis` | Nhánh tùy chọn trong pha 6 | Phân biệt `na` của hypothesis với readiness của thiết kế và phản biện |
 | `critique` | Pha 6 sau thiết kế sơ bộ | Phản biện đúng snapshot, quyết định xử lý và điều kiện chặn |
-| `handoff` | Trạng thái công bố và tiếp nhận sau pha 6 | Kiểm tra nơi lưu nội dung, hash, PM duyệt và cách ED đọc đúng gói |
+| `handoff` | Trạng thái công bố và tiếp nhận sau pha 6 | Kiểm tra nơi lưu nội dung, hash, PM duyệt và cách Design đọc đúng gói |
 
 Bảng ánh xạ là đặc tả nghiệp vụ. API pha, `MINIMUM`, quyền gọi tool theo pha, lịch sử Study Record, frontend và eval là các bên cần kiểm tra nếu đổi phase key hoặc ý nghĩa của chúng. [Khai báo pha trong mã](../packages/question/src/logos_question/phases.py) · [Hợp đồng frontend](question-stage-frontend-handoff.md).
 
 ## 5. Hợp đồng bàn giao và các kịch bản nghiệm thu
 
-Gói bàn giao chứa câu hỏi chính hoặc kết quả dừng, hypothesis `0..n`, thiết kế sơ bộ khi áp dụng, căn cứ và bằng chứng đối lập, exposure, phương án đã cân nhắc, ràng buộc DSW khi có, mức khẳng định tối đa, ethics, phản biện và giới hạn. Nội dung có schema version, snapshot bất biến, hash và lineage.
+Gói bàn giao chứa câu hỏi chính hoặc kết quả dừng, hypothesis `0..n`, thiết kế sơ bộ khi áp dụng, căn cứ và bằng chứng đối lập, exposure, phương án đã cân nhắc, ràng buộc Data Workspace khi có, mức khẳng định tối đa, ethics, phản biện và giới hạn. Nội dung có schema version, snapshot bất biến, hash và lineage.
 
-Gói HWS dùng [hợp đồng bàn giao chung](workspace-handoff-contract.md) để ghim nguồn, ghi phê duyệt và tiếp nhận. Đầu vào tác vụ `logos.design-input/1.0` được dựng từ gói đã duyệt, bản dữ liệu đã công bố và trường bổ sung do người dùng khai. Câu hỏi mở và kết quả dừng có thể được tiếp nhận như sản phẩm nghiên cứu. Chúng không đạt điều kiện đầu vào ED `/1.0` vì chuẩn yêu cầu ít nhất một hypothesis.
+Gói Question Workspace dùng [hợp đồng bàn giao chung](workspace-handoff-contract.md) để ghim nguồn, ghi phê duyệt và tiếp nhận. Đầu vào tác vụ `logos.design-input/1.0` được dựng từ gói đã duyệt, bản dữ liệu đã công bố và trường bổ sung do người dùng khai. Câu hỏi mở và kết quả dừng có thể được tiếp nhận như sản phẩm nghiên cứu. Chúng không đạt điều kiện đầu vào Design `/1.0` vì chuẩn yêu cầu ít nhất một hypothesis.
 
-Vòng đời đề xuất là **bản nháp → đủ điều kiện gửi duyệt → đã duyệt → ED đã nhận**. Phê duyệt gắn với snapshot. Bản thay đổi trọng yếu được rà và duyệt theo phiên bản mới. Kết quả dừng có thể lưu như thông tin và không kích hoạt thiết kế thử nghiệm. Tên đối tượng và đường nạp ED cần được kiểm chứng bằng fixture trước khi thay đổi hợp đồng hiện tại.
+Vòng đời đề xuất là **bản nháp → đủ điều kiện gửi duyệt → đã duyệt → Design đã nhận**. Phê duyệt gắn với snapshot. Bản thay đổi trọng yếu được rà và duyệt theo phiên bản mới. Kết quả dừng có thể lưu như thông tin và không kích hoạt thiết kế thử nghiệm. Tên đối tượng và đường nạp Design cần được kiểm chứng bằng fixture trước khi thay đổi hợp đồng hiện tại.
 
 | Kịch bản | Đường đi | Kết quả cần thấy |
 |---|---|---|
-| Câu hỏi có hypothesis | Câu hỏi tạm → đọc và tìm → tổng hợp → chọn câu hỏi → thiết kế và phản biện | Gói được duyệt có hypothesis, dự đoán, điều kiện phản bác và tập xác nhận có thể dùng. ED đọc đúng snapshot và hash. |
+| Câu hỏi có hypothesis | Câu hỏi tạm → đọc và tìm → tổng hợp → chọn câu hỏi → thiết kế và phản biện | Gói được duyệt có hypothesis, dự đoán, điều kiện phản bác và tập xác nhận có thể dùng. Design đọc đúng snapshot và hash. |
 | Câu hỏi mở | Tài liệu đã chọn → khám phá chủ đề → tổng hợp → chọn câu hỏi mở → thiết kế và phản biện | Hypothesis là `na`, `hypotheses: []`. Critic vẫn rà thiết kế. Design Workspace nhận câu hỏi và giới hạn để tham khảo. |
-| Dừng vì thiếu căn cứ | Bất kỳ lộ trình nào → xác định thiếu bằng chứng hoặc dữ liệu → người dùng ghi lý do dừng | Ghi căn cứ, phần thiếu và điều kiện mở lại. ED không khởi chạy thiết kế thử nghiệm. |
+| Dừng vì thiếu căn cứ | Bất kỳ lộ trình nào → xác định thiếu bằng chứng hoặc dữ liệu → người dùng ghi lý do dừng | Ghi căn cứ, phần thiếu và điều kiện mở lại. Design không khởi chạy thiết kế thử nghiệm. |
 
 ## 6. Phạm vi và mức kiểm chứng
 
-Phạm vi phương pháp phiên bản đầu gồm PDF, DOCX và tài liệu học thuật có cấu trúc do người dùng chọn hoặc tìm được từ nguồn public, cùng đọc, sàng lọc, tổng hợp, tạo câu hỏi, phát triển hypothesis và thiết kế sơ bộ. Phân tích xác nhận thuộc ED và các bước thực nghiệm tiếp theo. Quyền truy cập nguồn quyết định nội dung nào được trao cho Agent và nội dung nào được phép xuất sang gói.
+Phạm vi phương pháp phiên bản đầu gồm PDF, DOCX và tài liệu học thuật có cấu trúc do người dùng chọn hoặc tìm được từ nguồn public, cùng đọc, sàng lọc, tổng hợp, tạo câu hỏi, phát triển hypothesis và thiết kế sơ bộ. Phân tích xác nhận thuộc Design và các bước thực nghiệm tiếp theo. Quyền truy cập nguồn quyết định nội dung nào được trao cho Agent và nội dung nào được phép xuất sang gói.
 
-Đợt kiểm hợp đồng cần bao phủ tài liệu chưa truy cập, OCR thiếu trang, nhiều báo cáo cùng study, quote đúng chữ nhưng claim sai ngữ cảnh, bằng chứng mới bác gap, exposure, cập nhật DSW, thay đổi snapshot sau khi duyệt, gói không có hypothesis, Critic thiếu độc lập và ED đọc đúng gói. Bảng pha và kịch bản ở trên là tiêu chí đặc tả. Trạng thái runtime và kết quả live phải được báo cáo bằng bằng chứng thực thi riêng. Rubric hiện có nằm trong `plans/direction/question-workspace-criteria.md` ở workspace.
+Đợt kiểm hợp đồng cần bao phủ tài liệu chưa truy cập, OCR thiếu trang, nhiều báo cáo cùng study, quote đúng chữ nhưng claim sai ngữ cảnh, bằng chứng mới bác gap, exposure, cập nhật Data Workspace, thay đổi snapshot sau khi duyệt, gói không có hypothesis, Critic thiếu độc lập và Design đọc đúng gói. Bảng pha và kịch bản ở trên là tiêu chí đặc tả. Trạng thái runtime và kết quả live phải được báo cáo bằng bằng chứng thực thi riêng. Rubric hiện có nằm trong `plans/direction/question-workspace-criteria.md` ở workspace.
 
 | Mức kiểm | Kết quả tại thời điểm viết |
 |---|---|
 | Test lõi Question Workspace | 37 test hiện có của `test_handoff.py` và `test_phases.py` đạt. Phạm vi gồm tạo gói có hypothesis, không có hypothesis và kết quả dừng. |
-| Kiểm tra trực tiếp định dạng tại biên ED | Hai gói được tạo từ fixture HWS, một gói có hai hypothesis và một gói có `hypotheses: []`, đều hợp lệ theo schema HWS. Cả hai bị từ chối khi dùng trực tiếp làm đầu vào `HypothesisSet` của ED. |
-| Vòng đời phê duyệt và tiếp nhận | Chưa kiểm đường thực tế từ snapshot đã duyệt đến ED. Cần quyết định hợp đồng đọc snapshot hoặc lớp chuyển đổi, rồi chạy test tích hợp cho câu hỏi mở, thay đổi sau phê duyệt và kết quả dừng. |
+| Kiểm tra trực tiếp định dạng tại biên Design | Hai gói được tạo từ fixture Question Workspace, một gói có hai hypothesis và một gói có `hypotheses: []`, đều hợp lệ theo schema Question Workspace. Cả hai bị từ chối khi dùng trực tiếp làm đầu vào `HypothesisSet` của Design. |
+| Vòng đời phê duyệt và tiếp nhận | Chưa kiểm đường thực tế từ snapshot đã duyệt đến Design. Cần quyết định hợp đồng đọc snapshot hoặc lớp chuyển đổi, rồi chạy test tích hợp cho câu hỏi mở, thay đổi sau phê duyệt và kết quả dừng. |
 | Chất lượng thực hiện phương pháp | Chưa benchmark R0–R6 hoặc chạy live theo đặc tả này. |
 
-[Test handoff của HWS](../packages/question/tests/test_handoff.py) · [ED Workspace đọc bàn giao của HWS](../services/management/src/management/workspace/design/intake.py).
+[Test handoff của Question Workspace](../packages/question/tests/test_handoff.py) · [Design Workspace đọc bàn giao của Question Workspace](../services/management/src/management/workspace/design/intake.py).

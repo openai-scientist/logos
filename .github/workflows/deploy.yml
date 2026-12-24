@@ -1,6 +1,6 @@
 name: Deploy
 
-# Runs after CI passes on main: builds the Platform and engine images, pushes them to Docker Hub
+# Runs after CI passes on main: builds the Platform and writing images, pushes them to Docker Hub
 # and asks Dokploy to redeploy the stack (deploy/docker-compose.prod.yml), which pulls them.
 on:
   workflow_run:
@@ -29,19 +29,8 @@ jobs:
         include:
           - image: capstone-be
             dockerfile: services/management/Dockerfile
-          - image: capstone-hypothesis
-            dockerfile: stages/hypothesis/Dockerfile
-          - image: capstone-oversight
-            dockerfile: services/oversight/Dockerfile
           - image: capstone-writing
             dockerfile: stages/writing/Dockerfile
-          - image: capstone-runner
-            dockerfile: services/runner/Dockerfile
-          # The runner's sandbox (deploy/runner/docker-compose.runner.yml pulls them by SHA tag).
-          - image: capstone-sandbox
-            dockerfile: services/runner/sandbox/Dockerfile
-          - image: capstone-sandboxd
-            dockerfile: services/runner/sandboxd/Dockerfile
     steps:
       - name: Check out the commit CI passed
         uses: actions/checkout@v4

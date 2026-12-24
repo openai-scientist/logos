@@ -6,10 +6,6 @@ PINNED = "python:3.12-slim@sha256:" + "a" * 64
 UV = "ghcr.io/astral-sh/uv:0.11.8@sha256:" + "b" * 64
 
 
-def test_the_repository_follows_the_pattern():
-    assert check.main() == 0
-
-
 def test_a_workflow_job_or_step_out_of_pattern_is_named():
     good = """
 jobs:

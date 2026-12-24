@@ -3,32 +3,14 @@
 [importlinter]
 root_packages =
     management
-    logos_hypothesis
     logos_dataset
-    logos_writing
-    logos_oversight
     logos_contract
-    logos_engine
-    logos_tables
     logos_analysis
-    logos_discovery
-    logos_connectors
-    logos_recompute
     logos_agent
-    logos_exec
     logos_data
     logos_question
     logos_design
     logos_execution
-
-[importlinter:contract:projects-independent]
-name = Services and stages never import each other (they talk over HTTP)
-type = independence
-modules =
-    management
-    logos_hypothesis
-    logos_writing
-    logos_oversight
 
 ; The shared data core is a leaf of the Dataset Workspace's core: it never reaches back.
 [importlinter:contract:data-is-shared-core]
@@ -38,10 +20,7 @@ source_modules =
     logos_data
 forbidden_modules =
     management
-    logos_hypothesis
     logos_dataset
-    logos_writing
-    logos_oversight
 
 ; The Dataset Workspace's core is a library that management imports, on the shared data core; it
 ; reaches no service, no stage and no old package.
@@ -52,12 +31,7 @@ source_modules =
     logos_dataset
 forbidden_modules =
     management
-    logos_hypothesis
-    logos_writing
-    logos_oversight
-    logos_engine
     logos_contract
-    logos_tables
 
 [importlinter:contract:contract-is-a-leaf]
 name = The contract package imports no service or stage
@@ -66,92 +40,18 @@ source_modules =
     logos_contract
 forbidden_modules =
     management
-    logos_hypothesis
     logos_dataset
-    logos_writing
-    logos_oversight
-
-[importlinter:contract:engine-is-a-leaf]
-name = The engine skeleton imports no service or stage
-type = forbidden
-source_modules =
-    logos_engine
-forbidden_modules =
-    management
-    logos_hypothesis
-    logos_dataset
-    logos_writing
-    logos_oversight
-
-[importlinter:contract:tables-is-a-leaf]
-name = The tables package imports no service, stage or engine skeleton
-type = forbidden
-source_modules =
-    logos_tables
-forbidden_modules =
-    management
-    logos_hypothesis
-    logos_dataset
-    logos_oversight
-    logos_engine
-
-; Discovery may import the engine skeleton; the connector core must reach no further than the
-; contract.
-[importlinter:contract:discovery-is-a-leaf]
-name = The discovery package imports no service or stage
-type = forbidden
-source_modules =
-    logos_discovery
-forbidden_modules =
-    management
-    logos_hypothesis
-    logos_dataset
-    logos_writing
-    logos_oversight
-
-[importlinter:contract:connectors-is-a-leaf]
-name = The connector core imports no service, stage or engine skeleton
-type = forbidden
-source_modules =
-    logos_connectors
-forbidden_modules =
-    management
-    logos_hypothesis
-    logos_dataset
-    logos_writing
-    logos_oversight
-    logos_engine
 
 [importlinter:contract:analysis-is-a-leaf]
-name = The analysis package imports no service, stage or engine skeleton
+name = The analysis package imports no service or stage
 type = forbidden
 source_modules =
     logos_analysis
 forbidden_modules =
     management
-    logos_hypothesis
     logos_dataset
-    logos_oversight
-    logos_engine
 
-[importlinter:contract:recompute-is-independent]
-name = The recompute package imports no other package of the workspace, so it shares no code with the pipeline
-type = forbidden
-source_modules =
-    logos_recompute
-forbidden_modules =
-    management
-    logos_hypothesis
-    logos_dataset
-    logos_writing
-    logos_oversight
-    logos_contract
-    logos_engine
-    logos_tables
-    logos_analysis
-
-; The new agent core depends on no old package (old -> new only): the engine may import it
-; (logos_engine.redact re-exports it), never the other way.
+; The agent core depends on no other package.
 [importlinter:contract:agent-is-new-core]
 name = The agent core imports no service, stage or old package
 type = forbidden
@@ -159,36 +59,8 @@ source_modules =
     logos_agent
 forbidden_modules =
     management
-    logos_hypothesis
     logos_dataset
-    logos_writing
-    logos_oversight
-    logos_engine
     logos_contract
-    logos_tables
-
-; The execution core is new: it imports no old package and nothing that knows outcomes or the
-; seal (logos_data); only logos_agent, for the one rule of what may leave (CellDisclosure). Old
-; packages may import it, never the other way.
-[importlinter:contract:exec-is-new-core]
-name = The execution core imports no service, stage or old package, and not the data package
-type = forbidden
-source_modules =
-    logos_exec
-forbidden_modules =
-    management
-    logos_hypothesis
-    logos_dataset
-    logos_writing
-    logos_oversight
-    logos_engine
-    logos_contract
-    logos_tables
-    logos_analysis
-    logos_discovery
-    logos_connectors
-    logos_recompute
-    logos_data
 
 ; The question stage reads the data Workspace through the shared data core (``logos_data.reads``),
 ; never through the data Workspace's own core: no stage depends on another stage's internals.
@@ -200,8 +72,6 @@ source_modules =
 forbidden_modules =
     management
     logos_dataset
-    logos_hypothesis
-    logos_writing
 
 ; A kind of Workspace never reaches into another kind's package. The question
 ; Workspace reads the data Workspace through its handoff package and the kind registry.
@@ -217,41 +87,26 @@ allow_indirect_imports = True
 ; The experiment design core is pure: the same inputs give the same Protocol. It reads the data
 ; stage's handoff as plain facts the platform hands it, never the data package itself.
 [importlinter:contract:design-is-a-leaf]
-name = The experiment design core imports no service, stage or other package
+name = The experiment design core imports no service or stage, and only the shared data core
 type = forbidden
 source_modules =
     logos_design
 forbidden_modules =
     management
-    logos_hypothesis
     logos_dataset
-    logos_writing
-    logos_oversight
-    logos_engine
     logos_contract
-    logos_tables
     logos_analysis
-    logos_discovery
-    logos_connectors
-    logos_recompute
     logos_agent
-    logos_exec
-    logos_data
 
 ; The Execution core is pure like the design core it reads: it runs nothing and reads no
 ; database, so a result is computed the same way from the same frozen files.
 [importlinter:contract:execution-is-a-leaf]
-name = The Execution core imports no service, stage or the old pipeline's packages
+name = The Execution core imports no service, stage or contract package
 type = forbidden
 source_modules =
     logos_execution
 forbidden_modules =
     management
-    logos_hypothesis
     logos_dataset
-    logos_writing
-    logos_oversight
-    logos_engine
     logos_contract
-    logos_tables
     logos_question
