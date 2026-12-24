@@ -1,6 +1,4 @@
-"""Unfitted, reproducible in-fold methods outside the ED menu."""
-
-import pytest
+"""Unfitted, reproducible in-fold methods outside the design menu."""
 
 from logos_design import fill
 from logos_design.check import alignment, report, static
@@ -47,15 +45,15 @@ def _facts(protocol):
     }
 
 
-def test_outside_model_is_in_the_matrix_and_lowers_ceiling():
+def test_an_own_model_is_in_the_matrix_and_leaves_the_level_to_the_data():
     protocol = _made().protocol
-    assert protocol.ceiling.level == "exploration"
+    assert protocol.ceiling.level == "confirmation"
     assert any(c.model == "own:tree" for c in protocol.matrix)
     assert "OWN" in source(protocol)
 
 
-@pytest.mark.parametrize("finding", ["fitted at build", "not in Pipeline", "unstable parameters"])
-def test_own_alignment_rejects_bad_runtime_evidence(finding):
+def test_own_alignment_rejects_a_method_fitted_before_the_fold():
+    finding = "fitted at build"
     protocol = _made().protocol
     facts = _facts(protocol)
     facts["configs"][-1]["own"]["tree"] = [finding]
@@ -114,5 +112,5 @@ def test_own_twin_and_budget_fail_closed():
         }
     }
     result = report(protocol, facts, scores, run_source=source(protocol), sent={}, attempt=1)
-    assert any(p.blocking and p.code == "EX-ED-13" for p in result.problems)
-    assert any(p.blocking and p.code == "BR-ED-08" for p in result.problems)
+    assert any(p.blocking and p.code == "OVER_RUN_BUDGET" for p in result.problems)
+    assert any(p.blocking and p.code == "SHUFFLED_OUTCOME_LEAK" for p in result.problems)

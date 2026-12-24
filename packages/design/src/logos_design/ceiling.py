@@ -1,9 +1,12 @@
-"""Which inputs a design may pin, and the highest level it may claim (BR-ED-01, BR-ED-02).
+"""Which inputs a design may pin, and the highest level it may claim.
 
-The ceiling is the lowest of three: the data stage's readiness for the columns the design uses
-(a column a limitation scopes lower counts), the look record (a confirmation runs only on rows
-where the main relation was never looked at) and the sealed part (whole and not yet held by
-another locked confirmation)."""
+The ceiling is the lowest of three: the data stage's readiness, the look record (a confirmation
+runs only on rows where the main relation was never looked at) and the sealed part (whole and not
+yet held by another locked confirmation). When rows were sealed, only they can confirm: a blind
+analysis on every row would read them too, so it never replaces a sealed part that was read or is
+held. It stays for data with no sealed rows, when the question came first and no look covered the
+main relation: the plan is then fixed before anyone knows the answer it tests. A limitation
+of the data weakens a claim and does not lower it: it is a condition the conclusion states."""
 
 from __future__ import annotations
 
@@ -12,44 +15,46 @@ from collections.abc import Iterable
 from logos_design.model import Ceiling, DataFacts, QuestionFacts
 from logos_design.problems import DesignError
 
-#: The data handoff schema versions this core reads (EX-ED-02).
+#: The data handoff schema versions this core reads.
 HANDOFF_VERSIONS = ("1.2", "1.3")  # 1.3 adds the limitations of the data version
 OFFICIAL = ("approved", "committed")
-_RANK = {"exploration": 0, "analysis": 1, "confirmation": 2}
+#: How the outcome is scored: a choice of the analysis the handoff lists with the limitations.
+CLASS_METRIC = "class_outcome_metric"
 
 
 def check_pinnable(question: QuestionFacts, data: DataFacts) -> None:
-    """Refuse inputs that are not official (EX-ED-01) or a handoff this core cannot read
-    (EX-ED-02)."""
+    """Refuse inputs that are not official or a handoff this core cannot read."""
     if not question.external and question.status not in OFFICIAL:
         raise DesignError(
-            "EX-ED-01",
+            "INPUT_NOT_OFFICIAL",
             f"The question is {question.status}: only an approved or committed question can be "
             "designed. Ask the Project Manager to approve it first.",
         )
     if not data.published:
         raise DesignError(
-            "EX-ED-01",
+            "INPUT_NOT_OFFICIAL",
             "The data stage has not published a version from its cleaning recipe yet: only a "
             "published handoff can be designed on.",
         )
     if data.handoff_schema_version not in HANDOFF_VERSIONS:
         raise DesignError(
-            "EX-ED-02",
+            "VERSION_NOT_SUPPORTED",
             f"The data handoff has schema {data.handoff_schema_version}; this design reads "
             f"{', '.join(HANDOFF_VERSIONS)}.",
         )
 
 
-def data_level(data: DataFacts, columns: Iterable[str]) -> str:
-    """The data stage's level for these columns: the handoff's level, lowered by any column a
-    limitation scopes lower."""
-    level = data.readiness
-    for name in columns:
-        column = data.column(name)
-        if column is not None and _RANK[column.level] < _RANK[level]:
-            level = column.level
-    return level
+def conditions(data: DataFacts, columns: Iterable[str]) -> list[str]:
+    """What a conclusion on these columns takes as given: each limitation of the data version on
+    the whole table or on one of them."""
+    used = set(columns)
+    return list(
+        dict.fromkeys(
+            x.text
+            for x in data.limitations
+            if x.kind != CLASS_METRIC and (not x.columns or used & set(x.columns))
+        )
+    )
 
 
 def _looked(
@@ -82,16 +87,34 @@ def ceiling(
 ) -> Ceiling:
     """The highest level of a design using ``used`` columns whose main relation runs from
     ``exposures`` (the compared columns; none for a prediction, whose relation is to every
-    column) to ``outcome``."""
+    column) to ``outcome``, with the conditions its conclusion states."""
+    found = _ceiling(
+        question,
+        data,
+        outcome=outcome,
+        exposures=exposures,
+        sealed_held_by_other=sealed_held_by_other,
+    )
+    return found.model_copy(update={"conditions": conditions(data, used)})
+
+
+def _ceiling(
+    question: QuestionFacts,
+    data: DataFacts,
+    *,
+    outcome: str | None,
+    exposures: Iterable[str],
+    sealed_held_by_other: bool,
+) -> Ceiling:
     reasons: list[str] = []
-    used = list(used)
     exposed = {c for c in exposures if c}
-    level = data_level(data, used)
-    if level != "confirmation":
+    if data.readiness != "confirmation":
         reasons.append(
-            f"The data stage holds the columns used at {level}: a confirmation needs the data "
-            "at confirmation."
+            f"The data stage holds this version at {data.readiness}: a confirmation needs the "
+            "data at confirmation."
         )
+        # what the data stage still needs, so the design neither waits blind nor asks again
+        reasons += [f"Not met for a confirmation: {c.name}: {c.why}." for c in data.unmet]
         return Ceiling(level="exploration", basis=None, reasons=reasons)
     if data.rows < 1:
         reasons.append("The data has no rows.")
@@ -99,18 +122,33 @@ def ceiling(
 
     sealed = data.sealed
     if sealed is not None and sealed.rows > 0:
+        relation = _looked(data, outcome, exposed, ("sealed", "all"))
         if sealed.spent:
-            reasons.append("The sealed rows were already opened (EX-ED-07).")
+            reasons.append(
+                data.sealed_seen()
+                + (
+                    " The main relation was among what was read."
+                    if relation
+                    else " No look is recorded on the main relation, but rows whose outcome was "
+                    "read are not unseen for another relation."
+                )
+                + " A confirmation needs new rows."
+            )
         elif sealed_held_by_other:
             reasons.append(
-                "Another locked design already holds the sealed rows for its confirmation "
-                "(EX-ED-17)."
+                "Another locked design already holds the sealed rows for its confirmation, and a "
+                "blind analysis on every row would read them too."
             )
-        elif _looked(data, outcome, exposed, ("sealed", "all")):
-            reasons.append("The main relation was looked at on the sealed rows (EX-ED-06).")
+        elif relation:
+            reasons.append("The main relation was looked at on the sealed rows.")
         else:
             reasons.append("The sealed rows are whole: the confirmation runs once on them.")
+            if data.sealed_seen():
+                reasons.append(
+                    "Looks that reached the sealed rows are recorded, none on the main relation."
+                )
             return Ceiling(level="confirmation", basis="sealed_part", reasons=reasons)
+        return Ceiling(level="exploration", basis=None, reasons=reasons)
     if question.looked == "after":
         reasons.append(
             "The question was formed after looking at the data: it can be confirmed only on rows "
@@ -119,8 +157,7 @@ def ceiling(
         return Ceiling(level="exploration", basis=None, reasons=reasons)
     if _looked(data, outcome, exposed, ("all", "exploration", "sealed")):
         reasons.append(
-            "The main relation was already looked at on these rows (EX-ED-06): only an "
-            "exploration is left."
+            "The main relation was already looked at on these rows: only an exploration is left."
         )
         return Ceiling(level="exploration", basis=None, reasons=reasons)
     if question.looked == "unknown":

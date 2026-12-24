@@ -1,4 +1,4 @@
-"""Step 5 written out before any result: how every result the rule can meet will be read (the
+"""The rule step written out before any result: how every result the rule can meet will be read (the
 inference criteria of a preregistration, Center for Open Science template; Lakens 2022 on
 minimum-effect and equivalence tests), the figures the report will show, and how a hypothesis is
 read with the others of its family (Rubin 2021: disjunction, conjunction and individual testing;
@@ -21,7 +21,7 @@ from logos_design.model import (
     Rival,
     Rule,
 )
-from logos_design.rules import TEXTS
+from logos_design.rules import text_of
 from logos_design.standard import Standard
 
 #: The conclusions a rule template can reach, in the order a reader meets them.
@@ -65,6 +65,22 @@ _FITS: dict[str, dict[str, str]] = {
         "worse": "not_settled",
         "inconclusive": "not_settled",
     },
+    # short of the size that matters on one side, whatever the side of zero: a rule's inconclusive
+    # result may still answer it (``_ONE_SIDE``)
+    "short_better": {
+        "better_meaningful": "against",
+        "better_size_unclear": "not_settled",
+        "equivalent": "fits",
+        "worse": "fits",
+        "inconclusive": "not_settled",
+    },
+    "short_worse": {
+        "better_meaningful": "fits",
+        "better_size_unclear": "fits",
+        "equivalent": "fits",
+        "worse": "not_settled",
+        "inconclusive": "not_settled",
+    },
     "worse": {
         "better_meaningful": "against",
         "better_size_unclear": "against",
@@ -75,11 +91,14 @@ _FITS: dict[str, dict[str, str]] = {
 }
 
 
-def _predicts(question: QuestionFacts, rule: Rule) -> str:
+def predicts(question: QuestionFacts, rule: Rule) -> str:
     """Which side of the rule the hypothesis expects the comparison to land on."""
     direction = (question.hypothesis or {}).get("direction")
     if direction == "no_difference":
         return "none"
+    if direction in ("below_size", "above_minus_size"):
+        up = direction == "below_size"
+        return "short_better" if up == rule.higher_is_better else "short_worse"
     if question.question_type == "ablation":
         return "worse"
     if question.question_type == "compare_groups":
@@ -91,7 +110,18 @@ def _predicts(question: QuestionFacts, rule: Rule) -> str:
         return "either"
     if direction == "differ":
         return "either"
+    if direction == "decrease" and rule.higher_is_better:
+        # a model predicted to score below its reference, on a measure where more is better
+        return "worse"
     return "better"
+
+
+def _when(rule: Rule, text: str) -> str:
+    """A condition written for models, as it reads of two groups of rows."""
+    if not rule.groups:
+        return text
+    up, down = ("higher", "lower") if rule.higher_is_better else ("lower", "higher")
+    return text.replace("better", up).replace("worse", down)
 
 
 def readings(
@@ -113,24 +143,46 @@ def readings(
     when, say, extra = table.get("when", {}), table.get("say", {}), table.get("extra", {})
     if not when:
         return []
-    fits = _FITS[_predicts(question, rule)]
+    side = predicts(question, rule)
+    fits = _FITS[side]
     sesoi = f"{rule.sesoi:g}" if rule.sesoi is not None else ""
     target = f"{rule.target:g}" if rule.target is not None else ""
     lead = level == "exploration"
     found: list[Reading] = []
+    if side.startswith("short") and rule.sesoi is not None:
+        below = (question.hypothesis or {}).get("direction") == "below_size"
+        limit, way, back = (sesoi, "below", "above") if below else (f"-{sesoi}", "above", "below")
+        for name, said, when_text in (
+            ("fits", "fits", f"The whole 95% interval lies {way} {limit}, whatever the rows below"),
+            ("against", "against", f"The whole 95% interval lies {back} {limit}"),
+        ):
+            found.append(
+                Reading(
+                    id=f"one_side_{name}",
+                    when=when_text,
+                    conclusion=f"The difference is {way if name == 'fits' else back} {limit}",
+                    hypothesis=said,  # type: ignore[arg-type]
+                    say=("As a lead only: " if lead else "")
+                    + f"The difference of {compared} against {reference} is "
+                    f"{way if name == 'fits' else back} {limit}.",
+                )
+            )
     for c in _CONCLUSIONS.get(rule.template, ()):
         key = c
         if rule.template == "comparison_min_effect_equivalence" and f"{c}_margin" in when:
             key = f"{c}_margin"
-        sentence = say[c].format(compared=compared, reference=reference)
+        words = say.get(f"{c}_groups", say[c]) if rule.groups else say[c]
+        if rule.groups and not rule.higher_is_better:
+            words = words.replace(*(("lower", "higher") if c == "worse" else ("higher", "lower")))
+        sentence = words.format(compared=compared, reference=reference)
         if lead and c not in ("screen_only",):
             sentence = f"As a lead only: {sentence}"
         comparison = rule.template.startswith("comparison")
         found.append(
             Reading(
                 id=c,
-                when=when[key].format(sesoi=sesoi, target=target),
-                conclusion=TEXTS[c],
+                when=_when(rule, when[key]).format(sesoi=sesoi, target=target),
+                conclusion=text_of(rule, c),
                 hypothesis=fits.get(c, "not_settled") if comparison else "no_test",  # type: ignore[arg-type]
                 say=sentence,
             )
@@ -154,6 +206,8 @@ def readings(
     if comparison and diagnosis is not None:
         if diagnosis.method == "pending":
             add("power_pending", "The interval crosses zero")
+        elif diagnosis.method == "twin_folds":
+            add("not_estimated", "The interval crosses zero")
         elif diagnosis.adequate is False and diagnosis.power_at_sesoi is not None:
             add("low_power", "The interval crosses zero", power=f"{diagnosis.power_at_sesoi:.0%}")
     kept = [f for f in forks if f.kept]

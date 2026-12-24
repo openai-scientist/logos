@@ -1,4 +1,4 @@
-"""The outputs of the nine steps (ed-1.2): each is built by code from the inputs and decisions."""
+"""The outputs of the design steps: each is built by code from the inputs and decisions."""
 
 from __future__ import annotations
 
@@ -16,20 +16,12 @@ from fixtures import (
 from logos_design import diagnosis, fill
 from logos_design.fill import Aggregates
 from logos_design.model import DataLimit, ForkOff, Intercurrent
-from logos_design.standard import load
 
 AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
 
 
 def _gpa(**changes):
     return fill(gpa_question(), gpa_data(), gpa_decisions(**changes), aggregates=AGG)
-
-
-def test_old_standard_has_no_nine_step_parts_and_keeps_its_hash_shape():
-    filled = fill(gpa_question(), gpa_data(), gpa_decisions(), standard=load("ed-1.1"))
-    dumped = filled.protocol.model_dump(mode="json")
-    for key in ("estimand", "variables", "strategy", "if_then", "diagnosis", "forks", "rivals"):
-        assert key not in dumped
 
 
 def test_the_estimand_names_population_contrast_summary_and_the_outcome_event():
@@ -100,11 +92,13 @@ def test_the_analytic_diagnosis_matches_the_normal_formula():
 
 
 def test_low_power_is_a_warning_never_a_block():
-    found = [p for p in _gpa().problems if p.code == "EX-ED-29"]
+    found = [p for p in _gpa().problems if p.code == "POWER_TOO_LOW"]
     assert found and not found[0].blocking
 
 
-def test_a_comparison_of_models_waits_for_the_twin_then_reads_its_folds():
+def test_a_comparison_of_models_waits_for_the_dry_run_then_reads_its_folds_or_its_rehearsal():
+    from logos_design.fill import diagnosis_of
+
     plain = fill(bank_question(), bank_data(), bank_decisions()).protocol
     assert plain.diagnosis is not None and plain.diagnosis.method == "pending"
     ids = [c.id for c in plain.matrix]
@@ -119,10 +113,14 @@ def test_a_comparison_of_models_waits_for_the_twin_then_reads_its_folds():
         ]
         for i, cid in enumerate(ids)
     }
-    d = fill(bank_question(), bank_data(), bank_decisions(), twin=twin).protocol.diagnosis
-    assert d is not None and d.method == "twin_folds"
-    assert d.se is not None and d.se > 0 and d.detectable is not None
-    assert d.inputs["folds_read"] == 5
+    assert plain.validation.sealed
+    assert diagnosis_of(plain, twin).method == "pending"  # the twin's folds give no power
+    noise = {"se": {"C2-C1": 0.004}, "rows": 100, "sealed_rows": 100, "ordered": False}
+    d = diagnosis_of(plain, twin, rehearsal=noise)
+    assert d.method == "sealed_rehearsal" and d.se == 0.004 and d.detectable is not None
+    explored = bank_decisions(level="exploration")
+    e = fill(bank_question(), bank_data(), explored, twin=twin).protocol.diagnosis
+    assert e.method == "twin_folds" and e.power_at_sesoi is None and e.inputs["folds_read"] == 5
 
 
 def test_fold_differences_skip_a_configuration_without_two_folds():
@@ -205,3 +203,24 @@ def test_a_limit_with_no_predictor_to_drop_stays_a_limitation_and_is_no_fork():
     assert not [f for f in filled.protocol.forks if f.id.startswith("limit:")]
     assert filled.protocol.strategy is not None
     assert {x.id for x in filled.protocol.strategy.limitations} == {"L1", "L2"}
+
+
+def test_a_limit_on_the_groups_own_column_asks_for_no_comparison_without_it():
+    data = gpa_data(
+        limitations=[DataLimit(id="L1", kind="finding", text="Rounded hours", columns=["gio_lam"])]
+    )
+    filled = fill(gpa_question(), data, gpa_decisions(), aggregates=AGG)
+    assert "limit:L1" not in {f.id for f in filled.protocol.forks}
+
+
+def test_a_look_at_the_exploration_rows_leaves_the_plan_standing():
+    from logos_design.check import content_hash, plan_hash
+    from logos_design.model import LookFact
+
+    def hashes(looks):
+        p = fill(gpa_question(), gpa_data(looks=looks), gpa_decisions(), aggregates=AGG).protocol
+        return content_hash(p), plan_hash(p, "x")
+
+    none = hashes([])
+    assert hashes([LookFact(columns=["nganh"], part="exploration")]) == none
+    assert hashes([LookFact(columns=["nganh"], part="all")]) != none

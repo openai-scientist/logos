@@ -1,7 +1,6 @@
-"""Step B5 read by code: the plan the sandbox runs, the static check of the run function, the
-check that what it built is what the Protocol says (BR-ED-17, EX-ED-24), the leakage checklist on
-the fitted pipeline (BR-ED-08, Kapoor & Narayanan 2023) and the estimate of Execution's time
-(EX-ED-13).
+"""The dry run read by code: the plan the sandbox runs, the static check of the run function, the
+check that what it built is what the Protocol says, the leakage checklist on
+the fitted pipeline (Kapoor & Narayanan 2023) and the estimate of Execution's time.
 
 The sandbox runs the platform's harness and scorer (``sandbox/``) on one split of the development
 rows with the outcome shuffled, so the dry run sees no result. What comes back is counts, names,
@@ -25,7 +24,7 @@ from logos_design.standard import Standard, standard_of
 
 SANDBOX_FILES = ("harness.py", "score.py")
 #: Modules a run function may not import: they reach the disk, the network, the process or the
-#: scorer (EX-ED-24: a run function that reads the table or computes its own metrics).
+#: scorer (a run function that reads the table or computes its own metrics).
 FORBIDDEN_MODULES = (
     "os",
     "sys",
@@ -47,7 +46,7 @@ FORBIDDEN_MODULES = (
     "sklearn.metrics",
     "scipy.stats",
 )
-FORBIDDEN_NAMES = ("open", "eval", "exec", "compile", "__import__", "globals", "locals", "input")
+FORBIDDEN_NAMES = own.OUTSIDE
 FORBIDDEN_ATTRIBUTES = re.compile(
     r"^(read_\w+|to_(csv|parquet|pickle|json|excel)|_getframe|f_back)$"
 )
@@ -76,12 +75,23 @@ def sha256(data: bytes | str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _facts(protocol: Protocol) -> dict:
+    """The data facts a plan stands on. A look kept to the exploration rows changes nothing of
+    the plan, so it leaves the dry run and the critique standing; a look past them does not."""
+    facts = protocol.data.model_dump(mode="json")
+    facts["looks"] = [x for x in facts["looks"] if x["part"] != "exploration"]
+    return facts
+
+
 def content_hash(protocol: Protocol) -> str:
     """What a reader of the plan reads: every part but the researcher's statement, the dry run's
     result, the critique and the limits its answers add. The agents' reviews and the critic's
     checks hold for this hash, so a fix in a part the dry run does not run (the family, the
     missing-data part, a reading) still counts as a change of the plan."""
     body = protocol.model_dump(mode="json", exclude={"statement", "dry_run", "critique", "limits"})
+    body["data"] = _facts(protocol)
+    if body.get("strategy"):  # the same looks, in words
+        body["strategy"].pop("looks", None)
     return sha256(json.dumps(body, sort_keys=True, separators=(",", ":")))
 
 
@@ -94,7 +104,7 @@ def plan_hash(protocol: Protocol, run_sha: str) -> str:
     body = {
         "plan": plan(protocol),
         "columns": columns(protocol),
-        "data": protocol.data.model_dump(mode="json"),
+        "data": _facts(protocol),
         "standard": protocol.standard,
         "outcome": protocol.decisions.outcome,
         "sensitivity": protocol.analysis.sensitivity,
@@ -121,14 +131,14 @@ def splits_total(protocol: Protocol) -> int:
     return 1
 
 
-#: The question types whose dry run reads one whole repeat of the folds: the diagnosis of step 6
-#: reads the noise of the comparison from it.
+#: The question types whose dry run reads one whole repeat of the folds: the diagnosis of the power
+#: step reads the noise of the comparison from it.
 DIAGNOSED = ("predict", "compare_methods", "ablation", "forecast")
 
 
 def twin_splits(protocol: Protocol) -> int:
     """How many splits the dry run runs: one repeat of the folds (or every origin) for a
-    comparison of models under a nine-step standard, else one."""
+    comparison of models, else one."""
     if protocol.question_type not in DIAGNOSED or protocol.diagnosis is None:
         return 1
     v = protocol.validation
@@ -145,6 +155,8 @@ def columns(protocol: Protocol) -> list[str]:
     if protocol.decisions.groups is not None:
         found += [f.column for f in protocol.decisions.groups.a + protocol.decisions.groups.b]
     found += protocol.adjust_for
+    for written in own.estimators(protocol.decisions):
+        found += written.columns
     return list(dict.fromkeys(c for c in found if c))
 
 
@@ -191,7 +203,24 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         "metrics": metrics,
         "groups": groups,
         "adjust_for": list(protocol.adjust_for),
+        **(
+            {"fill_covariates": True}
+            if protocol.adjust_for
+            and protocol.missing is not None
+            and protocol.missing.primary != "complete_case"
+            else {}
+        ),
         "alpha": s.alpha,
+        # the size at which the methods written for the study are rehearsed
+        **({"sealed_rows": protocol.data.sealed.rows} if dry and protocol.data.sealed else {}),
+        **(
+            {"own_estimator": own.sent(written)}
+            if (written := own.estimator(protocol.decisions)) is not None
+            else {}
+        ),
+        # rehearsed with the main one; Execution runs each as a check of its own
+        **({"beside": [own.sent(m) for m in others]}
+           if dry and (others := own.beside(protocol.decisions)) else {}),  # fmt: skip
     }
 
 
@@ -200,13 +229,13 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
 
 def static(source: str, *, declared_methods: bool = False) -> list[Problem]:
     """What the text of a run function may not do: read files or the process, import the
-    metrics, or lack ``build`` (EX-ED-24)."""
+    metrics, or lack ``build``."""
     try:
         tree = ast.parse(source)
     except SyntaxError as error:
         return [
             Problem(
-                code="EX-ED-24",
+                code="RUN_FUNCTION_MISMATCH",
                 field="run_function",
                 message=f"The run function is not valid Python (line {error.lineno}).",
             )
@@ -216,7 +245,7 @@ def static(source: str, *, declared_methods: bool = False) -> list[Problem]:
     def refuse(what: str, line: int) -> None:
         problems.append(
             Problem(
-                code="EX-ED-24",
+                code="RUN_FUNCTION_MISMATCH",
                 field="run_function",
                 message=f"Line {line}: the run function may not use {what}. It builds the models "
                 "only; the platform reads the data and scores the predictions.",
@@ -241,7 +270,7 @@ def static(source: str, *, declared_methods: bool = False) -> list[Problem]:
     if not any(isinstance(n, ast.FunctionDef) and n.name == "build" for n in tree.body):
         problems.append(
             Problem(
-                code="EX-ED-24",
+                code="RUN_FUNCTION_MISMATCH",
                 field="run_function",
                 message="The run function must define build(config_id, seed).",
             )
@@ -272,7 +301,11 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
 
     def wrong(config_id: str, message: str) -> None:
         problems.append(
-            Problem(code="EX-ED-24", field=f"matrix.{config_id}", message=f"{config_id}: {message}")
+            Problem(
+                code="RUN_FUNCTION_MISMATCH",
+                field=f"matrix.{config_id}",
+                message=f"{config_id}: {message}",
+            )
         )
 
     for config in protocol.matrix:
@@ -306,7 +339,7 @@ def alignment(protocol: Protocol, facts: dict[str, Any], standard: Standard) -> 
             wrong(
                 config.id,
                 "build() returned an estimator already fitted: it may have learned outside the "
-                "training fold (BR-ED-08).",
+                "training fold.",
             )
         pattern = standard.model_class(model)
         if pattern and not _has(structure, pattern):
@@ -561,7 +594,7 @@ def report(
             rows=0,
             problems=[
                 Finding(
-                    code="EX-ED-12",
+                    code="DRY_RUN_FAILED",
                     field="dry_run",
                     message=failure or "The sandbox wrote nothing.",
                 )
@@ -575,7 +608,7 @@ def report(
         where = load_error.get("where") or {}
         problems.append(
             Problem(
-                code="EX-ED-12",
+                code="DRY_RUN_FAILED",
                 field="run_function",
                 message=f"The run function did not load: {load_error['error']}"
                 + (f" at line {where['line']}" if where.get("line") else "")
@@ -607,7 +640,7 @@ def report(
         if not ok:
             problems.append(
                 Problem(
-                    code="EX-ED-12",
+                    code="DRY_RUN_FAILED",
                     field=f"matrix.{record['id']}",
                     message=f"{record['id']} failed in the dry run: "
                     + ((error or {}).get("error") or "; ".join(schema))
@@ -622,10 +655,12 @@ def report(
         if not est.get("finite"):
             problems.append(
                 Problem(
-                    code="EX-ED-12",
-                    field="analysis",
-                    message="The platform's method gave no finite estimate on the rows: check "
-                    "that both groups have rows with the outcome.",
+                    code="DRY_RUN_FAILED",
+                    field="own_methods" if est.get("error") else "analysis",
+                    message=f"The estimator written for this study failed: {est['error']}."
+                    if est.get("error")
+                    else "The method gave no finite estimate on the rows: check that both groups "
+                    "have rows with the outcome.",
                 )
             )
     leak = leakage(protocol, facts, s, mismatch)
@@ -635,7 +670,7 @@ def report(
     if scores is not None and not verified:
         problems.append(
             Problem(
-                code="BR-ED-16",
+                code="SCORER_CHANGED",
                 field="scorer",
                 message="The harness or the scorer in the sandbox is not the platform's.",
             )
@@ -672,10 +707,12 @@ def report(
         Finding(code=p.code, field=p.field, message=p.message, blocking=p.blocking)
         for p in problems + mismatch + own_leaks
     ]
+    calibration = (facts.get("estimate") or {}).get("calibration") or {}
+    findings += calibration_notes(calibration)
     if over:
         findings.append(
             Finding(
-                code="EX-ED-13",
+                code="OVER_RUN_BUDGET",
                 field="dry_run",
                 message=f"Execution is estimated at {estimate / 60:.0f} minutes, over the "
                 f"{base['budget_seconds'] / 60:.0f} minutes budget: compare fewer arms, or "
@@ -696,7 +733,62 @@ def report(
         environment=(scores or {}).get("environment", {}),
         note=note,
         twin_folds=_twin_folds(protocol, scores) if ran > 1 else {},
+        calibration=calibration,
     )
+
+
+#: above this share of false alarms an interval meant to miss one time in twenty is named: three
+#: standard errors over it at the 200 draws of the harness
+MISSES = 0.10
+_OF = {"own": "the estimator written for this study", "platform": "the platform's own method"}
+
+
+def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
+    """What the rehearsals with a known answer say against a method: told, never a stop."""
+    notes = []
+    others = {k: f"the way run beside it ({k.removeprefix(own.PREFIX)})"
+              for k in calibration if k.startswith(own.PREFIX)}  # fmt: skip
+    for who, name in {**_OF, **others}.items():
+        found = calibration.get(who) or {}
+        if error := found.get("error"):
+            notes.append((
+                "BESIDE_FAILED",
+                f"On these rows {name} stopped: {error}. Correct it, or remove it: as it is, it "
+                "gives nothing to read beside the main number.",
+            ))  # fmt: skip
+        size = f", on {found['rows']} rows as the answer will be" if found.get("rows") else ""
+        alone = (found.get("no_difference") or {}).get("missed")
+        for key, case in (
+            ("no_difference", "labels made up, so with no difference"),
+            ("rows_alike", "no difference and neighbouring rows made alike"),
+            ("groups_differ", "no difference, and groups unlike on the columns held equal"),
+        ):
+            share = (found.get(key) or {}).get("missed")
+            if key == "groups_differ" and (alone or 0) > max(MISSES, share or 0):
+                continue  # too sure already where the groups are alike: the same cause, said once
+            if share is not None and share > MISSES:
+                notes.append((
+                    "INTERVAL_TOO_SURE",
+                    f"With {case}{size}, {name} still found one in {share:.0%} of the rehearsals "
+                    "(5% is meant). "
+                    + ("It does not hold those columns equal as the plan says: use them in it."
+                       if key == "groups_differ" else
+                       "Widen its standard error, or declare an estimator (design_own_method) "
+                       "that fits how these rows depend on each other. A cell that holds one row "
+                       "of a side shows no spread: merge such cells, or give them the spread of "
+                       "the others."),
+                ))  # fmt: skip
+        kept = found.get("planted_recovered")
+        if kept is not None and not 0.9 <= kept <= 1.1:
+            notes.append((
+                "OTHER_QUANTITY",
+                f"A difference planted in the rows came back as {kept:.2f} of its size from "
+                f"{name}: it measures another quantity than the plan's difference of means.",
+            ))  # fmt: skip
+    return [
+        Finding(code=code, field="own_methods", message=message, blocking=False)
+        for code, message in notes
+    ]
 
 
 def _twin_folds(protocol: Protocol, scores: dict[str, Any] | None) -> dict[str, Any]:

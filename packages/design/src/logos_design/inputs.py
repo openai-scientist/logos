@@ -114,7 +114,9 @@ class DataPart(_Doc):
 # --- hypotheses ----------------------------------------------------------------------------------
 
 Claim = Literal["descriptive", "associational", "predictive", "exploratory"]
-Direction = Literal["increase", "decrease", "differ", "no_difference", "none"]
+Direction = Literal[
+    "increase", "decrease", "differ", "no_difference", "below_size", "above_minus_size", "none"
+]  # fmt: skip
 
 
 class Population(_Doc):
@@ -162,14 +164,28 @@ class Diagram(_Doc):
 
 
 class RivalCheck(_Doc):
-    kind: Literal["adjust_for", "restrict", "negative_control_outcome", "none"]
+    """How the plan tells a rival apart: a column it adjusts for or restricts on, an outcome the
+    exposure cannot change, or (``model``) another model run on the same folds (``arm``, an arm
+    of the standard such as model:random_forest)."""
+
+    kind: Literal["adjust_for", "restrict", "negative_control_outcome", "model", "none"]
     column: str | None = None
     filter: RowFilter | None = None
+    arm: str | None = None
 
 
 class RivalSpec(_Doc):
+    """Another explanation the design must answer: tell it apart (``check``) or say why not
+    (``why_not``). ``id``, ``source`` and ``prediction`` are copied by code from the question
+    stage: where it was named (a rival hypothesis, the question's rivals, a threat) and what it
+    predicts instead."""
+
     statement: str = Field(min_length=5)
     check: RivalCheck = RivalCheck(kind="none")
+    id: str | None = None
+    source: Literal["hypothesis", "question", "threat", "design"] | None = None
+    prediction: str | None = None
+    why_not: str | None = Field(default=None, min_length=3)
 
 
 class PriorEffect(_Doc):
@@ -189,6 +205,40 @@ class SesoiSuggestion(_Doc):
 class Origin(_Doc):
     kind: Literal["theory", "literature", "exploration"]
     looks: list[int] = Field(default=[], description="Indices of data.looks it came from")
+
+
+class TestAsked(_Doc):
+    """How the question stage asked for the hypothesis to be judged, in its own words: what is
+    computed, what supports it, what leaves it undecided, what each result changes."""
+
+    quantity: str = ""
+    supports: str = ""
+    undecided: str = ""
+    decision: str = ""
+
+
+class QuestionAsked(_Doc):
+    """What the question stage handed on for this hypothesis, copied by code from its snapshot,
+    never by whoever fills in the design fields: the plan is read against it before it is locked
+    (``parts.received``). ``claim_kind``: the question's family; ``level``: ``exploratory`` when
+    the hypothesis was stated after looking; ``confirm_on``: the rows its answer is read on;
+    ``direction``: which way it predicts (``> 0``, ``< 0``, ``!= 0``, ``≈ 0``,
+    ``< size``, ``> -size``); ``answered_when``:
+    the question's criterion of done; ``confounders``: the causes of the question's causal sketch
+    that point into both an exposure and the outcome. Empty: the question named none."""
+
+    claim_kind: str | None = None
+    level: Literal["confirmatory", "exploratory"] | None = None
+    confirm_on: str | None = None
+    outcome: str | None = None
+    population: str | None = None
+    contrast: str | None = None
+    answered_when: str | None = None
+    rivals: list[str] = []
+    confounders: list[str] = []
+    direction: str | None = None
+    #: the size that matters the question stage set, in its own metric
+    sesoi: float | None = None
 
 
 class HypothesisSpec(_Doc):
@@ -240,6 +290,8 @@ class HypothesisSpec(_Doc):
     sesoi_suggestion: SesoiSuggestion | None = None
     origin: Origin
     mechanism: str | None = None
+    test: TestAsked | None = Field(default=None, exclude_if=lambda value: value is None)
+    asked: QuestionAsked | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def _target(self) -> HypothesisSpec:
@@ -310,7 +362,7 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
         gap(
             "hypotheses",
             "required",
-            "S1",
+            "estimand",
             "ICH E9 Revision 1",
             f"No hypothesis {hid!r} in the input.",
         )
@@ -322,23 +374,23 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
             gap(
                 "hypotheses.outcome",
                 "required",
-                "S1",
+                "estimand",
                 "ICH E9 Revision 1",
                 "Name the outcome column.",
             )
         elif h.outcome.column not in names:
             gap(
-                "hypotheses.outcome", "required", "S1", "ICH E9 Revision 1",
+                "hypotheses.outcome", "required", "estimand", "ICH E9 Revision 1",
                 f"The outcome {h.outcome.column!r} is not in the data dictionary.",
             )  # fmt: skip
     if h.question_type in COMPARATIVE and h.contrast.kind == "none":
         gap(
-            "hypotheses.contrast", "required", "S1", "ICH E9 Revision 1",
+            "hypotheses.contrast", "required", "estimand", "ICH E9 Revision 1",
             "A comparison needs what is compared: groups, models, arms or components.",
         )  # fmt: skip
     if h.question_type == "compare_groups" and h.contrast.groups is None:
         gap(
-            "hypotheses.contrast.groups", "required", "S1", "ICH E9 Revision 1",
+            "hypotheses.contrast.groups", "required", "estimand", "ICH E9 Revision 1",
             "A comparison of groups needs the two sides as row filters.",
         )  # fmt: skip
     if h.question_type == "compare_groups":
@@ -349,7 +401,7 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
         )
         for name in sorted(sides - names):
             gap(
-                "hypotheses.contrast.groups", "required", "S1", "ICH E9 Revision 1",
+                "hypotheses.contrast.groups", "required", "estimand", "ICH E9 Revision 1",
                 f"The side column {name!r} is not in the data dictionary.",
             )  # fmt: skip
     if (
@@ -358,13 +410,13 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
         and h.question_type not in ("cluster", "explore")
     ):
         gap(
-            "hypotheses.outcome.horizon", "recommended", "S1", "ICH E9 Revision 1",
+            "hypotheses.outcome.horizon", "recommended", "estimand", "ICH E9 Revision 1",
             "Say when the outcome is read (by the end of the campaign, within a year): the "
             "outcome of an estimand has a time.",
         )  # fmt: skip
     if not d.unit_keys and d.one_row_per_unit is None:
         gap(
-            "data.unit_keys", "recommended", "S3", "Gamble et al. 2017 (analysis population)",
+            "data.unit_keys", "recommended", "rows", "Gamble et al. 2017 (analysis population)",
             "Say whether one unit can have more than one row (unit_keys names the column) or "
             "not (one_row_per_unit): rows of one unit are not independent, and the folds must "
             "keep a unit whole.",
@@ -374,38 +426,40 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
     ]
     if unknown:
         gap(
-            "data.dictionary.measured", "recommended", "S2", "Kapoor & Narayanan 2023 (leakage)",
+            "data.dictionary.measured", "recommended", "variables",
+            "Kapoor & Narayanan 2023 (leakage)",
             f"When these columns are known is not stated; they are left out until it is: "
             f"{', '.join(unknown[:12])}{'…' if len(unknown) > 12 else ''}.",
         )  # fmt: skip
     if d.time_zero is None:
         gap(
-            "data.time_zero", "recommended", "S3", "Target trial emulation (Hernán & Robins 2016)",
+            "data.time_zero", "recommended", "rows",
+            "Target trial emulation (Hernán & Robins 2016)",
             "Say when a unit enters the study, or when the prediction is made: columns are placed "
             "before or after it.",
         )  # fmt: skip
     if h.claim == "associational":
         if not h.confounders:
             gap(
-                "hypotheses.confounders", "recommended", "S2", "Tennant et al. 2021 (DAGs)",
+                "hypotheses.confounders", "recommended", "variables", "Tennant et al. 2021 (DAGs)",
                 "Name the common causes of the exposure and the outcome, measured or not.",
             )  # fmt: skip
         if h.diagram is None:
             gap(
-                "hypotheses.diagram", "recommended", "S2", "Tennant et al. 2021 (DAGs)",
+                "hypotheses.diagram", "recommended", "variables", "Tennant et al. 2021 (DAGs)",
                 "Draw the causal diagram: the adjustment set is checked against it.",
             )  # fmt: skip
     if h.question_type in COMPARATIVE:
         if not h.prior_evidence:
             gap(
-                "hypotheses.prior_evidence", "recommended", "S5",
+                "hypotheses.prior_evidence", "recommended", "rule",
                 "Lakens, Scheel & Isager 2018 (SESOI)",
                 "Give the published effects for this comparison, with their source: the smallest "
                 "difference that matters is justified against them.",
             )  # fmt: skip
         if h.sesoi_suggestion is None:
             gap(
-                "hypotheses.sesoi_suggestion", "recommended", "S5",
+                "hypotheses.sesoi_suggestion", "recommended", "rule",
                 "Lakens, Scheel & Isager 2018 (SESOI)",
                 "Suggest a smallest difference that matters, with its basis and source.",
             )  # fmt: skip
@@ -421,31 +475,32 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
             )
         ):
             gap(
-                "hypotheses.rivals.check", "recommended", "S7", "Tennant et al. 2021 (DAGs)",
+                "hypotheses.rivals.check", "recommended", "robustness",
+                "Tennant et al. 2021 (DAGs)",
                 f"The check of the rival '{r.statement[:60]}' reads {column}, known after time "
                 "zero or not placed in time: conditioning on it cannot tell the rival apart. Use a "
                 "column known before time zero.",
             )  # fmt: skip
     if not h.rivals:
         gap(
-            "hypotheses.rivals", "recommended", "S7", "Rival hypotheses; multiverse",
+            "hypotheses.rivals", "recommended", "robustness", "Rival hypotheses; multiverse",
             "Name the rival explanations, and how each could be told apart.",
         )  # fmt: skip
     if h.origin.kind == "exploration" and not h.origin.looks:
         gap(
-            "hypotheses.origin.looks", "recommended", "S3",
+            "hypotheses.origin.looks", "recommended", "rows",
             "Van den Akker et al. 2021 (secondary data)",
             "Name the looks the hypothesis came from: it cannot be confirmed on those rows.",
         )  # fmt: skip
     if h.origin.kind == "exploration" and d.sealed is None:
         gap(
-            "data.sealed", "recommended", "S3", "Van den Akker et al. 2021 (secondary data)",
+            "data.sealed", "recommended", "rows", "Van den Akker et al. 2021 (secondary data)",
             "A hypothesis found in these data can be confirmed only on rows nobody looked at: "
             "without a sealed part it stays exploratory.",
         )  # fmt: skip
     if doc.researcher.intended_use is None:
         gap(
-            "researcher.intended_use", "recommended", "S5",
+            "researcher.intended_use", "recommended", "rule",
             "Lakens, Scheel & Isager 2018 (SESOI)",
             "Say who acts on the result: what difference changes their decision.",
         )  # fmt: skip
@@ -543,7 +598,7 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
     """The decisions a design starts from, and the proposals it starts with. The researcher's own
     words (the population, the events, what they knew) go into the decisions; the hypothesis
     stage's suggestions (the smallest difference, a metric not offered) stay proposals the
-    researcher uses or not (BR-ED-15)."""
+    researcher uses or not."""
     from logos_design.model import Decisions, FeatureSet, VariableAnswer
 
     h = doc.hypothesis(hid)
@@ -577,6 +632,7 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
         feature_sets=[FeatureSet(**c.model_dump()) for c in h.contrast.sets]
         if h.contrast.kind == "feature_sets"
         else [],
+        full_against_baseline=h.contrast.kind == "feature_sets",
         variables=variables if h.question_type == "compare_groups" else [],
         population=h.population.text,
         intercurrent=list(h.intercurrent),

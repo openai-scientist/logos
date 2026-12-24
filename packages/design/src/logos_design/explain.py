@@ -1,4 +1,4 @@
-""" "Ask why" without a model (EX-ED-23): what the design chose for a field, who set it, why, what
+""" "Ask why" without a model: what the design chose for a field, who set it, why, what
 was not allowed and why, and what the field's step teaches. The assistant answers from this same
 payload when it is available; when it is not, the screen shows it as it is."""
 
@@ -10,97 +10,82 @@ from logos_design import comparisons
 from logos_design.model import Protocol
 from logos_design.standard import Standard, load
 
-#: The step each field is decided at (ED spec, section 6).
+#: The step each field is decided at.
 STEP_OF = {
-    "level": "B0",
-    "question": "B0",
-    "outcome": "B1",
-    "primary_metric": "B1",
-    "sesoi": "B1",
-    "groups": "B1",
-    "variables": "B1",
-    "features": "B1",
-    "arms": "B2",
-    "feature_sets": "B2",
-    "matrix": "B2",
-    "validation": "B3",
-    "analysis.test": "B4",
-    "analysis.multiplicity": "B4",
-    "analysis.rule": "B4",
-    "precision": "B4",
-    "dry_run": "B5",
-    "run_function": "B5",
-    "critique": "B6",
-    "statement": "B6",
+    "level": "estimand",
+    "question": "estimand",
+    "outcome": "estimand",
+    "population": "estimand",
+    "intercurrent": "estimand",
+    "primary_metric": "estimand",
+    "groups": "estimand",
+    "horizon": "estimand",
+    "target": "rule",
+    "full_against_baseline": "analysis",
+    "own_methods": "analysis",
+    "rival_checks": "robustness",
+    "estimand": "estimand",
+    "variables": "variables",
+    "features": "variables",
+    "known_before": "rows",
+    "assignment": "rows",
+    "missing_mechanism": "rows",
+    "missing_reason": "rows",
+    "missing": "rows",
+    "balance": "variables",
+    "validation": "rows",
+    "strategy": "rows",
+    "arms": "analysis",
+    "feature_sets": "analysis",
+    "matrix": "analysis",
+    "analysis.test": "analysis",
+    "analysis.multiplicity": "analysis",
+    "if_then": "analysis",
+    "sesoi": "rule",
+    "forecast": "rule",
+    "analysis.rule": "rule",
+    "precision": "power",
+    "diagnosis": "power",
+    "sample_size": "power",
+    "readings": "rule",
+    "figures": "rule",
+    "tables": "rule",
+    "family": "rule",
+    "forks": "robustness",
+    "rivals": "robustness",
+    "analysis.sensitivity": "robustness",
+    "e_value": "robustness",
+    "subgroups": "robustness",
+    "dry_run": "dry_run",
+    "run_function": "dry_run",
+    "critique": "lock",
+    "statement": "lock",
 }
+STEPS = (
+    "estimand",
+    "variables",
+    "rows",
+    "analysis",
+    "rule",
+    "power",
+    "robustness",
+    "dry_run",
+    "lock",
+)
 
 
-#: The step each field is decided at under a nine-step standard (ed-1.2, ed-methods.html).
-NINE_STEP_OF = {
-    "level": "S1",
-    "question": "S1",
-    "outcome": "S1",
-    "population": "S1",
-    "intercurrent": "S1",
-    "primary_metric": "S1",
-    "groups": "S1",
-    "estimand": "S1",
-    "variables": "S2",
-    "features": "S2",
-    "known_before": "S3",
-    "missing_mechanism": "S3",
-    "missing_reason": "S3",
-    "missing": "S3",
-    "balance": "S2",
-    "validation": "S3",
-    "strategy": "S3",
-    "arms": "S4",
-    "feature_sets": "S4",
-    "matrix": "S4",
-    "analysis.test": "S4",
-    "analysis.multiplicity": "S4",
-    "if_then": "S4",
-    "sesoi": "S5",
-    "forecast": "S5",
-    "analysis.rule": "S5",
-    "precision": "S6",
-    "diagnosis": "S6",
-    "sample_size": "S6",
-    "readings": "S5",
-    "figures": "S5",
-    "tables": "S5",
-    "family": "S5",
-    "forks": "S7",
-    "rivals": "S7",
-    "analysis.sensitivity": "S7",
-    "e_value": "S7",
-    "subgroups": "S7",
-    "dry_run": "S8",
-    "run_function": "S8",
-    "critique": "S9",
-    "statement": "S9",
-}
-NINE_STEPS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")
-SEVEN_STEPS = ("B0", "B1", "B2", "B3", "B4", "B5", "B6")
-
-
-def nine(standard: Standard) -> bool:
-    return "S1" in standard.data.get("steps", {})
-
-
-def step_of(field: str, *, nine_steps: bool = False) -> str:
-    table = NINE_STEP_OF if nine_steps else STEP_OF
+def step_of(field: str) -> str:
     if field.startswith(("code:", "critic:")):
-        return "S9" if nine_steps else "B6"  # an item of the critique is answered at the end
-    for key in sorted(table, key=len, reverse=True):
-        if field == key or field.startswith(key + ".") or field.startswith(key):
-            return table[key]
-    return "S1" if nine_steps else "B1"
+        return "lock"  # an item of the critique is answered at the end
+    for key in sorted(STEP_OF, key=len, reverse=True):
+        if field.startswith(key):
+            return STEP_OF[key]
+    return "estimand"
 
 
 def why(protocol: Protocol | None, field: str, standard: Standard | None = None) -> dict[str, Any]:
-    s = standard or load(protocol.standard if protocol else "ed-1.0")
-    step = step_of(field, nine_steps=nine(s))
+    s = standard or (load(protocol.standard) if protocol else load())
+    step = step_of(field)
     out: dict[str, Any] = {"field": field, "step": step, "teach": s.step(step)}
     if protocol is None:
         return out

@@ -1,4 +1,4 @@
-"""What a design hands on (ED spec, section 9): the analysis plan as LaTeX (compiled to PDF by
+"""What a design hands on: the analysis plan as LaTeX (compiled to PDF by
 tectonic, the engine the Writing stage uses), a notebook a learner runs again without the
 platform, and the machine-readable Protocol with its hash and the manifest of runs for Execution.
 
@@ -11,7 +11,7 @@ import json
 import re
 from typing import Any
 
-from logos_design.check import splits_total
+from logos_design.check import sandbox_files, splits_total
 from logos_design.critique import accepted_limits
 from logos_design.model import Protocol
 from logos_design.runfn import tuned
@@ -52,7 +52,7 @@ def value_text(value: Any) -> str:
 
 def manifest(protocol: Protocol) -> list[dict[str, Any]]:
     """Every run Execution makes for the main analysis: configuration, repeat, fold and seed.
-    At confirmation the re-check with unseen seeds draws its seeds after the lock (BR-ED-20)."""
+    At confirmation the re-check with unseen seeds draws its seeds after the lock."""
     s = standard_of(protocol)
     base = int(s.execution["seed_base"])
     v = protocol.validation
@@ -87,8 +87,8 @@ def machine(
     }
 
 
-def _nine_step_sections(p: Protocol) -> list[dict[str, Any]]:
-    """The outputs of steps 2, 3, 4, 5, 6 and 7 of a nine-step plan (ed-1.2); none for ed-1.1."""
+def _step_sections(p: Protocol) -> list[dict[str, Any]]:
+    """The outputs of the variables to robustness steps."""
     if p.estimand is None:
         return []
     out: list[dict[str, Any]] = []
@@ -464,7 +464,7 @@ def _section(key: str, title: str, *blocks: Block) -> dict[str, Any]:
 
 def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     """The analysis plan: SAP items adapted to tabular data with REFORMS modules 5 to 7, in the
-    order of the specification (section 9.2)."""
+    order of the specification."""
     p = protocol
     d = p.decisions
     title = str(admin.get("title", "Design"))
@@ -548,7 +548,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     if p.adjust_for:
         estimand.append(("Adjusted for", ", ".join(p.adjust_for)))
     e = p.estimand
-    if e is not None:  # the estimand of step 1 (ICH E9 Revision 1)
+    if e is not None:  # the estimand of the estimand step (ICH E9 Revision 1)
         estimand[:0] = [
             ("Population", e.population),
             ("Unit", e.unit),
@@ -738,7 +738,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                 ],
             },
         ]
-    sections += _nine_step_sections(p)
+    sections += _step_sections(p)
     sections.append(_section("choices", "Record of choices", *choice_blocks))
 
     critique = p.critique
@@ -925,7 +925,7 @@ def notebook(protocol: Protocol, run_source: str, plan: dict[str, Any]) -> dict[
     """A notebook (nbformat 4) a learner runs again without the platform: the plan, the run
     function, and one split fitted and scored the way the platform does it."""
 
-    def md(text: str) -> dict[str, Any]:
+    def markdown_cell(text: str) -> dict[str, Any]:
         return {"cell_type": "markdown", "metadata": {}, "source": text}
 
     def code(text: str) -> dict[str, Any]:
@@ -940,7 +940,7 @@ def notebook(protocol: Protocol, run_source: str, plan: dict[str, Any]) -> dict[
     p = protocol
     outcome = plan.get("outcome")
     cells = [
-        md(
+        markdown_cell(
             f"# Analysis plan: {p.question.text}\n\n"
             f"Level **{p.level}**, primary metric **{p.analysis.primary_metric}**, "
             f"validation **{p.validation.scheme.replace('_', ' ')}**.\n\n"
@@ -950,9 +950,11 @@ def notebook(protocol: Protocol, run_source: str, plan: dict[str, Any]) -> dict[
             "are scored by separate code. Put your table next to this notebook as `table.csv`."
         ),
         code("PLAN = " + json.dumps(plan, indent=2, ensure_ascii=False)),
-        md("## The run function\nIt only builds; it never reads the data and never scores."),
+        markdown_cell(
+            "## The run function\nIt only builds; it never reads the data and never scores."
+        ),
         code(run_source),
-        md("## One split, fitted on the training rows only"),
+        markdown_cell("## One split, fitted on the training rows only"),
         code(
             "import numpy as np\nimport pandas as pd\n\n"
             "table = pd.read_csv('table.csv')\n"
@@ -979,15 +981,16 @@ def notebook(protocol: Protocol, run_source: str, plan: dict[str, Any]) -> dict[
             "else:\n"
             "    pred = model.predict(X.iloc[test])"
         ),
-        md("## Scored by separate code"),
+        markdown_cell("## Scored by separate code"),
         code(
-            "from sklearn import metrics\n"
-            "if PLAN['kind'] == 'binary':\n"
-            "    print('average precision', metrics.average_precision_score(y[test], pred))\n"
+            "from sklearn import metrics\n\n"
+            + _scorer_function("average_precision")
+            + "\n\nif PLAN['kind'] == 'binary':\n"
+            "    print('average precision', average_precision(y[test], pred))\n"
             "else:\n"
             "    print('MAE', metrics.mean_absolute_error(y[test], pred))"
         ),
-        md(
+        markdown_cell(
             "The platform runs every split of the plan, not one. Note: this notebook splits by "
             "row order for simplicity; the plan's own splits are made by the platform's harness."
         ),
@@ -1015,3 +1018,15 @@ def _counts_of(inputs: dict) -> list[tuple[str, str]]:
     if "design_effect" in inputs:
         found.append(("Design effect", f"{inputs['design_effect']:.3g}"))
     return found
+
+
+def _scorer_function(name: str) -> str:
+    """The source of one function of the platform's scorer, so a notebook scores as it does
+    (average precision reads tied scores in every order on average, unlike scikit-learn's)."""
+    import ast
+
+    text = sandbox_files()["score.py"].decode("utf-8")
+    found = next(
+        n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == name
+    )
+    return ast.get_source_segment(text, found) or ""

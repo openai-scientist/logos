@@ -1,7 +1,7 @@
 [project]
 name = "logos-design"
 version = "0.1.0"
-description = "The experiment design core: the Protocol, the ED standard as data, the fill by the standard, the claim ceiling, precision and decision rules"
+description = "The experiment design core: the Protocol, the design standard as data, the fill by the standard, the claim ceiling, precision and decision rules"
 requires-python = ">=3.12"
 dependencies = [
     "logos-data",

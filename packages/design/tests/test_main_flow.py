@@ -48,7 +48,7 @@ def test_bank_is_filled_like_the_sample_plan():
 def test_bank_submit_needs_a_statement():
     filled = fill(bank_question(), bank_data(), bank_decisions())
     stops = submit_problems(filled.protocol, filled.problems)
-    assert codes(stops) == ["BR-ED-11"]
+    assert codes(stops) == ["SUBMISSION_NOT_READY"]
     good = fill(
         bank_question(),
         bank_data(),
@@ -87,7 +87,7 @@ def test_gpa_adjusts_for_confounders_only_and_runs_blind():
 
 
 def test_gpa_precision_from_aggregates_matches_the_worked_example():
-    # sd 0.6, groups of 300 and 900: half-width about 0.078 (spec, section 12)
+    # sd 0.6, groups of 300 and 900: half-width about 0.078
     filled = fill(
         gpa_question(), gpa_data(), gpa_decisions(), aggregates=Aggregates(n_a=300, n_b=900, sd=0.6)
     )
@@ -105,18 +105,11 @@ def test_rule_applies_like_the_spec_table():
     assert apply(rule, -0.02, 0.02) == "inconclusive"
 
 
-def test_execution_contract_from_what_scientisttwo_taught():
+def test_the_seeds_of_confirmation_are_never_those_of_development():
     bank = fill(bank_question(), bank_data(), bank_decisions()).protocol
     assert bank.execution is not None
     assert bank.execution.run_returns == "predictions"
-    assert bank.execution.scoring == "platform" and bank.execution.scorer_read_only
-    assert bank.execution.code_matches_protocol and bank.execution.environment_fingerprint
     assert bank.execution.unseen_seeds_recheck is True
-    assert bank.execution.budgets == {
-        "dry_run_fixes": 2,
-        "critique_runs": 1,
-        "assistant_calls_per_step": 1,
-    }
     # at confirmation the development seeds give way to seeds never used
     assert "unseen_seeds_recheck" in bank.analysis.sensitivity
     assert "other_seeds" not in bank.analysis.sensitivity

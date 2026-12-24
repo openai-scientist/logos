@@ -1,6 +1,6 @@
-"""Check the researcher's decisions (step B1) and derive the role of each variable.
+"""Check the researcher's decisions and derive the role of each variable.
 
-Every check returns ``Problem`` items named by the ED specification instead of raising, so the
+Every check returns ``Problem`` items, each with its code, instead of raising, so the
 screen can show them all at once. Code never fills a decision: a missing one is a problem."""
 
 from __future__ import annotations
@@ -35,12 +35,14 @@ def _usable(data: DataFacts, column: str, field: str) -> list[Problem]:
     found = data.column(column)
     if found is None:
         return [
-            Problem(code="BR-ED-05", field=field, message=f"{column} is not a column of the data.")
+            Problem(
+                code="COLUMN_UNKNOWN", field=field, message=f"{column} is not a column of the data."
+            )
         ]
     if found.forbidden:
         return [
             Problem(
-                code="EX-ED-04",
+                code="COLUMN_FORBIDDEN",
                 field=field,
                 message=f"{column} is a forbidden column in the data handoff (known only after "
                 "the outcome, or excluded by the data stage).",
@@ -49,7 +51,7 @@ def _usable(data: DataFacts, column: str, field: str) -> list[Problem]:
     if found.measured_after_outcome:
         return [
             Problem(
-                code="EX-ED-04",
+                code="COLUMN_FORBIDDEN",
                 field=field,
                 message=f"{column} is measured after the outcome: using it would leak the answer.",
             )
@@ -64,15 +66,19 @@ def metric_problems(
     metric = decisions.primary_metric
     if metric is None:
         return [
-            Problem(code="BR-ED-03", field="primary_metric", message="Choose one primary metric.")
+            Problem(
+                code="DECISION_INVALID",
+                field="primary_metric",
+                message="Choose one primary metric.",
+            )
         ]
     offered, locked = offered_metrics(qtype, data, standard)
     if metric in locked:
-        return [Problem(code="EX-ED-05", field="primary_metric", message=locked[metric])]
+        return [Problem(code="CHOICE_NOT_ALLOWED", field="primary_metric", message=locked[metric])]
     if metric not in offered:
         return [
             Problem(
-                code="EX-ED-05",
+                code="CHOICE_NOT_ALLOWED",
                 field="primary_metric",
                 message=f"{metric} is not offered for this question; choose one of "
                 f"{', '.join(offered)}.",
@@ -107,27 +113,45 @@ def check(
     """Every problem of the decisions as they stand."""
     qtype = question.question_type
     problems: list[Problem] = own.plan_problems(decisions, qtype)
+    for written in own.estimators(decisions):
+        for column in written.columns:
+            problems += _usable(data, column, "own_methods")
+
+    results = {decisions.outcome, data.outcome} - {None}
+    sides = [*decisions.groups.a, *decisions.groups.b] if decisions.groups is not None else []
+    for field, read, what in (
+        ("groups", [f.column for f in sides], "which rows are in which group"),
+        ("variables", [v.column for v in decisions.variables], "what is held equal"),
+    ):
+        problems += [
+            Problem(
+                code="COLUMN_FORBIDDEN",
+                field=field,
+                message=f"{column} is the outcome: it cannot also say {what}.",
+            )
+            for column in sorted(results.intersection(read))
+        ]
 
     if qtype in NEEDS_OUTCOME or qtype == "describe":
         if data.outcome is None and decisions.outcome is None:
             problems.append(
                 Problem(
-                    code="EX-ED-03",
+                    code="DATA_FACT_MISSING",
                     field="outcome",
                     message="This question needs an outcome and the data handoff names none. "
-                    "Ask the data stage to declare it (request 'xin dữ liệu'), or change the "
+                    "Ask the data stage to declare it (a data request), or change the "
                     "question type.",
                 )
             )
         elif decisions.outcome is None:
             problems.append(
-                Problem(code="BR-ED-03", field="outcome", message="Choose the outcome.")
+                Problem(code="DECISION_INVALID", field="outcome", message="Choose the outcome.")
             )
         else:
             if data.outcome is not None and decisions.outcome != data.outcome:
                 problems.append(
                     Problem(
-                        code="BR-ED-05",
+                        code="COLUMN_UNKNOWN",
                         field="outcome",
                         message=f"The data stage declared {data.outcome} as the outcome; a "
                         "different outcome needs the data stage to declare it first.",
@@ -136,7 +160,7 @@ def check(
             if data.column(decisions.outcome) is None:
                 problems.append(
                     Problem(
-                        code="BR-ED-05",
+                        code="COLUMN_UNKNOWN",
                         field="outcome",
                         message=f"{decisions.outcome} is not a column of the data.",
                     )
@@ -148,11 +172,11 @@ def check(
     ):
         problems.append(
             Problem(
-                code="EX-ED-03",
+                code="DATA_FACT_MISSING",
                 field="outcome",
                 message="The data stage has not declared which value of the outcome is the "
                 "positive class (or the outcome has more than two values). Ask the data stage to "
-                "declare it (request 'xin dữ liệu'); outcomes with more than two classes come in "
+                "declare it (a data request); outcomes with more than two classes come in "
                 "a later version.",
             )
         )
@@ -162,7 +186,7 @@ def check(
     if decisions.sesoi_unknown:
         problems.append(
             Problem(
-                code="EX-ED-08",
+                code="SMALLEST_DIFFERENCE_MISSING",
                 field="sesoi",
                 message="No smallest difference: the result will give an interval only, with no "
                 "'meaningful' or 'equivalent' conclusion. Added as a limit and a question for "
@@ -174,7 +198,11 @@ def check(
     if qtype == "compare_groups":
         if decisions.groups is None:
             problems.append(
-                Problem(code="BR-ED-03", field="groups", message="State the two groups compared.")
+                Problem(
+                    code="DECISION_INVALID",
+                    field="groups",
+                    message="State the two groups compared.",
+                )
             )
         else:
             for side in (decisions.groups.a, decisions.groups.b):
@@ -191,7 +219,7 @@ def check(
         if qtype == "predict" and any(a and a.factor != "model" for a in resolved):
             problems.append(
                 Problem(
-                    code="BR-ED-03",
+                    code="DECISION_INVALID",
                     field="arms",
                     message="A prediction compares models: name the models as arms.",
                 )
@@ -208,7 +236,7 @@ def check(
         if len(decisions.features) < 2:
             problems.append(
                 Problem(
-                    code="BR-ED-03",
+                    code="DECISION_INVALID",
                     field="features",
                     message="Choose at least two variables to cluster on.",
                 )
@@ -219,12 +247,14 @@ def check(
     if qtype == "forecast":
         if decisions.horizon is None:
             problems.append(
-                Problem(code="BR-ED-03", field="horizon", message="Enter the forecast horizon.")
+                Problem(
+                    code="DECISION_INVALID", field="horizon", message="Enter the forecast horizon."
+                )
             )
         if not (data.constrained("time_index") or data.constrained("keep_row_order")):
             problems.append(
                 Problem(
-                    code="EX-ED-03",
+                    code="DATA_FACT_MISSING",
                     field="horizon",
                     message="A forecast needs the time order of the rows, and the data handoff "
                     "gives none. Ask the data stage to set the time column.",
@@ -239,7 +269,7 @@ def _feature_set_problems(data: DataFacts, decisions: Decisions, qtype: str) -> 
     from logos_design.fill import FEATURE_SET_TYPES
 
     def problem(message: str) -> Problem:
-        return Problem(code="BR-ED-03", field="feature_sets", message=message)
+        return Problem(code="DECISION_INVALID", field="feature_sets", message=message)
 
     if qtype not in FEATURE_SET_TYPES:
         return [
@@ -264,22 +294,14 @@ def _feature_set_problems(data: DataFacts, decisions: Decisions, qtype: str) -> 
 
 
 def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
-    """An ablation removes each named component of the full pipeline in turn (standard v1.1)."""
+    """An ablation removes each named component of the full pipeline in turn."""
     components = standard.ablation_components
-    if not components:
-        return [
-            Problem(
-                code="EX-ED-02",
-                field="arms",
-                message=f"The standard {standard.id} has no ablation: it comes with v1.1.",
-            )
-        ]
     names = [a.split(":", 1)[1] if a.startswith("ablation:") else a for a in decisions.arms]
     unknown = [n for n in names if n not in components]
     if unknown:
         return [
             Problem(
-                code="BR-ED-03",
+                code="DECISION_INVALID",
                 field="arms",
                 message=f"Unknown components: {', '.join(unknown)}. Choose from: "
                 + ", ".join(components)
@@ -289,7 +311,7 @@ def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard
     if not names:
         return [
             Problem(
-                code="BR-ED-03",
+                code="DECISION_INVALID",
                 field="arms",
                 message="Choose at least one component of the pipeline to remove in turn.",
             )
@@ -300,7 +322,7 @@ def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard
         if needs is not None and needs != data.outcome_kind:
             problems.append(
                 Problem(
-                    code="EX-ED-05",
+                    code="CHOICE_NOT_ALLOWED",
                     field="arms",
                     message=f"{components[name]['label']} needs a {needs} outcome; this one is "
                     f"{data.outcome_kind}.",
@@ -318,7 +340,7 @@ def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> 
     if unknown:
         return [
             Problem(
-                code="BR-ED-03",
+                code="DECISION_INVALID",
                 field="arms",
                 message=f"Unknown arms: {', '.join(unknown)}. {offered}.",
             )
@@ -327,7 +349,7 @@ def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> 
     if len(known) < 2:
         return [
             Problem(
-                code="BR-ED-03",
+                code="DECISION_INVALID",
                 field="arms",
                 message=f"Choose at least two arms to compare. {offered}.",
             )
@@ -336,7 +358,7 @@ def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> 
     if len(factors) > 1:
         return [
             Problem(
-                code="BR-ED-03",
+                code="DECISION_INVALID",
                 field="arms",
                 message="Compare the levels of one factor at a time (for example, imbalance "
                 "handling); comparing several factors together is a later version.",
@@ -347,7 +369,7 @@ def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> 
         if arm.needs is not None and arm.needs != data.outcome_kind:
             problems.append(
                 Problem(
-                    code="EX-ED-05",
+                    code="CHOICE_NOT_ALLOWED",
                     field="arms",
                     message=f"{arm.label} needs a {arm.needs} outcome; this one is "
                     f"{data.outcome_kind}.",

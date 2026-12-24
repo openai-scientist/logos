@@ -28,6 +28,20 @@ def risk_difference(
     return z * math.sqrt(p_a * (1 - p_a) / n_a + p_b * (1 - p_b) / n_b)
 
 
+def planning_share(p: float, rows: int, z: float = Z95) -> float:
+    """The share a binary outcome's precision is planned with: the end of its 95% Wilson
+    interval nearest 0.5, over the ``rows`` it was counted on. A share read on few rows can be
+    low by chance, and a share further from 0.5 promises a narrower interval and more power than
+    the study will have; the end nearest 0.5 keeps the promise from being too high (a
+    conservative planning value, as Browne 1995 does for a pilot's spread)."""
+    if rows < 1 or not 0 <= p <= 1:
+        raise ValueError("needs one row and a share between 0 and 1")
+    middle = (p + z * z / (2 * rows)) / (1 + z * z / rows)
+    half = z * math.sqrt(p * (1 - p) / rows + z * z / (4 * rows * rows)) / (1 + z * z / rows)
+    low, high = middle - half, middle + half
+    return 0.5 if low <= 0.5 <= high else high if high < 0.5 else low
+
+
 def mean(sd: float, n: int, design_effect: float = 1.0, z: float = Z95) -> float:
     if sd < 0 or n < 1 or design_effect <= 0:
         raise ValueError("needs a spread of at least 0, one row and a positive design effect")
@@ -40,9 +54,16 @@ def proportion(n: int, p: float = 0.5, design_effect: float = 1.0, z: float = Z9
     return z * math.sqrt(design_effect * p * (1 - p) / n)
 
 
+#: What the expected half-width of two groups is made of, said beside it.
+PLANNING_FIGURE = (
+    "A planning figure from the size and spread of the two groups, before anything is held equal; "
+    "the interval of the result comes from the method itself."
+)
+
+
 def judged(half_width: float, sesoi: float | None, justification: str) -> Precision:
     """Whether the expected half-width can separate 'meaningful' from 'equivalent': it must be
-    smaller than the smallest difference that matters (EX-ED-09)."""
+    smaller than the smallest difference that matters."""
     if sesoi is None:
         return Precision(
             justification=justification,

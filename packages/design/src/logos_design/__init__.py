@@ -1,4 +1,4 @@
-"""The experiment design core (ED): the Protocol, the ED standard as data, the fill by the
+"""The experiment design core: the Protocol, the design standard as data, the fill by the
 standard, the claim ceiling, precision and decision rules. Pure and deterministic: no model is
 called here, so the same inputs and decisions always give the same Protocol."""
 

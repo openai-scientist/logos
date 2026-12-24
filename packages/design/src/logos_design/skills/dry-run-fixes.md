@@ -2,7 +2,7 @@
 name: dry-run-fixes
 when: When a dry run failed or did not match the plan, or when the researcher asks you to write or change the run function.
 stages: design
-phases: dry_run,S8,B5
+phases: dry_run
 ---
 
 # The run function and the dry run
@@ -36,7 +36,7 @@ splits for data in time order, group splits when units have several rows); and e
 3. Fix only what the error and the line show, write the function again
    (`design_write_run_function`), and run the dry run again.
 
-The standard allows two fixes per version of the design (BR-ED-19). After the second failed fix,
-stop: tell the researcher in plain words which configuration fails and why, and that they may turn
-that configuration off, change the design, or ask the Project Manager. Never loosen the plan to
+Running the same plan with the same code again does not help: its tries are counted. When two
+repairs failed for the same cause, stop: tell the researcher which configuration fails and why, and
+that they may turn that configuration off, change the design, or ask the Project Manager. Never loosen the plan to
 make the code pass.
