@@ -379,6 +379,7 @@ async def start_run(
     plan: dict[str, Any] | None = None,
     question_intake: dict[str, Any] | None = None,
     question_data: dict[str, Any] | None = None,
+    handoff_link_id: str | None = None,
 ) -> Run:
     """Open the next Run of ``workspace``, in ``db``'s transaction (under the Workspace's write
     lock). Runs can overlap in the same Workspace.
@@ -401,6 +402,13 @@ async def start_run(
                 s["object_id"] == i["object_id"] and s["version"] == i["version"] for i in inputs
             )
         ]
+    if workspace.kind == "execution":
+        from management.workspace.execution.service import run_binding
+
+        inputs, handed_by = await run_binding(db, workspace, inputs, runs, handoff_link_id)
+        lineage = {**(lineage or {}), **handed_by}
+        sources = [s for s in sources if any(s["object_id"] == i["object_id"]
+                   and s["version"] == i["version"] for i in inputs)]  # fmt: skip
     if conditions is None:
         conditions, bound = await _binding_links(db, workspace, inputs)
         if bound:

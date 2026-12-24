@@ -5,8 +5,9 @@ family by its locked rules and moves from phase to phase, and calls the assistan
 something to find out. The researcher keeps what is theirs: accepting the family, opening the
 sealed rows (once, with a reason), approving a deviation, writing the conclusions.
 
-``go_on`` is called after anything changes (a link accepted, a run ended, a conclusion written, a
-turn ended). It reads the record and does what is due, so it can be called twice and after a
+``go_on`` is called after anything changes in a Run (the Run started, a run ended, a conclusion
+written, a turn ended); outside a Run it does nothing. It reads the record and does what is due,
+so it can be called twice and after a
 restart:
 
 1. the development runs start once the locks and the data version hold;
@@ -329,6 +330,8 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID, *, asked: bool = False) 
     step runs, it runs once more after it. ``asked``: the researcher said to go on, so the step
     held for them in guided mode is taken (only that one)."""
     key = _scope(workspace_id)
+    if not key[1]:
+        return  # all work is a Run's: outside one, code writes and starts nothing
     if key in _running:
         _again[key] = user_id
         if asked:

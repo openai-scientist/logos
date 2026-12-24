@@ -184,12 +184,21 @@ class Family:
         return ["development", "sealed"] if design in self.confirms else ["development"]
 
 
+async def _pinned(db: AsyncSession, workspace: Workspace) -> list[tuple[str, int | None]]:
+    """What the selected Run started from; with no Run, what is pinned now."""
+    run = await runs.open_run(db, workspace.id)
+    if run is not None:
+        return [(i["object_id"], i["version"]) for i in run.data.get("inputs") or []]
+    return [(p.object_id, p.version) for p in await objects.active_inputs(db, workspace.id)]
+
+
 async def family_of(db: AsyncSession, workspace: Workspace) -> Family | None:
-    """The family the latest accepted link pinned, or None."""
-    for pin in reversed(await objects.active_inputs(db, workspace.id)):
-        if pin.version is None:
+    """The family of the selected Run (with no Run: the one the latest accepted link pinned), or
+    None."""
+    for object_id, version in reversed(await _pinned(db, workspace)):
+        if version is None:
             continue
-        row = await objects.creation(db, workspace.project_id, pin.object_id, pin.version)
+        row = await objects.creation(db, workspace.project_id, object_id, version)
         if row is None or row.object_kind != HANDED:
             continue
         data = row.payload["data"]
@@ -206,6 +215,48 @@ async def family_of(db: AsyncSession, workspace: Workspace) -> Family | None:
             },
         )
     return None
+
+
+async def run_binding(
+    db: AsyncSession, workspace: Workspace, inputs: list[dict], earlier: list, link_id: str | None
+) -> tuple[list[dict], dict[str, Any]]:
+    """What a new Run works on: one family, the one link ``link_id`` handed on (the latest
+    accepted when none is named). Returns the Run's inputs and its lineage. A family has one Run
+    at a time, and none after a completed one: its results are frozen and its seal opens once."""
+    from management.workspace import links
+
+    handed = [i for i in inputs if i.get("object_kind") == HANDED]
+    lineage: dict[str, Any] = {}
+    if link_id is not None:
+        row = await links.current(db, workspace.project_id, link_id)
+        data = row.payload.get("data") or {}
+        pins = set((data.get("response") or {}).get("pins") or [])
+        handed = [i for i in handed if i["input_id"] in pins]
+        if (row.status != links.ACCEPTED or data["target"]["workspace_id"] != str(workspace.id)
+                or not handed):  # fmt: skip
+            raise APIError(
+                409, "HANDOFF_UNAVAILABLE",
+                "Select an accepted link from Experimental Design whose family is still pinned",
+            )  # fmt: skip
+        source, decision = data["source"], data["decision"]
+        lineage = {
+            "link": {"id": link_id, "version": row.version,
+                     "source_workspace_id": source["workspace_id"],
+                     "source_run_id": source["run_id"], "source_run_number": source["run_number"],
+                     "approved_by": decision["by"], "decided_on": decision["on_version"]},
+        }  # fmt: skip
+    if not handed:
+        return inputs, lineage
+    chosen = handed[-1]
+    for run in earlier:
+        same = any(i["object_id"] == chosen["object_id"] and i["version"] == chosen["version"]
+                   for i in run.data.get("inputs") or [])  # fmt: skip
+        if same and run.status in ("running", "completed"):
+            raise APIError(
+                409, "FAMILY_HAS_RUN",
+                f"Run #{run.number:03d} already works on this family: open that Run",
+            )  # fmt: skip
+    return [chosen], lineage
 
 
 # ---- the state, folded from the record ---------------------------------------------------------
@@ -849,6 +900,8 @@ async def open_seal(
                     StudyRecord.payload["seal_id"].as_string() == seal_id,
                 )
                 .limit(1)
+                # an earlier Run of this Workspace spends the seal as any Workspace does
+                .execution_options(include_all_runs=True)
             )
             is not None
         )
@@ -888,6 +941,7 @@ async def add_deviation(
         if state.family is None:
             raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
         state.family.member(design)
+        await runs.ensure_open(db, app_state, held, actor_user_id=user_id, title="Execution")
         seen = any(k[0] == design and "result" in v for k, v in state.done.items())
         deviation = Deviation(
             design=design,

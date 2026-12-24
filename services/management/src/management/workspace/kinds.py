@@ -209,7 +209,6 @@ def registry() -> dict[str, WorkspaceKind]:
             execution_toolkit,
             plan=EXECUTION_PLAN,
             phases=execution_phases,
-            received=execution_goes_on,
             turn_ended=execution_goes_on,
             instructions=EXECUTION_INSTRUCTIONS,
         ),

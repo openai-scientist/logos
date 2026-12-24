@@ -37,6 +37,7 @@ from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
 from management.workspace.data.tables import ParentUnreadable, collection_table, parent_table
+from management.workspace.execution import initiative
 from management.workspace.intake import QuestionIntake
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
@@ -109,6 +110,9 @@ class RunStart(BaseModel):
     question_intake: QuestionIntake | None = None
     question_link_id: str | None = Field(
         default=None, description="Accepted Data to Question link to use for this Run."
+    )
+    handoff_link_id: str | None = Field(
+        default=None, description="Accepted Design to Execution link this Run carries out."
     )
 
 
@@ -183,6 +187,8 @@ async def start_run(
         raise APIError(422, "INVALID_INTAKE", "Select a link or a new intake for a Question Run")
     if body.question_intake is not None and body.question_intake.mode == "dsw":
         raise APIError(422, "INVALID_INTAKE", "Select an accepted data link for this intake")
+    if body.handoff_link_id is not None and workspace.kind != "execution":
+        raise APIError(422, "INVALID_HANDOFF", "Only an Execution Run is started on a handoff")
     chosen = await _resolve(app_state, db, project_id, workspace, body)
     if body.until and not body.defer_checks:
         await ensure_turn_allowed(app_state, db, project_id)
@@ -234,7 +240,7 @@ async def start_run(
             writes, app_state, held, actor_user_id=principal.user.id, title=body.title,
             purpose=body.purpose, datasets=chosen.described if chosen.primary is not None else None,
             plan=plan or None, question_intake=intake, question_data=binding,
-            lineage=lineage, conditions=conditions,
+            lineage=lineage, conditions=conditions, handoff_link_id=body.handoff_link_id,
         )  # fmt: skip
     work: dict[str, Any] = {"opened": False, "checks_job_id": None, "session_id": None,
                             "turn_id": None}  # fmt: skip
@@ -273,6 +279,10 @@ async def start_run(
                 text=_turn_text(made, body), turn_id=session.turn_id,
             )  # fmt: skip
             work["session_id"], work["turn_id"] = str(session.id), session.turn_id
+        handed = any(i.get("object_kind") == "design.handed" for i in made.data["inputs"])
+        if workspace.kind == "execution" and handed:
+            # the Run goes on by itself: the development runs start (held in guided mode)
+            initiative.go_on(app_state, workspace.id, principal.user.id)
     except BaseException as error:
         if not isinstance(error, APIError) or error.code not in (
             "RUN_MISMATCH", "DATA_RUN_CHANGED"

@@ -47,6 +47,7 @@ from management.workspace.execution.tools import execution_toolkit
 from management.workspace.models import Workspace
 from management.workspace.ready import READY
 from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.run_scope import requested_run, selected_run_id
 from management.workspace.sandbox import client_and_options
 from management.workspace.sandbox import image as sandbox_image
 from tests.helpers.harness import Harness
@@ -84,14 +85,20 @@ async def _lock(harness: Harness, design_ws: dict, view: dict, user_id) -> None:
     """The Project Manager's lock, as ``approve_design`` writes it: the Protocol the researcher
     submitted, committed with its hash. (Submission and approval are tested with ED.)"""
     protocol = Protocol.model_validate(view["protocol"])
-    async with study_writes(harness.app.state, UUID(design_ws["id"])) as db:
-        held = await db.get(Workspace, UUID(design_ws["id"]), with_for_update=True)
-        await objects.create_object(
-            db, held, object_kind=KIND, object_id=view["id"], status="committed",
-            actor_kind="user", actor_user_id=UUID(user_id),
-            data={"protocol": protocol.model_dump(mode="json"), "lock_hash": lock_hash(protocol),
-                  "approved_version": 1},
-        )  # fmt: skip
+    async with study_reads(harness.app.state, UUID(design_ws["id"])) as db:
+        run_id = await selected_run_id(db, UUID(design_ws["id"]))
+    token = requested_run.set((UUID(design_ws["id"]), run_id or ""))  # as the route binds it
+    try:
+        async with study_writes(harness.app.state, UUID(design_ws["id"])) as db:
+            held = await db.get(Workspace, UUID(design_ws["id"]), with_for_update=True)
+            await objects.create_object(
+                db, held, object_kind=KIND, object_id=view["id"], status="committed",
+                actor_kind="user", actor_user_id=UUID(user_id),
+                data={"protocol": protocol.model_dump(mode="json"),
+                      "lock_hash": lock_hash(protocol), "approved_version": 1},
+            )  # fmt: skip
+    finally:
+        requested_run.reset(token)
 
 
 @pytest.fixture
@@ -141,11 +148,53 @@ async def _unpacked(harness, exec_ws: dict, archive: zipfile.ZipFile, to: Path) 
     return to / "research-package"
 
 
+async def _start(client, s, ws: dict, **body) -> dict:
+    """A Run of ``ws``: all work there is a Run's."""
+    made = await client.post(
+        f"{s.base}/{ws['id']}/runs", json={"title": "Run", **body}, headers=s.headers
+    )
+    assert made.status_code == 201, made.text
+    return made.json()["data"]
+
+
+async def _finish(client, s, ws: dict, run: dict, status="completed") -> None:
+    done = await client.post(
+        f"{s.base}/{ws['id']}/runs/{run['id']}/finish", json={"status": status, "reason": "Test"},
+        headers=s.headers,
+    )  # fmt: skip
+    assert done.status_code == 200, done.text
+
+
+async def _design_run(client, s, design_ws: dict) -> dict:
+    """The design Workspace's open Run (``_family`` started it)."""
+    runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
+    return next(r for r in runs if r["status"] == "running")
+
+
+async def _linked(client, s, design_ws, design_run, exec_ws, items=()) -> dict:
+    """A link from a finished design Run, approved and accepted."""
+    links = f"{s.base[: -len('/workspaces')]}/links"
+    link = (await client.post(
+        links, headers=s.headers,
+        json={"source_workspace_id": design_ws["id"], "target_workspace_id": exec_ws["id"],
+              "run_id": design_run["id"], "message": "Run the locked family as planned",
+              "items": list(items)},
+    )).json()["data"]  # fmt: skip
+    await client.post(f"{links}/{link['id']}/decision",
+                      json={"version": 1, "decision": "approve"}, headers=s.headers)  # fmt: skip
+    accepted = await client.post(
+        f"{links}/{link['id']}/response", json={"accept": True}, headers=s.headers
+    )
+    assert accepted.status_code == 200, accepted.text
+    return accepted.json()["data"]
+
+
 async def _family(harness, client, s, monkeypatch) -> tuple[dict, dict, str, list[dict]]:
     # enough sealed rows that the planned interval is narrower than the smallest effect
     monkeypatch.setattr(design_tests, "bank", lambda: bank(ROWS))
     data_ws = await _published_data(harness, client, s)
     design_ws = await workspace(client, s, kind="design", name="Design")
+    await _start(client, s, design_ws)  # the designs and the hand-on are this Run's
     first = (await _design(client, s, design_ws, data_ws)).json()["data"]
     stored = next(r for r in await records(harness, design_ws["id"]) if r.object_id == first["id"])
     data = stored.payload["data"]["data"]
@@ -219,13 +268,8 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert [m["member"] for m in family["members"]] == ["H1", "H2"]
         assert family["combine"] == "holm"
 
-        runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
-        run = next(r for r in runs if r["status"] == "running")
-        done = await client.post(
-            f"{s.base}/{design_ws['id']}/runs/{run['id']}/finish", json={"status": "completed"},
-            headers=s.headers,
-        )  # fmt: skip
-        assert done.status_code == 200, done.text
+        run = await _design_run(client, s, design_ws)
+        await _finish(client, s, design_ws, run)
         exec_ws = await workspace(client, s, kind="execution", name="Execution")
         # guided: every step is asked for by hand; what the platform does by itself has its own
         # test below
@@ -255,6 +299,8 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             f"{projects}/links/{link['id']}/response", json={"accept": True}, headers=s.headers
         )
         assert accepted.status_code == 200, accepted.text
+        exec_run = await _start(client, s, exec_ws, handoff_link_id=link["id"])
+        assert exec_run["lineage"]["link"]["id"] == link["id"]
         await execution.settle()
 
         base = f"{s.base}/{exec_ws['id']}/execution"
@@ -278,6 +324,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         family_ref = {k: state["family"][k] for k in ("object_id", "version")}
 
         async def other_worker(job_id: str, deadline: datetime) -> list[str]:
+            token = requested_run.set((UUID(exec_ws["id"]), exec_run["id"]))
             async with study_writes(harness.app.state, UUID(exec_ws["id"])) as db:
                 await append_record(
                     db, UUID(exec_ws["id"]), kind=execution.STARTED, actor_kind="system",
@@ -286,6 +333,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
                              "job_id": job_id, "worker": "another-worker",
                              "deadline": deadline.isoformat()},
                 )  # fmt: skip
+            requested_run.reset(token)
             return [r["status"] for r in (await client.get(base)).json()["data"]["runs"]]
 
         now = datetime.now(UTC)
@@ -566,28 +614,23 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         await execution.settle()  # the step after the package ends in this test's loop
 
 
-async def _received(harness, client, s, design_ws, key) -> str:
-    """The locked family handed on and its link accepted: the Execution Workspace's base route."""
+async def _received(harness, client, s, design_ws, key, mode=None) -> str:
+    """The locked family handed on, its link accepted and a Run started on it: the Execution
+    Workspace's base route."""
+    design_run = await _design_run(client, s, design_ws)
     hand = f"{s.base}/{design_ws['id']}/design/families/{key}/hand-on"
     handed = await client.post(hand, headers=s.headers)
     assert handed.status_code == 201, handed.text
-    runs = (await client.get(f"{s.base}/{design_ws['id']}/runs")).json()["data"]
-    run = next(r for r in runs if r["status"] == "running")
-    await client.post(f"{s.base}/{design_ws['id']}/runs/{run['id']}/finish",
-                      json={"status": "completed"}, headers=s.headers)  # fmt: skip
+    await _finish(client, s, design_ws, design_run)
     exec_ws = await workspace(client, s, kind="execution", name="Execution")
-    links = f"{s.base[: -len('/workspaces')]}/links"
-    link = (await client.post(
-        links, headers=s.headers,
-        json={"source_workspace_id": design_ws["id"], "target_workspace_id": exec_ws["id"],
-              "run_id": run["id"], "message": "Run the locked family as planned"},
-    )).json()["data"]  # fmt: skip
-    await client.post(f"{links}/{link['id']}/decision",
-                      json={"version": 1, "decision": "approve"}, headers=s.headers)  # fmt: skip
-    accepted = await client.post(
-        f"{links}/{link['id']}/response", json={"accept": True}, headers=s.headers
-    )
-    assert accepted.status_code == 200, accepted.text
+    if mode is not None:
+        done = await client.patch(
+            f"{s.base}/{exec_ws['id']}/configuration",
+            json={"version": 0, "set": {"agent.mode": mode}}, headers=s.headers,
+        )  # fmt: skip
+        assert done.status_code == 200, done.text
+    link = await _linked(client, s, design_ws, design_run, exec_ws)
+    await _start(client, s, exec_ws, handoff_link_id=link["id"])
     return f"{s.base}/{exec_ws['id']}"
 
 
@@ -733,6 +776,115 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         rows = await records(harness, root.rsplit("/", 1)[1])
         by = {r.kind: r.actor_kind for r in rows}
         assert by["execution.read"] == "platform" and by["execution.conclusion"] == "user"
+
+
+async def test_each_family_has_its_own_run_and_the_seal_opens_once(
+    harness: Harness, confirmable, monkeypatch
+):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        data_ws, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            await _lock(harness, design_ws, view, s.session["user"]["id"])
+        exec_ws = await workspace(client, s, kind="execution", name="Execution")
+        root = f"{s.base}/{exec_ws['id']}"
+        base = f"{root}/execution"
+        design_run = await _design_run(client, s, design_ws)
+        hand = f"{s.base}/{design_ws['id']}/design/families/{key}/hand-on"
+        made = await client.post(hand, headers=s.headers)
+        assert made.status_code == 201, made.text
+        # a second family: one more hypothesis, designed alone, handed on in the same Run
+        data = views[0]["protocol"]["data"]
+        doc = _design_input(data_ws["id"], data["clean_version_id"], data["clean_sha256"], id="H3")
+        third = await client.post(
+            f"{_base(s, design_ws)}/from-input",
+            json={"title": "Later", "hypothesis_id": "H3", "input": doc}, headers=s.headers,
+        )  # fmt: skip
+        assert third.status_code == 201, third.text
+        alone = third.json()["data"]
+        url = f"{_base(s, design_ws)}/{alone['id']}"
+        put = await client.put(
+            f"{url}/decisions",
+            json={"decisions": {**views[0]["decisions"], "sesoi": 0.15, "level": "exploration"},
+                  "base_seq": alone["base_seq"]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert put.status_code == 200, put.text
+        started = await client.post(f"{url}/dry-run", headers=s.headers)
+        assert started.status_code == 202, started.text
+        await design_jobs(harness.app.state).settle()
+        view = (await client.get(url)).json()["data"]
+        await _lock(harness, design_ws, view, s.session["user"]["id"])
+        other = await client.post(
+            f"{s.base}/{design_ws['id']}/design/families/{alone['id']}/hand-on", headers=s.headers
+        )
+        assert other.status_code == 201, other.text
+        items = [{"object_id": x.json()["data"]["id"], "version": 1} for x in (made, other)]
+        await _finish(client, s, design_ws, design_run)
+        link = await _linked(client, s, design_ws, design_run, exec_ws, items[:1])
+        await _quiet(harness)
+        # accepting only pins: outside a Run nothing starts and nothing is written
+        kinds = [r.kind for r in await records(harness, exec_ws["id"])]
+        assert not [k for k in kinds if k.startswith("execution.")], kinds
+        refused = await client.post(f"{base}/runs", json={}, headers=s.headers)
+        assert refused.json()["error"]["code"] == "RUN_ID_REQUIRED"
+        noted = await client.post(
+            f"{base}/deviations",
+            json={"design": views[0]["id"], "what": "Nothing at all",
+                  "why": "A change written outside any Run.", "changes_test": False},
+            headers=s.headers,
+        )  # fmt: skip
+        assert noted.json()["error"]["code"] == "RUN_ID_REQUIRED"
+
+        one = await _start(client, s, exec_ws, handoff_link_id=link["id"])
+        assert one["lineage"]["link"]["id"] == link["id"]
+        await _quiet(harness)
+        state = (await client.get(f"{base}?run_id={one['id']}")).json()["data"]
+        assert [r["status"] for r in state["runs"]] == ["done", "done"], state["runs"]
+        again = await client.post(
+            f"{root}/runs", json={"title": "Twice", "handoff_link_id": link["id"]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert again.json()["error"]["code"] == "FAMILY_HAS_RUN", again.text
+        opened = await client.post(
+            f"{base}/seal?run_id={one['id']}",
+            json={"reason": "Both plans ran; confirm the family once."}, headers=s.headers,
+        )  # fmt: skip
+        assert opened.json()["data"]["opened_before"] is False, opened.text
+        await _quiet(harness)
+
+        # the Run given up, the family may have another: it starts empty, and the seal is spent
+        await _finish(client, s, exec_ws, one, status="stopped")
+        two = await _start(client, s, exec_ws, handoff_link_id=link["id"])
+        await _quiet(harness)
+        later = (await client.get(f"{base}?run_id={two['id']}")).json()["data"]
+        assert later["seal"] is None and later["reading"] is None
+        assert [r["part"] for r in later["runs"]] == ["development", "development"]
+        earlier = (await client.get(f"{base}?run_id={one['id']}")).json()["data"]
+        assert earlier["seal"] is not None and len(earlier["runs"]) == 4
+        # the second family has its own Run beside the first family's, and sees only its own
+        aside = await _linked(client, s, design_ws, design_run, exec_ws, items[1:])
+        three = await _start(client, s, exec_ws, handoff_link_id=aside["id"])
+        await _quiet(harness)
+        own = (await client.get(f"{base}?run_id={three['id']}")).json()["data"]
+        assert own["family"]["key"] == alone["id"] and own["family"]["object_id"] == items[1][
+            "object_id"]  # fmt: skip
+        assert {r["design"] for r in own["runs"]} == {alone["id"]} and own["seal"] is None
+        assert own["drafts"] == {} and own["reading"] is None or own["reading"]["readings"]
+        assert {r["member"] for r in (own["reading"] or {}).get("readings", [])} <= {
+            m["member"] for m in own["family"]["members"]
+        }
+        still = (await client.get(f"{base}?run_id={two['id']}")).json()["data"]
+        assert still["family"]["key"] == key
+        assert alone["id"] not in {r["design"] for r in still["runs"]}
+        unnamed = await client.get(base)  # two open Runs: the screen names one
+        assert unnamed.json()["error"]["code"] == "RUN_ID_REQUIRED"
+        spent = await client.post(
+            f"{base}/seal?run_id={two['id']}",
+            json={"reason": "Open the same rows from another Run."}, headers=s.headers,
+        )  # fmt: skip
+        assert spent.json()["data"]["opened_before"] is True, spent.text
+        await _quiet(harness)
 
 
 # ---- live: the bench tables in the Docker sandbox ----------------------------------------------
@@ -981,22 +1133,23 @@ async def test_in_guided_mode_each_step_waits_for_the_researcher(
         _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
         for view in views:
             await _lock(harness, design_ws, view, user)
-        root = await _received(harness, client, s, design_ws, key)
+        root = await _received(harness, client, s, design_ws, key, mode="guided")
         exec_id = root.rsplit("/", 1)[1]
-        guided = await client.patch(
-            f"{root}/configuration", json={"version": 0, "set": {"agent.mode": "guided"}},
-            headers=s.headers,
-        )  # fmt: skip
-        assert guided.status_code == 200, guided.text
+        (running,) = (await client.get(f"{root}/runs")).json()["data"]
+
+        def look() -> None:  # as a route of the Run would
+            token = requested_run.set((UUID(exec_id), running["id"]))
+            initiative.go_on(harness.app.state, UUID(exec_id), UUID(user))
+            requested_run.reset(token)
 
         async def ready() -> list[str]:
             rows = await records(harness, exec_id)
             return [r.payload["key"] for r in rows if r.kind == READY]
 
         # nothing started by itself: the step is said once, however often the Workspace looks
-        initiative.go_on(harness.app.state, UUID(exec_id), UUID(user))
+        look()
         await _quiet(harness)
-        initiative.go_on(harness.app.state, UUID(exec_id), UUID(user))
+        look()
         await _quiet(harness)
         assert (await client.get(f"{root}/execution")).json()["data"]["runs"] == []
         (held,) = await ready()

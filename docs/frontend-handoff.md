@@ -623,11 +623,16 @@ A hypothesis keeps `kind: "hypothesis"` (the default) with both.
 
 ### The Execution Workspace
 
-`POST /workspaces` `{kind: "execution", name}`; the accepted link pins the family. Phases (on
+`POST /workspaces` `{kind: "execution", name}`; the accepted link pins the family. Accepting
+starts nothing. `POST /workspaces/{w}/runs` `{title, handoff_link_id}` starts the Run that
+carries out the family of that link, and everything below is read and written with
+`?run_id=<that Run>`. A family has one Run at a time and none after a completed one: 409
+`FAMILY_HAS_RUN`; 409 `HANDOFF_UNAVAILABLE` when the link is not accepted or its family no longer
+pinned. After a stopped Run a new one starts empty, and its seal says `opened_before`. Phases (on
 `GET /workspaces/{w}/phases`): `receive`, `run`, `confirm` (not applicable when no member
 confirms), `read`, `package`.
 
-The Workspace goes on by itself. Accepting the link starts the development runs; once they end
+The Run goes on by itself. Starting it starts the development runs; once they end
 the assistant looks into them; opening the seal runs the confirmations, reads the family, and
 asks the assistant to analyse and draft; an independent review reads the drafts and the
 assistant takes up its points; a second review reads the conclusions. The phases move on as the
