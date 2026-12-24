@@ -147,7 +147,7 @@ async def run_critic(
         changes_data=False,
         decision=False,
         words=["noted"],
-        title="Ghi một góp ý phản biện",
+        title="Record a critique item",
     )
     async def design_critique_note(
         ref: str, text: str, verdict: str, level_one: str | None = None
@@ -247,7 +247,7 @@ async def verify_fixes(
         changes_data=False,
         decision=False,
         words=["checked"],
-        title="Kiểm một mục đã sửa",
+        title="Check a fixed item",
     )
     async def design_fix_check(item_id: str, resolved: bool, because: str) -> Result:
         """Say whether one item marked fixed is fixed in the Protocol now (resolved), and

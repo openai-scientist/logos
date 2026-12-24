@@ -128,7 +128,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             return workspace, await service.state_of(db, workspace)
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc tiến độ thực thi")
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read execution progress")
     async def execution_status() -> Result:
         """The family handed on (its hypotheses, levels and rules), each run with its state, its
         code check and any failure, the seal, the deviations, whether the family was read, the
@@ -185,7 +185,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,
-        title="Đọc nghiên cứu {part} {name}",
+        title="Read study {part} {name}",
     )  # fmt: skip
     async def execution_study(part: str = "", name: str = "") -> Result:
         """What the four Workspaces hold on this study, as the research package will. Empty: the
@@ -213,7 +213,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,
-        title="Đọc kết quả {key}",
+        title="Read result {key}",
     )  # fmt: skip
     async def execution_reading(key: str = "") -> Result:
         """The family's reading once it is read: for each result (or the one ``key`` names), its
@@ -250,7 +250,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,
-        title="Chạy các thiết kế trên phần phát triển",
+        title="Run the designs on the development part",
     )  # fmt: skip
     async def execution_run() -> Result:
         """Run again the designs whose development run failed or was cut short (the platform
@@ -290,7 +290,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False, changes_data=False, decision=True,
-        title="Đề xuất lệch khỏi kế hoạch của {design}: {what}",
+        title="Propose a deviation from the plan of {design}: {what}",
         refuses=_deviation_refused, preview=_deviation_impact,
     )  # fmt: skip
     async def execution_propose_deviation(
@@ -312,7 +312,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=True, changes_data=False, decision=False,
-        title="Phân tích {design} trên phần {part}: {purpose}",
+        title="Analyse {design} on the {part} part: {purpose}",
     )  # fmt: skip
     async def execution_analyse(
         design: str, part: str, purpose: str, code: str, fork: str = "", answers: str = ""
@@ -386,7 +386,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,
-        title="Soạn nháp kết luận cho {member}",
+        title="Draft the conclusion for {member}",
     )  # fmt: skip
     async def execution_draft_conclusion(
         member: str,
@@ -435,7 +435,7 @@ def execution_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False, changes_data=False, decision=False,
-        title="Gửi yêu cầu sang {to}: {what}",
+        title="Send a request to {to}: {what}",
     )  # fmt: skip
     async def execution_request(to: str, what: str, reason: str) -> Result:
         """Ask an earlier Workspace for something Execution cannot do itself: ``design`` (a run

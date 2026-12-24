@@ -235,7 +235,7 @@ async def ensure(app_state, writes, workspace, design, actor) -> None:
         object_id=design.object_id,
         object_kind="design.protocol",
         payload={
-            "summary": "Đếm cỡ nhóm và độ phân tán cho bước chẩn đoán.",
+            "summary": "Counted group sizes and spread for the diagnosis step.",
             "key": key,
             "aggregates": found,
         },

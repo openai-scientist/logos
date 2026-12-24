@@ -244,7 +244,7 @@ async def review_step(
         changes_data=False,
         decision=False,
         words=["proposed"],
-        title="Đề xuất {field}",
+        title="Propose {field}",
     )
     async def step_propose(field: str, value_json: str, reason: str, source: str) -> Result:
         """Propose a value for one decision of this step: field, the value as JSON, why, and the
@@ -271,7 +271,7 @@ async def review_step(
         )
         return Result({"proposed": {"n": len(proposals), "checks": check}})
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, words=["noted"], title="Ghi chú")
+    @tool(reads_outcome=False, changes_data=False, decision=False, words=["noted"], title="Note")
     async def step_note(text: str) -> Result:
         """Note a risk, a missing piece or a check the researcher should make in this step."""
         notes.append(text.strip()[:1200])
@@ -315,7 +315,7 @@ async def review_step(
             changes_data=False,
             decision=False,
             words=["challenged"],
-            title="Phản biện {target}",
+            title="Challenge {target}",
         )
         async def step_challenge(target: str, text: str, severity: str) -> Result:
             """Challenge one proposal (target: its field) or the step's output (target: 'step')."""

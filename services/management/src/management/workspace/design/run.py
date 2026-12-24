@@ -428,7 +428,7 @@ class DesignJobs:
                     object_kind="design.protocol",
                     object_id=design_id,
                     payload={
-                        "summary": f"Chạy thử khô: {result.status}.",
+                        "summary": f"Dry run: {result.status}.",
                         "job_id": job_id,
                         "dry_run": result.model_dump(mode="json"),
                     },
@@ -547,7 +547,7 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
         writes,
         workspace.id,
         kind=STARTED,
-        payload={"summary": "Chạy thử khô bắt đầu.", "job_id": job_id},
+        payload={"summary": "Dry run started.", "job_id": job_id},
         actor_kind=actor.kind,
         actor_user_id=actor.user_id,
         actor_label=actor.label,

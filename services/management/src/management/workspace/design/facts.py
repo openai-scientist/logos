@@ -6,7 +6,7 @@
   open timing questions; ``published`` says whether a version made from its recipe is published,
   the data stage's official output (BR-ED-01).
 - ``question_facts``: the question an object of another Workspace carries, or one typed in by
-  hand (an external source, labelled "nguồn ngoài, chưa kiểm").
+  hand (an external source, labelled as an unchecked external source).
 
 Whether the sealed rows were opened (``Sealed.spent``, EX-ED-07) is read from the data stage's
 look record: a look on the sealed part spends it. Execution, which opens it once after a lock,

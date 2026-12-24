@@ -138,7 +138,7 @@ def design_toolkit(context) -> list[ToolSpec]:
                 return
         raise Refused("only the designer, the assigned member or the Project Manager changes it")
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Đọc các bản thiết kế")
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read the designs")
     async def design_list() -> Result:
         """The designs of this Workspace: id, title, status, question."""
         async with study_reads(context.app_state, context.workspace_id) as db:
@@ -163,7 +163,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Đọc bản thiết kế {design_id}",
+        title="Read design {design_id}",
     )
     async def design_read(design_id: str) -> Result:
         """Read the saved outcome and its positive class, the researcher's decisions, what the
@@ -238,7 +238,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Giải thích {field} của {design_id}",
+        title="Explain {field} of {design_id}",
     )
     async def design_explain(design_id: str, field: str) -> Result:
         """Why the design holds what it holds for a field (a decision such as primary_metric, or
@@ -253,7 +253,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Gợi ý {field} cho {design_id}",
+        title="Suggest {field} for {design_id}",
     )
     async def design_suggest(design_id: str, field: str, value_json: str, why_text: str) -> Result:
         """Propose a value for one decision of step B1 (``value_json``: the value as JSON), with
@@ -277,7 +277,7 @@ def design_toolkit(context) -> list[ToolSpec]:
                 context.workspace_id,
                 kind=SUGGESTED,
                 payload={
-                    "summary": f"Gợi ý cho {field}, chờ người nghiên cứu.",
+                    "summary": f"Suggestion for {field}, waiting for the researcher.",
                     "field": field,
                     "value": value,
                     "why": why_text[:1200],
@@ -294,7 +294,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Soạn câu trả lời cho mục phản biện {item_id}",
+        title="Draft an answer to critique item {item_id}",
     )
     async def design_draft_answer(
         design_id: str, item_id: str, resolution: str, answer_text: str
@@ -326,7 +326,7 @@ def design_toolkit(context) -> list[ToolSpec]:
                 context.workspace_id,
                 kind=DRAFTED,
                 payload={
-                    "summary": f"Bản soạn câu trả lời cho {item_id}, chờ người nghiên cứu.",
+                    "summary": f"Draft answer for {item_id}, waiting for the researcher.",
                     "item_id": item_id,
                     "resolution": resolution,
                     "text": text[:1200],
@@ -344,7 +344,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=True,
-        title="Viết hàm chạy cho {design_id}",
+        title="Write the run function for {design_id}",
         refuses=lambda arguments: _wrong_design(arguments.get("design_id")),
     )
     async def design_write_run_function(design_id: str, source: str, why_text: str) -> Result:
@@ -369,9 +369,9 @@ def design_toolkit(context) -> list[ToolSpec]:
                 context.workspace_id,
                 kind="design.run_function",
                 payload={
-                    "summary": "Trở lại hàm chạy của nền tảng."
+                    "summary": "Back to the platform's run function."
                     if back
-                    else "Hàm chạy do agent viết.",
+                    else "Run function written by the agent.",
                     "source": source,
                     "by": "platform" if back else "agent",
                     "why": why_text[:1200],
@@ -395,7 +395,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Đọc hàm chạy của {design_id}",
+        title="Read the run function of {design_id}",
     )
     async def design_read_run_function(design_id: str) -> Result:
         """The run function of the draft (the platform's unless one was written), and the
@@ -414,7 +414,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Chạy thử khô {design_id}",
+        title="Dry run {design_id}",
     )
     async def design_dry_run(design_id: str) -> Result:
         """Start the dry run (step B5) of a draft: the run function on one split of the
@@ -439,7 +439,7 @@ def design_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        title="Chờ chạy thử khô {design_id}",
+        title="Wait for the dry run of {design_id}",
     )
     async def design_dry_run_wait(design_id: str) -> Result:
         """Wait for the dry run of a design to end (a few minutes at most) and read how it ended:

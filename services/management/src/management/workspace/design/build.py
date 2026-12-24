@@ -156,7 +156,7 @@ async def record(writes, workspace, design, actor_user_id, trigger: str) -> str 
             object_kind=service.KIND,
         )
 
-    await add(STARTED, {"summary": "Dựng lại kế hoạch.", "trigger": trigger})
+    await add(STARTED, {"summary": "Rebuilding the plan.", "trigger": trigger})
     by_part: dict[str, list[dict[str, Any]]] = {}
     for problem in made.problems:
         if problem.field in ("dry_run", "critique", "statement") or problem.field.startswith(
@@ -204,7 +204,7 @@ async def record(writes, workspace, design, actor_user_id, trigger: str) -> str 
     await add(
         BUILT,
         {
-            "summary": f"Kế hoạch dựng xong: {shown} phần, {waiting} chờ người nghiên cứu.",
+            "summary": f"Plan built: {shown} parts, {waiting} waiting for the researcher.",
             "parts": shown,
             "waiting": waiting,
         },

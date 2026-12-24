@@ -115,7 +115,7 @@ def check(
                     code="EX-ED-03",
                     field="outcome",
                     message="This question needs an outcome and the data handoff names none. "
-                    "Ask the data stage to declare it (request 'xin dữ liệu'), or change the "
+                    "Ask the data stage to declare it, or change the "
                     "question type.",
                 )
             )
@@ -152,7 +152,7 @@ def check(
                 field="outcome",
                 message="The data stage has not declared which value of the outcome is the "
                 "positive class (or the outcome has more than two values). Ask the data stage to "
-                "declare it (request 'xin dữ liệu'); outcomes with more than two classes come in "
+                "declare it; outcomes with more than two classes come in "
                 "a later version.",
             )
         )
