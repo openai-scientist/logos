@@ -32,7 +32,7 @@ def test_a_text_file_is_kept_cell_for_cell(tmp_path):
     path = tmp_path / "survey.csv"
     rows = [
         ["id", "price", "staff", "note", "code"],
-        ["1", "1.50", "5191", "Hà Nội", "007"],
+        ["1", "1.50", "5191", "Málaga", "007"],
         ["2", "2.25", "5228.1", "", "12"],
         ["3", "", "5099", "a;b", "3"],
     ]
@@ -206,3 +206,52 @@ def test_an_excel_number_beyond_int64_is_read(tmp_path):
     sheet = [[c.value for c in row] for row in openpyxl.load_workbook(path).active.iter_rows()]
     for i, row in enumerate(sheet[1:]):
         assert _same(stored["big"].iat[i], row[0]), (i, row[0])
+
+
+def _format_cell_by_cell(cells):
+    """How a column was first told whole numbers from other text: one cell at a time."""
+    from logos_dataset.layers import _INT64_DIGITS, _INTEGER
+
+    present = [c for c in cells if c != ""]
+    return bool(present) and all(
+        _INTEGER.fullmatch(c) and len(c.lstrip("-")) <= _INT64_DIGITS and str(int(c)) == c
+        for c in present
+    )
+
+
+def test_whole_numbers_are_told_at_once_as_cell_by_cell():
+    import time
+
+    from logos_dataset.layers import _column_format
+
+    edge = ["1", "-1", "0", "-0", "01", "+1", " 1", "1 ", "1.0", "1e3", "١", "²", "", "1\n2",
+            "9" * 18, "9" * 19, "-" + "9" * 18, "-" + "9" * 19, "a", "1_000", "--1",
+            "-"]  # fmt: skip
+    for cell in edge:
+        for cells in ([cell], ["5", cell, "7"], [cell, ""], ["", ""]):
+            assert (_column_format(cells) == "int") == _format_cell_by_cell(cells), cells
+    many = [str(i) for i in range(-200_000, 200_000)]
+    start = time.perf_counter()
+    assert _column_format(many) == "int"
+    at_once = time.perf_counter() - start
+    start = time.perf_counter()
+    assert _format_cell_by_cell(many)
+    assert at_once * 2 < time.perf_counter() - start
+
+
+def test_the_cells_of_a_text_file_are_kept_as_written_in_little_memory():
+    import tracemalloc
+
+    from logos_dataset.layers import read_text
+
+    rows = [[f"r{i}", str(i % 7), f"{i / 3:.4f}", "yes" if i % 2 else ""] for i in range(40_000)]
+    data = ("a,b,c,d\n" + "\n".join(",".join(r) for r in rows) + "\n").encode()
+    tracemalloc.start()
+    read = read_text(data, ".csv")
+    kept, _ = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert list(read.texts) == rows and read.texts == rows and len(read.texts) == len(rows)
+    assert read.texts[3] == rows[3]
+    # a string of its own for each cell costs some fifty bytes beyond its text: the cells kept,
+    # with the table read, stay within a few times the text of the file
+    assert kept < 6 * len(data), kept / len(data)

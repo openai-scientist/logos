@@ -28,19 +28,19 @@ CHECKS: dict[str, str] = {
     "linear_combination": "1",
     "cluster_icc": "1",
     "end_codes": "1",
-    "extreme_values": "1",
-    "cross_rules": "1",
+    "extreme_values": "2",  # 2: dates far from the others; values a gap parts from the rest
+    "cross_rules": "2",  # 2: two numbers alike by name that are almost always in one order
     # new
     "missing_words": "1",
     "exact_duplicates": "1",
     "scale_spread": "1",
-    "label_variants": "2",  # 2: a stray mark at the ends of a label is a spelling
+    "label_variants": "3",  # 2: a stray mark at the ends of a label is a spelling; 3: a slip
     "unit_scale": "1",
     "intake_cells": "1",
     "sorted_by_outcome": "1",
     "structured_text": "1",
     # after the seal, reading the outcome
-    "outcome_profile": "1",
+    "outcome_profile": "2",
     "outcome_relation": "1",
     "leakage": "1",
     # suite 1.1: wrapped detectors
@@ -56,6 +56,23 @@ CHECKS: dict[str, str] = {
     "weights": "1",
     # run on request after the seal, never by the suite
     "label_issues": "1",
+}
+#: the checks whose name is no kind of finding, by what they look for
+CHECK_WORDS = {
+    "change_points": "sudden changes along the rows",
+    "cross_rules": "columns that contradict each other",
+    "end_codes": "numbers that may be codes",
+    "intake_cells": "the reading of the file",
+    "isolation_forest": "rows unlike the rest",
+    "key_candidates": "columns that may name each row",
+    "label_variants": "one answer written in several ways",
+    "missing_words": "words that stand for a missing value",
+    "outcome_relation": "which columns go together with the outcome",
+    "structured_text": "text that holds an order, a unit or a list",
+    "time_grid": "gaps between the recorded times",
+    "unit_attributes": "fixed traits that change within one case",
+    "unit_candidates": "columns that may name cases seen more than once",
+    "unit_time_order": "whether each case is in time order",
 }
 #: The roles (``dictionary.ROLES``) a check needs; without them it does not apply.
 NEEDS: dict[str, tuple[str, ...]] = {

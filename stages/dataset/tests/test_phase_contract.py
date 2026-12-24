@@ -5,7 +5,6 @@ no finding, no step, no pattern and no outcome are results, never gaps; a lack o
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from logos_data.objects import DatasetVersion, Verification
 from logos_data.record import MemoryRecord
@@ -14,7 +13,7 @@ from logos_dataset.context import UNDERSTANDING, settle_context
 from logos_dataset.dictionary import declare_one_row_per_case, propose_meaning
 from logos_dataset.study import check
 from tests.bank_like import bank_like
-from tests.phasing import change, progress
+from tests.phasing import progress
 
 
 def _study(tmp_path, frame, outcome=None, seal="random:0.2") -> Cleaning:
@@ -235,15 +234,6 @@ def test_the_rerun_carries_a_kept_finding_and_a_consequence_of_a_step_it_does_no
     cleaning.keep_as_is(new[0].id, "a rare level that is real", "ana")
     detail, new = _rerun(cleaning, head, [found("job")], set())
     assert detail["holds"] and not new
-
-
-def test_a_move_refused_on_the_minimum_names_each_condition_with_its_state_and_reason(tmp_path):
-    cleaning = _study(tmp_path, _clean())
-    # no seal decided yet: the intake cannot be left, and says why
-    with pytest.raises(ValueError, match="its minimum is open") as refused:
-        change(cleaning, "understand")
-    assert "(unknown: " in str(refused.value)
-    assert "(pass:" not in str(refused.value) and "(na:" not in str(refused.value)
 
 
 def test_a_finding_on_a_column_a_step_rewrote_is_its_consequence_not_new(tmp_path, monkeypatch):

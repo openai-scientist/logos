@@ -17,14 +17,33 @@ def _constant_within(codes: np.ndarray, rows: np.ndarray, answers: np.ndarray) -
     """For each column of ``answers`` (the codes of ``pd.factorize``, negative for a missing cell),
     whether it has one value within every unit of ``rows`` and at least two values across them. A
     missing cell takes no part. All columns are read at once: the rows are sorted by unit once, and
-    the smallest and largest code of every unit decide."""
+    the smallest and largest code of every unit decide. A column that varies within one of the
+    first ``_FIRST_UNITS`` units varies within one of all: only the others are read on every row."""
+    first = rows[np.isin(codes[rows], np.unique(codes[rows])[:_FIRST_UNITS])]
+    maybe = np.flatnonzero(_same_in_each(codes, first, answers)[0])
+    out = np.zeros(answers.shape[1], dtype=bool)
+    if maybe.size:
+        same, low, high = _same_in_each(codes, rows, answers[:, maybe])
+        out[maybe] = same & (low.min(axis=0) < high.max(axis=0))
+    return out
+
+
+#: the units read first, to set aside the columns that vary within one of them
+_FIRST_UNITS = 20
+
+
+def _same_in_each(
+    codes: np.ndarray, rows: np.ndarray, answers: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Whether each column of ``answers`` has one value within each unit of ``rows``, with the
+    smallest and largest code of each unit."""
     order = rows[np.argsort(codes[rows], kind="stable")]
     units = codes[order]
     starts = np.flatnonzero(np.r_[True, units[1:] != units[:-1]])
     seen = answers[order]
     high = np.maximum.reduceat(seen, starts, axis=0)
     low = np.minimum.reduceat(np.where(seen < 0, _NO_CODE, seen), starts, axis=0)
-    return ((high < 0) | (high == low)).all(axis=0) & (low.min(axis=0) < high.max(axis=0))
+    return ((high < 0) | (high == low)).all(axis=0), low, high
 
 
 def _coarsens_a_finer_column(frame: pd.DataFrame, name: str, n_units: int) -> bool:

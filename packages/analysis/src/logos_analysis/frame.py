@@ -1,12 +1,11 @@
-"""Prepare the complete-case frame of one analysis row from the table and the data card.
+"""Prepare the complete-case frame of one analysis row from the table and its declared variables.
 
 Numeric (scale or count) columns become float with the card's missing codes set to NaN by number, so
 ``-99`` also matches the cell ``-99.0``. An ordinal column of numbers that only adjusts the
 model (a covariate) is a number too. Categorical columns stay text, named as the card names
 their levels. The row's population filters select among the rows the analysis keeps, its closed
 transforms run on the rows that remain, then the rows with a missing cell in any of the row's
-variables are dropped. Under a survey design those rows leave the analysis but not the design: the
-cluster and stratum of every other row of the table stay in it and score zero."""
+variables are dropped."""
 
 from __future__ import annotations
 
@@ -17,8 +16,6 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from logos_contract.artifacts import (
-    AnalysisFamily,
-    DataCard,
     DropRows,
     IndexedExperiment,
     MissingCodes,
@@ -28,56 +25,13 @@ from logos_contract.artifacts import (
 )
 from logos_contract.artifacts.dataset import NUMERIC_MEASURES
 from logos_contract.artifacts.experiment_design import PAIR_KINDS
-from logos_tables.masks import number_text
-from logos_tables.split import exploration_mask, mask_sha256
+from logos_data.masks import number_text
 
-from logos_analysis.registry import Analysis, NotComputedError
-from logos_analysis.registry.survey import DomainDesign
+from logos_analysis.registry import NotComputedError
 
 _MERGED_LEVELS = re.compile(r"^<\d+ levels below min_cell>$")
 #: The levels a binarized variable has. The event and the non-reference level default to these.
 BINARY_LEVELS = ["0", "1"]
-
-
-class SplitMismatch(Exception):
-    """The rows of the file do not give the split the card recorded."""
-
-
-@dataclass(frozen=True)
-class Split:
-    """The exploration mask rebuilt from the card, and its digest."""
-
-    exploration: np.ndarray
-    digest: str
-
-    def keep(self, rows: str | None) -> np.ndarray:
-        """The rows an analysis uses; a row that names none uses the confirmation rows."""
-        if rows == "exploration":
-            return self.exploration
-        if rows == "all":
-            return np.ones(len(self.exploration), dtype=bool)
-        return ~self.exploration
-
-
-def rebuild_split(n_rows: int, card: DataCard, table: pd.DataFrame | None = None) -> Split:
-    """The split of a table of ``n_rows``; ``SplitMismatch`` when it differs from the card's. A
-    split by unit is drawn from the unit column, so ``table`` must hold it."""
-    if card.split is None:
-        raise SplitMismatch("the card has no split")
-    units = None
-    if card.split.method == "by_unit":
-        if table is None or card.split.unit_column not in table.columns:
-            raise SplitMismatch("the file lacks the unit column of the card's split")
-        units = table[card.split.unit_column]
-    if n_rows != card.n_rows:
-        raise SplitMismatch("the file has a different number of rows than the card")
-    # a table of another length cannot tell copies; the digest below then decides
-    rows = table if table is not None and len(table) == n_rows else None
-    mask = exploration_mask(n_rows, card.split, units, rows)
-    digest = mask_sha256(mask)
-    if card.split.mask_sha256 is not None and card.split.mask_sha256 != digest:
-        raise SplitMismatch("the rebuilt split differs from the card's split")
-    return Split(mask, digest)
 
 
 # -- one column ---------------------------------------------------------------------------------
@@ -177,32 +131,6 @@ def _spelled(label: str, levels: list[str]) -> str:
     return next((level for level in levels if _short(level) == short), label)
 
 
-def _in_card_spelling(row: IndexedExperiment, variables: dict[str, Variable]) -> IndexedExperiment:
-    """``row`` with the levels of its population filters, its reference level and its event level
-    spelled as the card spells them. A level of a variable that a transform rewrites is left."""
-    rewritten = {n for t in row.transforms for n in (*t.variables, t.into) if n}
-
-    def levels_of(name: str) -> list[str]:
-        return card_levels(variables[name]) if name in variables else []
-
-    changes: dict[str, object] = {}
-    population = [
-        c.model_copy(update={"levels": [_spelled(x, levels_of(c.variable)) for x in c.levels]})
-        if c.levels
-        else c
-        for c in row.population
-    ]
-    if population != row.population:
-        changes["population"] = population
-    for field, names in (("reference_level", row.exposure), ("event_level", row.outcome)):
-        label = getattr(row, field)
-        if label is None or len(names) != 1 or names[0] in rewritten:
-            continue
-        if (spelled := _spelled(label, levels_of(names[0]))) != label:
-            changes[field] = spelled
-    return row.model_copy(update=changes) if changes else row
-
-
 def _numeric_column(series: pd.Series, variable: Variable) -> pd.Series:
     if _is_numeric(series):
         numbers = series.astype(float)
@@ -239,12 +167,6 @@ def _rated(variable: Variable) -> bool:
         and bool(levels)
         and all(_whole(v) is not None for v in levels)
     )
-
-
-def _rated_levels(variable: Variable, text: pd.Series) -> list[str]:
-    """The card's levels and every whole number of the column, in numeric order."""
-    found = {*card_levels(variable), *(v for v in text.dropna().unique() if _whole(v) is not None)}
-    return sorted(found, key=lambda v: _whole(v) or 0)
 
 
 def _categorical_column(
@@ -546,222 +468,6 @@ def row_variables(row: IndexedExperiment) -> list[str]:
     return list(dict.fromkeys([*row.outcome, *row.exposure, *row.covariates]))
 
 
-def _counted_covariates(row: IndexedExperiment, variables: dict[str, Variable]) -> set[str]:
-    """The covariates that enter the model as one number: an ordinal column of numbers that is
-    neither the exposure nor the outcome and that no transform reads. One dummy column per
-    whole number would give a rare top level its own coefficient, which separates a logistic fit,
-    and the twin, whose card lists only the released range of the column, would not show it."""
-    roles = {*row.outcome, *row.exposure, *(n for t in row.transforms for n in t.variables)}
-    return {
-        name
-        for name in row.covariates
-        if name not in roles
-        and name in variables
-        and variables[name].type == "numeric"
-        and variables[name].measure == "ordinal"
-    }
-
-
-#: The families that fit a number as the outcome: an ordinal outcome of whole numbers is one.
-_NUMERIC_OUTCOME_FAMILIES = frozenset(
-    {
-        AnalysisFamily.linear_regression,
-        AnalysisFamily.mean_difference,
-        AnalysisFamily.rank_difference,
-        AnalysisFamily.anova,
-        AnalysisFamily.kruskal,
-        AnalysisFamily.pearson,
-        AnalysisFamily.spearman,
-    }
-)
-
-
-def _scored_outcome(row: IndexedExperiment, variables: dict[str, Variable]) -> set[str]:
-    """The outcome that enters as one number: an ordinal column of numbers that a family fitting
-    a number takes, when neither the exposure nor a transform reads the same column."""
-    if row.family not in _NUMERIC_OUTCOME_FAMILIES:
-        return set()
-    read = {*row.exposure, *(n for t in row.transforms for n in t.variables)}
-    return {
-        name
-        for name in row.outcome
-        if name not in read
-        and name in variables
-        and variables[name].type == "numeric"
-        and variables[name].measure == "ordinal"
-    }
-
-
-def build_analysis(
-    table: pd.DataFrame,
-    card: DataCard,
-    row: IndexedExperiment,
-    keep: np.ndarray,
-    seed: int,
-    steps: list[dict] | None = None,
-    prepared: list[pd.DataFrame] | None = None,
-    unit_column: str | None = None,
-) -> Analysis:
-    """The complete-case frame of ``row`` on the rows ``keep`` selects.
-
-    A list given as ``steps`` receives the row counts of each stage in order: the part, each
-    population filter (cumulative) and the complete cases, with the cells missing per variable.
-    A list given as ``prepared`` receives the frame of the row's variables before the incomplete
-    rows are dropped. ``unit_column`` names the column of the table whose values repeat a unit;
-    the analysis then numbers the unit of each row it keeps (``Analysis.units``) when at least one
-    unit has two rows among them.
-
-    Raises ``NotComputedError``: ``missing_variable`` when the card or the file lacks a variable
-    the row names, ``unsupported`` for a date variable."""
-    variables = {v.name: v for v in card.variables}
-    row = _in_card_spelling(row, variables)
-    produced = {t.into for t in row.transforms if t.into} - set(variables)
-    # the program's own variables, and the ones every design of its hypothesis must have a value
-    # in (``complete_on``), which only take rows out
-    # a column the card does not describe is no cell of this table (the twin of a design carries
-    # the columns of that design alone, and has no incomplete row)
-    shared = [
-        n
-        for n in row.complete_on
-        if n not in row_variables(row) and n in variables and n in table.columns
-    ]
-    needed = {
-        *(n for n in [*row_variables(row), *shared] if n not in produced),
-        *(n for t in row.transforms for n in t.variables if n not in produced),
-    }
-    kept = table.loc[keep]
-    if steps is not None:
-        steps.append({"step": "part", "rows": len(kept)})
-    for condition in row.population:
-        kept = kept.loc[_holds(condition, kept, variables).to_numpy()]
-        if steps is not None:
-            steps.append({"step": f"filter {condition.variable}", "rows": len(kept)})
-    for rule in row.drop_rows:
-        gone = _unmeasured(rule, kept, variables)
-        if gone is not None:
-            kept = kept.loc[~gone.to_numpy()]
-            if steps is not None:
-                steps.append({"step": f"drop {rule.variable} read as missing", "rows": len(kept)})
-    columns = _Columns({}, {})
-    unplaced: dict[str, pd.Series] = {}
-    counted = _counted_covariates(
-        row.model_copy(update={"covariates": [*row.covariates, *shared]}), variables
-    ) | _scored_outcome(row, variables)
-    for name in sorted(needed):
-        if name not in variables or name not in kept.columns:
-            raise NotComputedError("missing_variable", (name,))
-        variable = variables[name]
-        if variable.type == "date":
-            raise NotComputedError("unsupported")
-        if variable.measure in NUMERIC_MEASURES or name in counted:
-            columns.series[name] = _numeric_column(kept[name], variable)
-        else:
-            lost: list[pd.Series] = []
-            columns.series[name] = _categorical_column(kept[name], variable, unplaced=lost)
-            if lost:
-                unplaced[name] = lost[0]
-            columns.levels[name] = (
-                _rated_levels(variable, columns.series[name])
-                if _rated(variable)
-                else card_levels(variable)
-            )
-    for rule in row.missing_codes:
-        if rule.variable not in columns.series:
-            continue
-        # a code the researcher read as missing is a missing cell before any transform reads it
-        coded = columns.numeric(rule.variable).isin(rule.codes)
-        columns.series[rule.variable] = columns.series[rule.variable].mask(coded)
-        if steps is not None:
-            shown = ", ".join(number_text(c) for c in rule.codes)
-            steps.append(
-                {
-                    "step": f"read {rule.variable} = {shown} as missing",
-                    "rows": len(kept),
-                    "missing": {rule.variable: int(coded.sum())},
-                }
-            )
-    binarized: set[str] = set()
-    # a row whose label a binarize neither names nor compares against is outside the comparison
-    # by design (Dropout against Graduate leaves Enrolled out): it is left out as its own step,
-    # never counted as a missing value. The mask is read before the transform, which may write
-    # over its column.
-    outside = pd.Series(False, index=kept.index)
-    left_out: list[str] = []
-    for transform in row.transforms:
-        if lacking := tuple(n for n in transform.variables if n not in columns.series):
-            raise NotComputedError("missing_variable", lacking)
-        if transform.kind == "binarize" and transform.against:
-            text = columns.text(transform.variables[0])
-            out = text.notna() & ~text.isin([*transform.levels, *transform.against])
-            if out.any():
-                outside |= out.reindex(outside.index, fill_value=False)
-                labels = ", ".join(sorted(str(v) for v in text[out].unique()))
-                left_out.append(f"{transform.variables[0]} = {labels}")
-        made = _apply(transform, columns, variables)
-        if made:
-            binarized.add(made)
-        if steps is not None and transform.kind in PAIR_KINDS and transform.into:
-            read = pd.concat([columns.numeric(n) for n in transform.variables], axis=1)
-            gone = read.notna().all(axis=1) & columns.series[transform.into].isna()
-            undefined = int(gone.sum())
-            steps.append(
-                {
-                    "step": f"derive {transform.into} ({transform.kind})",
-                    "rows": len(kept),
-                    "missing": {transform.into: undefined},
-                }
-            )
-    names = row_variables(row)
-    if lacking := tuple(n for n in names if n not in columns.series):
-        raise NotComputedError("missing_variable", lacking)
-    frame = pd.DataFrame({n: columns.series[n] for n in names})
-    if left_out:
-        frame = frame.loc[~outside.loc[frame.index].to_numpy()]
-        if steps is not None:
-            steps.append(
-                {
-                    "step": f"leave out {'; '.join(left_out)} (not in the comparison)",
-                    "rows": len(frame),
-                    "missing": {},
-                }
-            )
-    missing = {n: int(frame[n].isna().sum()) for n in names}
-    if prepared is not None:
-        prepared.append(frame.copy())
-    dropped = _dropped_unseen(frame, row, unplaced)
-    frame = frame.dropna(how="any")
-    if shared:
-        absent = pd.DataFrame({n: columns.series[n].isna() for n in shared}).any(axis=1)
-        frame = frame.loc[~absent.loc[frame.index].to_numpy()]
-    design = None
-    if card.design is not None and any(
-        (card.design.weight, card.design.cluster, card.design.strata)
-    ):
-        design_columns = _design_columns(card, variables, table)
-        complete = pd.DataFrame(design_columns).notna().all(axis=1)
-        frame = frame.loc[complete.loc[frame.index].to_numpy()]
-        design = _design_arrays(design_columns, frame.index, table.index)
-    if steps is not None:
-        steps.append({"step": "complete cases", "rows": len(frame), "missing": missing})
-    for name in names:
-        if not pd.api.types.is_numeric_dtype(frame[name]):
-            frame[name] = frame[name].astype(str).astype(object)
-    levels = {n: columns.levels_of(n) for n in names if not _is_numeric(frame[n])}
-    units = None
-    if unit_column is not None and unit_column in table.columns:
-        units = repeated_unit_codes(table[unit_column].loc[frame.index])
-    return Analysis(
-        row=_with_binary_defaults(row, binarized),
-        frame=frame,
-        levels=levels,
-        seed=seed,
-        design=design,
-        units=units,
-        unit_column=None if units is None else unit_column,
-        dropped_unseen_level=dropped,
-    )
-
-
 def _unmeasured(
     rule: DropRows, kept: pd.DataFrame, variables: dict[str, Variable]
 ) -> pd.Series | None:
@@ -779,38 +485,6 @@ def _unmeasured(
         {n: _numeric_column(kept[n], variables[n]) > 0 for n in rule.when_above}
     ).any(axis=1)
     return (value == rule.value) & earlier
-
-
-def _dropped_unseen(
-    frame: pd.DataFrame, row: IndexedExperiment, unplaced: dict[str, pd.Series]
-) -> int:
-    """The rows dropped only because a categorical level was unseen in the card's release (the
-    card lists no merged entry to place it in): rows with no other missing cell. A column a
-    transform writes carries the mask of the columns it reads."""
-    if not unplaced:
-        return 0
-    reads: dict[str, list[str]] = {n: [n] for n in frame.columns}
-    for transform in row.transforms:
-        for target, sources in writes(transform):
-            reads[target] = sources
-    lost = pd.DataFrame(False, index=frame.index, columns=list(frame.columns))
-    for name in frame.columns:
-        for source in reads.get(name, [name]):
-            if source in unplaced:
-                lost[name] |= unplaced[source].reindex(frame.index, fill_value=False)
-    gone = frame.isna()
-    only_unseen = gone.any(axis=1) & lost.any(axis=1) & ~(gone & ~lost).any(axis=1)
-    return int(only_unseen.sum())
-
-
-def repeated_unit_codes(values: pd.Series) -> np.ndarray | None:
-    """The number of the unit of each row (0 up to the units - 1; a row without a unit is a unit
-    of its own), or None when no unit has two rows."""
-    codes, _ = pd.factorize(values)
-    missing = codes < 0
-    top = int(codes.max()) + 1 if len(codes) else 0
-    codes = np.where(missing, top + np.cumsum(missing) - 1, codes)
-    return None if len(np.unique(codes)) == len(codes) else codes
 
 
 def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variable]) -> pd.Series:
@@ -840,67 +514,3 @@ def _holds(condition: RowFilter, kept: pd.DataFrame, variables: dict[str, Variab
     if condition.max is not None:
         inside &= numbers <= condition.max
     return inside
-
-
-def _design_columns(
-    card: DataCard, variables: dict[str, Variable], kept: pd.DataFrame
-) -> dict[str, pd.Series]:
-    """The card's design variables on the kept rows: the weight as numbers, the cluster and the
-    strata as text. An empty cell or a missing code is NaN. ``missing_variable`` when the card or
-    the file lacks one; ``design_invalid`` for a weight that is not a scale variable."""
-    columns: dict[str, pd.Series] = {}
-    for slot, name in (
-        ("weight", card.design.weight),
-        ("cluster", card.design.cluster),
-        ("strata", card.design.strata),
-    ):
-        if name is None:
-            continue
-        if name not in variables or name not in kept.columns:
-            raise NotComputedError("missing_variable", (name,))
-        variable = variables[name]
-        if slot == "weight":
-            if variable.measure not in NUMERIC_MEASURES:
-                raise NotComputedError("design_invalid")
-            columns[slot] = _numeric_column(kept[name], variable)
-            continue
-        text = _texts(kept[name])
-        text = text.mask(text == "")
-        codes = missing_codes(variable)
-        if codes:
-            text = text.mask(text.isin(codes))
-        columns[slot] = text
-    return columns
-
-
-def _design_arrays(
-    columns: dict[str, pd.Series], index: pd.Index, table_index: pd.Index
-) -> DomainDesign:
-    """The design of the rows ``index`` of the analysis, with the cluster and stratum of every
-    other row of the table that has them; a part the card does not name is a weight of 1, one
-    cluster per row, or one stratum. A row outside the analysis needs no weight: it scores zero."""
-    n = len(index)
-    labelled = {name: column for name, column in columns.items() if name != "weight"}
-    placed = pd.DataFrame(labelled, index=table_index).notna().all(axis=1).to_numpy()
-    outside = table_index[placed & ~table_index.isin(index)]
-    rows = pd.Series(np.arange(len(table_index)).astype(str), index=table_index)
-    cluster = columns.get("cluster", rows)
-    strata = columns.get("strata", pd.Series("", index=table_index))
-    weight = columns["weight"].loc[index].to_numpy(dtype=float) if "weight" in columns else None
-    return DomainDesign(
-        weight=np.ones(n) if weight is None else weight,
-        cluster=cluster.loc[index].to_numpy(),
-        strata=strata.loc[index].to_numpy(),
-        outside_cluster=cluster.loc[outside].to_numpy(),
-        outside_strata=strata.loc[outside].to_numpy(),
-    )
-
-
-def _with_binary_defaults(row: IndexedExperiment, binarized: set[str]) -> IndexedExperiment:
-    """A binarized exposure is measured against level 0 and a binarized outcome counts level 1."""
-    update: dict[str, str] = {}
-    if row.reference_level is None and row.exposure and row.exposure[0] in binarized:
-        update["reference_level"] = BINARY_LEVELS[0]
-    if row.event_level is None and row.outcome and row.outcome[0] in binarized:
-        update["event_level"] = BINARY_LEVELS[1]
-    return row.model_copy(update=update) if update else row

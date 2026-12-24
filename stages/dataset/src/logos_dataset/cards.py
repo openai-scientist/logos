@@ -11,6 +11,7 @@ from typing import Any
 
 import pandas as pd
 
+from logos_data.kinds import attention
 from logos_data.objects import ColumnMeaning, Finding
 from logos_dataset import explain
 from logos_dataset.impact import frame_change, summary
@@ -56,6 +57,7 @@ def finding_card(f: Finding, meanings: Sequence[ColumnMeaning] = ()) -> dict[str
         "numbers": {"counts": f.counts, "statistics": f.statistics},
         "readings": readings,
         "status": f.status,
+        "attention": attention(f.kind, f.status),
         "status_basis": f.reason or "no document and no person has classified it",
         "explanation": levels,
         "missing": missing,

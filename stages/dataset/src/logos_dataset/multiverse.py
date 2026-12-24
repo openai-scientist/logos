@@ -26,6 +26,8 @@ from logos_dataset.cleaning import Cleaning
 from logos_dataset.rebuild import recipe_sha256
 from logos_dataset.steps import CATALOGUE, apply_recipe
 
+#: The limitation of a run cut at its cap; the handoff states it (``handoff.cleaning_capped``).
+MULTIVERSE_CAPPED = "multiverse_capped"
 #: kinds of finding whose standard treatment code can write out from the finding alone
 PROBLEMS = ("end_code", "zero_at_end", "missing_word", "exact_duplicates")
 
@@ -223,7 +225,7 @@ def multiverse(cleaning: Cleaning, cap: int | None = None) -> Multiverse:
     limitations = _limitations(universes, columns, p)
     if combinations > cap:
         limitations.append(
-            {"kind": "multiverse_capped", "combinations": combinations, "computed": cap}
+            {"kind": MULTIVERSE_CAPPED, "combinations": combinations, "computed": cap}
         )
     made = Multiverse(
         dataset_version=cleaning.version.id,

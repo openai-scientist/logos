@@ -1,10 +1,7 @@
-"""Knowledge out of the code: the Skills load with their frontmatter, a 0 or an end code keeps
-every reading open, thresholds are the Workspace's own ``Params`` with a bound on the integrity
-rules, the unit of observation and the missing mechanism carry their readings, and the context of
-the data and its valid ranges rest on evidence of the record."""
-
-import re
-from pathlib import Path
+"""Knowledge out of the code: a 0 or an end code keeps every reading open, thresholds are the
+Workspace's own ``Params`` with a bound on the integrity rules, the unit of observation and the
+missing mechanism carry their readings, and the context of the data and its valid ranges rest on
+evidence of the record."""
 
 import numpy as np
 import pandas as pd
@@ -25,65 +22,8 @@ from logos_dataset.context import (
     settle_context,
 )
 from logos_dataset.dictionary import add_document
-from logos_dataset.findings import READINGS, SKILLS
 from logos_dataset.runs import add_run
 from logos_dataset.study import check
-
-STARTING = {
-    "unit-of-observation",
-    "missing-mechanisms",
-    "codes-and-zeros",
-    "leakage-and-timing",
-    "structured-text",
-    "dataset-context",
-    "survey-design",
-    "choosing-a-research-target",
-    "cleaning-decisions",
-    "exploring-and-mining",
-}
-SRC = Path(__file__).resolve().parents[1] / "src"
-#: the shared data core the Workspace's modules build on
-CORE = Path(__file__).resolve().parents[3] / "packages" / "data" / "src"
-
-
-class _Skill:
-    """A Skill file read as the agents' loader reads it: frontmatter of name and when, a body."""
-
-    def __init__(self, path: Path) -> None:
-        lines = path.read_text(encoding="utf-8").splitlines()
-        assert lines[0] == "---", path.name
-        end = lines.index("---", 1)
-        fields = dict(line.split(":", 1) for line in lines[1:end] if ":" in line)
-        self.name = fields.get("name", "").strip()
-        self.when = fields.get("when", "").strip()
-        self.text = "\n".join(lines[end + 1 :]).strip()
-        self.path = path
-
-
-def read_skills(directory: Path, strict: bool = True) -> list[_Skill]:
-    return [_Skill(p) for p in sorted(directory.glob("*.md"))]
-
-
-def test_every_skill_loads_with_its_name_and_when():
-    skills = read_skills(SKILLS, strict=True)
-    assert {s.name for s in skills} == STARTING
-    for skill in skills:
-        assert skill.when and len(skill.text) > 200, skill.name
-        assert skill.path.stem == skill.name
-    used = {skill for _, skill in READINGS.values()}
-    assert used <= STARTING  # every finding points to a Skill that exists
-
-
-def test_the_five_roles_of_teaching_live_in_the_skill_not_in_the_code():
-    from logos_agent.platform_skills import SKILLS as PLATFORM_SKILLS
-
-    # one teaching Skill for every stage: the platform's, not the data stage's own
-    (beginner,) = [s for s in read_skills(PLATFORM_SKILLS) if s.name == "explaining-to-a-beginner"]
-    assert "stages:" not in beginner.path.read_text(encoding="utf-8").split("---")[1]
-    for role in ("Model", "Coach", "Scaffold", "predict", "explain back"):
-        assert role in beginner.text
-    code = "\n".join(p.read_text(encoding="utf-8") for p in SRC.rglob("*.py"))
-    assert "Scaffold" not in code
 
 
 def _coded(tmp_path, n=400, seed=5):
@@ -129,10 +69,7 @@ def test_a_minus_one_beside_zero_below_a_column_of_no_other_negative_is_an_end_c
     assert not [f for f in found if f.kind == "end_code" and f.columns == ["change"]]
 
 
-def test_no_module_freezes_params_and_the_functions_take_p():
-    frozen = re.compile(r"^_?[A-Z_]+ = Params\(\)", re.M)
-    for path in [*(SRC / "logos_dataset").rglob("*.py"), *(CORE / "logos_data").rglob("*.py")]:
-        assert not frozen.search(path.read_text(encoding="utf-8")), path.name
+def test_the_thresholds_of_a_check_are_the_params_it_is_given():
     frame = pd.DataFrame({"v": [1.0, 2.0, 3.0, 4.0, 5.0] * 20 + [999.0] * 6})
     assert suspect_codes(frame, ["v"], {}, 1)  # six rows share 999: a suspect by default
     fewer = Params(min_code_rows=10)

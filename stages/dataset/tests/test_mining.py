@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from logos_dataset import mining
 from logos_dataset.mining import (
     MiningParams,
     MiningRefused,
@@ -170,3 +171,149 @@ def test_each_component_gives_its_p_value_so_the_record_can_count_it():
     found = components(frame, list("abcde"), seed=1, min_cell=5, p=P)
     assert len(found["p_value"]) == 5 and found["retained"] >= 1
     assert found["components"][0]["null_p"] < 0.05 and max(found["p_value"]) > 0.05
+
+
+def test_the_groups_are_tested_at_once_as_scipy_tests_them_one_by_one():
+    from scipy import stats
+
+    rng = np.random.default_rng(4)
+    frame = pd.DataFrame({"a": rng.choice(list("pqrs"), 600), "b": rng.integers(0, 50, 600),
+                          "c": rng.choice(list("xy"), 600)})  # fmt: skip
+    groups = mining.Groups(frame, ["a", "b", "c"], 5, mining.MiningParams())
+    items = mining._items(frame, ["a", "b", "c"], 5, mining.MiningParams())
+    loop = [(((c, lvl),), m) for c, lvl, m in items]
+    for i, (ca, la, a) in enumerate(items):
+        loop += [(((ca, la), (cb, lb)), a & b) for cb, lb, b in items[i + 1 :] if ca != cb]
+    loop = [(k, m) for k, m in loop if 5 <= m.sum() <= 595]
+    assert groups.keys == [k for k, _ in loop]
+    y = (rng.random(600) < 0.2 + 0.3 * (frame["a"] == "p")).astype(float)
+    sizes, sums, squares = groups.sums(y)
+    fisher = mining._fisher_two_sided(np.rint(sums).astype(int), sizes, int(y.sum()), 600)
+    score = rng.normal(size=600) + frame["b"] / 50
+    _, s2, q2 = groups.sums(score.to_numpy())
+    welch = mining._welch(sizes, s2, q2, score.to_numpy())
+    for g, (_, m) in enumerate(loop):
+        k, r = int(y[m].sum()), int(y[~m].sum())
+        want = stats.fisher_exact([[k, m.sum() - k], [r, 600 - m.sum() - r]]).pvalue
+        assert fisher[g] == pytest.approx(want, rel=1e-8, abs=1e-15)
+        want = stats.ttest_ind(score[m], score[~m], equal_var=False).pvalue
+        assert welch[g] == pytest.approx(want, rel=1e-8, abs=1e-15)
+
+
+def _redundant(n=3000, seed=3):
+    """Two close clouds on three axes, read through thirty more columns made of them."""
+    rng = np.random.default_rng(seed)
+    base = np.vstack([rng.normal(0, 1, (n // 2, 3)), rng.normal(0.6, 1, (n // 2, 3))])
+    x = np.hstack([base, base @ rng.normal(size=(3, 30))])
+    return (x - x.mean(0)) / x.std(0)
+
+
+def test_k_means_on_the_turned_rows_gives_the_labels_it_gives_on_the_rows():
+    x = _redundant()
+    seen, _, _, tol = mining._turned(x)
+    assert seen.shape[1] == 3
+    for k_max in (2, 5):
+        k, score, labels = mining._best_k(x, k_max, 10, 0)()
+        k2, score2, labels2 = mining._best_k(seen, k_max, 10, 0, tol=tol)()
+        assert (k, round(score, 10)) == (k2, round(score2, 10))
+        assert np.array_equal(labels, labels2)
+
+
+def test_the_groups_do_not_depend_on_how_many_fits_run_at_once(monkeypatch):
+    frame = _blobs(seed=4)
+    monkeypatch.setattr(mining, "_GROUPS", {})
+    many = clusters(frame, ["a", "b", "c"], seed=0, min_cell=30, p=P)
+    monkeypatch.setattr(mining, "_GROUPS", {})
+    monkeypatch.setattr(mining, "FITS", 1)
+    one = clusters(frame, ["a", "b", "c"], seed=0, min_cell=30, p=P)
+    assert many == one
+
+
+def test_the_groups_kept_are_read_again_only_for_the_same_table_and_settings(monkeypatch):
+    frame = _blobs(seed=5)
+    monkeypatch.setattr(mining, "_GROUPS", {})
+    clusters(frame, ["a", "b", "c"], seed=0, min_cell=30, p=P)
+    clusters(frame, ["a", "b", "c"], seed=0, min_cell=30, p=P)
+    assert len(mining._GROUPS) == 1
+    clusters(frame, ["a", "b", "c"], seed=0, min_cell=31, p=P)
+    assert len(mining._GROUPS) == 2
+    changed = frame.copy()
+    changed.loc[0, "a"] += 1
+    clusters(changed, ["a", "b", "c"], seed=0, min_cell=30, p=P)
+    assert len(mining._GROUPS) == 3
+
+
+def _items_one_cell_at_a_time(frame, columns, min_cell, p):
+    """The conditions as first made: each bin written as text cell by cell."""
+    out = []
+    for c in columns:
+        cells = frame[c]
+        many = cells.nunique() > p.levels_max
+        if pd.api.types.is_numeric_dtype(cells) and not pd.api.types.is_bool_dtype(cells) and many:
+            levels = pd.qcut(cells.astype(float), p.bins, duplicates="drop").astype("string")
+        else:
+            levels = cells.astype("string")
+        counts = levels.value_counts()
+        if len(counts) > p.levels_max:
+            counts = counts.iloc[: p.levels_max]
+        for level, n in counts.items():
+            if n >= min_cell:
+                out.append((c, str(level), (levels == level).fillna(False).to_numpy()))
+    return out
+
+
+def test_the_conditions_of_the_rules_are_those_written_cell_by_cell():
+    import time
+
+    rng = np.random.default_rng(6)
+    n = 20_000
+    frame = pd.DataFrame({f"x{i}": rng.integers(0, 1000, n) for i in range(40)})
+    frame["gaps"] = np.where(rng.random(n) < 0.1, np.nan, rng.normal(size=n))
+    frame["few"] = rng.integers(0, 4, n)
+    frame["kind"] = rng.choice(["a", "b", None], n)
+    frame["flag"] = rng.random(n) < 0.3
+    columns = list(frame.columns)
+    start = time.perf_counter()
+    got = mining._items(frame, columns, 30, P)
+    fast = time.perf_counter() - start
+    start = time.perf_counter()
+    plain = _items_one_cell_at_a_time(frame, columns, 30, P)
+    slow = time.perf_counter() - start
+    assert [(c, level) for c, level, _ in got] == [(c, level) for c, level, _ in plain]
+    assert all(np.array_equal(a, b) for (_, _, a), (_, _, b) in zip(got, plain, strict=True))
+    assert fast * 3 < slow
+
+
+def test_the_clusters_of_a_wide_table_hold_a_bounded_memory(monkeypatch):
+    import tracemalloc
+
+    rng = np.random.default_rng(3)
+    frame = pd.DataFrame(rng.normal(size=(20_000, 50)), columns=[f"c{i}" for i in range(50)])
+    monkeypatch.setattr(mining, "_GROUPS", {})
+    monkeypatch.setattr(mining, "FITS", 16)  # a host of many processors
+    monkeypatch.setattr(mining, "MEMORY", 40e6)  # the copies of the rows fits may hold at once
+    tracemalloc.start()
+    try:
+        clusters(frame, list(frame.columns), seed=0, min_cell=30,
+                 p=MiningParams(nulls=12, exceed=12, resamples=5))  # fmt: skip
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    rows = 20_000 * 50 * 8  # one copy of the table, 8 MB
+    assert peak < 14 * rows, peak / rows
+
+
+def test_on_many_rows_only_the_checks_of_the_groups_read_fewer_rows(monkeypatch):
+    frame = _blobs(n=9000)
+    asked = {"seed": 1, "min_cell": 5, "p": MiningParams(nulls=19, resamples=5)}
+    monkeypatch.setattr(mining, "_GROUPS", {})
+    found = clusters(frame, ["a", "b", "c"], **asked)
+    assert found["check_sample"] == {"rows": 5000, "of_rows": 9000, "seed": 1}
+    monkeypatch.setattr(mining, "FIT_ROWS", 9000)
+    monkeypatch.setattr(mining, "_GROUPS", {})
+    whole = clusters(frame, ["a", "b", "c"], **asked)
+    assert whole["check_sample"]["rows"] == 9000
+    for same in ("k", "silhouette", "structure", "rows_used"):
+        assert found[same] == whole[same]
+    for a, b in zip(found["clusters"], whole["clusters"], strict=True):
+        assert (a["rows"], a["profile"], a["stable"]) == (b["rows"], b["profile"], b["stable"])

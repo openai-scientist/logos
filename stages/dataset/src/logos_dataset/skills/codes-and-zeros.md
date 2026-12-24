@@ -9,7 +9,7 @@ phases: [survey, diagnose]
 
 Code measures where a value stands (at an end of the column, far from the rest, a run of nines)
 and how many rows hold it. It never decides what the value means. Each such finding carries at
-least two readings, and its status stays `unknown`.
+least two readings, for you to weigh with your own run on the rows.
 
 ## Always give both readings
 

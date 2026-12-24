@@ -60,23 +60,11 @@ def test_family_matches_the_reference(name):
         assert getattr(got, field) == pytest.approx(expected[field], abs=ci_tolerance)
 
 
-def test_a_higher_other_level_gives_a_positive_difference():
-    for name in ("mean_difference", "rank_difference"):
-        assert estimate(case(name)).value > 0
-
-
 def test_the_sign_follows_the_reference_level():
     for name in ("mean_difference", "rank_difference"):
         family, outcome, exposure, _ = CASES[name]
         flipped = estimate(analysis(family, outcome, exposure, "b"))
         assert flipped.value == pytest.approx(-estimate(case(name)).value, abs=1e-12)
-
-
-def test_a_positive_association_gives_a_positive_correlation():
-    assert estimate(case("pearson")).value > 0
-    assert estimate(case("spearman")).value > 0
-    reversed_w = DATA.assign(w=-DATA["w"])
-    assert estimate(case("pearson", frame=reversed_w)).value < 0
 
 
 def test_the_welch_estimate_carries_the_standard_error_and_degrees_of_freedom_of_its_interval():

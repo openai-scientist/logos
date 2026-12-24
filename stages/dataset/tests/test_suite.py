@@ -74,6 +74,9 @@ def test_each_planted_problem_gives_its_finding(tmp_path):
     assert outcome.counts["levels"] == {"no": 425, "yes": 175}
     assert (outcome.counts["n_copy_groups"], outcome.counts["n_copy_groups_apart"]) == (5, 0)
     assert outcome.statistics["positive_share"] == pytest.approx(175 / 600, abs=1e-6)
+    along = outcome.statistics["along_the_file"]
+    assert along["rows"] == [120] * 5 and along["of"] == "yes"
+    assert sum(along["values"]) / 5 == pytest.approx(175 / 600, abs=1e-5)
 
 
 def test_copies_that_do_not_agree_on_the_outcome_are_counted_behind_the_gate(tmp_path):
@@ -97,6 +100,22 @@ def test_a_stray_mark_is_a_spelling_and_a_sign_with_meaning_is_not():
     assert len({spelled(x) for x in ("north", "north.", "_North", " north ;")}) == 1
     apart = ("A", "A+", "A-", "<5", ">5", "5", ".5", "-5", "?", ".")
     assert len({spelled(x) for x in apart}) == len(apart)
+
+
+@pytest.mark.parametrize(("rare", "common", "rows"), [
+    ("Euhtyroid", "Euthyroid", 2),  # two letters swapped
+    ("marrid", "married", 2),  # one left out
+    ("singgle", "single", 2),  # one doubled
+    ("type b", "type a", 0),  # another answer
+    ("basic.6y", "basic.4y", 0),
+    ("form", "from", 0),  # too short to tell a slip from a word
+])  # fmt: skip
+def test_a_rare_label_one_slip_from_a_common_one_is_that_label(rare, common, rows):
+    from logos_dataset.recheck import label_variants
+
+    assert label_variants(pd.Series([common] * 60 + [rare] * 2 + ["other"] * 40))[0] == rows
+    # two answers people do give are never joined
+    assert label_variants(pd.Series([common] * 60 + [rare] * 40))[0] == 0
 
 
 def test_a_mix_measured_at_several_ages_is_a_repeated_configuration(tmp_path):
@@ -290,3 +309,32 @@ def test_copies_that_hold_a_value_no_other_row_has_are_counted(tmp_path):
     (agree,) = _of(_run(tmp_path, labels, name="labels.csv"), "exact_duplicates")
     assert agree.counts["n_duplicates"] == 196
     assert agree.counts["n_only_in_copies"] == 0
+
+
+def test_a_part_above_its_whole_and_a_wrong_year_are_told_and_sound_ones_are_not(tmp_path):
+    """The order of two columns is told only where their names say they are of one thing: height
+    and weight are in one order by size alone."""
+    n = 500
+    rng = np.random.default_rng(5)
+    total = rng.gamma(4.0, 30.0, n) + 5
+    frame = pd.DataFrame({
+        "free_acid": total * rng.uniform(0.2, 0.95, n), "total_acid": total,
+        "height": total * 2 + rng.normal(0, 40, n),
+        "taken": pd.date_range("2024-01-01", periods=n, freq="6h").strftime("%Y-%m-%d"),
+    })  # fmt: skip
+
+    def told(table):
+        path = tmp_path / "t.csv"
+        table.to_csv(path, index=False)
+        found = check(str(path), MemoryRecord(), header=True, source="lab").findings
+        return {
+            (tuple(f.columns), f.counts.get("n_violations", f.counts.get("n_beyond")))
+            for f in found
+            if f.statistics.get("family") == "not_greater" or f.statistics.get("basis") == "dates"
+        }
+
+    assert not told(frame)
+    parts = frame["free_acid"].copy()
+    frame.loc[:3, "free_acid"], frame.loc[:3, "total_acid"] = total[:4], parts[:4]
+    frame.loc[10:12, "taken"] = "2034-01-04"
+    assert told(frame) == {(("free_acid", "total_acid"), 4), (("taken",), 3)}

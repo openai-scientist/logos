@@ -19,17 +19,26 @@ hypothesis. A method that finds nothing says so, with the evidence: no structure
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import copy
+import hashlib
+import os
+import threading
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 from scipy import stats
+from scipy.special import gammaln
 from sklearn.cluster import KMeans
 from sklearn.metrics import silhouette_score
+from threadpoolctl import threadpool_limits
 
 from logos_data.fdr import benjamini_hochberg
+from logos_dataset.steps import cell_key
 
 Method = Literal["clusters", "components", "rules", "subgroups"]
 METHODS: tuple[str, ...] = ("clusters", "components", "rules", "subgroups")
@@ -44,7 +53,9 @@ class MiningParams(BaseModel):
     means is read from its null comparison and its test, never from these."""
 
     k_max: int = Field(6, ge=2)  # the most clusters tried
-    sample: int = Field(2000, ge=200)  # rows the clustering fits on (seeded), for its cost
+    # rows the agent's own method reads in the sandbox (``harness_code``), drawn with its seed; the
+    # methods here read every row, so it is no part of what they give
+    sample: int = Field(2000, ge=200)
     # the most tables with no structure a null comparison draws: p >= 1/(nulls+1). Drawing stops
     # once ``exceed`` of them are as extreme as the table (Besag and Clifford 1991): a pattern
     # that is noise costs about ``exceed`` draws, and only a strong one reaches the resolution a
@@ -58,6 +69,7 @@ class MiningParams(BaseModel):
     levels_max: int = Field(30, ge=2)  # most levels of a column a rule or a subgroup reads
     bins: int = Field(4, ge=2)  # quantile bins of a numeric column for rules and subgroups
     shown: int = Field(20, ge=1)  # most rules or subgroups given back, the strongest first
+    loadings: int = Field(5, ge=1)  # most columns named for a cluster or a component
 
 
 def _round(value: float, digits: int = 4) -> float:
@@ -69,7 +81,7 @@ def _round(value: float, digits: int = 4) -> float:
 
 def _numeric_design(
     frame: pd.DataFrame, columns: list[str]
-) -> tuple[np.ndarray, list[str], pd.Index]:
+) -> tuple[np.ndarray, list[str], pd.Index, dict[str, str]]:
     """The columns as standardised numbers: a column typed numeric as it is, any other as its
     levels (one column each); rows with an empty cell are left out. The types are the typed
     table's: nothing is guessed here."""
@@ -90,7 +102,23 @@ def _numeric_design(
     if design.shape[1] < 2:
         raise MiningRefused("fewer than two columns vary on the rows that are complete")
     values = (design - design.mean()) / design.std(ddof=0)
-    return values.to_numpy(dtype=float), [str(c) for c in design.columns], design.index
+    # a column that repeats another (a marker of one level, beside that level) would count the same
+    # thing twice: the first is kept, the repeat named in ``repeats``
+    seen: dict[bytes, str] = {}
+    repeats: dict[str, str] = {}
+    for c in values.columns:
+        cells = values[c].round(9).to_numpy()
+        key = (cells if cells[0] >= 0 else -cells).tobytes()
+        if key in seen:
+            repeats[str(c)] = seen[key]
+        else:
+            seen[key] = str(c)
+    values = values.drop(columns=list(repeats))
+    return values.to_numpy(dtype=float), [str(c) for c in values.columns], design.index, repeats
+
+
+#: the most rows a fit that is repeated many times reads: past this many, a seeded sample
+FIT_ROWS = 5000
 
 
 def _shuffled(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -102,24 +130,90 @@ def _shuffled(x: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 
 def _best_k(
-    x: np.ndarray, k_max: int, min_cell: int, seed: int, starts: int = 4
-) -> tuple[int, float, np.ndarray]:
+    x: np.ndarray,
+    k_max: int,
+    min_cell: int,
+    seed: int,
+    starts: int = 4,
+    pool: ThreadPoolExecutor | None = None,
+    tol: float = 1e-4,
+) -> Callable[[], tuple[int, float, np.ndarray]]:
     """The k of the highest silhouette (read on at most ``SILHOUETTE_ROWS`` rows, seeded) among
-    the splits whose every group holds ``min_cell`` rows or more."""
-    best = (0, -1.0, np.zeros(len(x), dtype=int))
-    sample = min(len(x), SILHOUETTE_ROWS)
-    for k in range(2, min(k_max, len(x) // max(min_cell, 1)) + 1):
-        labels = KMeans(k, n_init=starts, random_state=seed).fit_predict(x)
-        if np.bincount(labels).min() < min_cell:
-            continue
-        score = silhouette_score(x, labels, sample_size=sample, random_state=seed)
-        if score > best[1]:
-            best = (k, float(score), labels)
-    return best
+    the splits whose every group holds ``min_cell`` rows or more. With a ``pool`` each k is fitted
+    in it, side by side; the answer is read by calling what is given back."""
+    ks = list(range(2, min(k_max, len(x) // max(min_cell, 1)) + 1))
+
+    def fit(k: int) -> np.ndarray:
+        # one OpenMP thread, set on the thread that fits: the setting is each thread's own
+        with threadpool_limits(1, user_api="openmp"):
+            return KMeans(k, n_init=starts, random_state=seed, tol=tol).fit_predict(x)
+
+    fits = [pool.submit(fit, k) for k in ks] if pool is not None else None
+
+    def chosen() -> tuple[int, float, np.ndarray]:
+        best = (0, -1.0, np.zeros(len(x), dtype=int))
+        sample = min(len(x), SILHOUETTE_ROWS)
+        made = (f.result() for f in fits) if fits is not None else map(fit, ks)
+        for k, labels in zip(ks, made, strict=True):
+            if np.bincount(labels).min() < min_cell:
+                continue
+            score = silhouette_score(x, labels, sample_size=sample, random_state=seed)
+            if score > best[1]:
+                best = (k, float(score), labels)
+        return best
+
+    return chosen
 
 
 #: rows the silhouette is read on: its cost grows with the square of the rows
 SILHOUETTE_ROWS = 1000
+
+
+def available_cpus() -> int:
+    """The processors this process may run on: those it is bound to, within the share of its
+    container (cgroup v2 ``cpu.max``, or the two files of cgroup v1), not those of the host."""
+    try:
+        cpus = len(os.sched_getaffinity(0))  # type: ignore[attr-defined]
+    except AttributeError:
+        cpus = os.cpu_count() or 1
+    for files in (("cpu.max",), ("cpu/cpu.cfs_quota_us", "cpu/cpu.cfs_period_us")):
+        try:
+            given = " ".join(Path("/sys/fs/cgroup", f).read_text(encoding="ascii") for f in files)
+            quota, period = given.split()[:2]
+            if quota not in ("max", "-1"):
+                cpus = min(cpus, max(1, int(int(quota) / int(period))))
+        except (OSError, ValueError):
+            pass
+    return max(1, cpus)
+
+
+#: k-means fits run side by side, one thread each: a fit on its own gains little past four
+#: threads, and many at once read Bank's 30,488 rows 2.5 times faster. The sums of a fit are added
+#: in another order, so its numbers move in the 15th digit, no more
+FITS = max(1, min(16, available_cpus()))
+#: the bytes of the copies of the rows the fits running at once may hold (each fit copies the rows
+#: it reads): a table of 200 columns and 50,000 rows has four fits at once, not sixteen
+MEMORY = 320e6
+#: the null clouds drawn ahead of the one being read
+CLOUDS_AHEAD = 2
+#: the groups of rows of a table already read, by the hash of its numbers and the settings: the
+#: same table read again (before and after the outcome is opened) costs nothing
+_GROUPS: dict[str, dict[str, Any]] = {}
+_GROUPS_LOCK = threading.Lock()
+
+
+def _workers(nbytes: int) -> int:
+    """How many fits of rows of ``nbytes`` run at once: ``FITS``, fewer when their copies would
+    pass ``MEMORY``."""
+    return max(1, min(FITS, int(MEMORY // max(nbytes, 1))))
+
+
+def _side_by_side(work: Callable[[Any], Any], items: list[Any], workers: int) -> list[Any]:
+    """``work`` on each item, in order, ``workers`` at a time."""
+    if workers == 1 or len(items) < 2:
+        return [work(i) for i in items]
+    with ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(work, items))
 
 
 def _jaccard(a: np.ndarray, b: np.ndarray) -> float:
@@ -148,44 +242,100 @@ def clusters(
     best silhouette is as high), and
     each cluster by its stability, the mean Jaccard of its best match in bootstrap fits (Hennig
     2007 reads under 0.6 as not a real group, over 0.75 as stable). ``profile``: per cluster, each
-    column's mean in standard deviations from the whole (a categorical level as its share)."""
-    x, names, index = _numeric_design(frame, columns)
-    rng = np.random.default_rng(seed)
-    if len(x) > p.sample:
-        x = x[np.sort(rng.choice(len(x), p.sample, replace=False))]
+    column's mean in standard deviations from the whole (a categorical level as its share).
+    The groups are fitted on every complete row; the clouds and the bootstrap fits, dozens of
+    them, hold at most ``FIT_ROWS`` rows each."""
+    x, names, index, repeats = _numeric_design(frame, columns)
     if len(x) < 4 * min_cell:
         raise MiningRefused(f"{len(x)} complete rows: too few to look for groups")
-    k, score, labels = _best_k(x, p.k_max, min_cell, seed)
-    if k == 0:
-        raise MiningRefused(f"no split into groups of at least {min_cell} rows")
-    # the null is one elliptical cloud with the table's covariance (SigClust, Liu et al. 2008):
-    # shuffling columns would keep each column's own modes, and with them clusters
-    # the null is fitted exactly as the table is: fewer starts would lower its silhouettes and
-    # call noise a structure
-    cov = np.cov(x, rowvar=False)
-    null: list[float] = []
+    settings = p.model_dump(exclude={"sample"})
+    key = hashlib.sha256(x.tobytes() + repr((x.shape, names, repeats, seed, min_cell,
+                                             settings)).encode()).hexdigest()  # fmt: skip
+    with _GROUPS_LOCK:
+        kept = _GROUPS.get(key)
+        if kept is not None:
+            return copy.deepcopy(kept)
+    made = _clusters(x, names, index, repeats, seed=seed, min_cell=min_cell, p=p)
+    with _GROUPS_LOCK:
+        while len(_GROUPS) >= 4:
+            _GROUPS.pop(next(iter(_GROUPS)))
+        _GROUPS[key] = copy.deepcopy(made)
+    return made
 
-    def drawn():
-        for _ in range(p.nulls):
-            cloud = rng.multivariate_normal(np.zeros(x.shape[1]), cov, len(x))
-            null.append(_best_k(cloud, p.k_max, min_cell, seed)[1])
-            yield null[-1] >= score
 
-    null_p, _ = sequential_p(drawn(), p.exceed)
+def _turned(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """The rows on the principal axes of their covariance, without the axes along which nothing
+    varies (a set of levels sums to one); k-means and the silhouette read only distances, which a
+    rotation keeps. Also the spread of each axis as a standard deviation, the axes kept, and the
+    tolerance of k-means that stops it where it stops on ``x``: sklearn's is relative to the mean
+    variance of a column, and the axes left out held none of it."""
+    _, spread, axes = np.linalg.svd(np.cov(x, rowvar=False))
+    keep = spread > spread.max() * 1e-10
+    return x @ axes[keep].T, np.sqrt(spread), keep, 1e-4 * int(keep.sum()) / x.shape[1]
+
+
+def _clusters(
+    x: np.ndarray,
+    names: list[str],
+    index: pd.Index,
+    repeats: dict[str, str],
+    *,
+    seed: int,
+    min_cell: int,
+    p: MiningParams,
+) -> dict[str, Any]:
+    again_on = min(len(x), FIT_ROWS)
+    rng = np.random.default_rng(seed)
+    seen, scale, keep, tol = _turned(x)
+    workers = _workers(seen.nbytes)
+    with ThreadPoolExecutor(workers) as pool:
+        k, score, labels = _best_k(seen, p.k_max, min_cell, seed, pool=pool, tol=tol)()
+        if k == 0:
+            raise MiningRefused(f"no split into groups of at least {min_cell} rows")
+        # the null is one elliptical cloud with the table's covariance (SigClust, Liu et al.
+        # 2008): shuffling columns would keep each column's own modes, and with them clusters
+        # the null is fitted exactly as the table is: fewer starts would lower its silhouettes and
+        # call noise a structure; fewer rows do not lower them, they fit noise a little better
+        null: list[float] = []
+        # each cloud is drawn on the turned axes from the normal numbers
+        # ``rng.multivariate_normal`` would draw: the same cloud, turned.
+        # the clouds are drawn in turn, as before, a few fitted at once; the draws past the last
+        # one read are given back to ``rng``, which goes on as if they were never made
+        hits, ahead, window = 0, [], CLOUDS_AHEAD
+        while len(null) < p.nulls and hits < p.exceed:
+            while len(null) + len(ahead) < p.nulls and len(ahead) < window:
+                cloud = (rng.standard_normal((again_on, x.shape[1])) * scale)[:, keep]
+                ahead.append((_best_k(cloud, p.k_max, min_cell, seed, pool=pool, tol=tol),
+                              rng.bit_generator.state))  # fmt: skip
+            chosen, after = ahead.pop(0)
+            null.append(chosen()[1])
+            hits += null[-1] >= score
+        if ahead:
+            pool.shutdown(cancel_futures=True)
+            rng.bit_generator.state = after
+    null_p, _ = sequential_p((v >= score for v in null), p.exceed)
     stability = np.zeros(k)
-    for _ in range(p.resamples):
-        drawn = rng.choice(len(x), len(x), replace=True)
-        start = np.vstack([x[labels == c].mean(axis=0) for c in range(k)])
-        again = KMeans(k, init=start, n_init=1, random_state=seed).fit_predict(x[drawn])
+    start = np.vstack([seen[labels == c].mean(axis=0) for c in range(k)])
+    draws = [rng.choice(len(x), again_on, replace=True) for _ in range(p.resamples)]
+
+    def again(drawn: np.ndarray) -> np.ndarray:
+        with threadpool_limits(1, user_api="openmp"):
+            return KMeans(k, init=start, n_init=1, random_state=seed, tol=tol).fit_predict(
+                seen[drawn]
+            )
+
+    # a bootstrap fit holds its draw of the rows and the copy k-means makes of it
+    fitted = _side_by_side(again, draws, _workers(2 * seen.nbytes))
+    for drawn, labelled in zip(draws, fitted, strict=True):
         for c in range(k):
             mine = labels[drawn] == c
-            stability[c] += max(_jaccard(mine, again == d) for d in range(k))
+            stability[c] += max(_jaccard(mine, labelled == d) for d in range(k))
     stability /= p.resamples
     groups = []
     for c in range(k):
         rows = labels == c
         centre = x[rows].mean(axis=0)
-        order = np.argsort(-np.abs(centre))[:5]
+        order = np.argsort(-np.abs(centre))[: p.loadings]
         groups.append(
             {
                 "cluster": c + 1,
@@ -200,6 +350,15 @@ def clusters(
         "algorithm": "k-means on standardised columns; k by silhouette",
         "rows_used": int(len(x)),
         "rows_complete": int(len(index)),
+        "silhouette_sample": {
+            "rows": int(min(len(x), SILHOUETTE_ROWS)),
+            "of_rows": int(len(x)),
+            "seed": seed,
+            "why": "the silhouette compares every pair of rows: its memory grows with the square "
+            "of the rows, so it is read on rows drawn at random; k-means itself reads them all",
+        },
+        "check_sample": {"rows": again_on, "of_rows": int(len(x)), "seed": seed},
+        "repeated_columns_left_out": repeats,
         "k": k,
         "silhouette": _round(score, 3),
         "null_silhouette_max": _round(max(null), 3),
@@ -222,12 +381,10 @@ def components(
     parallel analysis); none means the columns share no dimension beyond chance. Each retained
     component with its share of the variance and its strongest loadings. A component is a
     direction of the data, not a thing to be named."""
-    x, names, _ = _numeric_design(frame, columns)
+    x, names, _, repeats = _numeric_design(frame, columns)
     if len(x) < 4 * min_cell:
         raise MiningRefused(f"{len(x)} complete rows: too few for components")
     rng = np.random.default_rng(seed)
-    if len(x) > p.sample:
-        x = x[np.sort(rng.choice(len(x), p.sample, replace=False))]
     values, vectors = np.linalg.eigh(np.corrcoef(x, rowvar=False))
     order = np.argsort(values)[::-1]
     values, vectors = values[order], vectors[:, order]
@@ -245,7 +402,7 @@ def components(
     share = values / values.sum()
     kept = []
     for i in range(retained):
-        top = np.argsort(-np.abs(vectors[:, i]))[:5]
+        top = np.argsort(-np.abs(vectors[:, i]))[: p.loadings]
         kept.append(
             {
                 "component": i + 1,
@@ -261,6 +418,7 @@ def components(
         "algorithm": "PCA of the correlation matrix; Horn's parallel analysis",
         "rows_used": int(len(x)),
         "columns_used": len(names),
+        "repeated_columns_left_out": repeats,
         "retained": retained,
         "components": kept,
         "variance_share_retained": _round(share[:retained].sum(), 3) if retained else 0.0,
@@ -279,9 +437,13 @@ def _items(frame: pd.DataFrame, columns: list[str], min_cell: int, p: MiningPara
     for c in columns:
         cells = frame[c]
         many = cells.nunique() > p.levels_max
+        codes = None
         if pd.api.types.is_numeric_dtype(cells) and not pd.api.types.is_bool_dtype(cells) and many:
             binned = pd.qcut(cells.astype(float), p.bins, duplicates="drop")
-            levels = binned.astype("string")
+            # each bin written once, not each cell: the same text, and its rows by their code
+            named = binned.cat.rename_categories(str)
+            levels, codes = named.astype("string"), named.cat.codes.to_numpy()
+            where = {str(b): i for i, b in enumerate(named.cat.categories)}
         else:
             levels = cells.astype("string")
         counts = levels.value_counts()
@@ -289,7 +451,9 @@ def _items(frame: pd.DataFrame, columns: list[str], min_cell: int, p: MiningPara
             counts = counts.iloc[: p.levels_max]
         for level, n in counts.items():
             if n >= min_cell:
-                out.append((c, str(level), (levels == level).fillna(False).to_numpy()))
+                rows = (levels == level).fillna(False).to_numpy() if codes is None else (
+                    codes == where[str(level)])  # fmt: skip
+                out.append((c, str(level), rows))
     return out
 
 
@@ -302,6 +466,11 @@ def _bootstrap(
     its test, and a test does not replace it."""
     whole = effect(np.arange(n))
     drawn = np.array([effect(rng.integers(0, n, n)) for _ in range(resamples)], dtype=float)
+    return _held(drawn, whole)
+
+
+def _held(drawn: np.ndarray, whole: float) -> tuple[float, list[float]]:
+    """The share of draws with the sign of ``whole``, and their 2.5% and 97.5% percentiles."""
     drawn = drawn[np.isfinite(drawn)]
     if not len(drawn):
         return 0.0, []
@@ -320,74 +489,223 @@ def rules(
     lift."""
     items = _items(frame, columns, min_cell, p)
     n = len(frame)
-    tested: list[dict[str, Any]] = []
-    for ca, la, a in items:
-        for cb, lb, b in items:
-            if ca == cb:
-                continue
-            both = int((a & b).sum())
-            if both < min_cell:
-                continue
-            na, nb = int(a.sum()), int(b.sum())
-            table = [[both, na - both], [nb - both, n - na - nb + both]]
-            _, pv = stats.fisher_exact(table, alternative="greater")
-            tested.append(
-                {
-                    "if": {ca: la},
-                    "then": {cb: lb},
-                    "rows": both,
-                    "support": _round(both / n),
-                    "confidence": _round(both / na),
-                    "lift": _round((both / na) / (nb / n), 3),
-                    "p_value": float(pv),
-                    "_masks": (a, b),
-                }
-            )
-    adjusted = benjamini_hochberg([r["p_value"] for r in tested])
-    for r, a in zip(tested, adjusted, strict=True):
-        r["p_adjusted"] = _round(a, 6)
-        r["p_value"] = _round(r["p_value"], 6)
-    kept = sorted(
-        (r for r in tested if r["p_adjusted"] <= q and r["lift"] > 1),
-        key=lambda r: (-r["lift"], r["p_adjusted"]),
-    )
+    masks = np.array([m for _, _, m in items], dtype=np.float32).reshape(len(items), n)
+    together = np.rint(masks @ masks.T).astype(np.int64)  # the rows where both hold
+    names = np.array([c for c, _, _ in items], dtype=object)
+    a, b = np.nonzero((names[:, None] != names[None, :]) & (together >= min_cell))
+    both, na, nb = together[a, b], together[a, a], together[b, b]
+    p_values = np.round(_upper_tail(both, na, nb, n), 6)
+    adjusted = np.round(benjamini_hochberg(p_values.tolist()), 6)
+    lift = np.round((both / na) / (nb / n), 3)
+    kept = np.flatnonzero((adjusted <= q) & (lift > 1))
+    kept = kept[np.lexsort((adjusted[kept], -lift[kept]))]
     rng = np.random.default_rng(seed)
-    for r in kept[: p.shown]:
-        a, b = r["_masks"]
-
-        def log_lift(rows: np.ndarray, a=a, b=b) -> float:
-            na, nb, both = a[rows].sum(), b[rows].sum(), (a[rows] & b[rows]).sum()
-            return float(np.log((both * len(rows)) / (na * nb))) if both and na and nb else np.nan
-
-        r["stability"], r["log_lift_interval"] = _bootstrap(log_lift, n, p.resamples, rng)
-    for r in tested:
-        r.pop("_masks")
+    found = []
+    for k in kept[: p.shown]:
+        (ca, la, _), (cb, lb, _) = items[a[k]], items[b[k]]
+        x, y, z = int(both[k]), int(na[k]), int(nb[k])
+        # drawing the rows again draws the four cells of the rule's table from a multinomial
+        cells = np.array([x, y - x, z - x, n - y - z + x])
+        drawn = rng.multinomial(n, cells / n, p.resamples).astype(float)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            lifts = np.log(
+                drawn[:, 0] * n / ((drawn[:, 0] + drawn[:, 1]) * (drawn[:, 0] + drawn[:, 2]))
+            )
+        stability, interval = _held(lifts, 1.0)
+        found.append(
+            {
+                "if": {ca: la},
+                "then": {cb: lb},
+                "rows": x,
+                "support": _round(x / n),
+                "confidence": _round(x / y),
+                "lift": float(lift[k]),
+                "p_value": float(p_values[k]),
+                "p_adjusted": float(adjusted[k]),
+                "stability": stability,
+                "log_lift_interval": interval,
+            }
+        )
     return {
         "method": "rules",
         "algorithm": "pairwise rules; one-sided Fisher exact test; Benjamini-Hochberg",
         "rows_used": n,
         "conditions": len(items),
-        "tests": len(tested),
+        "tests": len(a),
         "found": len(kept),
-        "rules": kept[: p.shown],
-        "p_value": [r["p_value"] for r in tested],
+        "rules": found,
+        "p_value": p_values.tolist(),
     }
 
 
-def subgroup_conditions(
-    frame: pd.DataFrame, columns: list[str], min_cell: int, p: MiningParams
-) -> list[tuple[tuple[tuple[str, str], ...], np.ndarray]]:
+def _upper_tail(both: np.ndarray, na: np.ndarray, nb: np.ndarray, n: int) -> np.ndarray:
+    """The one-sided Fisher exact test of many 2x2 tables of ``n`` rows at once: the chance of
+    ``both`` or more rows in common by the hypergeometric law, summed term by term from the
+    nearer end (``scipy.stats`` takes minutes for what a wide table holds)."""
+    if not len(both):
+        return np.zeros(0)
+    na, nb, k = na.astype(float), nb.astype(float), both.astype(float)
+
+    def log_term(k: np.ndarray) -> np.ndarray:
+        def choose(m, r):
+            return gammaln(m + 1) - gammaln(r + 1) - gammaln(m - r + 1)
+
+        return choose(na, k) + choose(n - na, nb - k) - choose(np.full_like(na, n), nb)
+
+    # above the middle the terms fall going up; below it the rest of the law is summed going down
+    up = k > na * nb / n
+    at = np.where(up, k, k - 1)
+    possible = at >= np.maximum(0, na + nb - n)
+    term = np.where(possible, np.exp(log_term(np.where(possible, at, k))), 0.0)
+    total = term.copy()
+    while np.any(term > total * 1e-12):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rise = (na - at) * (nb - at) / ((at + 1) * (n - na - nb + at + 1))
+            fall = at * (n - na - nb + at) / ((na - at + 1) * (nb - at + 1))
+        term = term * np.where(up, rise, fall)
+        total += term
+        at = np.where(up, at + 1, at - 1)
+    return np.clip(np.where(up, total, 1 - total), 0.0, 1.0)
+
+
+def _welch(sizes: np.ndarray, sums: np.ndarray, squares: np.ndarray, y: np.ndarray) -> np.ndarray:
+    """Welch's two-sided t test of each group against the rest, as ``stats.ttest_ind(...,
+    equal_var=False)`` gives it one at a time. ``sums`` and ``squares`` as ``Groups.sums`` reads
+    them."""
+    n, centre = len(y), float(y.mean())
+    all_shift, all_square = float((y - centre).sum()), float(((y - centre) ** 2).sum())
+    rest = n - sizes
+    shift_in, shift_out = sums - centre * sizes, all_shift - (sums - centre * sizes)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        var_in = (squares - shift_in**2 / sizes) / (sizes - 1)
+        var_out = (all_square - squares - shift_out**2 / rest) / (rest - 1)
+        a, b = var_in / sizes, var_out / rest
+        t = (shift_in / sizes - shift_out / rest) / np.sqrt(a + b)
+        df = (a + b) ** 2 / (a**2 / (sizes - 1) + b**2 / (rest - 1))
+        return 2 * stats.t.sf(np.abs(t), df)
+
+
+def _fisher_two_sided(k: np.ndarray, sizes: np.ndarray, cases: int, n: int) -> np.ndarray:
+    """The two-sided Fisher exact test of each table [[k, size - k], [cases - k, ...]] of ``n``
+    rows, as ``stats.fisher_exact`` gives it one at a time and by the same rule: the sum of the
+    hypergeometric probabilities no larger than that of the table, read as the tail beyond the
+    table and the tail beyond the first value on the other side of the mode that is no more
+    likely (found by bisection, as ``scipy`` does). The probabilities are read in logs from a
+    table of log factorials, so two of them within one part in 10^7 count as equal (as R's
+    ``fisher.test`` reads them; ``scipy`` uses 10^-14, finer than logs of numbers this large can
+    tell apart)."""
+    out = np.ones(len(k))
+    if not len(k) or cases in (0, n):
+        return out
+    k, sizes = np.asarray(k, dtype=np.int64), np.asarray(sizes, dtype=np.int64)
+    if cases > n - cases:  # the same tables read from the other class: the same p
+        k, cases = sizes - k, n - cases
+    lf = gammaln(np.arange(n + 1, dtype=float) + 1)
+    whole = lf[n] - lf[cases] - lf[n - cases]
+    lo, hi = np.maximum(0, cases - (n - sizes)), np.minimum(sizes, cases)
+
+    def log_p(x: np.ndarray, s: np.ndarray) -> np.ndarray:
+        return (lf[s] - lf[x] - lf[s - x] + lf[n - s] - lf[cases - x]
+                - lf[n - s - cases + x] - whole)  # fmt: skip
+
+    bar = log_p(k, sizes) + np.log1p(1e-7)
+    mode = np.clip((cases + 1) * (sizes + 1) // (n + 2), lo, hi)
+    open_ = log_p(mode, sizes) > bar  # else the table is as likely as the mode: p is 1
+    below = k < mode
+    # the other side: the first value past the mode no more likely than the table
+    a = np.where(below, mode, lo - 1)
+    b = np.where(below, hi + 1, mode)
+    while np.any(open_ & (a < b)):
+        mid = np.where(below, (a + b) // 2, (a + b + 1) // 2)
+        inside = (mid >= lo) & (mid <= hi)
+        low = np.where(inside, log_p(np.clip(mid, lo, hi), sizes) <= bar, True)
+        a = np.where(below & ~low, mid + 1, a)
+        b = np.where(below & low, mid, b)
+        a = np.where(~below & low, mid, a)
+        b = np.where(~below & ~low, mid - 1, b)
+    other = np.where(below, a, b)
+    rows = np.flatnonzero(open_)
+    total = _tail(log_p, k[rows], np.where(below[rows], -1, 1), sizes[rows], lo[rows], hi[rows])
+    total += _tail(log_p, other[rows], np.where(below[rows], 1, -1), sizes[rows], lo[rows],
+                   hi[rows])  # fmt: skip
+    out[rows] = np.minimum(total, 1.0)
+    return out
+
+
+def _tail(log_p, start, step, sizes, lo, hi, block: int = 64) -> np.ndarray:
+    """The sum of the probabilities from ``start`` outward by ``step`` to the end of the support,
+    ``block`` values at a time, until the next ones no longer move the sum."""
+    total = np.zeros(len(start))
+    left = np.arange(len(start))
+    at = 0
+    while len(left):
+        x = start[left, None] + step[left, None] * (at + np.arange(block))
+        valid = (x >= lo[left, None]) & (x <= hi[left, None])
+        s = np.broadcast_to(sizes[left, None], x.shape)
+        terms = np.where(valid, np.exp(log_p(np.where(valid, x, lo[left, None]), s)), 0.0)
+        total[left] += terms.sum(axis=1)
+        last = terms[:, -1]
+        going = valid[:, -1] & (last > total[left] * 1e-17)
+        left, at = left[going], at + block
+    return total
+
+
+class Groups:
     """The groups ``subgroups`` tests, read from the columns alone (no outcome): each condition,
     and each pair of conditions on two columns, holding at least ``min_cell`` rows and leaving at
-    least as many outside. Their count is the number of tests, known before the outcome is read."""
-    items = _items(frame, columns, min_cell, p)
-    out = [(((c, lvl),), m) for c, lvl, m in items]
-    for i, (ca, la, a) in enumerate(items):
-        for cb, lb, b in items[i + 1 :]:
-            if ca != cb:
-                out.append((((ca, la), (cb, lb)), a & b))
-    n = len(frame)
-    return [(key, m) for key, m in out if min_cell <= int(m.sum()) <= n - min_cell]
+    least as many outside. Their count is the number of tests, known before the outcome is read.
+    A pair is kept as the two conditions it joins, its rows made only when asked (``mask``): a
+    wide table has hundreds of thousands of pairs."""
+
+    def __init__(self, frame: pd.DataFrame, columns: list[str], min_cell: int, p: MiningParams):
+        items = _items(frame, columns, min_cell, p)
+        self.n = n = len(frame)
+        self.masks = np.array([m for _, _, m in items], dtype=bool).reshape(len(items), n)
+        names = np.array([c for c, _, _ in items], dtype=object)
+        self._crossed = _crossed(self.masks, [np.ones(n)])[0]
+        single = np.diagonal(self._crossed)
+        i, j = np.triu_indices(len(items), 1)
+        pair = (names[i] != names[j]) if len(i) else np.zeros(0, dtype=bool)
+        i, j = i[pair], j[pair]
+        sizes = np.concatenate([single, self._crossed[i, j]])
+        first = np.concatenate([np.arange(len(items)), i])
+        second = np.concatenate([np.full(len(items), -1), j])
+        kept = (sizes >= min_cell) & (sizes <= n - min_cell)
+        self.first, self.second = first[kept], second[kept]
+        self.sizes = np.rint(sizes[kept]).astype(np.int64)
+        level = [((c, lvl),) for c, lvl, _ in items]
+        self.keys = [level[a] if b < 0 else (*level[a], *level[b])
+                     for a, b in zip(self.first, self.second, strict=True)]  # fmt: skip
+
+    def __len__(self) -> int:
+        return len(self.keys)
+
+    def mask(self, g: int) -> np.ndarray:
+        a, b = self.first[g], self.second[g]
+        return self.masks[a] if b < 0 else self.masks[a] & self.masks[b]
+
+    def sums(self, y: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """For each group: its rows, the sum of ``y`` on them, and the sum of the squares of ``y``
+        about the mean of all rows (read so, the spread of a group and of the rest are as exact
+        as a second pass over them gives)."""
+        y = np.asarray(y, dtype=float)
+        centre = float(y.mean()) if len(y) else 0.0
+        shift, square = _crossed(self.masks, [y - centre, (y - centre) ** 2])
+        other = np.where(self.second < 0, self.first, self.second)  # one condition: the diagonal
+        sums, squares = shift[self.first, other], square[self.first, other]
+        return self.sizes, sums + centre * self.sizes, squares
+
+
+def _crossed(masks: np.ndarray, weights: list[np.ndarray], chunk: int = 4096) -> list[np.ndarray]:
+    """For each weight ``w``, the sum of ``w`` on the rows two conditions share, for every pair of
+    conditions at once (on its diagonal, on the rows of one), read a block of rows at a time."""
+    k, n = masks.shape
+    out = [np.zeros((k, k)) for _ in weights]
+    for at in range(0, n, chunk):
+        block = masks[:, at : at + chunk].astype(np.float64)
+        for made, w in zip(out, weights, strict=True):
+            made += (block * w[at : at + chunk]) @ block.T
+    return out
 
 
 def subgroups(
@@ -400,46 +718,57 @@ def subgroups(
     q: float,
     p: MiningParams,
     seed: int = 0,
+    steady: int | None = None,
+    candidates: Groups | None = None,
 ) -> dict[str, Any]:
     """Groups of rows, one condition or two on different columns, where the outcome differs from
     the rest: the weighted relative accuracy (the group's share of rows times its difference from
     the whole; Lavrač et al. 2004) and a test against the rest (Fisher exact for a two-class
     outcome, Welch otherwise), with Benjamini-Hochberg over every group tested at ``q``. Each
     group shown carries its bootstrap ``stability`` (the share of draws where it differs from the
-    rest in the same direction) and the interval of its difference."""
+    rest in the same direction) and the interval of its difference. ``steady``: give back every
+    group found, the bootstrap read on the ``steady`` strongest only (its cost grows with the
+    rows); by default the ``p.shown`` strongest, each with its bootstrap. ``candidates``: the
+    ``Groups`` of ``frame``, when they are already made. All the groups are
+    tested at once (``_fisher_two_sided``, ``_welch``): the same tests as ``scipy.stats`` gives
+    one by one."""
     held = target.notna().to_numpy()
+    if candidates is not None and not held.all():
+        candidates = None  # the groups were made on rows the outcome leaves out
     frame, target = frame.loc[held], target[held]
     numeric = pd.api.types.is_numeric_dtype(target) and target.nunique() > 2
     if numeric:
         y = target.astype(float).to_numpy()
     else:
-        classes = sorted(target.astype(str).unique())
+        keys = target.map(cell_key)
+        classes = sorted(keys.unique())
         if len(classes) != 2:
             raise MiningRefused("subgroups read a two-class or a numeric outcome")
-        pos = positive if positive in classes else classes[-1]
-        y = (target.astype(str) == pos).to_numpy(dtype=float)
+        counted = positive if positive in classes else classes[-1]
+        y = (keys == counted).to_numpy(dtype=float)
     n, whole = len(y), float(y.mean())
-    candidates = subgroup_conditions(frame, columns, min_cell, p)
+    if candidates is None:
+        candidates = Groups(frame, columns, min_cell, p)
+    sizes, sums, squares = candidates.sums(y)
+    if numeric:
+        p_values = _welch(sizes, sums, squares, y)
+    else:
+        p_values = _fisher_two_sided(np.rint(sums).astype(np.int64), sizes, int(y.sum()), n)
     tested: list[dict[str, Any]] = []
-    for key, m in candidates:
-        size = int(m.sum())
-        inside, rest = y[m], y[~m]
-        if numeric:
-            pv = stats.ttest_ind(inside, rest, equal_var=False).pvalue
-        else:
-            k = int(inside.sum())
-            r = int(rest.sum())
-            pv = stats.fisher_exact([[k, size - k], [r, n - size - r]]).pvalue
+    for g, (key, size, total, pv) in enumerate(
+        zip(candidates.keys, sizes, sums, p_values, strict=True)
+    ):
         if not np.isfinite(pv):
             continue
+        mean_inside = total / size
         tested.append(
             {
                 "where": {c: lvl for c, lvl in key},
-                "rows": size,
-                "mean" if numeric else "rate": _round(inside.mean()),
-                "wracc": _round(size / n * (inside.mean() - whole)),
+                "rows": int(size),
+                "mean" if numeric else "rate": _round(mean_inside),
+                "wracc": _round(size / n * (mean_inside - whole)),
                 "p_value": float(pv),
-                "_mask": m,
+                "_group": g,
             }
         )
     adjusted = benjamini_hochberg([t["p_value"] for t in tested])
@@ -448,8 +777,8 @@ def subgroups(
         t["p_value"] = _round(t["p_value"], 6)
     kept = sorted((t for t in tested if t["p_adjusted"] <= q), key=lambda t: -abs(t["wracc"]))
     rng = np.random.default_rng(seed)
-    for t in kept[: p.shown]:
-        m = t["_mask"]
+    for t in kept[: p.shown if steady is None else steady]:
+        m = candidates.mask(t["_group"])
 
         def gap(rows: np.ndarray, m=m) -> float:
             inside, rest = y[rows][m[rows]], y[rows][~m[rows]]
@@ -457,16 +786,17 @@ def subgroups(
 
         t["stability"], t["difference_interval"] = _bootstrap(gap, n, p.resamples, rng)
     for t in tested:
-        t.pop("_mask")
+        t.pop("_group")
     return {
         "method": "subgroups",
         "algorithm": "exhaustive depth 2; weighted relative accuracy; Benjamini-Hochberg",
         "rows_used": n,
         "outcome_kind": "numeric" if numeric else "binary",
+        **({} if numeric else {"counted": counted}),
         "whole": _round(whole),
         "tests": len(tested),
         "found": len(kept),
-        "subgroups": kept[: p.shown],
+        "subgroups": kept[: p.shown] if steady is None else kept,
         "p_value": [t["p_value"] for t in tested],
     }
 

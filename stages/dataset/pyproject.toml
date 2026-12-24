@@ -50,11 +50,10 @@ known-first-party = ["logos_dataset", "logos_data"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not live'"
+addopts = "-ra"
 pythonpath = ["."]
 markers = [
     "slow: runs a whole table; run before a merge, not on every edit",
-    "live: calls a real service; opt-in",
 ]
 xfail_strict = true
 

@@ -29,7 +29,8 @@ Rubin (1976) names three mechanisms:
 ## How to write it
 
 - Name the mechanism you think likely, the evidence for it, and the other mechanisms still
-  possible. Keep the finding's status `unknown` until a document or the researcher answers.
+  possible. The finding is `unknown` only when what you measured points both ways: a source
+  that is silent is no reason for it.
 - State the consequence for the question: a complete-case analysis under MAR is biased toward
   the people who answered.
 - Write a limitation when the choice rests on an assumption the data cannot check.

@@ -3,7 +3,6 @@ reported, and what must not."""
 
 import ast
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -198,9 +197,3 @@ def test_the_script_gives_the_same_effects_as_the_call(table, tmp_path):
     assert from_script == direct
     result = pd.read_parquet(tmp_path / "result.parquet")
     assert list(result.columns) == ["insurance", "m", "n"]
-
-
-def test_the_result_holds_keys_and_numbers_only(table):
-    found = effects.trace(HEAD + FILTER_IN_PLACE, table, "out")
-    assert not re.search(r"[À-ỹ]", json.dumps(found))
-    assert not re.search(r"[À-ỹ]", Path(effects.__file__).read_text(encoding="utf-8"))

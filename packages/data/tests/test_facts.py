@@ -2,7 +2,7 @@
 agent wrote up: a lead it computed but did not record as a pattern still reaches the next stage."""
 
 from logos_data.facts import facts
-from logos_data.objects import DatasetVersion, Finding, Pattern, Run
+from logos_data.objects import CleanVersion, DatasetVersion, Finding, Pattern, Run
 from logos_data.record import MemoryRecord
 
 
@@ -44,7 +44,7 @@ def test_the_handoff_carries_analyses_statistics_and_current_patterns_and_findin
     record.append(first)
     record.append(Pattern(**{
         **first.model_dump(exclude={"id"}), "version": 2, "based_on": [first.id],
-        "claim": "corrected",
+        "claim": "corrected", "challenge": "gone at equal size", "stands": "falls",
     }))  # fmt: skip
     record.append(Pattern(
         description="seg C", run=run.id, columns=["seg"], size=4, reads_outcome=True,
@@ -73,7 +73,35 @@ def test_the_handoff_carries_analyses_statistics_and_current_patterns_and_findin
     assert handed["analyses"][0]["output"] == mined
     assert [p["description"] for p in handed["patterns"]] == ["spend high", "seg C"]
     assert handed["patterns"][0]["claim"] == "corrected"
-    assert [c["text"] for c in handed["candidates"]] == ["Why?"]
+    (lead,) = handed["candidates"]
+    assert (lead["text"], lead["challenge"], lead["stands"]) == (
+        "Why?", "gone at equal size", "falls",
+    )  # fmt: skip
     finding, again = handed["findings"]
     assert again["kind"] == "outcome_association"  # no skip left beside the run
     assert finding["statistics"] == {"p_value": 0.0003} and finding["part"] == "exploration"
+
+
+def test_a_number_measured_before_a_step_changed_its_column_says_so():
+    record, version = MemoryRecord(), _version()
+    record.append(version)
+    for column in ("price", "carat"):
+        record.append(Finding(
+            check="numbers", check_version="1", kind="profile", columns=[column], part="all",
+            statistics={"mean": 11711}, based_on=[version.id],
+        ))  # fmt: skip
+    step = {"step": "s", "kind": "convert_units", "columns": ["price"], "params": {"factor": 0.01}}
+    record.append(CleanVersion(
+        dataset_version=version.id, tier1_sha256="t", recipe=[step], recipe_sha256="r",
+        suite_version="1", tier2_sha256="u", number=1, rows=9, columns=2, based_on=[version.id],
+    ))  # fmt: skip
+    price, carat = facts(record)["findings"]
+    assert price["measured_before"] == [{"kind": "convert_units", "columns": ["price"]}]
+    assert "measured_before" not in carat
+    # fewer rows move the numbers of every column, whichever the step names
+    fewer = {"step": "d", "kind": "drop_duplicates", "columns": ["id"], "params": {}}
+    record.append(CleanVersion(
+        dataset_version=version.id, tier1_sha256="t", recipe=[step, fewer], recipe_sha256="r2",
+        suite_version="1", tier2_sha256="v", number=2, rows=8, columns=2, based_on=[version.id],
+    ))  # fmt: skip
+    assert facts(record)["findings"][1]["measured_before"][0]["kind"] == "drop_duplicates"

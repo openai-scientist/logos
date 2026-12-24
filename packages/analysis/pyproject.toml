@@ -1,7 +1,7 @@
 [project]
 name = "logos-analysis"
 version = "0.1.0"
-description = "The registry of analysis families and the preparation of an analysis frame from a table and its data card, shared by the runner and the execution stage"
+description = "The registry of analysis families and the preparation of a program's frame, for the design dry run"
 requires-python = ">=3.12"
 dependencies = [
     "pandas>=2.2",
@@ -9,7 +9,7 @@ dependencies = [
     "scipy==1.18.1",
     "statsmodels==0.15.0",
     "logos-contract",
-    "logos-tables",
+    "logos-data",
 ]
 
 [build-system]
@@ -38,15 +38,14 @@ known-first-party = ["logos_analysis"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not live'"
+addopts = "-ra"
 pythonpath = ["."]
 markers = [
     "slow: runs the whole engine; run before a merge, not on every edit",
-    "live: calls a real service; opt-in",
 ]
 asyncio_mode = "auto"
 xfail_strict = true
 
 [tool.uv.sources]
 logos-contract = { workspace = true }
-logos-tables = { workspace = true }
+logos-data = { workspace = true }

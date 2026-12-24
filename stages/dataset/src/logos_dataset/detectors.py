@@ -14,15 +14,24 @@ findings with counts only. None reads the outcome."""
 
 from __future__ import annotations
 
+import inspect
 import math
+import threading
 import warnings
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
 from scipy import stats
+from sklearn.covariance import _robust_covariance
+from threadpoolctl import threadpool_limits
 
 from logos_data.params import Params
+from logos_dataset.mining import FIT_ROWS, MEMORY, available_cpus
 
 #: The sizes these detectors read are fields of ``Params``, which each detector takes as ``p``.
 
@@ -56,6 +65,13 @@ def outlier_columns(
     return sorted(kept, key=lambda c: -distinct[c])[:max_columns]
 
 
+def _learnt_from(n: int, seed: int) -> np.ndarray | None:
+    """The positions of the rows a fit learns from, in order; None when it learns from all."""
+    if n <= FIT_ROWS:
+        return None
+    return np.sort(np.random.default_rng(seed).choice(n, FIT_ROWS, replace=False))
+
+
 def mcd_outliers(
     frame: pd.DataFrame,
     columns: list[str],
@@ -64,21 +80,173 @@ def mcd_outliers(
     alpha: float = 0.001,
     p: Params | None = None,
 ) -> Flagged:
-    """Rows whose robust squared Mahalanobis distance passes the chi-square quantile 1 - alpha."""
+    """Rows whose robust squared Mahalanobis distance passes the chi-square quantile 1 - alpha.
+    Past ``FIT_ROWS`` rows the usual shape is learnt on a seeded sample (``fit_rows`` says how
+    many) and every complete row is measured against it."""
     p = p or Params()
-    from sklearn.covariance import MinCovDet
-
     if len(columns) < 2:
         raise NotApplicable("too_few_columns")
     values, rows = _complete(frame, columns)
     if len(values) < p.covariance_rows_per_column * len(columns) + p.covariance_extra_rows:
         raise NotApplicable("too_few_rows")
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        model = MinCovDet(random_state=seed).fit(values)
+    learnt = _learnt_from(len(values), seed)
+    model, _ = _min_cov_det(values if learnt is None else values[learnt], seed)
     distance = model.mahalanobis(values)
     cut = float(stats.chi2.ppf(1 - alpha, len(columns)))
-    return Flagged(rows[distance > cut], len(values), columns, {"cutoff": round(cut, 6)})
+    return Flagged(rows[distance > cut], len(values), columns,
+                   {"cutoff": round(cut, 6),
+                    **({} if learnt is None else {"fit_rows": len(learnt)})})  # fmt: skip
+
+
+#: the FastMCD fit running on this thread (``_min_cov_det``): its subsets read beforehand
+#: (``plan``) and the threads its other stages run on (``pool``)
+_PLANNED = threading.local()
+
+
+@dataclass
+class _Subset:
+    rows: np.ndarray
+    asked: tuple  # n_support, n_trials, select and n_iter, as fast_mcd passes them
+    before: tuple  # the state of the random numbers when sklearn reaches this subset
+    after: tuple  # and once its trials have drawn theirs
+    made: Any = None
+
+
+def _same_state(a: tuple, b: tuple) -> bool:
+    return all(
+        np.array_equal(x, y) if isinstance(x, np.ndarray) else x == y
+        for x, y in zip(a, b, strict=True)
+    )
+
+
+def _select_candidates(*args: Any, **kwargs: Any) -> Any:
+    """sklearn's ``select_candidates``. Inside ``_min_cov_det``: a subset read beforehand (the
+    same rows, the same random numbers) is given back, and a call from given estimates runs its
+    trials at once; any other call runs as it is."""
+    pool = getattr(_PLANNED, "pool", None)
+    if pool is None:
+        return _SELECT(*args, **kwargs)
+    bound = _SIGNATURE.bind(*args, **kwargs)
+    bound.apply_defaults()
+    a = bound.arguments
+    if isinstance(a["n_trials"], tuple):
+        return _from_estimates(pool, a)
+    plan, x, draw = _PLANNED.plan, a["X"], a["random_state"]
+    if plan and isinstance(draw, np.random.RandomState):
+        here = plan[0]
+        if (
+            here.made is not None
+            and here.asked == (a["n_support"], a["n_trials"], a["select"], a["n_iter"])
+            and here.rows.shape == x.shape
+            and _same_state(draw.get_state(), here.before)
+            and np.array_equal(here.rows, x)
+        ):
+            plan.pop(0)
+            draw.set_state(here.after)
+            _PLANNED.used += 1
+            return here.made
+    return _SELECT(*args, **kwargs)
+
+
+def _from_estimates(pool: ThreadPoolExecutor, a: dict[str, Any]) -> tuple[np.ndarray, ...]:
+    """``select_candidates`` from given estimates: each trial is a c-step of its own that draws no
+    random number, so they run at once; the best are chosen as sklearn chooses them."""
+    locations, covariances = a["n_trials"]
+
+    def one(j: int) -> tuple:
+        return _robust_covariance._c_step(
+            a["X"], a["n_support"], remaining_iterations=a["n_iter"],
+            initial_estimates=(locations[j], covariances[j]), verbose=a["verbose"],
+            cov_computation_method=a["cov_computation_method"], random_state=a["random_state"],
+        )  # fmt: skip
+
+    # each trial holds about four copies of the rows (centred, their product with the precision,
+    # its support's rows): on many rows, as many trials at once as ``MEMORY`` allows
+    trials = list(range(locations.shape[0]))
+    at_once = max(1, int(MEMORY // max(4 * a["X"].nbytes, 1)))
+    found = [f for i in range(0, len(trials), at_once)
+             for f in pool.map(one, trials[i : i + at_once])]  # fmt: skip
+    locs, covs, dets, supports, ds = zip(*found, strict=True)
+    best = np.argsort(dets)[: a["select"]]
+    return (np.asarray(locs)[best], np.asarray(covs)[best], np.asarray(supports)[best],
+            np.asarray(ds)[best])  # fmt: skip
+
+
+def _min_cov_det(values: np.ndarray, seed: int) -> tuple[Any, int]:
+    """``MinCovDet(random_state=seed).fit(values)``, its stages run side by side.
+
+    FastMCD (Rousseeuw and Van Driessen 1999) splits the rows into subsets of about 300 and looks
+    for the best candidates in each, one subset after the other, with the random numbers of one
+    generator; it then improves the best of them on 1,500 rows, then on all, one after the other.
+    Here the numbers each subset would draw are found first (a subset's trials draw one
+    permutation each, nothing else) and the subsets are read at once on threads; sklearn then runs
+    as always and is handed each subset's answer when it reaches it with the same rows and the
+    same random numbers, and the candidates it improves, which draw no random number, are improved
+    at once. Also how many subsets were read side by side."""
+    from sklearn.covariance import MinCovDet, empirical_covariance
+
+    n, d = values.shape
+    plan: list[_Subset] = []
+    if n > 500 and d > 1:
+        draw = np.random.RandomState(seed)  # what ``check_random_state(seed)`` gives sklearn
+        support = min(math.ceil(0.5 * (n + d + 1)), n)
+        subsets = n // 300
+        size = n // subsets
+        shuffled = draw.permutation(n)
+        trials = max(10, 500 // subsets)
+        h = math.ceil(size * (support / float(n)))
+        for i in range(subsets):
+            before = draw.get_state()
+            for _ in range(trials):
+                draw.permutation(size)
+            rows = values[shuffled[i * size : (i + 1) * size]]
+            plan.append(_Subset(rows, (h, trials, 10, 2), before, draw.get_state()))
+
+    def read(subset: _Subset) -> None:
+        mine = np.random.RandomState()
+        mine.set_state(subset.before)
+        subset.made = _SELECT(
+            subset.rows, h, trials, select=10, n_iter=2,
+            cov_computation_method=empirical_covariance, random_state=mine,
+        )  # fmt: skip
+
+    # the threads read the same warning filters while they run
+    with warnings.catch_warnings(), _one_blas_thread(), ThreadPoolExecutor(FITS) as pool:
+        warnings.simplefilter("ignore")
+        list(pool.map(read, plan))
+        _PLANNED.plan, _PLANNED.pool, _PLANNED.used = plan, pool, 0
+        try:
+            model = MinCovDet(random_state=seed).fit(values)
+        finally:
+            used, _PLANNED.plan, _PLANNED.pool = _PLANNED.used, None, None
+    return model, used
+
+
+#: the threads of one fit: a fit gains little from several threads of its own
+FITS = max(1, min(16, available_cpus()))
+
+#: the fits running side by side now, and the BLAS setting the first of them found
+_BLAS_LOCK = threading.Lock()
+_BLAS: dict[str, Any] = {"users": 0, "limit": None}
+
+
+@contextmanager
+def _one_blas_thread() -> Iterator[None]:
+    """One BLAS thread for each fit while any fit runs side by side. The BLAS library has one
+    setting for the whole process, so it cannot be set in each worker: the first fit sets it, the
+    last one to end gives back what it was, and fits that overlap never leave it at one thread."""
+    with _BLAS_LOCK:
+        if _BLAS["users"] == 0:
+            _BLAS["limit"] = threadpool_limits(1, user_api="blas")
+        _BLAS["users"] += 1
+    try:
+        yield
+    finally:
+        with _BLAS_LOCK:
+            _BLAS["users"] -= 1
+            if _BLAS["users"] == 0:
+                _BLAS["limit"].restore_original_limits()
+                _BLAS["limit"] = None
 
 
 def isolation_outliers(
@@ -104,6 +272,24 @@ def isolation_outliers(
     return Flagged(rows[score < score_max], len(values), columns, {"score_max": score_max})
 
 
+class _PrefixSums:
+    """The squared deviation from the mean of any stretch of a series, read from running sums.
+
+    ``ruptures`` computes the variance of every stretch it tries from the cells again, which is
+    most of the time of a check; its PELT is given this cost instead and tries the same ones."""
+
+    def fit(self, signal: np.ndarray) -> _PrefixSums:
+        self.signal = signal
+        x = signal.ravel()
+        self.sums = [0.0, *np.cumsum(x).tolist()]
+        self.squares = [0.0, *np.cumsum(x * x).tolist()]
+        return self
+
+    def error(self, start: int, end: int) -> float:
+        total = self.sums[end] - self.sums[start]
+        return self.squares[end] - self.squares[start] - total * total / (end - start)
+
+
 def change_points(
     series: pd.Series, *, penalty_per_log_n: float = 3.0, p: Params | None = None
 ) -> list[int]:
@@ -126,6 +312,7 @@ def change_points(
     # candidate positions every step rows: about ``change_candidates`` of them
     step = max(p.change_min_step, n // p.change_candidates)
     algo = ruptures.Pelt(model="l2", min_size=max(p.change_min_size, step), jump=step)
+    algo.cost = _PrefixSums()
     breaks = algo.fit(scaled).predict(pen=penalty_per_log_n * math.log(n))[:-1]
     return [int(positions[b]) for b in breaks]
 
@@ -169,7 +356,7 @@ def longstring(values: np.ndarray) -> np.ndarray:
     return out
 
 
-def irv(values: np.ndarray) -> np.ndarray:
+def response_variability(values: np.ndarray) -> np.ndarray:
     """The standard deviation of each row's answers (Dunn et al. 2018)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -195,7 +382,7 @@ def careless(
     block = values[answered]
     run_cut = max(p.item_block_min, math.ceil(longstring_share * len(items)))
     runs = longstring(block)
-    spread = irv(block)
+    spread = response_variability(block)
     complete, rows = _complete(frame, items)
     distance_rows = np.array([], dtype=int)
     cut = float(stats.chi2.ppf(1 - alpha, len(items)))
@@ -209,3 +396,13 @@ def careless(
         "irv": Flagged(answered[spread <= irv_max], len(block), items, {"cutoff": irv_max}),
         "mahalanobis": Flagged(distance_rows, len(complete), items, {"cutoff": round(cut, 6)}),
     }
+
+
+# FastMCD reaches its subsets through this name: each call goes through ``_select_candidates``,
+# which runs sklearn's own unless the call was planned (``_min_cov_det``)
+_SELECT = getattr(
+    _robust_covariance.select_candidates, "plain", _robust_covariance.select_candidates
+)
+_SIGNATURE = inspect.signature(_SELECT)
+_select_candidates.plain = _SELECT  # type: ignore[attr-defined]  # read again on a reload
+_robust_covariance.select_candidates = _select_candidates

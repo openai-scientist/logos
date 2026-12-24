@@ -21,7 +21,7 @@ from logos_data.objects import ParamsChange
 from logos_data.record import StudyRecord
 from logos_data.screening.model import ScreeningArgs, Table
 
-SUITE_VERSION = "1.1"
+SUITE_VERSION = "1.2"
 
 
 class Params(BaseModel):
@@ -59,7 +59,13 @@ class Params(BaseModel):
     linear_max_missing: float = 0.5
     cluster_min_units: int = 10
     cluster_icc_min: float = 0.1
+    # how many times the middle half of the dates a far date is away (three: a far-out value)
+    date_distance: float = 3.0
     outlier_distance: float = 10.0
+    # a value stands apart past the quartiles by ``apart_fence`` middle halves, across an empty
+    # stretch of ``apart_stretch`` of them
+    apart_fence: float = 1.5
+    apart_stretch: float = 1.0
     skew_max: float = 0.5
     cross_min_rows: int = 30
     cross_violation_max: float = 0.15
@@ -167,6 +173,7 @@ class Params(BaseModel):
     cross_sum_tolerance: float = 0.01  # relative gap a total may have from its parts
     cross_start_age: int = 14  # youngest age at which a person can start a stage of life
     cross_max_per_family: int = 10  # rules kept of each family
+    cross_order_violation_max: float = 0.05  # share of rows that may break an order of two numbers
     cross_order_min_rank_r: float = 0.3  # least rank correlation of two ordered columns that agree
     max_sum_columns: int = 60  # numeric columns searched for a total and its parts
     max_gate_levels: int = 30  # most levels of a column that gates or conditions another

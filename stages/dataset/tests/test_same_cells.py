@@ -1,6 +1,5 @@
-"""``same_cells`` written with pandas and numpy gives exactly what the cell-by-cell loop gave:
-missing values, mixed types, numbers within the tolerance, text with edge spaces and Unicode
-forms."""
+"""``same_cells`` compares two columns by meaning: missing values, numbers within a tolerance, text
+with edge spaces and Unicode forms, and columns of different types."""
 
 from __future__ import annotations
 
@@ -8,69 +7,62 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from logos_dataset.steps import ATOL, RTOL, _text, cell_key, same_cells
+from logos_dataset.steps import same_cells
+
+#: Each row holds the written forms of one cell: equal within a row, different between rows.
+FORMS_OF_ONE_CELL = [
+    [None, np.nan, pd.NA],
+    ["", " "],
+    ["nan"],
+    ["None"],
+    [0, -0.0],
+    [1, 1.0, 1.0 + 1e-12],
+    [2.5, "2.5", " 2.5 "],
+    [3, np.int64(3)],
+    [np.float32(0.1)],
+    [10**20],
+    [float("inf")],
+    ["abc", " abc"],
+    ["Caf\u00e9", "Cafe\u0301"],
+    [b"x"],
+]
 
 
-def loop_same_cells(a: pd.Series, b: pd.Series) -> np.ndarray:
-    """The implementation before, one cell at a time."""
-    left, right = a.astype(object).tolist(), b.astype(object).tolist()
-    out = np.zeros(len(left), dtype=bool)
-    for i, (x, y) in enumerate(zip(left, right, strict=True)):
-        x_missing, y_missing = cell_key(x) is None, cell_key(y) is None
-        if x_missing or y_missing:
-            out[i] = x_missing and y_missing
-            continue
-        numeric = (int, float, np.integer, np.floating)
-        if isinstance(x, numeric) and isinstance(y, numeric) and not isinstance(x, bool):
-            out[i] = bool(np.isclose(float(x), float(y), rtol=RTOL, atol=ATOL))
-        else:
-            out[i] = _text(x) == _text(y)
-    return out
+def test_every_pair_of_cells_is_equal_exactly_when_it_is_one_cell_written_twice():
+    cells = [(row, form) for row, forms in enumerate(FORMS_OF_ONE_CELL) for form in forms]
+    pairs = [(a, b) for a in cells for b in cells]
+    left = pd.Series([a for (_, a), _ in pairs], dtype=object)
+    right = pd.Series([b for _, (_, b) in pairs], dtype=object)
+    expected = [a_row == b_row for (a_row, _), (b_row, _) in pairs]
+    wrong = same_cells(left, right) != np.array(expected)
+    assert not [pairs[i] for i in np.flatnonzero(wrong)]
 
 
-MIXED = [
-    None, np.nan, pd.NA, pd.NaT, np.float32("nan"), 1, 1.0, 1.0 + 1e-12, 2.5, "2.5", " 2.5 ",
-    True, False, np.True_, np.int64(3), np.float32(0.1), "abc", " abc", "Café", "Café",
-    "", " ", 0, -0.0, float("inf"), "nan", "None", 10**20, b"x",
-]  # fmt: skip
-
-
-def _pairs(seed: int, n: int = 4000) -> tuple[pd.Series, pd.Series]:
-    rng = np.random.default_rng(seed)
-    left = [MIXED[i] for i in rng.integers(0, len(MIXED), n)]
-    right = [MIXED[i] for i in rng.integers(0, len(MIXED), n)]
-    # many equal pairs too, so both answers are well represented
-    same = rng.random(n) < 0.4
-    right = [x if s else y for x, y, s in zip(left, right, same, strict=True)]
-    return pd.Series(left, dtype=object), pd.Series(right, dtype=object)
-
-
-@pytest.mark.parametrize("seed", [0, 1, 2])
-def test_mixed_cells_give_what_the_loop_gave(seed):
-    a, b = _pairs(seed)
-    assert same_cells(a, b).tolist() == loop_same_cells(a, b).tolist()
-
-
-def test_typed_columns_give_what_the_loop_gave():
-    rng = np.random.default_rng(5)
-    n = 3000
-    numbers = pd.Series(rng.normal(size=n))
-    numbers[rng.random(n) < 0.1] = np.nan
-    shifted = numbers + np.where(rng.random(n) < 0.5, 1e-12, 0.5)
-    whole = pd.Series(rng.integers(0, 5, n), dtype="Int64")
-    whole[rng.random(n) < 0.1] = pd.NA
-    text = pd.Series(rng.choice(["a", " a", "b ", None, "c"], n), dtype="string")
-    flags = pd.Series(rng.random(n) < 0.5)
-    pairs = [
-        (numbers, shifted),
-        (whole, whole.astype("Float64")),
-        (text, text.str.strip()),
-        (flags, flags.astype(int)),
-        (whole, text),
-        (numbers, numbers.astype(str)),
-    ]
-    for a, b in pairs:
-        assert same_cells(a, b).tolist() == loop_same_cells(a, b).tolist()
+@pytest.mark.parametrize(
+    ("left", "right", "expected"),
+    [
+        (
+            pd.Series([1.0, np.nan, np.nan, 2.0]),
+            pd.Series([1.0 + 1e-12, np.nan, 0.0, 2.5]),
+            [True, True, False, False],
+        ),
+        (
+            pd.Series([1, None, 3], dtype="Int64"),
+            pd.Series([1.0, None, 4.0], dtype="Float64"),
+            [True, True, False],
+        ),
+        (
+            pd.Series([" a", "b ", None, "c"], dtype="string"),
+            pd.Series(["a", "b", None, "C"], dtype="string"),
+            [True, True, True, False],
+        ),
+        (pd.Series([1, 2], dtype="Int64"), pd.Series(["1", "x"], dtype="string"), [True, False]),
+        (pd.Series([True, False]), pd.Series([1, 0]), [False, False]),
+    ],
+    ids=["floats", "whole and decimal", "text", "a number and text", "flags and numbers"],
+)
+def test_columns_of_a_type_are_compared_by_meaning(left, right, expected):
+    assert same_cells(left, right).tolist() == expected
 
 
 def test_empty_columns_and_unequal_lengths():

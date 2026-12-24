@@ -235,15 +235,19 @@ def _hits(findings: list[Finding], outcome: bool = False) -> list[Finding]:
     ]
 
 
-def _on(findings: list[Finding], column: str) -> list[Finding]:
+def _hits_on(findings: list[Finding], column: str) -> list[Finding]:
     return [f for f in _hits(findings) if f.columns and f.columns[0] == column]
+
+
+def _far_count(f: Finding) -> int:
+    return int(f.counts.get("n_apart") or f.counts.get("n_beyond") or 0)
 
 
 def _score(findings: list[Finding], column: str, p: Params | None = None) -> int:
     p = p or Params()
     score = 0
-    for f in _on(findings, column):
-        if f.kind == "extreme_values" and not f.counts.get("n_beyond"):
+    for f in _hits_on(findings, column):
+        if f.kind == "extreme_values" and not _far_count(f):
             continue
         score += dict(p.chart_weights).get(f.kind, 0)
     return score
@@ -341,7 +345,7 @@ def _numeric_item(
     x = _numbers(view, column)
     if len(x) == 0:
         return None
-    found = _on(findings, column)
+    found = _hits_on(findings, column)
     n = len(view.raw)
     empty = n - len(x)
     notes = [f"{empty:,} empty cells left out"] if empty else []
@@ -428,7 +432,7 @@ def _level_item(view: View, column: str, findings: list[Finding], p: Params | No
     hidden = sum(1 for _, v in levels if v < p.min_cell)
     levels = [(k, v) for k, v in levels if v >= p.min_cell] or levels
     notes = _too_few(hidden, "level", p) if hidden and len(levels) else []
-    found = _on(findings, column)
+    found = _hits_on(findings, column)
     n = len(view.raw)
     binary = view.roles[column] == "binary"
     if binary:
@@ -518,7 +522,7 @@ def _quality(view: View, findings: list[Finding]) -> Item:
         if f.kind in ("end_code", "zero_at_end"):
             codes[f.columns[0]] += int(f.counts.get("n_rows") or 0)
     far = {
-        f.columns[0]: int(f.counts.get("n_beyond") or 0)
+        f.columns[0]: _far_count(f)
         for f in _hits(findings)
         if f.kind == "extreme_values"
     }
@@ -601,7 +605,7 @@ def _cramers_v(a: np.ndarray, ka: int, b: np.ndarray, kb: int) -> float:
     return float(np.sqrt(phi2 / denominator)) if denominator > 0 else 0.0
 
 
-def _eta(codes: np.ndarray, k: int, x: np.ndarray) -> float:
+def _correlation_ratio(codes: np.ndarray, k: int, x: np.ndarray) -> float:
     """The correlation ratio of ``x`` across the groups ``codes``."""
     held = ~np.isnan(x)
     codes, x = codes[held], x[held]
@@ -678,7 +682,9 @@ def _relations(view: View, findings: list[Finding], p: Params | None = None) -> 
         for b in categorical[i + 1 :]:
             pairs.append((_cramers_v(*coded[a], *coded[b]), a, b, "levels"))
         for b in numeric:
-            pairs.append((_eta(*coded[a], view.typed[b].to_numpy(float)), a, b, "groups"))
+            pairs.append(
+                (_correlation_ratio(*coded[a], view.typed[b].to_numpy(float)), a, b, "groups")
+            )
     if pairs:
         strength, a, b, kind = max(pairs, key=lambda t: t[0])
         items.append(_pair_item(view, a, b, kind, strength, p))

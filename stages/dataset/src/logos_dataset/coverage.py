@@ -16,8 +16,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Literal
 
+from logos_data.kinds import NOT_PROBLEMS
 from logos_data.objects import Coverage, Finding, Limitation, PurposeView, Seal
-from logos_dataset.findings import CHECKS, CLEAR, NEEDS, ON_REQUEST, SKIPPED, no_role
+from logos_dataset.findings import CHECKS, NEEDS, ON_REQUEST, SKIPPED, no_role
 from logos_dataset.profile import SEVERAL_UNITS
 from logos_dataset.seal import UNITS_SPLIT
 
@@ -97,14 +98,9 @@ def not_considered(findings: list[Finding]) -> list[str]:
     return out
 
 
-#: Kinds that describe the outcome or a relation with it: read in phase 6, never a limitation.
-INFORMATIONAL = (
-    "outcome_profile",
-    "noise_reference",
-    "outcome_association",
-    "leakage_signal",
-    "leakage_reference",
-)
+#: Kinds that describe the outcome or a relation with it: read in the picture story, never a
+#: limitation.
+INFORMATIONAL = (*NOT_PROBLEMS, "leakage_signal")
 
 
 def unknown_findings(findings: Iterable[Finding]) -> list[Finding]:
@@ -113,7 +109,7 @@ def unknown_findings(findings: Iterable[Finding]) -> list[Finding]:
         for f in findings
         if f.status == "unknown"
         and f.source != "rejected"
-        and f.kind not in (CLEAR, SKIPPED, *INFORMATIONAL)
+        and f.kind not in INFORMATIONAL
     ]
 
 

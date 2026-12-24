@@ -167,7 +167,9 @@ def _shuffled_minima(
     return smallest
 
 
-def _p(target: pd.Series, numeric: bool, values: pd.Series, is_number: bool) -> float | None:
+def _related_p_value(
+    target: pd.Series, numeric: bool, values: pd.Series, is_number: bool
+) -> float | None:
     both = target.notna() & values.notna()
     return related_p(target[both], numeric, values[both], is_number)
 
@@ -201,7 +203,7 @@ def scan(
         n = int((target.notna() & values.notna()).sum())
         p = None
         if reason is None and n >= min_cell:
-            p = _p(target, numeric, values, is_number)
+            p = _related_p_value(target, numeric, values, is_number)
         if reason is None:
             reason = TOO_FEW_ROWS if n < min_cell else (None if p is not None else CONSTANT)
         if reason is not None:

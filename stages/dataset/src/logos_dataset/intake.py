@@ -4,9 +4,21 @@ Each column gets an inferred type (``integer``, ``float``, ``datetime``, ``categ
 ``text``, ``logical``) and a storage form (``int``, ``float``, ``float_plain`` or ``text``). A
 column of a text file is stored as numbers when most of its filled cells, written back the way
 the column writes its numbers, give their own text again. A cell that does not, or that is no
-number at all (``"007"`` read as 7, ``"1,5"``, ``"N/A"``), keeps its text in the exception ledger
-with its row, column and reason; its typed cell is empty and marked unreadable, never counted
-as missing. A missing code the file itself declares (SPSS, Stata) keeps its value and is marked
+number at all (``"1,5"``, ``"N/A"``), keeps its text in the exception ledger with its row,
+column and reason. A cell that is a number written another way (``"007"``, ``"0.30"`` in a
+column that writes ``0.3``) keeps its number in the typed table and its text in the ledger
+(``value_kept``), so checks and analyses read it and the raw file still comes back whole. A column
+that writes its decimals with a comma (``"12,5"``, as files separated by ``;`` do) is read the
+same way when it reads as numbers only so: each such cell keeps its number and its text goes to
+the ledger. A column whose commas all read as thousands (``"1,500"``), or that also has a decimal
+point, keeps them as text; so does a comma in a column of decimals written with a point. A
+column of whole numbers with some decimal commas (``"11"``, ``"48,5"``) in a file not separated
+by ``,`` is read as floats, unless a cell could be thousands (``"1,500"``) or a whole number is
+past what a float holds exactly (an Intake recorded before kept such a column's commas as text). A
+cell
+that is no number, or one the column's storage cannot hold (``"2.5"`` in a column of integers),
+is empty and marked unreadable, never counted as missing. A missing code the file itself
+declares (SPSS, Stata) keeps its value and is marked
 as coded missing.
 
 An Intake exists only when the typed table and the ledger give back every cell of the raw file:
@@ -18,6 +30,10 @@ from __future__ import annotations
 
 import io
 import json
+import math
+import re
+from collections import Counter
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -29,9 +45,9 @@ from logos_dataset.layers import (
     _INT64_DIGITS,
     _INTEGER,
     Readable,
-    _cell_text,
     _float_text,
     _same,
+    column_texts,
     frame_sha256,
 )
 from logos_dataset.rebuild import readable_from_bytes
@@ -40,6 +56,11 @@ CellState = Literal["value", "missing", "unreadable", "coded_missing"]
 #: Why a cell went to the ledger: it is no number, or it is one that writes back differently.
 NOT_A_NUMBER = "not_a_number"
 ROUND_TRIP_DIFFERS = "round_trip_differs"
+#: A number written with a decimal comma, and one whose comma may as well separate thousands.
+_COMMA_DECIMAL = re.compile(r"[+-]?\d*,\d+")
+_THOUSANDS = re.compile(r"[+-]?[1-9]\d{0,2},\d{3}")
+#: The largest whole number every float below it holds exactly.
+_FLOAT_EXACT = 2**53
 _LOGICAL = frozenset({"true", "false", "yes", "no", "t", "f", "y", "n", "0", "1"})
 
 
@@ -60,7 +81,9 @@ class Intake:
     reader: str = "text"
 
     def __post_init__(self) -> None:
-        self._unreadable = {(int(e["row"]), str(e["column"])) for e in self.exceptions}
+        self._unreadable = {
+            (int(e["row"]), str(e["column"])) for e in self.exceptions if not e.get("value_kept")
+        }
 
     @property
     def output_sha256(self) -> str:
@@ -84,17 +107,19 @@ class Intake:
     def texts(self) -> list[list[str]]:
         """Every cell written back as text: its typed value in its column's form, or the text the
         ledger kept for it."""
-        kept = {(int(e["row"]), str(e["column"])): str(e["text"]) for e in self.exceptions}
-        columns = [str(c) for c in self.frame.columns]
-        values = [self.frame[c].tolist() for c in columns]
-        out: list[list[str]] = []
-        for i in range(len(self.frame)):
-            row = []
-            for j, name in enumerate(columns):
-                text = kept.get((i, name))
-                row.append(text if text is not None else _cell_text(values[j][i], self.forms[name]))
-            out.append(row)
-        return out
+        return [list(row) for row in zip(*self.text_columns(), strict=True)]
+
+    def text_columns(self) -> Iterator[list[str]]:
+        """``texts`` column by column, one at a time: every cell of a large table at once is
+        several times the table."""
+        kept: dict[str, dict[int, str]] = {}
+        for e in self.exceptions:
+            kept.setdefault(str(e["column"]), {})[int(e["row"])] = str(e["text"])
+        for name in map(str, self.frame.columns):
+            cells = column_texts(self.frame[name], self.forms[name])
+            for row, text in kept.get(name, {}).items():
+                cells[row] = text
+            yield cells
 
     # ---- storage: the table as parquet, the ledger beside it as JSON ---------------------------
 
@@ -170,6 +195,23 @@ def _as_float(cell: str, plain: bool) -> float | None:
     return number
 
 
+def _number(cell: str, form: str) -> int | float | None:
+    """The number a cell writes another way, when the column's storage can hold it."""
+    try:
+        number = float(cell)
+    except ValueError:
+        return None
+    if not np.isfinite(number):
+        return None
+    if form != "int":
+        return number
+    try:
+        whole = int(cell)  # exact for long integers ("007", "+5")
+    except ValueError:
+        whole = int(number) if number.is_integer() else None
+    return whole if whole is not None and -(2**63) <= whole < 2**63 else None
+
+
 def _parses(cell: str) -> bool:
     try:
         return bool(np.isfinite(float(cell)))
@@ -177,31 +219,52 @@ def _parses(cell: str) -> bool:
         return False
 
 
-def _form(present: list[str]) -> str:
+def _decimal_comma(present: Collection[str]) -> bool:
+    """Whether a column writes its decimals with a comma: some cells do, none has a decimal point,
+    and not every one could be a thousands separator."""
+    commas = [c for c in present if _COMMA_DECIMAL.fullmatch(c)]
+    return (
+        bool(commas)
+        and not any("." in c for c in present)
+        and not all(_THOUSANDS.fullmatch(c) for c in commas)
+    )
+
+
+def _form(present: Counter[str]) -> str:
     """The numeric form that gives back the most cells, when it gives back more than half of
-    them; else ``text``."""
+    them; else ``text``. ``present``: each filled cell with how often it is there, so a cell
+    written alike is read once."""
     if not present:
         return "text"
-    counts = {
-        "int": sum(_as_int(c) is not None for c in present),
-        "float": sum(_as_float(c, False) is not None for c in present),
-        "float_plain": sum(_as_float(c, True) is not None for c in present),
-    }
+    counts = {"int": 0, "float": 0, "float_plain": 0}
+    for cell, times in present.items():
+        if _as_int(cell) is not None:
+            counts["int"] += times
+        try:
+            number = float(cell)
+        except ValueError:
+            continue
+        if not math.isfinite(number):
+            continue
+        if _float_text(number, False) == cell:
+            counts["float"] += times
+        if _float_text(number, True) == cell:
+            counts["float_plain"] += times
     best = max(counts, key=lambda k: (counts[k], k == "int"))
-    return best if counts[best] * 2 > len(present) else "text"
+    return best if counts[best] * 2 > present.total() else "text"
 
 
-def _text_type(present: list[str], p: Params) -> str:
+def _text_type(present: Counter[str], p: Params) -> str:
     if not present:
         return "text"
-    if all(c.strip().lower() in _LOGICAL for c in present) and len({*present}) <= 2:
+    levels = len(present)
+    if levels <= 2 and all(c.strip().lower() in _LOGICAL for c in present):
         return "logical"
-    if pd.to_datetime(pd.Series(present), errors="coerce", format="ISO8601").notna().all():
+    if pd.to_datetime(pd.Series([*present]), errors="coerce", format="ISO8601").notna().all():
         return "datetime"
-    levels = len(set(present))
     if (
         levels <= p.intake_categorical_max_levels
-        and levels <= p.intake_categorical_level_share * len(present)
+        and levels <= p.intake_categorical_level_share * present.total()
     ):
         return "categorical"
     return "text"
@@ -216,35 +279,76 @@ def _numeric_type(series: pd.Series, p: Params) -> str:
         return "float"
     if pd.api.types.is_datetime64_any_dtype(series):
         return "datetime"
-    return _text_type([str(v) for v in series.dropna().tolist()], p)
+    return _text_type(Counter(str(v) for v in series.dropna().tolist()), p)
 
 
-def _typed_text(readable: Readable, p: Params) -> Intake:
+def _beyond_float(present: Collection[str]) -> bool:
+    """Whether a whole number among ``present`` is past what a float holds exactly."""
+    return any((whole := _as_int(c)) is not None and abs(whole) > _FLOAT_EXACT for c in present)
+
+
+def _typed_text(
+    readable: Readable, p: Params, decimal_comma: bool = True, int_decimal_comma: bool = True
+) -> Intake:
     names = [str(c) for c in readable.frame.columns]
-    texts = readable.texts or []
     columns: dict[str, pd.Series] = {}
     types: dict[str, str] = {}
     forms: dict[str, str] = {}
     exceptions: list[dict[str, Any]] = []
+    comma_separated = readable.options.get("delimiter") == ","
+    formats = readable.options.get("formats") or {}
     for j, name in enumerate(names):
-        cells = [row[j] for row in texts]
-        present = [c for c in cells if c != ""]
+        if formats.get(name, "text") != "text":
+            # the reader found every filled cell to give its own text back as a number of this
+            # form: the column is typed, with nothing for the ledger
+            forms[name] = formats[name]
+            types[name] = "integer" if forms[name] == "int" else "float"
+            columns[name] = readable.frame[name]
+            continue
+        cells = readable.texts.column(j) if readable.texts else []
+        present = Counter(cells)
+        present.pop("", None)
         form = _form(present)
+        # a column that reads as numbers only with its commas as decimal points, or, in a file
+        # not separated by ',', a column of whole numbers with some decimal commas ("48,5"),
+        # which then holds floats: none may be thousands ("1,500") nor past a float's precision
+        whole_with_commas = (
+            form == "int"
+            and int_decimal_comma
+            and not comma_separated
+            and not any(_THOUSANDS.fullmatch(c) for c in present)
+            and not _beyond_float(present)
+        )
+        comma = (form == "text" or whole_with_commas) and decimal_comma and _decimal_comma(present)
+        if comma:
+            pointed: Counter[str] = Counter()
+            for cell, times in present.items():
+                pointed[cell.replace(",", ".")] += times
+            form = _form(pointed)
+            if form == "int":
+                form = "float_plain"
         forms[name] = form
         if form == "text":
             types[name] = _text_type(present, p)
             columns[name] = pd.Series([c if c != "" else None for c in cells], dtype="string")
             continue
         types[name] = "integer" if form == "int" else "float"
-        values: list[Any] = []
-        for i, cell in enumerate(cells):
-            value = None
-            if cell != "":
-                value = _as_int(cell) if form == "int" else _as_float(cell, form == "float_plain")
-                if value is None:
-                    reason = ROUND_TRIP_DIFFERS if _parses(cell) else NOT_A_NUMBER
-                    exceptions.append({"row": i, "column": name, "text": cell, "reason": reason})
-            values.append(value)
+        read: dict[str, Any] = {"": None}
+        apart: dict[str, str] = {}  # the cells that go to the ledger, each with why
+        for cell in present:
+            value = _as_int(cell) if form == "int" else _as_float(cell, form == "float_plain")
+            if value is None:
+                number = cell.replace(",", ".") if comma else cell
+                value = _number(number, form)
+                apart[cell] = ROUND_TRIP_DIFFERS if _parses(number) else NOT_A_NUMBER
+            read[cell] = value
+        values = [read[cell] for cell in cells]
+        if apart:
+            exceptions += [
+                {"row": i, "column": name, "text": cell, "reason": apart[cell],
+                 "value_kept": read[cell] is not None}
+                for i, cell in enumerate(cells) if cell in apart
+            ]  # fmt: skip
         if form == "int":
             columns[name] = pd.Series(values, dtype="Int64")
         else:
@@ -283,13 +387,12 @@ def mismatches(intake: Intake, readable: Readable) -> int:
     if len(intake.frame) != len(readable.frame):
         return max(readable.frame.size, 1)
     if readable.texts is not None:
-        rebuilt = intake.texts()
-        return sum(
-            1
-            for got, want in zip(rebuilt, readable.texts, strict=True)
-            for a, b in zip(got, want, strict=True)
-            if a != b
-        )
+        bad = 0
+        for j, got in enumerate(intake.text_columns()):
+            want = readable.texts.column(j)
+            if got != want:
+                bad += sum(1 for a, b in zip(got, want, strict=True) if a != b)
+        return bad
     return sum(
         int((~_same(intake.frame[c], readable.frame[c])).sum()) for c in readable.frame.columns
     )
@@ -302,14 +405,22 @@ def build_intake(
     p: Params | None = None,
     header: bool | None = None,
     sheet: str | None = None,
+    decimal_comma: bool = True,
+    int_decimal_comma: bool = True,
 ) -> Intake:
     """The Intake of a raw file; ``IntakeError`` when it does not give back every cell. A text
     column is categorical within the limits of ``p``. ``header``: whether a text file's first row
     names its columns (None guesses); ``sheet``: the sheet of a workbook (None: the first). The
-    same values must be given to build it again."""
+    same values must be given to build it again. ``decimal_comma=False`` keeps decimal commas as
+    text, as Intakes recorded before they were read as numbers did; ``int_decimal_comma=False``
+    keeps them as text in a column of whole numbers, as Intakes recorded before that did."""
     p = p or Params()
     readable = readable_from_bytes(data, file_name, header, sheet)
-    typed = _typed_text(readable, p) if readable.texts is not None else _typed_other(readable, p)
+    typed = (
+        _typed_text(readable, p, decimal_comma, int_decimal_comma)
+        if readable.texts is not None
+        else _typed_other(readable, p)
+    )
     intake = _normalised(typed)
     bad = mismatches(intake, readable)
     if bad:

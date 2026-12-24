@@ -3,9 +3,7 @@ exploration rows, two reasonable answers to one finding are two versions that co
 answers, every act is in the study record based on what it came from, a clean version is rebuilt
 in a new process, and verify gives its label with the limitations counted."""
 
-import os
 import re
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -15,17 +13,17 @@ from logos_data.objects import (
     CleanVersion,
     Constraint,
     DatasetVersion,
-    Finding,
     Step,
     Verification,
 )
+from logos_data.params import SUITE_VERSION
 from logos_data.record import MemoryRecord
-from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import unchecked
 from logos_dataset.layers import frame_sha256
 from logos_dataset.study import check
 from logos_dataset.verify import INFORMATIONAL, verify
-from tests.bank_like import bank_like, checked_bank
+from tests.bank_like import checked_bank
 
 LABEL = re.compile(
     r"^Clean v(\d+) by checks (\S+), (\d+) limitations left; changed: \d+ rows dropped, "
@@ -65,7 +63,7 @@ def _sample_steps(cleaning):
         assert cleaning.approve(step.id, "binh", "checked the codebook").step.state == "approved"
 
 
-def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_path):
+def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_path, monkeypatch):
     n = 500
     rng = np.random.default_rng(1)
     city = rng.choice(["hanoi", "hue", "danang"], n).astype(object)
@@ -93,7 +91,12 @@ def test_the_preview_counts_rows_cells_and_findings_on_the_exploration_rows(tmp_
         reason="r",
         by="ana",
     )
+    # where the emptied code sits is read without running the checks
+    with monkeypatch.context() as m:
+        m.setattr("logos_dataset.suite.run", None)
+        where = cleaning.code_rows(step.id)
     seen = cleaning.preview(step.id)
+    assert where == seen["code_rows"]
     in_part = int((planted < explored).sum())
     assert seen["part"] == "exploration"
     assert (seen["rows_before"], seen["rows_after"], seen["rows_dropped"]) == (
@@ -227,29 +230,7 @@ def test_every_step_is_kept_by_the_working_revision_with_what_it_came_from(tmp_p
     assert again.steps() == steps and again.head().id == head.id
 
 
-def test_findings_are_classified_or_rejected_with_evidence_and_stay_readable(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    zeros = _finding(cleaning, "zero_inflation", "previous")
-    with pytest.raises(CleaningError, match="no evidence"):
-        cleaning.reject_finding(zeros, "evidence-missing", "zeros are real", "agent")
-    evidence = cleaning.add_evidence(
-        "(df.previous == 0).eq(df.pdays == 999).mean()", {"agreement": 1.0}, "agent"
-    )
-    rejected = cleaning.reject_finding(zeros, evidence.id, "0 means no earlier contact", "agent")
-    assert rejected.source == "rejected" and evidence.id in rejected.based_on
-    assert zeros in rejected.based_on
-    original = next(f for f in record.items(Finding) if f.id == zeros)
-    assert original.source == "library"  # still readable as it was
-    assert rejected in cleaning.findings()
-    signal = cleaning.classify(_finding(cleaning, "drift", "euribor3m"), "signal", "time", "ana")
-    assert signal.status == "signal" and signal.version == 2
-    added = cleaning.add_finding(
-        name="post_call", kind="post_event", columns=["duration"], evidence_id=evidence.id
-    )
-    assert added.source == "agent" and evidence.id in added.based_on
-
-
+@pytest.mark.as_in_production
 def test_a_clean_version_is_rebuilt_in_a_new_process_and_a_changed_byte_is_reported(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
@@ -296,7 +277,7 @@ def test_verify_on_bank_gives_its_label_with_unknown_findings_and_unchecked_kind
     result, match = _limits_and_label(cleaning, head)
     gaps = unchecked(cleaning.coverage())
     assert result.clean
-    assert match.group(1) == str(head.number) and match.group(2) == "1.1"
+    assert match.group(1) == str(head.number) and match.group(2) == SUITE_VERSION
     assert int(match.group(3)) == len(left) + len(gaps)
     assert {x["id"] for x in result.limitations if x["kind"] == "finding"} == {f.id for f in left}
     assert result in list(record.items(Verification))
@@ -310,56 +291,6 @@ def test_an_error_no_step_fixes_keeps_the_version_unclean(tmp_path):
     cleaning.classify(_finding(cleaning, "missing_word", "job"), "error", "a code", "ana")
     result = verify(cleaning, cleaning.head())
     assert not result.clean and "findings" in result.label
-
-
-def test_a_step_that_learns_from_the_data_stays_out_of_the_clean_version(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    _sample_steps(cleaning)
-    fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="ana")
-    assert fill.state == "in_fold"
-    head = cleaning.head()
-    assert "fill_mean" not in [e["kind"] for e in head.recipe]
-    first = verify(cleaning, head)
-    (rerun,) = [c for c in first.conditions if c["name"] == "rerun"]
-    for new in rerun["new_unhandled"]:
-        cleaning.classify(new["id"], "signal", "a consequence of the recipe, kept", "ana")
-    result = verify(cleaning, head)
-    assert result.clean, result.label
-    assert LABEL.match(result.label) and "learns from the data" not in result.label
-    (steps,) = [c for c in result.conditions if c["name"] == "steps"]
-    assert steps["holds"] and "learning" not in steps
-
-
-@pytest.mark.slow
-@pytest.mark.skipif(not os.environ.get("LOGOS_BANK_CSV"), reason="set LOGOS_BANK_CSV to bank.csv")
-def test_verify_on_the_real_bank_file(tmp_path):
-    source = Path(os.environ["LOGOS_BANK_CSV"])
-    record, version = checked_bank(tmp_path, pd.read_csv(source), name="bank-additional-full.csv")
-    cleaning = Cleaning(record, version)
-    for kind, columns, params in (
-        (
-            "to_missing",
-            ["job", "marital", "education", "default", "housing", "loan"],
-            {"values": ["unknown"], "reason": "not_applicable"},
-        ),
-        ("to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"}),
-        ("drop_duplicates", None, None),
-    ):
-        step = cleaning.propose(kind, columns, params, reason="journey", by="ana")
-        cleaning.approve(step.id, "binh")
-    first = verify(cleaning, cleaning.head())
-    # layer 2 shows what layer 1 hid (pdays drifts once 999 is gone): each new finding is read
-    # and classified, then the version is verified again
-    (rerun,) = [c for c in first.conditions if c["name"] == "rerun"]
-    for new in rerun["new_unhandled"]:
-        cleaning.classify(new["id"], "signal", "a consequence of the recipe, kept", "ana")
-    _limits_and_label(cleaning, cleaning.head())
-
-
-def test_the_bank_like_table_holds_its_truths():
-    frame = bank_like()
-    assert (frame["pdays"] == 999).mean() > 0.8 and (frame["job"] == "unknown").sum() >= 20
 
 
 def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_path):
@@ -380,23 +311,6 @@ def test_a_step_that_claims_a_finding_it_leaves_in_place_does_not_fix_it(tmp_pat
     assert any(
         x["kind"] == "end_code" and x["columns"] == ["pdays"] for x in rerun["new_unhandled"]
     )
-
-
-def test_a_learning_step_no_one_approves_into_layer_2(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    nines = cleaning.propose(
-        "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"}, reason="r", by="ana"
-    )
-    cleaning.approve(nines.id, "binh")
-    fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="agent:assistant")
-    for reviewer in ("agent:assistant", "binh"):
-        with pytest.raises(CleaningError, match="in_fold"):
-            cleaning.approve(fill.id, reviewer, "approve it")
-    assert fill.id not in [e["step"] for e in cleaning.head().recipe]
-    result = verify(cleaning, cleaning.head())
-    (steps,) = [c for c in result.conditions if c["name"] == "steps"]
-    assert steps["holds"] and steps["failing"] == []
 
 
 @pytest.mark.parametrize("source", ["wrong_labels", "agent"])

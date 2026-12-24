@@ -35,15 +35,13 @@ from logos_data.objects import (
     Verification,
 )
 from logos_data.reads import lineage
-from logos_dataset.cleaning import KEPT_AS_IS, Cleaning, CleaningError
+from logos_dataset.cleaning import CLASS_METRIC, KEPT_AS_IS, Cleaning, CleaningError
 from logos_dataset.dictionary import SEAL_MIXES_PERIODS
 from logos_dataset.findings import CODE_KINDS
 from logos_dataset.rebuild import recipe_sha256
 from logos_dataset.seal import ORDER_CUTS
 from logos_dataset.steps import flag_columns
 
-#: The limitation that says how a class outcome is to be scored, and against what.
-CLASS_METRIC = "class_outcome_metric"
 DUPLICATES = "exact_duplicates"
 
 
@@ -283,7 +281,7 @@ def settle_metric(
     rarest = min(profile.statistics["shares"].items(), key=lambda item: item[1])
     return cleaning.add_limitation(
         CLASS_METRIC,
-        f"score {profile.columns[0]} with {metric.strip()}, against {baseline.strip()} ({by}): "
+        f"score {profile.columns[0]} with {metric.strip()}, against {baseline.strip()}: "
         f"{reason.strip()}; its rarest class, {rarest[0]}, is {rarest[1]:.1%} of the "
         f"{profile.counts.get('n_rows', 0)} rows read",
         profile.columns[:1],

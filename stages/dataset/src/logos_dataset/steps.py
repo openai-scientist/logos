@@ -3,7 +3,8 @@ chosen by the outcome, and the row-locality test.
 
 A step is applied to the table with the outcome taken out, so it cannot read it; the outcome's
 cells follow their rows back. The one exception is a step of class ``outcome``, which changes only
-the type or the codes of the outcome itself (``yes``/``no`` to 1/0) and reads nothing else.
+the type or the codes of the outcome itself (``yes``/``no`` to 1/0), or empties the values it
+cannot have (a price of -999), and reads nothing else.
 
 Row locality (from the spike): a step that belongs to layer 2 gives each row the same result
 whatever rows come with it. The test applies the step to a table and to random halves of it and
@@ -97,7 +98,8 @@ def cell_key(value: Any) -> str | None:
 def _typed(values: list[Any], index: pd.Index) -> pd.Series:
     """A column from Python values: booleans, whole numbers (``Int64``), numbers (``float64``)
     or text (``string``), missing kept missing."""
-    present = [v for v in values if v is not None and not (isinstance(v, float) and np.isnan(v))]
+    values = [None if v is pd.NA or (isinstance(v, float) and np.isnan(v)) else v for v in values]
+    present = [v for v in values if v is not None]
     if present and all(isinstance(v, bool | np.bool_) for v in present):
         return pd.Series(values, index=index, dtype="boolean")
     if present and all(
@@ -130,11 +132,6 @@ def missing_flag(column: str, reason: str) -> str:
     return f"{column}__{reason}"
 
 
-def _numbered(values: list[Any]) -> bool:
-    """Whether a value is a number, or text that writes one."""
-    return bool(pd.to_numeric(pd.Series([str(v) for v in values]), errors="coerce").notna().any())
-
-
 def flag_columns(columns: Iterable[Any]) -> set[str]:
     """The columns of a table that are flags ``to_missing`` wrote beside another of its columns."""
     names = {str(c) for c in columns}
@@ -146,11 +143,17 @@ def _to_missing(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
     ``MISSING_REASONS``). A flag beside each column (``missing_flag``) is true where the cell held
     the code, so no information is lost: the cell, its flag and the code give back layer 1. One
     number per step; the words a column writes for one reason ("N/A", "NULL") go in one, since the
-    flag then says what each of them says."""
-    codes = {cell_key(v) for v in params["values"]}
+    flag then says what each of them says. ``below`` and ``above``, for the outcome alone, empty
+    the numbers beyond what it can be."""
+    codes = {cell_key(v) for v in params.get("values") or []}
     out = frame.copy()
     for name in columns:
         hit = map_once(frame[name], cell_key).isin(codes).to_numpy()
+        if "below" in params or "above" in params:
+            numbers = pd.to_numeric(frame[name], errors="coerce")
+            low, high = params.get("below", -np.inf), params.get("above", np.inf)
+            beyond = numbers.lt(low) | numbers.gt(high)
+            hit = hit | beyond.to_numpy(dtype=bool, na_value=False)
         out[name] = frame[name].mask(hit)
         out[missing_flag(name, params["reason"])] = pd.Series(
             hit, index=frame.index, dtype="boolean"
@@ -354,6 +357,7 @@ def _frequency_encode(
 class Kind:
     apply: Callable[[pd.DataFrame, list[str], Mapping[str, Any]], pd.DataFrame]
     step_class: StepClass
+    words: str  # what the step did, as a person reads it on a card
     params: tuple[str, ...] = ()  # the parameters the step needs
     options: tuple[str, ...] = ()  # the parameters it may take besides
     on_outcome: bool = False  # may change the outcome's own type or codes
@@ -361,20 +365,42 @@ class Kind:
 
 
 CATALOGUE: dict[str, Kind] = {
-    "to_missing": Kind(_to_missing, "value", ("values", "reason")),
-    "flag_value": Kind(_flag_value, "value", ("value", "flag")),
-    "map_values": Kind(_map_values, "value", ("mapping",), on_outcome=True),
-    "cast": Kind(_cast, "format", ("to",), on_outcome=True),
-    "normalize_text": Kind(_normalize_text, "format", (), ("case",), on_outcome=True),
-    "convert_units": Kind(_convert_units, "value", ("factor",), ("above", "below")),
-    "parse_date": Kind(_parse_date, "format", ("formats",)),
-    "clip": Kind(_clip, "value", (), ("lower", "upper")),
-    "drop_duplicates": Kind(_drop_duplicates, "rows", ()),
+    "to_missing": Kind(
+        _to_missing,
+        "value",
+        "values read as missing",
+        ("reason",),
+        ("values", "below", "above"),
+        on_outcome=True,
+    ),
+    "flag_value": Kind(
+        _flag_value, "value", "a code moved to a column of its own", ("value", "flag")
+    ),
+    "map_values": Kind(_map_values, "value", "values renamed", ("mapping",), on_outcome=True),
+    "cast": Kind(_cast, "format", "type changed", ("to",), on_outcome=True),
+    "normalize_text": Kind(
+        _normalize_text, "format", "spelling made the same", (), ("case",), on_outcome=True
+    ),
+    "convert_units": Kind(
+        _convert_units,
+        "value",
+        "numbers put in one unit",
+        ("factor",),
+        ("above", "below"),
+        on_outcome=True,
+    ),
+    "parse_date": Kind(_parse_date, "format", "dates written one way", ("formats",)),
+    "clip": Kind(_clip, "value", "values held within limits", (), ("lower", "upper")),
+    "drop_duplicates": Kind(_drop_duplicates, "rows", "repeated rows taken out", ()),
     # text with a structure read into new columns beside it (``structured_text``)
-    "structure_text": Kind(structured_text.apply, "format", ("kind", "spec")),
-    "fill_mean": Kind(_fill_mean, "value", (), learns=True),
-    "standardize": Kind(_standardize, "value", (), learns=True),
-    "frequency_encode": Kind(_frequency_encode, "value", (), learns=True),
+    "structure_text": Kind(
+        structured_text.apply, "format", "text read into new columns", ("kind", "spec")
+    ),
+    "fill_mean": Kind(_fill_mean, "value", "empty cells filled with the average", (), learns=True),
+    "standardize": Kind(_standardize, "value", "numbers put on one scale", (), learns=True),
+    "frequency_encode": Kind(
+        _frequency_encode, "value", "values replaced by how often they occur", (), learns=True
+    ),
 }
 
 
@@ -406,12 +432,23 @@ def spec(
     if kind == "flag_value" and (len(columns) != 1 or params["flag"] in frame_columns):
         raise StepRefused("bad_flag", "flag_value takes one column and a new column name")
     if kind == "to_missing":
-        values = params["values"]
-        if not isinstance(values, list) or not values or (len(values) > 1 and _numbered(values)):
+        values, bounds = params.get("values", []), [k for k in ("below", "above") if k in params]
+        of_outcome = set(columns) <= set(protected_of(outcome))
+        if bounds and not (
+            of_outcome and all(isinstance(params[k], int | float) for k in bounds)
+        ):
+            raise StepRefused(
+                "bad_bound",
+                "below and above are numbers the outcome cannot pass; another column takes values",
+            )
+        if (
+            not isinstance(values, list)
+            or not (values or bounds)
+        ):
             raise StepRefused(
                 "one_code_per_step",
-                "to_missing takes one code per step, so its flag says which code a cell held "
-                "(several words for one reason may go together)",
+                "to_missing takes the values that stand for one reason together, as a list; a "
+                "value with another reason is a step of its own",
             )
         if params["reason"] not in MISSING_REASONS:
             raise StepRefused(
@@ -470,9 +507,10 @@ def outcome_rule(
     derived_from: list[str],
 ) -> None:
     """No step is chosen by the outcome: its parameters are not computed from it, it names it as
-    no column to read, and only a change of the outcome's own type or codes touches it. A
-    parameter outside the step's own (``Kind.params`` and ``Kind.options``) is no value the step
-    uses: when it names the outcome, the step reads the outcome through it."""
+    no column to read, and only a change of the outcome's own type, codes, unit or
+    impossible values touches it. A parameter outside the step's own (``Kind.params`` and
+    ``Kind.options``) is no value the step uses: when it names the outcome, the step
+    reads the outcome through it."""
     if outcome is None:
         return
     if outcome in derived_from:
@@ -495,7 +533,8 @@ def outcome_rule(
             raise OutcomeUsed(
                 "changes_outcome",
                 f"a {kind} step may not change the outcome {outcome}: only a change of its own "
-                "type or codes (map_values, cast, normalize_text) on it alone is allowed",
+                "type or codes (map_values, cast, normalize_text), its unit (convert_units), or "
+                "emptying the values it cannot have (to_missing), on it alone is allowed",
             )
         if kind == "map_values":
             targets = [cell_key(v) for v in params["mapping"].values()]
@@ -675,6 +714,8 @@ def locality(
 # ---- a step written as code ---------------------------------------------------------------------
 
 CODE = "code"
+#: every kind of step in words
+STEP_WORDS = {**{k: v.words for k, v in CATALOGUE.items()}, CODE: "a change written for this table"}
 ROW_KEY = "__logos_row__"
 UNAVAILABLE = "sandbox_unavailable"
 CACHE_SIZE = 32

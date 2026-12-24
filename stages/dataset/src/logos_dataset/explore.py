@@ -391,19 +391,13 @@ class Exploration:
                 "decide the seal first (the data_seal tool, or POST .../data/seal), then it "
                 "learns on the exploration rows only"
             )
-        positive = next(
-            (
-                c.value  # type: ignore[attr-defined]
-                for c in self.record.items(Constraint)
-                if c.kind == "positive_class" and self.version.id in c.based_on  # type: ignore[attr-defined]
-            ),
-            None,
-        )
+        positive = self.cleaning.positive()
         gate = SealGate(self.cleaning.frame, self.cleaning.seal, self.record)
         read = gate.exploration(f"feature:{name}", [column, outcome])
         look = list(self.record.items(Look))[-1]
-        # the source column as layer 2 has it, on the exploration rows the gate gave
-        learned = read[[outcome]].join(frame[[column]], how="inner").dropna(subset=[outcome])
+        # both columns as layer 2 has them, on the exploration rows the gate gave
+        learned = frame.loc[frame.index.isin(read.index), [outcome, column]]
+        learned = learned.dropna(subset=[outcome])
         encoder = target_encoder(learned, column, outcome, positive)
         return {
             "local": False,
@@ -480,7 +474,7 @@ class Exploration:
         computed = self.run(run)
         if not description.strip():
             raise ExploreRefused("no_description", "a pattern needs a description")
-        absent = [c for c in columns if c not in self.cleaning.frame.columns]
+        absent = self.cleaning.absent(columns)
         if absent:
             raise ExploreRefused("no_column", f"no column {absent[0]}")
         if question is not None and not question.strip().endswith("?"):
@@ -541,7 +535,11 @@ class Exploration:
         every = [p for p in self.record.items(Pattern) if self.version.id in p.based_on]
         pattern = next((p for p in self.patterns() if pattern_id in lineage(p, every)), None)
         if pattern is None:
-            raise ExploreRefused("no_pattern", f"no pattern {pattern_id} on this version")
+            held = "; ".join(f"{p.id} ({p.description[:60]})" for p in self.patterns())
+            raise ExploreRefused(
+                "no_pattern",
+                f"no pattern {pattern_id} on this version; there are: {held or 'none'}",
+            )
         if status not in get_args(PatternStatus):
             raise ExploreRefused(
                 "no_status", f"a status is one of {', '.join(get_args(PatternStatus))}"
@@ -560,7 +558,9 @@ class Exploration:
         if status in ("relevant", "opportunity") and pattern.claim == "exploratory_uncorrected":
             raise ExploreRefused(
                 "unchecked",
-                "check the pattern against chance (or correct it for its family) before calling "
+                f"{pattern.id} rests on {pattern.run}, which gives no p value: check it against "
+                "chance (data_check_pattern, or a run of your own that prints "
+                '{"tests": [{"p_value": ...}]}), then data_correct with that run, before calling '
                 "it relevant or an opportunity",
             )
         return self._append(

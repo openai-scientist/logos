@@ -1,4 +1,4 @@
-"""Phase 5 on one data version: from findings to a clean version that can be explained.
+"""The cleaning of one data version: from findings to a clean version that can be explained.
 
 ``Cleaning`` holds the study record, the data version, its seal and its outcome, and the steps of
 the Working Revision, which is the only store of steps: the core computes on them and never
@@ -32,6 +32,7 @@ import copy
 import json
 import threading
 from collections import OrderedDict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from uuid import uuid4
@@ -39,6 +40,7 @@ from uuid import uuid4
 import numpy as np
 import pandas as pd
 
+from logos_data.kinds import words
 from logos_data.objects import (
     CleanVersion,
     ColumnMeaning,
@@ -69,7 +71,7 @@ from logos_dataset.coverage import (
     set_aside,
     suite_checks,
 )
-from logos_dataset.impact import finding_change, findings_of, frame_change, impact
+from logos_dataset.impact import code_rows, finding_change, findings_of, frame_change, impact
 from logos_dataset.layers import frame_sha256
 from logos_dataset.mislabels import LabelIssues, label_issues
 from logos_dataset.numbers import unknown, warn
@@ -83,6 +85,7 @@ from logos_dataset.steps import (
     OutcomeUsed,
     StepRefused,
     apply_recipe,
+    cell_key,
     code_locality,
     code_sha256,
     locality,
@@ -91,6 +94,8 @@ from logos_dataset.steps import (
 from logos_dataset.suite import OUTCOME_CHECKS
 
 LEARNS = "learns from the data"
+#: The limitation that says how a class outcome is to be scored, and against what.
+CLASS_METRIC = "class_outcome_metric"
 
 #: Previews kept by what they were measured on: the approval card measures the step the agent
 #: has just previewed, on the same rows, and the checks on 41 thousand rows take about a minute.
@@ -109,6 +114,13 @@ ROW_FINDINGS = frozenset({"exact_duplicates", "multivariate_outlier"})
 LATE_OUTCOME = "outcome_read_before_declared"
 LATE_LOOK = "late_outcome"
 AGENT_CHECK_VERSION = "agent"
+#: said with evidence refused for having read the outcome: how to have evidence that did not
+OUTCOME_FREE = (
+    "Cite a document, a finding of the checks, or a run made before the outcome was loaded; a "
+    "run after it counts as having read it, so without one propose the step with its reason and "
+    "no evidence, and the researcher decides. For the reading of a finding, cite a quote of the "
+    "source, the researcher's words, or a run of the critic or the checks that read no outcome"
+)
 
 
 #: What a step may cite as the evidence that its treatment is right: a meaning quoted from a
@@ -235,6 +247,15 @@ class Cleaning:
         names = [self.outcome, *declared_outcomes(self.record, self.version.id)]
         return [str(n) for n in dict.fromkeys(names) if n is not None and n in self.frame.columns]
 
+    def absent(self, columns: Sequence[str]) -> list[str]:
+        """Those of ``columns`` that neither the data version has nor an approved step added. The
+        steps are replayed only for a name the data version does not have."""
+        left = [c for c in columns if c not in self.frame.columns]
+        if not left:
+            return []
+        added = {str(c) for c in self.tier2(self.head()).columns}
+        return [c for c in left if c not in added]
+
     def declared(self) -> bool:
         """Whether this data version's outcome is declared, or declared to be none."""
         return self.outcome is not None or any(
@@ -249,6 +270,9 @@ class Cleaning:
                 f"the outcome is already declared: {self.outcome}; to change it, confirm another "
                 "column's role as the outcome"
             )
+        for said in self.record.items(Constraint):
+            if said.kind == NO_OUTCOME and self.version.id in said.based_on:  # type: ignore[attr-defined]
+                return said  # type: ignore[return-value]
         return self._append(Constraint(kind=NO_OUTCOME, based_on=[self.version.id]))  # type: ignore[return-value]
 
     def declare_positive(self, level: str) -> Constraint:
@@ -261,10 +285,54 @@ class Cleaning:
             )
         if not level.strip():
             raise CleaningError("name the level counted as positive")
+        # the level as the table writes it now: the outcome's steps already in it are named, so
+        # ``positive`` takes it only through those that come after
+        said = [self.version.id, *(e["step"] for e in self.recipe() if self._recodes(e))]
+        now = self._positive_said()
+        if now is not None and (now.value, now.based_on) == (level.strip(), said):  # type: ignore[attr-defined]
+            return now
         return self._append(  # type: ignore[return-value]
             Constraint(kind="positive_class", columns=[self.outcome], value=level.strip(),
-                       based_on=[self.version.id])
+                       based_on=said, version=1 if now is None else now.version + 1)
         )  # fmt: skip
+
+    def _recodes(self, step: Mapping[str, Any]) -> bool:
+        """Whether an approved step may change how the outcome writes its levels."""
+        return step["columns"] == [self.outcome] and step["kind"] in (
+            "map_values", "normalize_text", "cast")  # fmt: skip
+
+    def _positive_said(self) -> Constraint | None:
+        said = [c for c in self.record.items(Constraint)
+                if c.kind == "positive_class" and self.version.id in c.based_on]  # type: ignore[attr-defined]  # fmt: skip
+        return said[-1] if said else None  # type: ignore[return-value]
+
+    def positive(self, recipe: list[dict[str, Any]] | None = None) -> Any:
+        """The level counted as positive as the table writes it after ``recipe`` (the approved
+        steps now, by default): the latest one declared, taken through the outcome's own steps
+        that came after it was declared."""
+        said = self._positive_said()
+        if said is None:
+            return None
+        steps = [e for e in (self.recipe() if recipe is None else recipe)
+                 if self._recodes(e) and e["step"] not in said.based_on]  # fmt: skip
+        if not steps:
+            return said.value
+        one = pd.DataFrame({self.outcome: pd.Series([str(said.value)], dtype="string")})
+        return cell_key(apply_recipe(one, steps, [str(self.outcome)])[self.outcome].iloc[0])
+
+    def positive_raw(self) -> Any:
+        """The level counted as positive as the table was uploaded writes it: the one the steps
+        approved before it was declared turn into it; None when several do or none does."""
+        said = self._positive_said()
+        if said is None:
+            return None
+        steps = [e for e in self.recipe() if self._recodes(e) and e["step"] in said.based_on]
+        if not steps:
+            return said.value
+        raw = self.frame[self.outcome].dropna().drop_duplicates()
+        after = apply_recipe(raw.to_frame(), steps, [str(self.outcome)])[self.outcome]
+        same = [r for r, v in zip(raw, after, strict=True) if cell_key(v) == cell_key(said.value)]
+        return cell_key(same[0]) if len(same) == 1 else None
 
     def declare_outcome(self, column: str) -> tuple[Constraint, list[Look]]:
         """Declare ``column`` an outcome, as the check's declaration does: the outcome when none
@@ -493,7 +561,7 @@ class Cleaning:
             raise CleaningError(f"no kind of error {covers}: one of {', '.join(ERROR_KINDS)}")
         ids = [evidence_id] if isinstance(evidence_id, str) else list(evidence_id)
         evidence = self._evidences(ids)
-        absent = [c for c in columns if c not in self.frame.columns]
+        absent = self.absent(columns)
         if absent:
             raise CleaningError(f"no column {absent[0]}")
         strange = _numbers_of(reason, evidence)
@@ -512,7 +580,7 @@ class Cleaning:
             counts=counts or {},
             statistics=statistics or {},
             source="agent",
-            reads_outcome=reads_outcome,
+            reads_outcome=reads_outcome or any(self.reads_outcome(e.id) for e in evidence),
             reason=reason,
             attempts=self.attempts(),
             based_on=[self.version.id, *(e.id for e in evidence)],
@@ -556,7 +624,8 @@ class Cleaning:
         columns = [c for c in named if c in self.frame.columns]
         # who decided stays in the record: the text goes on a published label, with no user id
         return self.add_limitation(
-            KEPT_AS_IS, f"{finding.kind} on {', '.join(columns) or 'the table'} kept as it is: "
+            KEPT_AS_IS,
+            f"{words(finding.kind)} in {', '.join(columns) or 'the table'}, kept as it is: "
             f"{reason.strip()}", columns, about=finding.id,
         )  # fmt: skip
 
@@ -567,6 +636,9 @@ class Cleaning:
             for item in self.record.items(Limitation)
             if self.version.id in item.based_on
         ]
+        # how the outcome is scored is one choice: a later one takes the place of the earlier
+        scored = [x.id for x in own if x.kind == CLASS_METRIC]
+        own = [x for x in own if x.id not in scored[:-1]]
         return units_now(own, self.findings(), roles_of(self.record, self.version.id))
 
     def find_label_issues(self) -> LabelIssues:
@@ -656,14 +728,6 @@ class Cleaning:
             if s.state == "approved"
         ]
 
-    def rejected(self) -> list[dict[str, Any]]:
-        """The steps rejected, with why."""
-        return [
-            {"step": s.id, "kind": s.kind, "columns": list(s.columns), "reason": s.review_reason}
-            for s in self._steps
-            if s.state == "rejected"
-        ]
-
     def head(self) -> CleanVersion:
         """The clean version of the approved steps now, recorded when it is new."""
         recipe = self.recipe()
@@ -730,8 +794,11 @@ class Cleaning:
         if kind == "drop_duplicates" and not columns:
             columns = [c for c in names if c not in protected]
         step_class, params = spec(kind, columns, params, names, protected, derived_from)
-        answered = self._answered(findings or [], outcome_free_evidence)
-        cited = self._step_evidence(evidence or [])
+        # a wrong unit or an impossible value of the outcome shows only in its own values: such a
+        # step cites what read them, and always waits for the researcher
+        own = kind in ("convert_units", "to_missing") and set(columns) <= set(protected)
+        answered = self._answered(findings or [], outcome_free_evidence and not own)
+        cited = self._step_evidence(evidence or [], outcome_free=not own)
         learns = CATALOGUE[kind].learns
         if changes_something and not learns:
             self._changes_something(kind, columns, params, step_class, frame)
@@ -795,7 +862,17 @@ class Cleaning:
         """What a step changes on the exploration rows, counted without running the checks."""
         before, after = self._frames(self.step(step_id))
         change = frame_change(before, after, self.protected)
-        return {k: change[k] for k in ("cells_changed", "cells_to_missing", "rows_dropped")}
+        kept = before.index.intersection(after.index, sort=False)
+        moved = int((kept != after.index.intersection(before.index, sort=False)).sum())
+        return {
+            **{k: change[k] for k in ("cells_changed", "cells_to_missing", "rows_dropped")},
+            "rows_moved": moved,
+        }
+
+    def code_rows(self, step_id: str) -> dict[str, dict[str, Any]]:
+        """Where the cells a step empties sit (``impact.code_rows``), without running the checks."""
+        before, after = self._frames(self.step(step_id))
+        return code_rows(before, after, self.protected, self.p)
 
     def _blind(self) -> dict[str, Any]:
         looks = seen_looks(self.record)
@@ -812,22 +889,28 @@ class Cleaning:
         )
         return self._append(constraint)  # type: ignore[return-value]
 
-    def _step_evidence(self, refs: list[str]) -> list[str]:
+    def _step_evidence(self, refs: list[str], *, outcome_free: bool = True) -> list[str]:
         """The objects a step cites as the evidence that its treatment is right, each one an
-        object of the record that read no outcome: cleaning is never chosen by the outcome."""
+        object of the record that read no outcome (``outcome_free``): cleaning is never chosen by
+        the outcome."""
         known = {item.id for kind in EVIDENCE_KINDS for item in self.record.items(kind)}
+        # the names the agent is shown them by: a document's sha256, a column with a meaning
+        named = {d.sha256: d.id for d in self.record.items(Document)}  # type: ignore[attr-defined]
+        named |= {f"column:{m.column}": m.id for m in self.record.items(ColumnMeaning)}  # type: ignore[attr-defined]
+        refs = [named.get(r, r) for r in refs]
         missing = [r for r in refs if r not in known]
         if missing:
             raise CleaningError(
                 f"{missing[0]} is no object of the record that can be evidence: cite a column "
-                "meaning, a document extract, a run, a finding or the researcher's answer"
+                "meaning, a document or its extract, a run or a finding; the researcher's answer "
+                "once data_propose_meaning keeps it as what the column means"
             )
-        read = [r for r in refs if self.reads_outcome(r)]
+        read = [r for r in refs if outcome_free and self.reads_outcome(r)]
         if read:
             raise OutcomeUsed(
                 "evidence_reads_outcome",
                 f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
-                "relation with the outcome",
+                f"relation with the outcome. {OUTCOME_FREE}",
             )
         return list(dict.fromkeys(refs))
 
@@ -839,7 +922,7 @@ class Cleaning:
             raise OutcomeUsed(
                 "evidence_reads_outcome",
                 f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
-                "relation with the outcome, so its evidence is never an object that read it",
+                f"relation with the outcome. {OUTCOME_FREE}",
             )
         answered = [self.finding(f) for f in findings]
         rejected = [f.id for f in answered if f.source == "rejected"]
@@ -865,6 +948,7 @@ class Cleaning:
         by: str,
         findings: list[str] | None = None,
         outcome_free_evidence: bool = True,
+        evidence: list[str] | None = None,
     ) -> Step:
         """A step the agent wrote as code (``def step(df): ... return df``). It runs in the
         sandbox on layer 2 without the outcome; its class and columns come from what it
@@ -872,6 +956,7 @@ class Cleaning:
         if "def step(" not in code:
             raise StepRefused("no_step_function", "the code defines no step(df) -> df")
         answered = self._answered(findings or [], outcome_free_evidence)
+        cited = self._step_evidence(evidence or [])
         recipe = self.recipe()
         before = apply_recipe(self.frame, recipe, self.protected)
         before = before.drop(columns=[o for o in self.protected if o in before.columns])
@@ -881,8 +966,18 @@ class Cleaning:
             {*change["cells_by_column"], *change["columns_added"], *change["columns_removed"]}
         )
         lost = change["rows_dropped"] > 0
-        if not columns and not lost:
-            raise StepRefused("code_changes_nothing", "the code changes no cell and drops no row")
+        # a row is known by its key, not by its place: putting the rows in order moves no sealed row
+        if not columns and not lost and before.index.equals(after.index):
+            # said with why: a live agent read the bare fact as "the table cannot be sorted", asked
+            # the researcher about it and handed on a sorted table as unsorted
+            done = [f"{s.id} ({s.reason})" for s in self._steps if s.state == "approved"]
+            raise StepRefused(
+                "code_changes_nothing",
+                "the code changes no cell, drops no row and moves none: the table already is as "
+                "this code leaves it"
+                + (f", after the approved steps {'; '.join(done)}. Nothing is left to do for it"
+                   if done else ""),
+            )  # fmt: skip
         learns = _learns(signal)
         step_class = "rows" if lost else "value"
         step = Step(
@@ -894,6 +989,8 @@ class Cleaning:
             findings=answered,
             reason=reason,
             proposed_by=by,
+            evidence=cited,
+            basis="evidence" if cited else "assumption",
             state="in_fold" if learns else "proposed",
             locality={**signal, "label": LEARNS} if learns else signal,
             **(_learning(step_class) if learns else {}),
@@ -997,7 +1094,8 @@ class Cleaning:
             raise CleaningError(f"this step is {step.state}, not proposed")
         if step.label == AFTER_SEEING and not (reason or "").strip():
             raise CleaningError(
-                f"this step was {AFTER_SEEING}: its review needs the reviewer's reason"
+                f"this step was {AFTER_SEEING}: approve it with `reason`, why it would be right "
+                "whatever the outcome showed (the same holds for every step proposed since)"
             )
         before = self.exploration(
             apply_recipe(self.frame, self.recipe_before(step), self.protected)

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from logos_dataset import notebook
-from logos_dataset.notebook import Study, effect, who_approved
+from logos_dataset.notebook import Study, effect, step_words, who_approved
 
 
 @dataclass
@@ -65,7 +65,7 @@ def methods(study: Study, records: Records) -> list[dict[str, Any]]:
         for step in stage.steps:
             out.append(
                 _sentence(
-                    f"{step['kind']} was applied to {', '.join(step['columns'])} because: "
+                    f"{step_words(step)} in {', '.join(step['columns'])}, because: "
                     f"{step['reason']} ({who_approved(step)}; {effect(step)}).",
                     stage.ref,
                 )
@@ -98,6 +98,15 @@ def methods(study: Study, records: Records) -> list[dict[str, Any]]:
     return out
 
 
+def methods_text(study: Study, records: Records) -> str:
+    """The Methods paragraph as a file, each sentence with the records it rests on."""
+    text = "\n".join(
+        f"{s['text']} [{', '.join(str(r['id']) for r in s['refs'])}]"
+        for s in methods(study, records)
+    )
+    return f"# Methods\n\n{text}\n"
+
+
 def _question(
     question: str, answer: str | None, refs: list[dict[str, Any]], missing: str
 ) -> dict[str, Any]:
@@ -127,7 +136,7 @@ def defence_questions(study: Study, records: Records) -> list[dict[str, Any]]:
         _question("What is one row?", study.row.statement, study.row.refs, study.row.missing or ""),
         _question(
             "Why is each step there?",
-            "; ".join(f"{s['kind']}: {s['reason']}" for _, s in steps) or None,
+            "; ".join(f"{step_words(s)}: {s['reason']}" for _, s in steps) or None,
             step_refs,
             "no step was applied",
         ),
@@ -148,7 +157,7 @@ def defence_questions(study: Study, records: Records) -> list[dict[str, Any]]:
         ),
         _question(
             "Who approved which step?",
-            "; ".join(f"{s['kind']}: {who_approved(s)}" for _, s in steps) or None,
+            "; ".join(f"{step_words(s)}: {who_approved(s)}" for _, s in steps) or None,
             step_refs,
             "no step was applied" if not waiting else f"{waiting} steps wait for approval",
         ),
@@ -172,10 +181,6 @@ def pack(
     handoff_missing: str | None = None,
 ) -> bytes:
     """The instructor's zip."""
-    sentences = methods(study, records)
-    text = "\n".join(
-        f"{s['text']} [{', '.join(str(r['id']) for r in s['refs'])}]" for s in sentences
-    )
     files = {
         "notebook.ipynb": _json(notebook.build(study)),
         "handoff.json": _json(
@@ -185,7 +190,7 @@ def pack(
                 "defence_questions": defence_questions(study, records),
             }
         ),
-        "methods.md": f"# Methods\n\n{text}\n",
+        "methods.md": methods_text(study, records),
         "limitations.json": _json(records.limitations),
         "questions_for_instructor.json": _json(records.unknown_questions),
         "fast_approvals.json": _json(records.fast_approvals),

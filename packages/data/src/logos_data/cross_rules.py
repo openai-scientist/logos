@@ -6,8 +6,8 @@ each candidate is worth: nothing here changes a value.
 Six families, each with the columns it ties together (``columns``) and its parameters, as the check
 kinds of a data dictionary take them:
 
-- ``not_greater``: two numeric columns with one unit that rise together and are almost always in one
-  order (found by ``order_candidates``);
+- ``not_greater``: two numeric columns with one unit, or alike by name (``alike_pairs``), that
+  rise together and are almost always in one order (found by ``order_candidates``);
 - ``date_order``: two date columns, almost always in one order;
 - ``sum_equals``: a total and two parts that add up to it in almost every row;
 - ``conditional_max``: a number of years that stays under what the band of another column allows
@@ -25,6 +25,7 @@ order of the rows or of the columns."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations
@@ -38,7 +39,8 @@ from logos_data.harmonise import numbers_of
 from logos_data.params import Params
 from logos_data.scales import read_scale
 
-#: The thresholds of the rule search are fields of ``Params``, carried in each request (``_Ask``).
+#: The thresholds of the rule search are fields of ``Params``, carried in each request
+#: (``_RequestLimits``).
 
 
 def _rule(
@@ -64,6 +66,7 @@ class _Cols:
     def __init__(self, frame: pd.DataFrame) -> None:
         self.frame = frame
         self._text: dict[str, pd.Series] = {}
+        self._codes: dict[str, tuple[np.ndarray, list[str]]] = {}
 
     def text(self, name: str) -> pd.Series:
         if name not in self._text:
@@ -73,7 +76,15 @@ class _Cols:
         return self._text[name]
 
     def levels(self, name: str) -> list[str]:
-        return sorted(self.text(name).dropna().astype(str).unique())
+        return self.codes(name)[1]
+
+    def codes(self, name: str) -> tuple[np.ndarray, list[str]]:
+        """The place of each cell's level among the sorted levels (-1 for an empty cell), and the
+        levels: counting pairs of columns by number is what keeps a table of many columns quick."""
+        if name not in self._codes:
+            codes, levels = pd.factorize(self.text(name).astype(object), sort=True)
+            self._codes[name] = codes, [str(level) for level in levels]
+        return self._codes[name]
 
 
 def _touches(columns: Collection[str], anchors: Collection[str]) -> bool:
@@ -91,12 +102,48 @@ def _move_together(frame: pd.DataFrame, first: str, second: str, rank_r_min: flo
     return bool(r == r and r >= rank_r_min)
 
 
+_WORD = re.compile(r"[a-z]{3,}")
+#: rows a pair of columns is first read on; only a pair that may hold is read on every row
+_FIRST_READ = 5_000
+
+
+def _name_words(column: str) -> set[str]:
+    return set(_WORD.findall(re.sub(r"([a-z])([A-Z])", r"\1 \2", column).lower()))
+
+
+def alike_pairs(frame: pd.DataFrame, columns: Sequence[str], p: Params) -> dict[str, list[str]]:
+    """Pairs of numeric columns that may be two readings of one thing (a part and its whole, a
+    lowest and a highest), as groups for ``not_greater``: their names share a word, they rise
+    together, their ranges overlap, and one is almost never above the other. No unit is declared
+    for most tables, and two columns with nothing in common are often in one order by size alone."""
+    named = {c: words for c in columns[: p.max_columns] if (words := _name_words(c))}
+    pairs = [(a, b) for a, b in combinations(named, 2) if named[a] & named[b]]
+    if not pairs:
+        return {}
+    wide = list(dict.fromkeys(c for pair in pairs for c in pair))
+    rows = frame if len(frame) <= _FIRST_READ else frame.sample(_FIRST_READ, random_state=0)
+    read = pd.DataFrame({c: numbers_of(rows[c]) for c in wide})
+    rank = read.corr("spearman")
+    low, high = read.quantile(0.1), read.quantile(0.9)
+    out: dict[str, list[str]] = {}
+    for a, b in pairs:
+        if not rank.at[a, b] >= p.cross_order_min_rank_r:
+            continue
+        both = read[[a, b]].dropna()
+        above, below = (both[a] > both[b]).mean(), (both[a] < both[b]).mean()
+        small, large = (a, b) if above < below else (b, a)
+        # twice the bar: the first read is of some rows, and every row is counted after
+        if min(above, below) <= 2 * p.cross_order_violation_max and high[small] > low[large]:
+            out[f"{a}|{b}"] = [a, b]
+    return out
+
+
 def _dates(series: pd.Series) -> pd.Series:
     return pd.to_datetime(series, errors="coerce", format="mixed")
 
 
 def _date_orders(
-    frame: pd.DataFrame, columns: Sequence[str], anchors: Collection[str], a: _Ask
+    frame: pd.DataFrame, columns: Sequence[str], anchors: Collection[str], a: _RequestLimits
 ) -> list[dict[str, Any]]:
     parsed = {c: _dates(frame[c]) for c in sorted(columns)}
     found = []
@@ -116,7 +163,7 @@ def _date_orders(
 
 
 def _sums(
-    frame: pd.DataFrame, columns: Sequence[str], anchors: Collection[str], a: _Ask
+    frame: pd.DataFrame, columns: Sequence[str], anchors: Collection[str], a: _RequestLimits
 ) -> list[dict[str, Any]]:
     names = sorted(columns)[: a.p.max_sum_columns]
     values = {c: numbers_of(frame[c]).to_numpy(dtype=float) for c in names}
@@ -156,7 +203,7 @@ def _sums(
     return found
 
 
-def _band_limits(cols: _Cols, band: str, a: _Ask) -> list[list[Any]]:
+def _band_limits(cols: _Cols, band: str, a: _RequestLimits) -> list[list[Any]]:
     """``[level, highest value]`` for each band of an ordered column of number bands that has an
     upper end, and at least ``min_cell`` rows, as the years it allows once its holders started at
     ``start_age``."""
@@ -181,7 +228,7 @@ def _years_in_bands(
     years: Sequence[str],
     bands: Sequence[str],
     anchors: Collection[str],
-    a: _Ask,
+    a: _RequestLimits,
 ) -> list[dict[str, Any]]:
     found = []
     for band in sorted(bands):
@@ -205,30 +252,30 @@ def _years_in_bands(
 
 
 def _not_asked(
-    cols: _Cols, targets: Sequence[str], gates: Sequence[str], a: _Ask
+    cols: _Cols, targets: Sequence[str], gates: Sequence[str], a: _RequestLimits
 ) -> list[dict[str, Any]]:
     found = []
     for target in sorted(targets):
-        filled = cols.frame[target].notna()
+        filled = cols.frame[target].notna().to_numpy()
+        if filled.all() and a.gate_violation_max < 1:
+            continue  # a column with no empty cell is empty at no level
         for gate in sorted(gates):
             if gate == target or not 2 <= len(cols.levels(gate)) <= a.p.max_gate_levels:
                 continue
-            cells = cols.text(gate)
-            per_level = filled.groupby(cells).agg(["sum", "size"])
-            quiet = per_level[
-                (per_level["size"] >= a.min_rows)
-                & (per_level["sum"] <= a.gate_violation_max * per_level["size"])
-            ]
-            if quiet.empty:
+            cells, levels = cols.codes(gate)
+            held = cells >= 0
+            size = np.bincount(cells[held], minlength=len(levels))
+            full = np.bincount(cells[held & filled], minlength=len(levels))
+            quiet = (size >= a.min_rows) & (full <= a.gate_violation_max * size)
+            if not quiet.any():
                 continue
-            asked_not = sorted(str(level) for level in quiet.index)
-            inside = cells.isin(asked_not)
-            outside = cells.notna() & ~inside
-            rows, broken = int(inside.sum()), int(filled[inside].sum())
+            asked_not = [level for level, is_quiet in zip(levels, quiet, strict=True) if is_quiet]
+            rows, broken = int(size[quiet].sum()), int(full[quiet].sum())
+            asked, answered = int(size[~quiet].sum()), int(full[~quiet].sum())
             if (
                 broken == 0
-                or int(outside.sum()) < a.min_rows
-                or filled[outside].mean() < a.p.gate_outside_filled_min
+                or asked < a.min_rows
+                or _share(answered, asked) < a.p.gate_outside_filled_min
             ):
                 continue
             found.append(_rule("not_asked", [gate, target], {"levels": asked_not}, rows, broken))
@@ -236,23 +283,27 @@ def _not_asked(
 
 
 def _conditional_levels(
-    cols: _Cols, targets: Sequence[str], gates: Sequence[str], a: _Ask
+    cols: _Cols, targets: Sequence[str], gates: Sequence[str], a: _RequestLimits
 ) -> list[dict[str, Any]]:
     found = []
     for target in sorted(targets):
         if not 2 <= len(cols.levels(target)) <= a.p.max_gate_levels:
             continue
-        cells = cols.text(target)
+        cells, values = cols.codes(target)
         for gate in sorted(gates):
             if gate == target or not 2 <= len(cols.levels(gate)) <= a.p.max_gate_levels:
                 continue
-            table = pd.crosstab(cols.text(gate), cells)
-            rows_of, top = table.sum(axis=1), table.max(axis=1)
-            value_of = table.idxmax(axis=1)  # the first value of the sorted columns on a tie
-            broken_of = rows_of - top
-            grand, value_rows = int(rows_of.sum()), table.sum(axis=0)
-            for level in rows_of.index:
-                rows, broken = int(rows_of[level]), int(broken_of[level])
+            gate_cells, gate_levels = cols.codes(gate)
+            both = (gate_cells >= 0) & (cells >= 0)
+            table = np.bincount(
+                gate_cells[both] * len(values) + cells[both],
+                minlength=len(gate_levels) * len(values),
+            ).reshape(len(gate_levels), len(values))
+            value_rows, grand = table.sum(axis=0), int(table.sum())
+            for level, counts in zip(gate_levels, table, strict=True):
+                at = int(counts.argmax())  # the first value of the sorted levels on a tie
+                rows = int(counts.sum())
+                broken = rows - int(counts[at])
                 if (
                     rows < a.min_rows
                     or broken == 0
@@ -260,17 +311,17 @@ def _conditional_levels(
                     or grand - rows < a.min_rows
                 ):
                     continue
-                value = value_of[level]
-                elsewhere = (int(value_rows[value]) - int(table.loc[level, value])) / (grand - rows)
+                elsewhere = (int(value_rows[at]) - int(counts[at])) / (grand - rows)
                 if elsewhere > a.conditional_outside_max:
                     continue
+                value = values[at]
                 params = {"when": [str(level)], "allowed": [str(value)]}
                 found.append(_rule("conditional_levels", [gate, target], params, rows, broken))
     return found
 
 
 @dataclass(frozen=True)
-class _Ask:
+class _RequestLimits:
     """The numbers of a request."""
 
     min_cell: int
@@ -320,7 +371,7 @@ def cross_rule_candidates(
     def seen(columns: Sequence[str]) -> list[str]:
         return [c for c in dict.fromkeys(columns) if c in present and c not in blind]
 
-    ask = _Ask(
+    ask = _RequestLimits(
         min_cell=min_cell,
         min_rows=min_rows,
         violation_max=violation_max,
@@ -335,7 +386,8 @@ def cross_rule_candidates(
     anchored = set(anchors) & present
     groups = {u: seen(members) for u, members in unit_groups.items()}
     order = order_candidates(
-        frame, {u: c for u, c in groups.items() if len(c) > 1}, min_cell, violation_max,
+        frame, {u: c for u, c in groups.items() if len(c) > 1}, min_cell,
+        min(violation_max, p.cross_order_violation_max),
         ordinal_max_levels,
     )  # fmt: skip
     found = [

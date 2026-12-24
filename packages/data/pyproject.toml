@@ -8,7 +8,6 @@ dependencies = [
     "numpy>=2",
     "scipy==1.18.1",
     "pydantic>=2.6",
-    "ruptures>=1.1.9",
 ]
 
 [build-system]
@@ -36,10 +35,9 @@ known-first-party = ["logos_data"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra -m 'not live'"
+addopts = "-ra"
 pythonpath = ["."]
 markers = [
     "slow: runs a whole table; run before a merge, not on every edit",
-    "live: calls a real service; opt-in",
 ]
 xfail_strict = true

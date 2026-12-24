@@ -33,7 +33,7 @@ with them in three kinds of column:
 - A column of positive numbers with a long right tail, whose values repeat within groups of
   another column, may be a weight; a column with few levels that every row holds may be a
   stratum; a code shared by tens of rows may be a cluster. These are leads, not proof.
-- Ask the researcher in plain words: "was everyone equally likely to be in this survey, or were
+- Ask the researcher: "was everyone equally likely to be in this survey, or were
   some groups drawn more often?" and "is there a column that says how many people each answer
   stands for?". Do not ask them to classify columns.
 

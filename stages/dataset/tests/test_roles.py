@@ -100,6 +100,7 @@ def test_the_handoff_carries_the_constraints_of_the_roles(tmp_path):
     assert kinds["time_index"]["columns"] == ["wave"]
     assert kinds["keep_row_order"]["columns"] == ["wave"]
     assert kinds["split_by_group"]["columns"] == ["resp"]
+    assert kinds["split_by_group"]["value"] == {"repeats": False}  # one row to each
     # the column naming the unit is no predictor of it
     banned = [c for c in document["constraints"] if c["kind"] == "forbidden_column"]
     assert [c["columns"] for c in banned] == [["resp"]]

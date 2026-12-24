@@ -51,7 +51,9 @@ ROLES: dict[str, Roles] = {
         code="applies each step, measures its impact and keeps the recipe versioned; refuses a "
         "step that learns parameters in layer 2",
         agent="proposes each step with its reason, an alternative and its impact for the purpose",
-        researcher="approves the steps that change values, drop rows or merge records",
+        researcher="approves the steps that rest on an assumption, drop or merge rows, or touch "
+        "the "
+        "outcome",
     ),
     "explore": Roles(
         code="computes the views, checks patterns against chance and keeps the look ledger",
@@ -118,7 +120,8 @@ HINTS: dict[str, str] = {
     "rebuilt": "Verify the recipe (data_verify): it must rebuild from the original file and its "
     "steps hold before the data is explored.",
     "explored": "Explore the data with methods checked against chance.",
-    "outcome_looked": "State what you expect before looking at the outcome.",
+    "outcome_looked": "Look at the outcome with its chart, beside what the researcher "
+    "already said they expect.",
     "patterns_checked": "Check each pattern against chance, or correct for the number of looks.",
     "patterns_assessed": "Assess each pattern in the candidate registry (data_assess_pattern): "
     "relevant, not relevant, unstable, a duplicate, rejected or a research opportunity, with "
@@ -143,13 +146,17 @@ MINIMUM: dict[str, tuple[str, ...]] = {
     "survey": ("checks_ran",),
     "diagnose": ("classified",),
     "treat": ("decided", "none_pending", "rebuilt"),
-    "explore": ("patterns_checked",),
+    # a pattern no run checked against chance keeps its label "exploratory, not corrected" and is
+    # carried as a limitation: it never holds the study
+    "explore": (),
     "verify": ("verified", "critique"),
     "handoff": ("published",),
 }
 
 PLAN = PhasePlan(
     name="data",
+    # as in the other three: what cannot be met is told with its reason, and holds nobody back
+    open_with_reasons=True,
     # a Workspace that holds a data version starts at its intake; before, at choosing one
     start=lambda record: WITH_DATA if any(True for _ in record.items(DatasetVersion)) else FIRST,
     phases=tuple(

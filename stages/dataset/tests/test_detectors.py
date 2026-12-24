@@ -10,6 +10,8 @@ from logos_data.record import MemoryRecord
 from logos_dataset import detectors
 from logos_dataset.study import check
 
+pytestmark = pytest.mark.as_in_production
+
 N = 600
 OUTLIERS = np.arange(5, 600, 60)  # 10 rows
 STRAIGHT = np.arange(3, 600, 40)  # 15 rows answering 3 everywhere
@@ -100,3 +102,68 @@ def test_a_table_without_a_block_of_questions_has_careless_not_applicable(tmp_pa
     checked = check(path, MemoryRecord())
     (careless,) = [f for f in checked.findings if f.check == "careless"]
     assert careless.kind == "skipped" and careless.statistics["reason"] == "no_item_block"
+
+
+def test_the_minimum_covariance_determinant_run_side_by_side_is_sklearns():
+    import warnings
+
+    from sklearn.covariance import MinCovDet
+
+    from logos_dataset import detectors
+
+    rng = np.random.default_rng(8)
+    x = rng.normal(size=(3200, 12)) @ rng.normal(size=(12, 12))
+    x[:40] += 9  # rows far from the rest
+    for seed in (0, 7):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plain = MinCovDet(random_state=seed).fit(x)
+        fast, used = detectors._min_cov_det(x, seed)
+        assert used == 3200 // 300  # each subset was read side by side
+        assert np.array_equal(fast.support_, plain.support_)
+        assert np.allclose(fast.location_, plain.location_, rtol=1e-10, atol=1e-12)
+        assert np.allclose(fast.covariance_, plain.covariance_, rtol=1e-10, atol=1e-12)
+        assert np.array_equal(fast.mahalanobis(x) > 30, plain.mahalanobis(x) > 30)
+    # a table of 500 rows or fewer has no subsets: sklearn reads it as it is
+    small, used = detectors._min_cov_det(x[:400], 0)
+    assert used == 0 and small.support_.sum() > 200
+
+
+def test_fits_that_overlap_leave_the_blas_threads_as_they_found_them():
+    import threading
+
+    from threadpoolctl import threadpool_info
+
+    def blas():
+        return [p["num_threads"] for p in threadpool_info() if p["user_api"] == "blas"]
+
+    before = blas()
+    first, second = detectors._one_blas_thread(), detectors._one_blas_thread()
+    first.__enter__()
+    second.__enter__()
+    assert set(blas()) == {1}
+    first.__exit__(None, None, None)  # the first to start ends first: the other still runs
+    assert set(blas()) == {1}
+    second.__exit__(None, None, None)
+    assert blas() == before
+    # and fits run at once on threads end with them as they were
+    x = np.random.default_rng(2).normal(size=(1200, 4))
+    runs = [threading.Thread(target=detectors._min_cov_det, args=(x, s)) for s in range(3)]
+    for r in runs:
+        r.start()
+    for r in runs:
+        r.join()
+    assert blas() == before
+
+
+def test_on_many_rows_the_usual_shape_is_learnt_on_a_sample_and_every_row_is_judged():
+    rng = np.random.default_rng(4)
+    x = rng.normal(size=(9000, 3))
+    x[:40] += 12
+    frame = pd.DataFrame(x, columns=["x1", "x2", "x3"])
+    found = detectors.mcd_outliers(frame, list(frame), seed=1)
+    assert found.used_rows == 9000 and found.statistics["fit_rows"] == 5000
+    assert set(range(40)) <= set(found.positions.tolist())  # in the sample or not
+    assert len(found.positions) < 40 + 9000 * 0.005
+    small = detectors.mcd_outliers(frame[:5000], list(frame), seed=1)
+    assert "fit_rows" not in small.statistics

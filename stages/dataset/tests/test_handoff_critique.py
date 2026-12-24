@@ -21,7 +21,7 @@ def _verified(tmp_path) -> Cleaning:
             rebuilt_sha256=None,
             limitations=[],
             clean=True,
-            label="Sạch",
+            label="Clean",
             based_on=[head.id],
         )
     )

@@ -39,7 +39,7 @@ import pandas as pd
 from scipy import stats
 
 from logos_data import leads
-from logos_data.cross_rules import cross_rule_candidates
+from logos_data.cross_rules import alike_pairs, cross_rule_candidates
 from logos_data.fdr import benjamini_hochberg
 from logos_data.masks import MISSING_WORDS, date_format
 from logos_data.numeric_anomalies import NINES, extreme_values, scaled_rows, suspect_codes
@@ -201,7 +201,12 @@ def _measured_numbers(view: View) -> list[str]:
 
 
 def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
-    params = {"outlier_distance": p.outlier_distance, "skew_max": p.skew_max}
+    params = {
+        "outlier_distance": p.outlier_distance,
+        "skew_max": p.skew_max,
+        "apart_fence": p.apart_fence,
+        "apart_stretch": p.apart_stretch,
+    }
     found = extreme_values(
         view.typed,
         _measured_numbers(view),
@@ -218,13 +223,41 @@ def _extremes(view: View, p: Params, based_on: list[str]) -> list[Finding]:
             "extreme_values",
             "extreme_values",
             [item["column"]],
-            counts={"n_beyond": item["n_beyond"]},
+            counts={"n_beyond": item["n_beyond"], "n_apart": item["n_apart"]},
             statistics={k: item[k] for k in ("skew", "negative", "lopsided")},
             params=params,
             based_on=based_on,
         )
         for item in found
-    ]
+    ] + _far_dates(view, p, based_on)
+
+
+def _far_dates(view: View, p: Params, based_on: list[str]) -> list[Finding]:
+    """Dates far before or after the others: past the quartiles by ``date_distance`` times
+    the time between them, as a year typed wrongly gives."""
+    found = []
+    for column in view.of("datetime"):
+        text = view.typed[column]
+        found_as = date_format(text.dropna())
+        times = pd.to_datetime(text, errors="coerce", format=found_as or "mixed")
+        first, third = times.quantile(0.25), times.quantile(0.75)
+        reach = p.date_distance * (third - first)
+        if not reach > pd.Timedelta(0):
+            continue
+        beyond = int(((times < first - reach) | (times > third + reach)).sum())
+        if beyond:
+            found.append(
+                make(
+                    "extreme_values",
+                    "extreme_values",
+                    [column],
+                    counts={"n_beyond": beyond},
+                    statistics={"basis": "dates"},
+                    params={"date_distance": p.date_distance},
+                    based_on=based_on,
+                )
+            )
+    return found
 
 
 def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
@@ -266,7 +299,7 @@ def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
         numeric=view.numeric,
         categorical=view.categorical,
         years=[],
-        unit_groups={},
+        unit_groups=alike_pairs(view.typed, view.numeric, p),
         min_cell=p.min_cell,
         min_rows=p.cross_min_rows,
         violation_max=p.cross_violation_max,
@@ -478,8 +511,15 @@ def _on_columns(kind: str, view: View, columns: list[str], seed: int, p: Params,
     return FACTS.of(kind, key, compute)
 
 
-def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
+def _seed_of(view: View, columns: list[str]) -> int:
+    """The seed of a detector: of the cells it reads, not of the file. A column it does not read
+    (the outcome, a text column a step changed) moves no row it flags."""
+    return seed_of(frame_sha256(view.typed[list(columns)]))
+
+
+def _multivariate(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
+    seed = _seed_of(view, columns)
     mcd = _on_columns(
         "mcd", view, columns, seed, p,
         lambda: detectors.mcd_outliers(view.typed, columns, seed=seed, alpha=p.outlier_alpha, p=p),
@@ -489,8 +529,9 @@ def _multivariate(view: View, p: Params, seed: int, based_on: list[str]) -> list
     ]
 
 
-def _isolation(view: View, p: Params, seed: int, based_on: list[str]) -> list[Finding]:
+def _isolation(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     columns = detectors.outlier_columns(view.typed, _measured_numbers(view), p.max_columns, p=p)
+    seed = _seed_of(view, columns)
     found = _on_columns(
         "isolation_forest", view, columns, seed, p,
         lambda: detectors.isolation_outliers(
@@ -843,13 +884,14 @@ def _part(gate: SealGate) -> str:
 
 def _order_strength(position: np.ndarray, values: np.ndarray, numeric: bool) -> float:
     """The rank correlation of the row position with a numeric outcome, or the correlation ratio
-    of the row position across the classes of a categorical one (which does not depend on how
-    the classes are coded)."""
+    of the row position across the classes of a categorical one, given as the number of each
+    row's class (the ratio does not depend on how the classes are numbered)."""
     if numeric:
         return abs(float(stats.spearmanr(position, values)[0]))
-    groups = pd.Series(position).groupby(values)
+    sizes = np.bincount(values)
+    means = np.bincount(values, weights=position) / sizes
     total = float(((position - position.mean()) ** 2).sum())
-    between = float((groups.size() * (groups.mean() - position.mean()) ** 2).sum())
+    between = float((sizes * (means - position.mean()) ** 2).sum())
     return float(np.sqrt(between / total)) if total > 0 else 0.0
 
 
@@ -864,7 +906,9 @@ def _sorted_by_outcome(
     values, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
     held = values.notna().to_numpy()
     position = np.arange(len(rows), dtype=float)[held]
-    kept = values[held].to_numpy(dtype=float) if numeric else values[held].astype(str).to_numpy()
+    kept = (
+        values[held].to_numpy(dtype=float) if numeric else pd.factorize(values[held].astype(str))[0]
+    )
     name = "spearman_row_vs_outcome" if numeric else "eta_row_vs_outcome"
     strength = _order_strength(position, kept, numeric)
     test = stats.permutation_test(
@@ -903,6 +947,8 @@ def _outcome_profile(
         q = filled.quantile([0.0, 0.25, 0.5, 0.75, 1.0]).round(6).tolist()
         statistics = {"quantiles_0_25_50_75_100": q, "mean": round(float(filled.mean()), 6)}
         counts = {"n_rows": len(rows), "n_filled": len(filled)}
+        if doubtful := _doubtful(filled, view, p):
+            counts["n_doubtful"] = doubtful
     else:
         tally = filled.astype(str).value_counts()
         levels = {str(k): int(v) for k, v in sorted(tally.items())}
@@ -912,6 +958,8 @@ def _outcome_profile(
         if positive is not None:
             statistics["positive_share"] = shares.get(positive)
     counts |= _outcomes_of_copies(view, rows)
+    if along := _along_the_file(filled, numeric, positive):
+        statistics["along_the_file"] = along
     return [
         make(
             "outcome_profile",
@@ -926,6 +974,42 @@ def _outcome_profile(
     ]
 
 
+def _doubtful(filled: pd.Series, view: View, p: Params) -> int:
+    """How many values of a numeric outcome may be no value of it, read from that column alone:
+    the few negative ones of a column otherwise never negative, and the codes at its ends."""
+    negative = filled < 0
+    doubtful = negative if negative.mean() <= p.max_negative_share else filled.isna()
+    alone = pd.DataFrame({view.outcome: filled})
+    for item in suspect_codes(alone, [view.outcome], view.declared, NO_SUPPRESSION, p=p):
+        doubtful |= filled == (-item["value"] if item["negative"] else item["value"])
+    return int(doubtful.sum())
+
+
+def _along_the_file(filled: pd.Series, numeric: bool, positive: str | None) -> dict | None:
+    """The outcome in five equal parts of the rows read, in the order of the file: its mean, or
+    the share of the positive class (of the rarest one when none is named). It shows whether the
+    outcome moves along the file; whether that order is time is the researcher's to say."""
+    if len(filled) < 5 * MIN_BLOCK:
+        return None
+    of = None
+    if numeric:
+        values = filled
+    else:
+        tally = filled.astype(str).value_counts()
+        if len(tally) != 2 and positive is None:
+            return None
+        of = positive if positive is not None else str(tally.index[-1])
+        values = (filled.astype(str) == of).astype(float)
+    blocks = [values.iloc[i] for i in np.array_split(np.arange(len(values)), 5)]
+    return {
+        "of": of,
+        "rows": [len(b) for b in blocks],
+        "values": [round(float(b.mean()), 6) for b in blocks],
+    }
+
+
+#: the fewest rows a part of the file holds to be shown on its own
+MIN_BLOCK = 20
 #: the outcome beside the features for one comparison: no column of a file has this name
 OUTCOME_CELLS = "\x00outcome"
 
@@ -1328,9 +1412,8 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
         "structured_text",
         lambda: structured_text.candidates(view.raw, _texts(view), p, based_on),
     )
-    seed = seed_of(version.raw_sha256)
-    found += _guarded("mcd", lambda: _multivariate(view, p, seed, based_on))
-    found += _guarded("isolation_forest", lambda: _isolation(view, p, seed, based_on))
+    found += _guarded("mcd", lambda: _multivariate(view, p, based_on))
+    found += _guarded("isolation_forest", lambda: _isolation(view, p, based_on))
     found += _guarded("change_points", lambda: _change_points(view, p, based_on))
     found += _guarded("careless", lambda: _careless(view, p, based_on))
     found += _structure(view, p, based_on)
