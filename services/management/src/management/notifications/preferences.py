@@ -52,6 +52,9 @@ KIND_GROUP = {
     "link_requested": "review",
     "link_decided": "review",
     "link_answered": "review",
+    # a design: submitted to the managers, decided for who submitted it
+    "design_submitted": "review",
+    "design_decided": "review",
 }
 # Notices about the member's own access. They always arrive.
 MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project", "release_shared"})

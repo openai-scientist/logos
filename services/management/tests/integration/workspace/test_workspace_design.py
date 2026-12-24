@@ -333,10 +333,9 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         )
         assert returned.status_code == 200, returned.text
         assert returned.json()["data"]["status"] == "rejected"
-        again = await client.post(f"{url}/submit", headers=s.headers)
-        assert again.status_code == 200, again.text
         # four eyes: with another Project Manager in the project, the designer does not approve
         from tests.helpers.identity import login, mutation_headers
+        from tests.helpers.notifications import kinds
         from tests.helpers.projects import add_member
 
         async with harness.client() as other:
@@ -344,10 +343,19 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
             await add_member(
                 client, s.session, s.project["id"], "pm2@example.com", "project_manager"
             )
+            again = await client.post(f"{url}/submit", headers=s.headers)
+            assert again.status_code == 200, again.text
+            assert "design_submitted" in await kinds(other)  # the other manager is told
+            assert "design_submitted" not in await kinds(client)  # not who submitted it
+            reviews = f"{s.base}/{design_ws['id']}/design/reviews"
+            (own,) = (await client.get(reviews)).json()["data"]
+            (waiting,) = (await other.get(reviews)).json()["data"]
+            assert not own["can_approve"] and waiting["can_approve"]
             approved = await other.post(
                 f"{url}/approve", headers=mutation_headers(pm["csrf_token"])
             )
         assert approved.status_code == 200, approved.text
+        assert "design_decided" in await kinds(client)  # who submitted it is told
         locked = approved.json()["data"]
         assert locked["versions"][-1]["self_approved"] is False
         assert locked["status"] == "committed"

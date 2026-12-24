@@ -130,6 +130,10 @@ async def study_writes(app_state, workspace_id: UUID | None = None) -> AsyncIter
     hub = hub_of(app_state)
     async with hub.lock_of(workspace_id), app_state.session_factory() as db:
         db.info["touched_workspaces"] = set()
+        # a notice written here (a handoff, a design) reaches its recipient's open pages at once
+        notices = getattr(app_state, "notification_hub", None)
+        if notices is not None:
+            notices.bind(db)
         try:
             from management.workspace.run_scope import guard_write
 

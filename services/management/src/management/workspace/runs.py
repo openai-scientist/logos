@@ -40,6 +40,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
+from management.projects.models import Project
+from management.projects.project_status import refresh_project_status
 from management.research.models import CostEntry
 from management.workspace import configuration
 from management.workspace.data import lifecycle
@@ -457,7 +459,15 @@ async def start_run(
             await opened(db, app_state, workspace, before, settings["values"], run_id)
     finally:
         requested_run.reset(token)
+    await _refresh_status(db, workspace)
     return Run(run_id, workspace.id, number, row, data=data)
+
+
+async def _refresh_status(db: AsyncSession, workspace: Workspace) -> None:
+    """A Run opening or ending moves the project's own status."""
+    project = await db.get(Project, workspace.project_id)
+    if project is not None:
+        await refresh_project_status(db, project)
 
 
 async def ensure_open(
@@ -764,6 +774,7 @@ async def finish_run(
         version=2,
         status=status,
     )  # fmt: skip
+    await _refresh_status(db, workspace)
     return run
 
 

@@ -33,6 +33,7 @@ from logos_design.model import DataLimit, Protocol
 from logos_design.standard import standard_of
 from logos_design.steps import steps
 from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
@@ -41,6 +42,8 @@ from management.core.responses import ApiResponse, error_response, ok
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
+from management.notifications.service import notify_project_members
+from management.projects.models import ProjectMembership
 from management.projects.settings_service import effective_section
 from management.workspace import objects, skill_context
 from management.workspace.configuration import in_use
@@ -450,7 +453,7 @@ async def create_design(
             actor_kind="user",
             actor_user_id=principal.user.id,
             based_on=[objects.ref("question", question.object_id, question.version)],
-            summary=f"Bản thiết kế mới: {body.title}.",
+            summary=f"New design: {body.title}.",
         )
         design = await _design(writes, workspace, made.object_id)
         view = await _view(writes, workspace, design, principal.user.id)
@@ -871,7 +874,7 @@ async def _create_from_input(
             actor_kind="agent" if agent else "user",
             actor_user_id=user_id,
             based_on=refs,
-            summary=f"Bản thiết kế mới từ đầu vào chuẩn: {title}.",
+            summary=f"New design from the standard input: {title}.",
         )
         decisions, proposals = inputs.prefilled(doc, hid, offered)
         if agent:
@@ -899,7 +902,7 @@ async def _create_from_input(
             workspace.id,
             kind="design.decided",
             payload={
-                "summary": "Quyết định ban đầu lấy từ đầu vào chuẩn.",
+                "summary": "Initial decisions taken from the standard input.",
                 "decisions": decisions.model_dump(mode="json"),
                 "accepted": [],
                 "prefilled": True,
@@ -914,7 +917,7 @@ async def _create_from_input(
                 writes,
                 workspace.id,
                 kind=toolkit.SUGGESTED,
-                payload={"summary": f"Gợi ý cho {p['field']} từ đầu vào chuẩn.", **p},
+                payload={"summary": f"Suggestion for {p['field']} from the standard input.", **p},
                 actor_kind="platform",
                 actor_user_id=user_id,
                 actor_label=f"input:{doc.produced_by}"[:80],
@@ -1095,7 +1098,7 @@ async def put_decisions(
             db,
             kind="design.decided",
             payload={
-                "summary": "Quyết định của người nghiên cứu.",
+                "summary": "The researcher's decision.",
                 "decisions": decisions.model_dump(mode="json"),
                 "accepted": [f for f in body.accepted if f in toolkit.SUGGESTIBLE],
             },
@@ -1132,7 +1135,7 @@ async def put_deviations(
             db,
             kind="design.deviation",
             payload={
-                "summary": "Lệch chuẩn có lý do.",
+                "summary": "Deviation from the standard, with a reason.",
                 "deviations": [d.model_dump(mode="json") for d in deviations],
             },
             base_seq=body.base_seq,
@@ -1160,7 +1163,7 @@ async def put_statement(
             principal,
             db,
             kind="design.statement",
-            payload={"summary": "Câu tự giải thích.", "statement": body.statement},
+            payload={"summary": "Own-words explanation.", "statement": body.statement},
             base_seq=body.base_seq,
         )
     )
@@ -1200,7 +1203,7 @@ async def refresh_data(
                 workspace.id,
                 kind="design.refreshed",
                 payload={
-                    "summary": "Đầu vào dữ liệu đã đổi: thiết kế được điền lại trên bản mới.",
+                    "summary": "Input data changed: the design was refilled from the new version.",
                     "data": data.model_dump(mode="json"),
                     "from_clean_version": design.data.clean_version_id,
                 },
@@ -1288,10 +1291,87 @@ async def submit_design(
             actor_user_id=principal.user.id,
             based_on=[objects.ref("question", design.question.object_id, design.question.version)],
             labels=["sai_lech_thiet_ke"] if after_lock else [],
-            summary=f"Gửi duyệt bản thiết kế: {design.title}.",
+            summary=f"Design submitted for approval: {design.title}.",
+        )
+        await notify_project_members(
+            writes,
+            project_id,
+            "design_submitted",
+            actor_user_id=principal.user.id,
+            roles=[ProjectRole.MANAGER],
+            exclude_user_id=principal.user.id,
+            note=design.title,
+            workspace_id=workspace.id,
+            subject_id=design_id,
         )
         design = await _design(writes, workspace, design_id)
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
+async def _other_managers(db: AsyncSession, project_id: UUID, user_id: UUID) -> int:
+    """How many Project Managers the project has besides ``user_id``."""
+    return int(
+        await db.scalar(
+            select(func.count())
+            .select_from(ProjectMembership)
+            .where(
+                ProjectMembership.project_id == project_id,
+                ProjectMembership.role_code == ProjectRole.MANAGER,
+                ProjectMembership.status == "active",
+                ProjectMembership.user_id != user_id,
+            )
+        )
+        or 0
+    )
+
+
+async def _tell_submitter(
+    db: AsyncSession, project_id: UUID, workspace: Workspace, design: Design, by: UUID, note: str
+) -> None:
+    """Tell who submitted ``design`` (as read before the decision) what was decided."""
+    submitter = design.latest.get("by")
+    if submitter is None:
+        return
+    await notify_project_members(
+        db,
+        project_id,
+        "design_decided",
+        actor_user_id=by,
+        only_user_id=UUID(submitter),
+        exclude_user_id=by,
+        note=note,
+        workspace_id=workspace.id,
+        subject_id=design.object_id,
+    )
+
+
+@router.get("/reviews", response_model=ApiResponse[list[dict[str, Any]]])
+async def list_reviews(
+    project_id: UUID,
+    workspace_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[list[dict[str, Any]]]:
+    """The designs submitted for approval, across Runs: where each stands, and whether the
+    caller is one who can approve it now (``can_approve``)."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id)
+    found = await service.reviews_of(db, workspace.id)
+    manager = membership is not None and membership.role_code == ProjectRole.MANAGER
+    alone = manager and not await _other_managers(db, project_id, principal.user.id)
+    await db.commit()
+    me = str(principal.user.id)
+    return ok(
+        [
+            {
+                **item,
+                "can_approve": manager
+                and item["open"]
+                and item["status"] == "proposed"
+                and (alone or me not in (item["created_by"], item["submitted_by"])),
+            }
+            for item in found
+        ]
+    )
 
 
 @router.post("/designs/{design_id}/approve", response_model=ApiResponse[dict[str, Any]])
@@ -1325,21 +1405,7 @@ async def approve_design(
         own = me in (design.created_by, design.latest.get("by"))
         self_approved = False
         if own:
-            from sqlalchemy import func, select
-
-            from management.projects.models import ProjectMembership
-
-            others = await db.scalar(
-                select(func.count())
-                .select_from(ProjectMembership)
-                .where(
-                    ProjectMembership.project_id == project_id,
-                    ProjectMembership.role_code == ProjectRole.MANAGER,
-                    ProjectMembership.status == "active",
-                    ProjectMembership.user_id != principal.user.id,
-                )
-            )
-            if others:
+            if await _other_managers(db, project_id, principal.user.id):
                 raise APIError(
                     403,
                     "SELF_APPROVAL",
@@ -1402,8 +1468,9 @@ async def approve_design(
             actor_user_id=principal.user.id,
             based_on=[objects.ref(KIND, design_id, version)],
             labels=list(row.labels or []),
-            summary=f"Khóa bản thiết kế {design.title} (phiên bản {version} đã duyệt).",
+            summary=f"Design {design.title} locked (approved version {version}).",
         )
+        await _tell_submitter(writes, project_id, workspace, design, principal.user.id, "approved")
         design = await _design(writes, workspace, design_id)
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
 
@@ -1440,6 +1507,9 @@ async def return_design(
             actor_kind="user",
             actor_user_id=principal.user.id,
             payload={"reason": body.reason},
+        )
+        await _tell_submitter(
+            writes, project_id, workspace, design, principal.user.id, f"returned: {body.reason}"
         )
         design = await _design(writes, workspace, design_id)
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
@@ -1489,7 +1559,7 @@ async def assign_question(
             workspace.id,
             kind=service.ASSIGNED,
             payload={
-                "summary": "Giao câu hỏi để thiết kế.",
+                "summary": "Question assigned for design.",
                 "question_key": body.question_key,
                 "assignee_user_id": str(body.assignee_user_id),
                 "due": None if body.due is None else body.due.isoformat(),
@@ -1591,7 +1661,9 @@ async def put_run_function(
             db,
             kind="design.run_function",
             payload={
-                "summary": "Hàm chạy mới." if body.source else "Dùng lại hàm chạy của platform.",
+                "summary": "New run function."
+                if body.source
+                else "Back to the platform's run function.",
                 "source": body.source or "",
                 "by": "user" if body.source else "platform",
             },
@@ -1727,7 +1799,7 @@ async def critique_design(app_state, workspace, design, made, user_id):
             writes,
             workspace.id,
             kind=service.CRITIQUE,
-            payload={"summary": "Phản biện độc lập.", "plan_hash": plan_hash, **found},
+            payload={"summary": "Independent critique.", "plan_hash": plan_hash, **found},
             actor_kind="agent" if found["independent"] else "user",
             actor_user_id=user_id,
             actor_label=f"critic:{found['model']}" if found.get("model") else None,
@@ -1822,7 +1894,7 @@ async def start_review(app_state, workspace, design, step: str, user_id: UUID) -
             writes,
             workspace.id,
             kind="design.review_started",
-            payload={"summary": f"Các agent bắt đầu đọc bước {step}.", "step": step},
+            payload={"summary": f"The agents started reading step {step}.", "step": step},
             actor_kind="platform",
             actor_user_id=user_id,
             actor_label="platform:step-review",
@@ -1857,7 +1929,11 @@ async def _review(app_state, workspace, design, protocol, step: str, user_id: UU
                 writes,
                 workspace.id,
                 kind="design.review_failed",
-                payload={"summary": "Các agent dừng giữa chừng.", "step": step, "message": message},
+                payload={
+                    "summary": "The agents stopped partway.",
+                    "step": step,
+                    "message": message,
+                },
                 actor_kind="platform",
                 actor_user_id=user_id,
                 actor_label="platform:step-review",
@@ -1873,7 +1949,7 @@ async def _review(app_state, workspace, design, protocol, step: str, user_id: UU
                 workspace.id,
                 kind=toolkit.SUGGESTED,
                 payload={
-                    "summary": f"Gợi ý cho {p['field']}, chờ người nghiên cứu.",
+                    "summary": f"Suggestion for {p['field']}, waiting for the researcher.",
                     "field": p["field"],
                     "value": p["value"],
                     "why": p["why"],
@@ -1889,8 +1965,8 @@ async def _review(app_state, workspace, design, protocol, step: str, user_id: UU
             workspace.id,
             kind=service.STEP_REVIEW,
             payload={
-                "summary": f"Bước {step}: {len(found['proposals'])} đề xuất, "
-                f"{len(found['challenges'])} phản biện.",
+                "summary": f"Step {step}: {len(found['proposals'])} proposals, "
+                f"{len(found['challenges'])} challenges.",
                 **found,
             },
             actor_kind="platform",
@@ -1952,7 +2028,7 @@ async def answer_critique(
             db,
             kind="design.critique_answered",
             payload={
-                "summary": "Trả lời một mục phản biện.",
+                "summary": "Answered a critique item.",
                 "item_id": item_id,
                 "resolution": body.resolution,
                 "reason": body.reason,
@@ -2006,7 +2082,7 @@ async def verify_critique_fixes(
             workspace.id,
             kind=service.VERIFIED,
             payload={
-                "summary": "Phản biện kiểm các mục đã sửa.",
+                "summary": "The critic checked the fixed items.",
                 "plan_hash": plan_hash,
                 **found,
             },
@@ -2207,7 +2283,7 @@ async def put_family(
             workspace.id,
             kind=service.FAMILY,
             payload={
-                "summary": f"Cách đọc chung các giả thuyết: {body.combine}.",
+                "summary": f"How the hypotheses are read together: {body.combine}.",
                 "combine": body.combine,
                 "reason": (body.reason or "").strip() or None,
             },

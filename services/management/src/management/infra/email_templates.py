@@ -221,6 +221,16 @@ _NOTICES = {
         "A requester accepted or declined a link you decided on.",
         "Open the project's link requests to see what runs now.",
     ),
+    "design_submitted": (
+        "Design to review",
+        "A project member submitted an experiment design for approval.",
+        "Open Needs you in the project to approve the design or return it.",
+    ),
+    "design_decided": (
+        "Design decided",
+        "A project manager approved or returned the design you submitted.",
+        "Open the project's designs to read the decision.",
+    ),
     "integration_failed": (
         "Integration failed",
         "A connected chat channel of one of your projects can no longer receive updates.",

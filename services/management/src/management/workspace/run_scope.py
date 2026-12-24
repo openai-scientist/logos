@@ -22,6 +22,8 @@ expected_data_floor: ContextVar[tuple[UUID, int] | None] = ContextVar(
     "expected_data_floor", default=None
 )
 studio_read: ContextVar[tuple[UUID, str] | None] = ContextVar("studio_read", default=None)
+#: A read of the records made outside any Run, asked for while Runs may be open.
+outside_read: ContextVar[UUID | None] = ContextVar("outside_read", default=None)
 #: A question to the tutor about a finished Run: its turn is kept under that Run, and changes
 #: nothing of the research (the tutor has no tool that writes).
 asking_after: ContextVar[tuple[UUID, str] | None] = ContextVar("asking_after", default=None)
@@ -43,6 +45,8 @@ async def _select_start(
 ) -> StudyRecord | None:
     requested = requested_run.get()
     explicit = requested[1] if requested and requested[0] == workspace_id else None
+    if explicit == "" and not for_write and outside_read.get() == workspace_id:
+        return None
     reading = studio_read.get() == requested and (not for_write or asking_after.get() == requested)
     if explicit and reading:
         start = await db.scalar(

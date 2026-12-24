@@ -60,6 +60,10 @@ NotificationKind = Literal[
     "link_requested",
     "link_decided",
     "link_answered",
+    # A design was submitted (sent to the managers, `note` is its title), and the manager's
+    # decision (sent to who submitted it, `note` holds the state and the reason).
+    "design_submitted",
+    "design_decided",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
@@ -79,11 +83,12 @@ class NotificationItem(BaseModel):
         description="A note on a decision: a manager's on a dataset, a link's state and reason."
     )
     workspace_id: str | None = Field(
-        default=None, description="The Workspace a Workspace notice is about (a link's source)."
+        default=None, description="The Workspace a notice is about (a link's source, a design's)."
     )
     subject_id: str | None = Field(
         default=None,
-        description="What in it: a link's id, opened at `/projects/{project_id}/links/{id}`.",
+        description="What in it: a design's id, or a link's id, opened at "
+        "`/projects/{project_id}/links/{id}`.",
     )
     actor_user_id: str | None
     actor_display_name: str | None

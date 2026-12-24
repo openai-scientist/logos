@@ -27,7 +27,7 @@ from logos_design.fill import Aggregates, Filled, diagnosis_of, readings_of
 from logos_design.model import CritiqueItem, DataFacts, DryRun, QuestionFacts
 from logos_design.problems import Problem
 from logos_design.runfn import source as platform_source
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.workspace.models import StudyRecord, Workspace
@@ -276,11 +276,73 @@ async def assignments_of(db: AsyncSession, workspace_id: UUID) -> list[dict[str,
         select(StudyRecord)
         .where(StudyRecord.workspace_id == workspace_id, StudyRecord.kind == ASSIGNED)
         .order_by(StudyRecord.seq)
+        .execution_options(include_all_runs=True)  # a question's, not a Run's
     )
     latest: dict[str, dict[str, Any]] = {}
     for row in rows:
         latest[row.payload["question_key"]] = {**row.payload, "seq": row.seq}
     return list(latest.values())
+
+
+async def reviews_of(db: AsyncSession, workspace_id: UUID) -> list[dict[str, Any]]:
+    """Every design ever submitted, whatever its Run: where its latest version stands, who
+    submitted it and who took the last step. ``open``: its Run still takes a decision."""
+    rows = (
+        await db.execute(
+            select(
+                StudyRecord.object_id,
+                StudyRecord.object_kind,
+                StudyRecord.kind,
+                StudyRecord.version,
+                StudyRecord.status,
+                StudyRecord.run_id,
+                StudyRecord.actor_user_id,
+                StudyRecord.created_at,
+                StudyRecord.payload["data", "title"].as_string().label("title"),
+                StudyRecord.payload["data", "created_by"].as_string().label("created_by"),
+                StudyRecord.payload["data", "number"].as_integer().label("number"),
+            )
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                or_(
+                    and_(StudyRecord.object_kind == KIND, StudyRecord.kind.like("object.%")),
+                    StudyRecord.kind.in_(("run.started", "run.finished")),
+                ),
+            )
+            .order_by(StudyRecord.seq)
+            .execution_options(include_all_runs=True)
+        )
+    ).all()
+    numbers: dict[str, int] = {}
+    running: set[str] = set()
+    found: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if row.kind == "run.started":
+            numbers[row.object_id] = row.number
+            running.add(row.object_id)
+        elif row.kind == "run.finished":
+            running.discard(row.object_id)
+        elif row.object_id not in found:
+            found[row.object_id] = {
+                "id": row.object_id, "title": row.title, "created_by": row.created_by,
+                "run_id": row.run_id, "version": row.version, "status": row.status,
+                "submitted_by": None, "submitted_at": None, "decided_by": None, "decided_at": None,
+            }  # fmt: skip
+        # a step on an older version (superseded by its lock) is not where the design stands;
+        # a stale mark has no status
+        elif row.status and row.version >= found[row.object_id]["version"]:
+            item, by = found[row.object_id], row.actor_user_id and str(row.actor_user_id)
+            item.update(version=row.version, status=row.status)
+            if row.status == "proposed":
+                item.update(submitted_by=by, submitted_at=row.created_at.isoformat(),
+                            decided_by=None, decided_at=None)  # fmt: skip
+            else:
+                item.update(decided_by=by, decided_at=row.created_at.isoformat())
+    return [
+        {**item, "run_number": numbers.get(item["run_id"]),
+         "open": item["run_id"] in running if item["run_id"] else not running}
+        for item in found.values() if item["submitted_by"]
+    ]  # fmt: skip
 
 
 def locked_family(protocol: dict[str, Any]) -> str | None:

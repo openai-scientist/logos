@@ -429,6 +429,17 @@ it can be linked at once.
 `subject_id` (the link's id): open `/links/{subject_id}`. `note` holds the state and reason.
 `decision.self_approved` is true when a manager approved their own request: show it.
 
+`design_submitted` (to the Project Managers, `note` is the design's title) and `design_decided` (to
+who submitted it, `note` is `approved` or `returned: <reason>`) carry `workspace_id` (the design
+Workspace) and `subject_id` (the design's id). `GET /workspaces/{w}/design/reviews` lists the
+submitted designs across Runs, with `can_approve` for the caller.
+
+### Activity
+
+`GET /projects/{p}/activity` also lists the steps of the stages: `stage_run.*`, `handoff.*` and
+`design.*`, all in the category `research`. Their `resource` has `type` `stage_run`, `handoff` or
+`design`, with the `stage`, `workspace_id` and `run_id` to open it by.
+
 ### The critic's check of an answer
 
 An answer of fact goes back to the agent at once; the independent critic checks it in the

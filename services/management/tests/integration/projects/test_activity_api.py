@@ -57,6 +57,9 @@ async def test_manager_researcher_and_admin_read_a_safe_feed_and_others_cannot(
         assert settings_item["resource"] == {
             "type": "project",
             "id": project["id"],
+            "stage": None,
+            "workspace_id": None,
+            "run_id": None,
             "display_name": project["name"],
             "available": True,
         }

@@ -135,7 +135,8 @@ NOTICE_KINDS = (
     "'member_role_changed', 'removed_from_project', 'integration_failed', "
     "'budget_warning', 'budget_exceeded', 'approval_requested', 'release_shared', "
     "'dataset_pending_approval', 'dataset_approved', 'dataset_rejected', "
-    "'link_requested', 'link_decided', 'link_answered'"
+    "'link_requested', 'link_decided', 'link_answered', "
+    "'design_submitted', 'design_decided'"
 )
 
 
