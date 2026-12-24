@@ -28,6 +28,7 @@ from logos_dataset.cleaning import CleaningError
 from logos_dataset.findings import CLEAR, READINGS
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.quotes import quoted
+from logos_dataset.seal import SealGate
 
 UNKNOWN = "unknown"
 #: The questions of the datasheet, after Gebru et al. 2021 (motivation, composition, collection,
@@ -49,7 +50,7 @@ class ContextRefused(CleaningError):
     """A settlement or a correction of the context that is not taken, with why."""
 
 
-def _resolve(record: StudyRecord, item: dict[str, Any]) -> Any:
+def resolve(record: StudyRecord, item: dict[str, Any]) -> Any:
     """The payload an item of evidence points to; refused when it points to nothing."""
     ref = str(item.get("ref") or "").strip()
     if not ref:
@@ -118,7 +119,7 @@ def _understanding(record: StudyRecord, given: list[dict[str, Any]] | None) -> l
         if not evidence:
             raise ContextRefused(f"{topic}: a conclusion rests on evidence of the record")
         for e in evidence:
-            _resolve(record, e)
+            resolve(record, e)
         if confidence != "high" and not unknowns:
             raise ContextRefused(
                 f"{topic}: a conclusion short of high confidence names what is unknown"
@@ -181,7 +182,7 @@ def _history(
         if not operation or not backing:
             raise ContextRefused("a prior operation names what was done and its evidence")
         for e in backing:
-            _resolve(record, e)
+            resolve(record, e)
         operations.append({"operation": operation, "evidence": backing})
     if history == "cleaned" and not operations:
         raise ContextRefused("cleaned names at least one operation done before the data came")
@@ -192,7 +193,7 @@ def _history(
 
 def _said(record: StudyRecord, item: dict[str, Any]) -> Any:
     """The stored object an item points to, after its quote is checked."""
-    _resolve(record, item)
+    resolve(record, item)
     ref = str(item.get("ref") or "").strip()
     for stored in record.items():
         if stored.id == ref or (isinstance(stored, Document) and stored.sha256 == ref):
@@ -238,7 +239,7 @@ def settle_context(
         raise ContextRefused("certainty is settled or uncertain")
     if not evidence:
         raise ContextRefused("a context needs evidence from the record")
-    sources = [_resolve(record, dict(item)) for item in evidence]
+    sources = [resolve(record, dict(item)) for item in evidence]
     documented = any(isinstance(_said(record, dict(item)), SAID) for item in evidence)
     open_ = _unknowns(unknowns)
     if certainty == "uncertain" and not open_:
@@ -371,7 +372,8 @@ def add_range_check(
     readings of a value outside it. The data are not changed. A number no run gives, the bounds
     included, is warned about: the code prints the range it checked. Whether any value is
     outside is counted here on the exploration rows: with none, the check passed and its finding
-    is clear, with nothing to classify."""
+    is clear, with nothing to classify. On the outcome it is a look like any other: read through
+    the gate, on the ledger."""
     if low is None and high is None:
         raise ContextRefused("a valid range has a lower bound, an upper bound or both")
     if low is not None and high is not None and low > high:
@@ -379,7 +381,13 @@ def add_range_check(
     checked = range_source(cleaning.record, source)
     if column not in cleaning.frame.columns:
         raise ContextRefused(f"no column {column}")
-    values = pd.to_numeric(cleaning.exploration(cleaning.frame)[column], errors="coerce")
+    read = column in cleaning.protected
+    if read:
+        gate = SealGate(cleaning.frame, cleaning.seal, cleaning.record, allow_unsealed=True)
+        rows = gate.exploration("valid_range", [column])
+    else:
+        rows = cleaning.exploration(cleaning.frame)
+    values = pd.to_numeric(rows[column], errors="coerce")
     outside = pd.Series(False, index=values.index)
     if low is not None:
         outside |= values < low
@@ -400,5 +408,6 @@ def add_range_check(
         evidence_id=evidence,
         counts=counts,
         statistics=statistics,
+        reads_outcome=read,
         reason=reason,
     )

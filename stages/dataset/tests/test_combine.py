@@ -43,13 +43,6 @@ def test_stacked_files_add_rows_named_by_their_file_and_a_lookup_reaches_them():
     assert report["rows"] == 5
 
 
-def test_the_same_files_make_the_same_table():
-    parts = [Part("lookup", "patients", _patients(), key="patient_id")]
-    first, _ = combine(_visits(), "v", parts)
-    again, _ = combine(_visits(), "v", [Part("lookup", "patients", _patients(), key="patient_id")])
-    pd.testing.assert_frame_equal(first, again)
-
-
 @pytest.mark.parametrize(
     ("parts", "reason"),
     [

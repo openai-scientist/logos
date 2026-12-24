@@ -1,16 +1,10 @@
 """The reading of an answer: which groups are small, what the summary says as a key, and a chart
 that is honest and valid for a bar, a time line and a histogram."""
 
-import ast
-import re
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
-from logos_dataset import answer, charts
-
-SOURCES = [Path(answer.__file__), Path(answer.__file__).with_name("charts.py")]
+from logos_dataset import answer
 
 
 def _appointments() -> pd.DataFrame:
@@ -123,17 +117,6 @@ def test_a_result_too_long_to_draw_gives_no_chart():
     result = pd.DataFrame({"g": range(500), "m": range(500)})
     spec, problems = _draw(result, {"chart_type": "bar", "encodings": {"x": "g", "y": "m"}})
     assert spec is None and problems == ["no_chart"]
-
-
-def test_the_core_holds_no_text_for_a_reader():
-    for path in SOURCES[:1]:
-        text = path.read_text(encoding="utf-8")
-        assert not re.search(r"[À-ỹ]", text)
-    tree = ast.parse(SOURCES[0].read_text(encoding="utf-8"))
-    strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant)]
-    keys = {s for s in strings if isinstance(s, str) and s.startswith("answer.")}
-    assert keys == {"answer.extremes", "answer.distribution", "answer.single", "answer.shape"}
-    assert charts.lines.__kwdefaults__["x_type"] == "quantitative"
 
 
 def test_the_project_threshold_sets_which_groups_are_small():

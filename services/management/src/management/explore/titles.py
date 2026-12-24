@@ -12,9 +12,7 @@ from management.workspace.data import formulator
 
 def fallback(question: str) -> str:
     text = " ".join(question.split())
-    text = re.sub(
-        r"^(?:show me|please show me|cho tôi xem|hãy cho tôi xem)\s+", "", text, flags=re.I
-    )
+    text = re.sub(r"^(?:show me|please show me)\s+", "", text, flags=re.I)
     text = text.strip(" \"'.,!?;:")
     if len(text) > 60:
         text = text[:61].rsplit(" ", 1)[0] or text[:60]
@@ -26,8 +24,8 @@ async def generate(state, question, names):
         async with state.session_factory() as db:
             model = await formulator.model(db, state)
         prompt = (
-            "Create a concise analysis title of 3 to 7 words in the question's language. "
-            "Use sentence case for Vietnamese and title case for English. Name the subject "
+            "Create a concise analysis title of 3 to 7 words in English, in title case. "
+            "Name the subject "
             "and, if short, the dataset. Maximum 60 characters. No quotes or trailing "
             "punctuation. Never include personal data or cell values; only column and "
             "dataset names may be included. Return only the title."

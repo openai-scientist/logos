@@ -6,11 +6,11 @@ reports its correction, and every result carries the runs and looks the record h
 import pytest
 
 from logos_data.objects import (
-    Constraint,
     DatasetVersion,
     Evidence,
     Feature,
     Look,
+    Multiverse,
     Pattern,
     Run,
     Seal,
@@ -26,7 +26,7 @@ from logos_dataset.explore import (
     ExploreRefused,
     shown,
 )
-from logos_dataset.multiverse import multiverse
+from logos_dataset.multiverse import MULTIVERSE_CAPPED, multiverse
 from logos_dataset.runs import add_run
 from logos_dataset.seal import NotSealed
 from logos_dataset.steps import OutcomeUsed
@@ -102,6 +102,7 @@ def test_a_frequency_feature_learns_from_the_data_and_hands_on_learn_in_fold(tmp
     approved, constraint = explore.approve_feature(feature.id, "binh", "ok")
     assert constraint is not None and constraint.kind == "learn_in_fold"
     assert constraint.value["binding"] is False and approved.id in constraint.based_on
+    assert constraint.value["feature"] == "job_share"
 
 
 def test_a_label_encoding_waits_for_the_seal_then_looks_once_on_the_exploration_rows(tmp_path):
@@ -342,6 +343,46 @@ def test_an_unknown_code_is_a_branch_and_the_numbers_it_moves_are_a_limitation(t
     assert moved, made.limitations
 
 
+def test_the_handoff_states_how_many_cleaning_combinations_were_not_explored(tmp_path):
+    """data-handoff-does-not-state-the-cleaning-cap: possible, computed, kept and the rest."""
+    from logos_dataset.handoff import handoff, schema_errors
+
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+
+    def said():
+        document = handoff(cleaning)
+        assert schema_errors(document) == []
+        return [x["text"] for x in document["limitations"] if x["kind"] == MULTIVERSE_CAPPED]
+
+    whole = multiverse(cleaning)
+    assert said() == []  # every combination was computed: nothing is left out
+    n = whole.combinations
+    multiverse(cleaning, cap=n - 1)
+    multiverse(cleaning, cap=n - 1)  # the same counts again are said once
+    (text,) = said()
+    assert f"{n - 1} of {n} possible cleaning combinations were computed and {n - 1} kept" in text
+    assert "the other 1 were not explored" in text
+
+
+def test_the_handoff_tells_computed_cleaning_combinations_from_those_kept(tmp_path):
+    from logos_dataset.handoff import cleaning_capped
+
+    record, version = checked_bank(tmp_path)
+    numbers = {"rows": 1, "missing_share": 0.0, "columns": {}}
+    record.append(
+        Multiverse(
+            dataset_version=version.id, choices=[], combinations=384, cap=32, columns=[],
+            universes=[{"choice": {"f": str(i)}, "numbers": numbers} for i in range(31)],
+            limitations=[{"kind": MULTIVERSE_CAPPED, "combinations": 384, "computed": 32}],
+            based_on=[version.id],
+        )
+    )  # fmt: skip
+    (limit,) = cleaning_capped(Cleaning(record, version))
+    assert "32 of 384 possible cleaning combinations were computed and 31 kept" in limit["text"]
+    assert "the other 352 were not explored" in limit["text"]
+
+
 def test_an_approved_step_is_weighed_against_leaving_it_out_and_its_rejected_rival(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
@@ -357,15 +398,6 @@ def test_an_approved_step_is_weighed_against_leaving_it_out_and_its_rejected_riv
     (choice,) = [c for c in made.choices if c["step"] == kept.id]
     assert set(choice["options"]) == {"as approved", "without it", f"clip instead ({rival.id})"}
     assert {tuple(u["steps"]) for u in made.universes} >= {(kept.id,), (rival.id,), ()}
-
-
-def test_constraints_of_features_name_the_feature(tmp_path):
-    record, version = checked_bank(tmp_path)
-    explore = Exploration(Cleaning(record, version))
-    feature = explore.propose_feature("frequency", "edu_share", ["education"], reason="r", by="a")
-    explore.approve_feature(feature.id, "binh")
-    folds = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
-    assert folds[-1].value["feature"] == "edu_share"
 
 
 def test_a_candidate_question_from_a_pattern_is_in_the_handoff_with_its_source(tmp_path):

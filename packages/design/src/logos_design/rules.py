@@ -39,29 +39,61 @@ TEXTS: dict[str, str] = {
 }
 
 
+#: the same conclusions for two groups: more deaths in one is "higher", not "better"
+GROUP_TEXTS: dict[str, str] = {
+    "better_meaningful": "{better} by a meaningful amount",
+    "better_size_unclear": "{better}, but the size is unclear",
+    "worse": "{worse}",
+}
+
+
+def _side(rule: Rule, words: str) -> str:
+    """``words`` written for models, as they read of two groups of rows."""
+    up, down = ("higher", "lower") if rule.higher_is_better else ("lower", "higher")
+    return words.format(better=up.capitalize(), worse=down.capitalize())
+
+
+def text_of(rule: Rule, conclusion: str) -> str:
+    """The words of a conclusion, as its rule compares models or groups."""
+    if rule.groups and conclusion in GROUP_TEXTS:
+        return _side(rule, GROUP_TEXTS[conclusion])
+    return TEXTS[conclusion]
+
+
 def comparison(
-    *, sesoi: float | None, higher_is_better: bool, compared: str, reference: str
-) -> Rule:
+    *, sesoi: float | None, higher_is_better: bool, compared: str, reference: str,
+    groups: bool = False,
+) -> Rule:  # fmt: skip
+    better, worse = ("higher", "lower") if higher_is_better else ("lower", "higher")
+    if not groups:
+        better, worse = "better", "worse"
     if sesoi is None:
         text = (
-            f"{compared} is better than {reference} if the whole 95% interval of the difference "
-            f"is on the better side of zero, worse if it is on the other side; otherwise "
+            f"{compared} is {better} than {reference} if the whole 95% interval of the difference "
+            f"is on the {better} side of zero, {worse} if it is on the other side; otherwise "
             "inconclusive. With no smallest difference, there is no 'meaningful' or "
             "'equivalent' conclusion."
         )
-        return Rule(template="comparison_sign_only", higher_is_better=higher_is_better, text=text)
+        return Rule(
+            template="comparison_sign_only", higher_is_better=higher_is_better, groups=groups,
+            text=text,
+        )  # fmt: skip
     text = (
-        f"{compared} is better by a meaningful amount if the 95% interval of the difference lies "
-        f"wholly beyond {sesoi:g} on the better side; practically equivalent if it lies wholly "
-        f"within ±{sesoi:g}; better with unclear size if it excludes zero but not {sesoi:g}; "
-        f"worse if it lies wholly on the other side of zero and not wholly within ±{sesoi:g}; "
+        f"{compared} is {better} by a meaningful amount if the 95% interval of the difference lies "
+        f"wholly beyond {sesoi:g} on the {better} side; practically equivalent if it lies wholly "
+        f"within ±{sesoi:g}; {better} with unclear size if it excludes zero but not {sesoi:g}; "
+        f"{worse} if it lies wholly on the other side of zero and not wholly within ±{sesoi:g}; "
         "otherwise inconclusive. The conditions are read in this order and the first that holds "
-        "is the conclusion."
+        "is the conclusion. The same interval answers a hypothesis about one side of this amount "
+        f"('{better} by less than {sesoi:g}') whatever that conclusion is: it holds if the whole "
+        f"interval lies short of {sesoi:g} on the {better} side, fails if it lies wholly beyond, "
+        "and is open otherwise."
     )
     return Rule(
         template="comparison_min_effect_equivalence",
         sesoi=sesoi,
         higher_is_better=higher_is_better,
+        groups=groups,
         text=text,
     )
 

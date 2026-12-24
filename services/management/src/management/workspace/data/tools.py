@@ -13,20 +13,27 @@ from collections import Counter
 from typing import Any, Literal
 
 from logos_agent import Refused, Result, ToolSpec, caller_of, tool
+from logos_data.kinds import ATTENTION, attention
+from logos_dataset.cleaning import AFTER_SEEING
 from logos_dataset.findings import CHECKS
+from logos_dataset.phases import PLAN
 from logos_dataset.seal import NotSealed
+from logos_dataset.steps import STEP_WORDS
+from logos_dataset.verify import NAMES
+from logos_dataset.worklist import outcome_range
 
 from management.workspace import objects
 from management.workspace.data import service
 from management.workspace.data.applied import cleaning_policy, record_applied
-from management.workspace.data.store import data_id
 from management.workspace.data.jobs import KNOWN, jobs_of
+from management.workspace.data.store import data_id
 from management.workspace.exposure import OPEN
-from management.workspace.record import Actor, core_id
+from management.workspace.models import Workspace
+from management.workspace.record import Actor, core_id, study_reads
 
 STATES = ("checked", "not_applicable", "unchecked")
 #: what a proposed step changes on the exploration rows, shown with the proposal
-EFFECT = ("cells_changed", "cells_to_missing", "rows_dropped")
+EFFECT = ("cells_changed", "cells_to_missing", "rows_dropped", "rows_moved")
 #: the most findings one read lists by id; the rest are counted (read again after classifying)
 FINDINGS_SHOWN = 80
 #: the most findings one call of data_treatment_options weighs (its docstring says the number)
@@ -35,7 +42,8 @@ OPTIONS_AT_ONCE = 20
 NEEDS_SEAL = (
     "this is built on the exploration rows, so decide the seal first (data_seal; method none "
     "keeps every row together). A look at the outcome needs no seal: data_load_outcome, "
-    "data_outcome_chart or data_mine_subgroups"
+    "data_outcome_chart or data_mine_subgroups, but it reads every row, so no row can be kept "
+    "unseen for a confirmation after it"
 )
 
 #: What recording a pattern about the outcome says to do next, by what is left of it.
@@ -68,13 +76,30 @@ def data_toolkit(context) -> list[ToolSpec]:
     by = f"agent:{context.role}"
     # a decision runs once a person said yes: that person reviewed it, not the agent
     reviewer = str(context.user_id)
-    mode = getattr(context, "mode", "together")
 
     async def researcher_waits(params: dict[str, Any]) -> bool:
         """Whether this approval waits for the researcher (``service.researcher_approves``)."""
-        step_id = str((params or {}).get("step_id") or "")
+        given = params or {}
+        ids = [str(given.get("step_id") or ""), *(given.get("also") or [])]
         policy = await cleaning_policy(context.app_state, context.workspace_id)
-        return bool(await run(lambda r: service.researcher_approves(r, step_id, mode, policy)))
+        return bool(
+            await run(lambda r: any(service.researcher_approves(r, i, policy) for i in ids))
+        )
+
+    async def critique_if_decided() -> None:
+        """In Explore the critique waits for the recipe: the last step decided starts it."""
+        from management.workspace.data.critic import critics_of  # it imports this module
+
+        if await run(PLAN.current) == "explore":
+            await critics_of(context.app_state).start(
+                context.app_state, context.workspace_id, context.user_id,
+                only_if_needed=True, once_decided=True,
+            )  # fmt: skip
+
+    async def feature_waits(params: dict[str, Any]) -> bool:
+        """Whether this approval waits for the researcher (``service.feature_waits``)."""
+        feature_id = str((params or {}).get("feature_id") or "")
+        return bool(await run(lambda r: service.feature_waits(r, feature_id)))
 
     async def run(work) -> Any:
         def scoped(record):
@@ -104,17 +129,33 @@ def data_toolkit(context) -> list[ToolSpec]:
     async def data_findings() -> Result:
         """The findings of the latest data version that read no outcome: counted by check, and
         each by its id with its kind (``label``), first column, status (``level``: unknown,
-        error, signal, rejected) and rows, the unclassified first; where the data's
+        error, signal, rejected) and rows, the unclassified first and among them the likely errors
+        before what only describes the data; where the data's
         classification lets you see them, each finding's columns, counts, statistics and what
         the documents say of its code (``detail``), so you classify them without reading each
-        one. Classify them with data_classify_finding, many in one call; reject a false alarm
+        one. ``outcome_range`` gives the smallest and largest value of a numeric outcome on the
+        rows open for exploration and how many are doubtful: compare them with what the outcome
+        can be; it says nothing of any column's relation to it.
+        Classify them with data_classify_finding, many in one call; reject a false alarm
         with data_reject_finding."""
         found = await run(service.findings)
+        spread = (
+            await run(lambda record: outcome_range(service.cleaning(record)))
+            if context.scope == OPEN
+            else None
+        )
         shown = [
             f for f in found if f["kind"] not in ("clear", "skipped") and not f["reads_outcome"]
         ]
         tally = Counter(f["check"] for f in shown if f["check"] in CHECKS)
-        listed = sorted(shown, key=lambda f: (f.get("status") != "unknown", f["kind"]))
+        listed = sorted(
+            shown,
+            key=lambda f: (
+                f.get("status") != "unknown",
+                ATTENTION.index(attention(f["kind"])),
+                f["kind"],
+            ),
+        )  # the list is capped: what is likely wrong stays on it
         each = {
             f["id"]: {
                 "n": int((f.get("counts") or {}).get("n_rows") or 0),
@@ -141,6 +182,7 @@ def data_toolkit(context) -> list[ToolSpec]:
                 "listed": {"n": len(each)},
                 "total": {"n": len(shown)},
                 **({"detail": detail} if detail else {}),
+                **({"outcome_range": spread} if spread else {}),
             },
             refs=[ref("finding", f["id"]) for f in shown],
             words=[*each, *words, "findings", "listed", "total"],
@@ -154,27 +196,30 @@ def data_toolkit(context) -> list[ToolSpec]:
         title="Read the coverage card",
     )
     async def data_coverage() -> Result:
-        """Count the kinds of error checked, not applicable and not checked."""
+        """Count the kinds of error checked, not applicable and not checked, and name each kind
+        not checked."""
         card = await run(service.coverage)
         tally = Counter(e["state"] for e in card["entries"])
+        left = [str(e["kind"]) for e in card["entries"] if e["state"] == "unchecked"]
         return Result(
-            {"by_state": {s: {"n": tally.get(s, 0)} for s in STATES}},
+            {"by_state": {s: {"n": tally.get(s, 0)} for s in STATES}, "unchecked_kinds": left},
             refs=[ref("coverage", card["id"])],
+            words=left,
         )
 
     def effect(made: dict[str, Any]) -> dict[str, Any]:
         """What a proposed step changes on the exploration rows, as cells of a result."""
         return {k: {"n": n} for k, n in made["effect"].items()}
 
-    def code_cells(seen: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-        """``code_rows`` of a preview as cells, with the names they hold: for each column a step
+    def code_cells(found: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        """``code_rows`` of a step as cells, with the names they hold: for each column a step
         empties, the rows with and without the code at each level of the column most tied to
         them, and that tie (Cramér's V)."""
         if context.scope != OPEN:
             return {}, []
         cells: dict[str, Any] = {}
         words = ["code_rows", "by", "cramers_v", "with_code", "without_code", "other_levels"]
-        for column, shown in (seen.get("code_rows") or {}).items():
+        for column, shown in found.items():
             levels = {
                 level: {"n": c["code"] + c["other"], "with_code": c["code"],
                         "without_code": c["other"]}
@@ -194,7 +239,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["proposed", *EFFECT],
-        title="Propose step {kind} on {columns}",
+        title="Prepare a change to {columns}",
     )
     async def data_propose_step(
         kind: str,
@@ -211,16 +256,22 @@ def data_toolkit(context) -> list[ToolSpec]:
         the alternative, why not, uncertainty and all evidence separately. findings: what the
         step answers. evidence: the ids
         of what says the treatment is right (a column meaning quoted from a document, a document
-        or its extract, the researcher's answer of fact, a run of your code such as the code_rows
-        of a preview); none read the outcome. A step with no evidence rests on an assumption: it
+        or its extract, the meaning that keeps the researcher's answer of
+        fact, a run of your code such as the code_rows of a preview); none read the outcome,
+        save for to_missing or convert_units on the outcome alone. A step with no evidence rests on
+        an assumption: it
         may still be applied, and the assumption goes to the handoff as a limitation. An approval
         is never evidence.
 
         kind and params_json: to_missing {"values":[999],"reason":"not_applicable"} (empties the
-        code and writes its flag itself; reason not_applicable, no_answer, not_measured, invalid
-        or unknown), map_values {"mapping":{"Male":"male"}}, normalize_text {"case":"lower"},
+        values that stand for that one reason, all in one step, and writes its flag itself; reason
+        not_applicable, no_answer, not_measured, invalid
+        or unknown; on the outcome alone, its impossible values: values, or a bound it cannot
+        pass, {"below":0,"above":20000,"reason":"invalid"}, never one chosen by a result; the
+        researcher approves it), map_values {"mapping":{"Male":"male"}},
+        normalize_text {"case":"lower"},
         cast {"to":"int"}, convert_units {"factor":0.001,"above":1000} (above/below: only the
-        numbers beyond that bound), clip {"lower":0}, parse_date
+        numbers beyond that bound; on the outcome alone too), clip {"lower":0}, parse_date
         {"formats":["%Y-%m-%d","%d/%m/%Y"]} (dates written several ways, as one day YYYY-MM-DD),
         drop_duplicates {}. The answer holds the step's id and what it changes on the exploration
         rows; a step that changes nothing is refused."""
@@ -228,7 +279,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             params = json.loads(params_json or "{}")
         except json.JSONDecodeError as error:
             raise Refused("params_json is not JSON") from error
-        why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
+        why = _joined(reason, alternative, why_not)
         who = proposer()
         made = await run(
             lambda r: service.propose(
@@ -239,7 +290,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         )  # fmt: skip
         codes, named = {}, []
         if made["effect"].get("cells_to_missing"):  # where the emptied code sits, measured
-            codes, named = code_cells(await run(lambda r: service.preview(r, made["id"])))
+            codes, named = code_cells(await run(lambda r: service.code_rows(r, made["id"])))
         return Result(
             {"proposed": {made["id"]: {"n": 1}}, **effect(made), **codes},
             refs=[ref("step", made["id"])],
@@ -251,7 +302,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["proposed", "cells", "read", "unreadable", "unreadable_levels", "rare_unreadable"],
-        title="Propose structure {kind} for {column}",
+        title="Prepare a change to the shape of the table",
     )
     async def data_propose_text_structure(
         column: str, kind: str, spec_json: str, evidence: str, reason: str
@@ -261,8 +312,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         date_text, its spec as JSON, and the evidence (the level names, a quote of a document or
         the settled data context). Code checks it on every distinct cell: an order that leaves a
         level out is refused; cells that cannot be read are counted, named when at least min_cell
-        rows hold them, and flagged. It becomes a step the researcher approves; the column stays
-        and new columns are added beside it."""
+        rows hold them, and flagged. It becomes a step you approve
+        (data_approve_step); the column stays and new columns are added beside it."""
         try:
             spec = json.loads(spec_json or "{}")
         except json.JSONDecodeError as error:
@@ -279,7 +330,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         named = found["unreadable_levels"]
         return Result(
             {
-                "proposed": {"n": 1},
+                "proposed": {made["id"]: {"n": 1}},
                 "cells": {"n": found["cells"]},
                 "read": {"n": found["read"]},
                 "unreadable": {"n": found["unreadable"]},
@@ -287,7 +338,7 @@ def data_toolkit(context) -> list[ToolSpec]:
                 "rare_unreadable": {"n": found["rare_unreadable"]["cells"]},
             },
             refs=[ref("step", made["id"])],
-            words=list(named),
+            words=[made["id"], *named],
         )
 
     @tool(
@@ -303,20 +354,23 @@ def data_toolkit(context) -> list[ToolSpec]:
         alternative: str,
         why_not: str,
         findings: list[str] | None = None,
+        evidence: list[str] | None = None,
     ) -> Result:
         """Propose a cleaning step you write as code: ``def step(df): ... return df``. It runs in
         the sandbox on the clean table without the outcome; ``df``'s index is the row key, keep it
         on the rows you keep. Its class comes from what it changes: ``rows`` when it drops rows,
-        else ``value``. Write the reason in one English sentence; retain uncertainty. Name one
-        other reasonable step and why not that one. The answer holds the
-        step's id and what it changes on the exploration rows. For a code, a spelling, a type or a
+        else ``value``; it may also only put the rows in order (by time).
+        ``evidence``: as in ``data_propose_step``; without it the step rests on
+        an assumption and waits for the researcher. Write the reason in one English
+        sentence; retain uncertainty. Name one other reasonable step and why not that one. The
+        answer holds the step's id and what it changes on the exploration rows. For a code, a spelling, a type or a
         unit use the catalogue (``data_propose_step``): its steps can be replayed anywhere."""
-        why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
+        why = _joined(reason, alternative, why_not)
         who = proposer()
         made = await run(
             lambda r: service.propose_code(
                 r, who, code=code, reason=why, findings=findings or [],
-                outcome_free_evidence=True,
+                outcome_free_evidence=True, evidence=evidence or [],
             )
         )  # fmt: skip
         learns = int(made["locality"].get("local") is False)
@@ -327,10 +381,51 @@ def data_toolkit(context) -> list[ToolSpec]:
             words=[made["id"]],
         )  # fmt: skip
 
-    async def impact_of(step_id: str) -> Result:
-        """The measured effect of a step, as cells: shown with its approval."""
+    async def cannot_approve(arguments) -> str | None:
+        """Why these steps cannot be approved as asked, told before the researcher sees a card."""
+        given = dict(arguments or {})
+        held = {s["id"]: s for s in await run(service.steps)}
+        for one in [given.get("step_id"), *(given.get("also") or [])]:
+            step = held.get(core_id(str(one)))
+            if step is None:
+                continue  # refused when it runs
+            if step["state"] != "proposed":
+                return f"the step {one} is {step['state']}, not proposed"
+            if step.get("label") == AFTER_SEEING and not str(given.get("reason") or "").strip():
+                return (
+                    f"the step {one} was {AFTER_SEEING}: give `reason`, why it would be right "
+                    "whatever the outcome showed"
+                )
+        return None
+
+    async def withdraws_theirs(arguments) -> bool:
+        """Taking back a change the researcher approved is theirs to decide."""
+        asked = core_id(str((arguments or {}).get("step_id")))
+        return any(
+            s["id"] == asked and s["state"] == "approved" and s.get("approved_by") == "researcher"
+            for s in await run(service.steps)
+        )
+
+    async def impact_of(step_id: str, also: list[str] | None = None) -> Result:
+        """The measured effect of a step, as cells: shown with its approval. With ``also``, one
+        row for each step of the card."""
+        if also:
+            rows: dict[str, Any] = {}
+            words = ["steps"]
+            made = {s["id"]: s for s in await run(service.steps)}
+            for one in dict.fromkeys([step_id, *also]):
+                seen = await run(lambda r, one=one: service.preview(r, one))
+                step = made.get(core_id(one), {})
+                rows[one] = {
+                    "label": STEP_WORDS.get(str(step.get("kind")), str(step.get("kind") or "")),
+                    "column": ", ".join(step.get("columns") or []),
+                    **{k: {"n": seen[k]} for k in ("rows_changed", "rows_dropped",
+                                                   "cells_changed")},
+                }  # fmt: skip
+                words += [one, rows[one]["label"], rows[one]["column"]]
+            return Result({"steps": rows}, words=words)
         seen = await run(lambda r: service.preview(r, step_id))
-        codes, named = code_cells(seen)
+        codes, named = code_cells(seen["code_rows"])
         return Result(
             {
                 "rows_changed": {"n": seen["rows_changed"]},
@@ -349,14 +444,14 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["rows_changed", "cells_changed", "findings_gone", "findings_new", "learns"],
-        title="Preview the effect of step {step_id}",
+        title="See what a change would do",
     )
     async def data_preview_step(step_id: str) -> Result:
         """The measured effect of a proposed step on the exploration rows. code_rows: for each
         column the step empties, the rows with and without the code at each level of the column
         most tied to which rows hold it; a code said not to apply shows there where it does."""
         seen = await run(lambda r: service.preview(r, step_id))
-        codes, named = code_cells(seen)
+        codes, named = code_cells(seen["code_rows"])
         return Result(
             {
                 "rows_changed": {"n": seen["rows_changed"]},
@@ -376,30 +471,78 @@ def data_toolkit(context) -> list[ToolSpec]:
         words=[
             "approved",
             "learns",
+            "left_out",
             "rows_changed",
             "rows_dropped",
             "cells_changed",
             "findings_gone",
             "findings_new",
         ],
-        title="Approve step {step_id}",
+        title="Apply this change to the data",
         preview=impact_of,
         waits=researcher_waits,
+        refuses=cannot_approve,
     )
-    async def data_approve_step(step_id: str, reason: str = "") -> Result:
-        """Approve a proposed step: the next Working Revision and a new clean version. In guided
-        mode the researcher approves every step; otherwise you approve a change of format, or of
+    async def data_approve_step(
+        step_id: str, reason: str = "", also: list[str] | None = None
+    ) -> Result:
+        """Approve a proposed step: the next Working Revision and a new clean version. You
+        approve a change of format, or of
         values on the evidence it cites, yourself; a change of values on an assumption, and a
-        step that drops or merges rows, touches the outcome or is written as code, waits for the
-        researcher. A step proposed after seeing the outcome needs a reason. A step that learns
+        step that drops or merges rows or touches the outcome, waits for the researcher. A
+        step proposed after seeing the outcome needs ``reason``: why it would be
+        right whatever the outcome showed. A step that learns
         from the data never enters the clean version: it is handed on to be fitted in each
-        fold."""
+        fold. Several steps that wait for the researcher go on one card: the others' ids in
+        ``also``, and ``why`` names each in a few of their words, with what its columns hold.
+        When a version
+        was handed on before, ``why`` also says that the corrected table then takes its place in
+        the whole study: they are not asked a second time to hand it on. If they decline the card,
+        ask
+        which one they would change; approve the rest."""
+        if also:
+            done_, learnt, refs_ = [], 0, []
+            left = await run(
+                lambda r: {
+                    s["id"]: s.get("review_reason") or ""
+                    for s in service.steps(r)
+                    if s.get("state") == "rejected"
+                }
+            )
+            # one card, one decision: what stood on a card the researcher approved is theirs
+            policy = await cleaning_policy(context.app_state, context.workspace_id)
+            theirs = await run(
+                lambda r: any(service.researcher_approves(r, i, policy) for i in {step_id, *also})
+            )
+            for one in dict.fromkeys([step_id, *also]):
+                if one in left:  # the researcher left it out on the card
+                    continue
+                try:
+                    part = await _approve(one, reason, theirs=theirs)
+                except Refused as error:
+                    raise Refused(
+                        f"approved: {', '.join(done_) or 'none'}; {one} was not: {error}"
+                    ) from error
+                done_.append(one)
+                learnt += part.data["learns"]["n"]
+                refs_ += part.refs
+            out = {i: left[i] for i in dict.fromkeys([step_id, *also]) if i in left}
+            return Result(
+                {"approved": {"n": len(done_)}, "learns": {"n": learnt}, "left_out": out},
+                words=[*out.values()],
+                refs=refs_,
+            )
+        return await _approve(step_id, reason)
+
+    async def _approve(step_id: str, reason: str, *, theirs: bool = False) -> Result:
         policy = await cleaning_policy(context.app_state, context.workspace_id)
-        by_agent = not await run(lambda r: service.researcher_approves(r, step_id, mode, policy))
+        by_agent = not (
+            theirs or await run(lambda r: service.researcher_approves(r, step_id, policy))
+        )
         done = await run(
             lambda r: service.approve(
                 r, step_id, by if by_agent else reviewer, reason or None,
-                by_agent=by_agent, mode=mode,
+                by_agent=by_agent,
             )
         )  # fmt: skip
         await record_applied(
@@ -408,6 +551,13 @@ def data_toolkit(context) -> list[ToolSpec]:
             actor_user_id=context.user_id,
             actor_label=f"{context.role}:{context.model}" if by_agent else None,
         )  # fmt: skip
+        await critique_if_decided()
+        if done["step"]["state"] == "rejected":
+            why = done["step"]["locality"].get("message") or done["step"]["review_reason"]
+            raise Refused(
+                f"step {step_id} was not applied and is now rejected, the table is unchanged: "
+                f"{why}. Propose a corrected step"
+            )
         learns = int(done["step"]["locality"].get("local") is False)
         refs = []
         if done["version"]:
@@ -416,16 +566,20 @@ def data_toolkit(context) -> list[ToolSpec]:
 
     @tool(
         reads_outcome=False,
-        changes_data=False,
+        changes_data="value",
         decision=True,
         words=["rejected"],
-        title="Reject step {step_id}",
-        waits=lambda _params: mode == "guided",
+        title="Take back a change",
+        waits=withdraws_theirs,
     )
     async def data_reject_step(step_id: str, reason: str) -> Result:
         """Reject a proposed step, or withdraw an approved one (it can no longer be applied, or
-        it does not treat what it names), with why. A step that needs it is rejected first."""
-        await run(lambda r: service.reject(r, step_id, reviewer, reason))
+        it does not treat what it names), with why. A step that needs it is rejected first. To
+        withdraw a step the researcher approved, this call asks them: ``reason`` tells them what
+        is wrong with it."""
+        theirs = await withdraws_theirs({"step_id": step_id})
+        await run(lambda r: service.reject(r, step_id, reviewer if theirs else by, reason))
+        await critique_if_decided()
         return Result({"rejected": {"n": 1}})
 
     @tool(
@@ -433,14 +587,15 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["kept"],
-        title="Keep {finding_id} as it is",
-        waits=lambda _params: mode == "guided",
+        title="Leave a finding as it is",
+        waits=lambda _params: False,
     )
     async def data_keep_as_is(finding_id: str, reason: str) -> Result:
-        """Leave what a finding names as it is, once the researcher agrees, with why (a code
+        """Leave what a finding names as it is, with why: you decide, and the researcher may change
+        it (a code
         the analysis must read as a code, a rare value that is real). No step is made; the
         columns carry a limitation to the handoff, so the next stage knows what they hold."""
-        made = await run(lambda r: service.keep_as_is(r, finding_id, reason, reviewer))
+        made = await run(lambda r: service.keep_as_is(r, finding_id, reason, by))
         return Result({"kept": {"n": 1}}, refs=[ref("limitation", made["id"])])
 
     @tool(
@@ -448,10 +603,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["sealed", "exploration_rows", "confirmation_rows"],
-        title="Seal by {method}",
-        # the agent decides the seal outside guided mode: code checks it all the same (a unit
+        title="Keep some rows aside for one final check",
+        # the agent decides the seal: code checks it all the same (a unit
         # kept whole, the order of time, no look at the outcome before it)
-        waits=lambda _params: mode == "guided",
+        waits=lambda _params: False,
     )
     async def data_seal(
         method: str,
@@ -499,7 +654,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["steps_differing", "rows_changed", "cells_changed"],
-        title="Compare versions {a} and {b}",
+        title="Compare two versions of the data",
     )
     async def data_compare(a: str, b: str) -> Result:
         """Which steps differ between two clean versions and how much they change."""
@@ -518,29 +673,48 @@ def data_toolkit(context) -> list[ToolSpec]:
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["clean", "limitations", "conditions_failing", "critique_running"],
+        words=["clean", "limitations", "conditions_failing", "not_met", "critique_running"],
         title="Verify the clean version",
     )
     async def data_verify(version: str = "") -> Result:
-        """The conditions of a clean version; the label is in the Study Record. It starts the
+        """The conditions of a clean version; the label is in the Study Record. A condition that
+        does not hold is named in ``not_met`` with what it found: it stops nothing. Treat what is
+        an error; say the rest to the researcher as what it is, a limitation. It starts the
         independent critique too, by code, as the researcher's verification does (about three
-        minutes, on its own model): wait for it with ``data_wait_for_critique``."""
-        from management.workspace.data import critic  # it imports this module
+        minutes, on its own model): wait for it with ``data_wait_for_critique``. While steps are
+        still being decided (Treat) the critique waits: it reads the finished recipe."""
+        from management.workspace.data import critic, reading  # they import this module
 
         result = await run(lambda r: service.verify(r, version or None))
-        failing = sum(1 for c in result["conditions"] if not c["holds"])
+        not_met = [
+            f"{NAMES[c['name']]}: not met"
+            + "".join(f"; {x['check']} on {', '.join(x['columns'])}"
+                      for x in c.get("new_unhandled") or [])
+            + (f"; {c['error']}" if c.get("error") else "")
+            for c in result["conditions"] if not c["holds"]
+        ]  # fmt: skip
         critics = critic.critics_of(context.app_state)
-        await critics.start(context.app_state, context.workspace_id, context.user_id,
-                            only_if_needed=True)
+        phase = await run(PLAN.current)
+        if phase != "treat":  # a step approved after it would make the whole critique run again
+            await critics.start(
+                context.app_state, context.workspace_id, context.user_id, only_if_needed=True,
+                once_decided=phase == "explore",
+            )  # fmt: skip
+        if phase == "verify":  # the report reads the analyses next: made now
+            async with study_reads(context.app_state, context.workspace_id) as db:
+                workspace = await db.get(Workspace, context.workspace_id)
+            await reading.gathered(context.app_state, workspace, actor, wait=0)
         running = await critics.task_for(context.app_state, context.workspace_id) is not None
         return Result(
             {
                 "clean": {"n": int(result["clean"])},
                 "limitations": {"n": len(result["limitations"])},
-                "conditions_failing": {"n": failing},
+                "conditions_failing": {"n": len(not_met)},
+                "not_met": not_met,
                 "critique_running": {"n": int(running)},
             },
             refs=[ref("verification", result["id"])],
+            words=not_met,
         )
 
     def attempts(made: dict[str, Any]) -> dict[str, Any]:
@@ -568,8 +742,9 @@ def data_toolkit(context) -> list[ToolSpec]:
         )
         learns = int(made["learning"] != "local")
         return Result(
-            {"proposed": {"n": 1}, "learns": {"n": learns}, **attempts(made)},
+            {"proposed": {made["id"]: {"n": 1}}, "learns": {"n": learns}, **attempts(made)},
             refs=[ref("feature", made["id"])],
+            words=[made["id"]],
         )
 
     @tool(
@@ -589,12 +764,13 @@ def data_toolkit(context) -> list[ToolSpec]:
         )
         return Result(
             {
-                "proposed": {"n": 1},
+                "proposed": {made["id"]: {"n": 1}},
                 "rows": {"n": made["locality"]["rows"]},
                 "levels": {"n": made["locality"]["levels"]},
                 **attempts(made),
             },
             refs=[ref("feature", made["id"])],
+            words=[made["id"]],
         )
 
     @tool(
@@ -602,11 +778,16 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["approved", "learn_in_fold"],
-        title="Approve feature {feature_id}",
+        title="Pass on the formula of this computed column",
+        waits=feature_waits,
     )
     async def data_approve_feature(feature_id: str) -> Result:
-        """Approve a proposed feature once the researcher agrees."""
-        done = await run(lambda r: service.approve_feature(r, feature_id, reviewer, None))
+        """Approve a proposed feature: one computed from its own row you approve yourself; one
+        that learns from other rows or from the outcome waits for the researcher."""
+        waited = await run(lambda r: service.feature_waits(r, feature_id))
+        done = await run(
+            lambda r: service.approve_feature(r, feature_id, reviewer if waited else by, None)
+        )
         fold = int(done["constraint"] is not None)
         return Result(
             {"approved": {"n": 1}, "learn_in_fold": {"n": fold}},
@@ -618,18 +799,19 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["rejected"],
-        title="Reject feature {feature_id}",
+        title="Leave out a proposed column",
+        waits=lambda _params: False,
     )
     async def data_reject_feature(feature_id: str, reason: str) -> Result:
         """Reject a proposed feature, with why."""
-        await run(lambda r: service.reject_feature(r, feature_id, reviewer, reason))
+        await run(lambda r: service.reject_feature(r, feature_id, by, reason))
         return Result({"rejected": {"n": 1}}, refs=[ref("feature", feature_id)])
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
-        words=["recorded", "runs", "looks", "next", UNTESTED, *AFTER_TEST.values()],
+        words=["recorded", "checked", "runs", "looks", "next", UNTESTED, *AFTER_TEST.values()],
         title="Record a pattern on {columns}",
     )
     async def data_add_pattern(
@@ -654,6 +836,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         ``stands``, what is left of it: holds, weaker (part of it goes once the other explanation
         is taken into account, or it goes in some rows and not in others), falls, or cannot_tell
         (these rows cannot separate the two, such as a group that exists in one period only).
+        The result gives the pattern's id, for data_assess_pattern; ``checked``: its run gave p
+        values, so it is corrected for its family already and data_correct is not needed.
         After a further test, record the same pattern (its run and columns) again. Without
         them it is recorded and handed on as a pattern no other explanation was tried for."""
         who = proposer()
@@ -665,17 +849,19 @@ def data_toolkit(context) -> list[ToolSpec]:
                 stands=stands or None,
             )
         )  # fmt: skip
-        said = {"recorded": {"n": 1}, **attempts(made)}
+        said = {"recorded": {"n": 1, "label": made["id"]}, **attempts(made)}
+        if made["claim"] == "corrected":
+            said["checked"] = {"n": 1}
         if made["reads_outcome"]:
             said["next"] = AFTER_TEST.get(made["stands"], UNTESTED)
-        return Result(said, refs=[ref("pattern", made["id"])])
+        return Result(said, refs=[ref("pattern", made["id"])], words=[made["id"]])
 
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
         words=["corrected", "m"],
-        title="Record the correction for {object_id}",
+        title="Record a correction",
     )
     async def data_correct(object_id: str, run_id: str) -> Result:
         """Label a pattern or an approved feature "corrected" with the run that reports its
@@ -694,7 +880,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["assessed", "status"],
-        title="Assess pattern {pattern_id}: {status}",
+        title="Assess a pattern",
     )
     async def data_assess_pattern(
         pattern_id: str,
@@ -730,15 +916,17 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["options", "change", "columns", "step", "keep"],
-        title="Compare treatments of {finding_ids}",
+        title="Compare ways to treat a problem",
     )
     async def data_treatment_options(finding_ids: list[str]) -> Result:
         """The ways to treat each finding of ``finding_ids`` side by side (ask for every finding
         you are about to decide in one call, at most 20), measured on the exploration
         rows before anyone decides: keep it as it is, and the catalogue's standard treatment for
         its kind, each with the rows and cells it changes and the finding's columns after it. Each
-        option is named "<finding id>:<option>". Put them to the researcher as the options of one
-        question (ask_researcher), with your recommendation and why; then propose the chosen one
+        option is named "<finding id>:<option>". Where the data or a document settle it (a
+        length of 0, a code the dictionary explains), take that option, cite the evidence and
+        tell the researcher in one line; ask (ask_researcher, one question for all of them) only
+        where two options are both reasonable and lead to different answers. Propose the one taken
         (data_propose_step with the step shown; ``unknown`` as the reason of to_missing stands for
         what the source says the code means: replace it, not_applicable for a thing that never
         happened). A kind with only "keep" needs a step you write
@@ -780,7 +968,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["combinations", "universes", "limitations"],
-        title="Run the cleaning multiverse",
+        title="Clean the data in several ways and compare",
     )
     async def data_multiverse() -> Result:
         """The main numbers under every combination of the branches' recipes (at most 32); a
@@ -819,3 +1007,12 @@ def data_toolkit(context) -> list[ToolSpec]:
         data_multiverse,
         data_treatment_options,
     ]
+
+
+def _joined(reason: str, alternative: str, why_not: str) -> str:
+    """The reason of a step, the other step weighed and why not that one: one full stop each."""
+
+    def stop(text: str) -> str:
+        return str(text).strip().rstrip(".") + "."
+
+    return f"{stop(reason)} Alternative: {stop(alternative)} Not chosen because: {stop(why_not)}"

@@ -1,6 +1,6 @@
 """An Explore Workspace asks questions of a published version: the explorer writes the code, the
 sandbox runs it again on the pinned table, and the cell holds the numbers of that run, what the
-code did to the data, the reading and the chart, in the project's language."""
+code did to the data, the reading and the chart."""
 
 from __future__ import annotations
 
@@ -9,10 +9,7 @@ import io
 import json
 import shlex
 import shutil
-import subprocess
-import sys
 import tempfile
-import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
@@ -21,14 +18,11 @@ import httpx
 import numpy as np
 import pandas as pd
 import pytest
-from logos_contract.language import code_language_rule, detect_language
 from logos_dataset.dictionary import propose_meaning
 from sqlalchemy import select
 
-import management.workspace.explore as explore_package
 from management.configuration.agent_models import seed_profiles
 from management.infra.model_leases import token_hash
-from management.projects.settings_service import patch_section
 from management.research.models import ModelLease
 from management.workspace import objects
 from management.workspace.data import service
@@ -37,6 +31,7 @@ from management.workspace.models import Workspace
 from management.workspace.record import Actor, study_writes
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
+from tests.helpers.python_here import run_script
 from tests.integration.workspace.helpers import (
     intake_of,
     open_data,
@@ -49,7 +44,7 @@ from tests.integration.workspace.test_workspace_data import _job
 
 EXPLORER = "http://explorer.test"
 AGENT = Actor("agent", None, "assistant:test")
-N = 300
+ROWS = 300
 MISSING = -1
 CODE = (
     "import pandas as pd\n"
@@ -68,10 +63,10 @@ def clinic_csv() -> bytes:
     rng = np.random.default_rng(7)
     frame = pd.DataFrame(
         {
-            "patient_ref": [f"p{i % 120:03d}" for i in range(N)],
-            "clinic": rng.choice(["north", "south", "east"], N),
-            "minutes_waited": rng.integers(0, 90, N),
-            "no_show": np.where(rng.random(N) < 0.2, "yes", "no"),
+            "patient_ref": [f"p{i % 120:03d}" for i in range(ROWS)],
+            "clinic": rng.choice(["north", "south", "east"], ROWS),
+            "minutes_waited": rng.integers(0, 90, ROWS),
+            "no_show": np.where(rng.random(ROWS) < 0.2, "yes", "no"),
         }
     )
     frame.loc[frame.index % 10 == 3, "minutes_waited"] = MISSING
@@ -105,11 +100,10 @@ class _Session:
         self.commands.append(cmd)
         args = shlex.split(cmd)
         assert args[0] == "python3"
-        done = await asyncio.to_thread(
-            subprocess.run, [sys.executable, *args[1:]], cwd=self.root, capture_output=True,
-            timeout=timeout,
-        )  # fmt: skip
-        return SimpleNamespace(exit_code=done.returncode, stdout=done.stdout, stderr=done.stderr)
+        done = await asyncio.to_thread(run_script, args[1:], self.root)
+        return SimpleNamespace(
+            exit_code=done.returncode, stdout=done.stdout.encode(), stderr=done.stderr.encode()
+        )
 
     async def read(self, path: Path):
         return io.BytesIO((self.root / path).read_bytes())
@@ -238,7 +232,7 @@ def _without_text(value):
         return {
             k: _without_text(v)
             for k, v in value.items()
-            if k not in ("text", "error_text", "part_text", "shown_language", "created_at")
+            if k not in ("text", "error_text", "part_text", "created_at")
         }
     if isinstance(value, list):
         return [_without_text(v) for v in value]
@@ -272,7 +266,7 @@ async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_th
     assert cell["result"]["rows"] != WRONG_ROWS
     # what the code did: the rows dropped, marked by the value only they hold
     (dropped,) = [e for e in cell["effects"]["effects"] if e["kind"] == "rows_dropped"]
-    assert dropped["dropped"] == N // 10
+    assert dropped["dropped"] == ROWS // 10
     (mark,) = dropped["marks"]
     assert mark["column"] == "minutes_waited"
     assert [v["value"] for v in mark["values"]] == [str(MISSING)]
@@ -283,7 +277,6 @@ async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_th
     assert cell["chart"] and cell["chart_problems"] == []
     assert cell["model_saw"]["sample_rows"] == 10 and "dialog" not in cell  # kept on the record
     assert cell["usage"] == {"calls": 0, "input_tokens": 0, "output_tokens": 0}
-    assert detect_language(cell["reading"]["summary"]["text"] + " " + dropped["text"]) == "en"
     assert [c["id"] for c in listed] == [cell["id"]]
     assert one.status_code == 200 and one.json()["data"]["result"] == cell["result"]
     # the sandbox ran the one command and was deleted after
@@ -297,7 +290,7 @@ async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_th
     (request,) = sent
     assert "`no_show`" in request["coding_rules"] and "`patient_ref`" in request["coding_rules"]
     assert "column named `n`" in request["coding_rules"]
-    assert request["language_instruction"] == code_language_rule("en")
+    assert "Keep in English" in request["language_instruction"]
     assert request["gateway_base"].endswith("/model-gateway/explore")
     assert request["model"] == "agent-model" and "dialog" not in request
     async with harness.factory() as db:
@@ -310,39 +303,6 @@ async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_th
     (made,) = [r for r in rows if r.object_kind == "explore.cell"]
     assert made.status == "committed" and made.based_on[0]["kind"] == "data.handoff"
     assert request["lease"] not in json.dumps(made.payload)
-
-
-async def test_the_cell_reads_in_the_project_language_with_the_same_keys_and_params(
-    harness: Harness, agent_env
-):
-    sent: list[dict] = []
-    async with harness.client() as client:
-        s, ws, _ = await _explore(harness, client)
-        _explorer(harness, sent)
-        english = (await _ask(client, s, ws)).json()["data"]
-        async with harness.factory() as db:
-            await patch_section(
-                db, project_id=UUID(s.project["id"]), section="general", version=0,
-                values={"language": "vi"}, actor_user_id=UUID(s.session["user"]["id"]),
-                request_id=None,
-            )  # fmt: skip
-            await db.commit()
-        again = await client.get(f"{s.base}/{ws['id']}/explore/cells/{english['id']}")
-        vietnamese = again.json()["data"]
-        asked_vi = (await _ask(client, s, ws)).json()["data"]
-
-    assert english["shown_language"] == "en" and vietnamese["shown_language"] == "vi"
-    words_en = english["reading"]["summary"]["text"]
-    words_vi = vietnamese["reading"]["summary"]["text"]
-    effect_vi = vietnamese["effects"]["effects"][0]["text"]
-    assert detect_language(words_en) == "en"
-    assert detect_language(f"{words_vi} {effect_vi}") == "vi"
-    assert _without_text(english) == _without_text(vietnamese)
-    assert asked_vi["language"] == "vi"
-    assert [r["language_instruction"] for r in sent] == [
-        code_language_rule("en"),
-        code_language_rule("vi"),
-    ]
 
 
 async def test_a_failed_cell_can_be_followed_and_the_explorer_hears_what_failed(
@@ -385,36 +345,34 @@ def _raises_timeout(request: httpx.Request) -> httpx.Response:
     raise httpx.ReadTimeout("slow", request=request)
 
 
-@pytest.mark.parametrize(
-    ("answer", "error_key"),
-    [
-        ({"status": "error", "message": "the model failed"}, "error.explorer_failed"),
-        (_raises_timeout, "error.explorer_timeout"),
-        (
-            {"status": "ok", "code": "result_df = df_missing[['x']]\n", "dialog": DIALOG,
-             "output_variable": "result_df"},
-            "error.code_failed",
-        ),
-    ],
-)  # fmt: skip
-async def test_an_explorer_or_code_that_fails_gives_an_error_cell(
-    harness: Harness, agent_env, answer, error_key
-):
-    sent: list[dict] = []
+async def test_an_explorer_or_code_that_fails_gives_an_error_cell(harness: Harness, agent_env):
+    failures = {
+        "error.explorer_failed": {"status": "error", "message": "the model failed"},
+        "error.explorer_timeout": _raises_timeout,
+        "error.code_failed": {
+            "status": "ok",
+            "code": "result_df = df_missing[['x']]\n",
+            "dialog": DIALOG,
+            "output_variable": "result_df",
+        },
+    }
     async with harness.client() as client:
         s, ws, _ = await _explore(harness, client)
-        _explorer(harness, sent, answer)
-        asked = await _ask(client, s, ws)
-    assert asked.status_code == 200, asked.text
-    cell = asked.json()["data"]
-    assert (cell["status"], cell["error_key"]) == ("error", error_key)
-    assert cell["error_text"] and "result" not in cell
-    (request,) = sent
-    async with harness.factory() as db:
-        lease = await db.scalar(
-            select(ModelLease).where(ModelLease.token_sha256 == token_hash(request["lease"]))
-        )
-    assert lease.revoked_at is not None
+        for error_key, answer in failures.items():
+            sent: list[dict] = []
+            _explorer(harness, sent, answer)
+            asked = await _ask(client, s, ws)
+            assert asked.status_code == 200, asked.text
+            cell = asked.json()["data"]
+            assert (cell["status"], cell["error_key"]) == ("error", error_key)
+            assert cell["error_text"] and "result" not in cell
+            (request,) = sent
+            leased = select(ModelLease).where(
+                ModelLease.token_sha256 == token_hash(request["lease"])
+            )
+            async with harness.factory() as db:
+                lease = await db.scalar(leased)
+            assert lease.revoked_at is not None, error_key
 
 
 async def _handoff_object(harness: Harness, client, s, contract: dict) -> str:
@@ -428,7 +386,7 @@ async def _handoff_object(harness: Harness, client, s, contract: dict) -> str:
         return row.object_id
 
 
-async def test_a_sealed_version_wrong_kind_or_unclear_input_is_refused_before_the_explorer(
+async def test_a_missing_version_wrong_kind_or_unclear_input_is_refused_before_the_explorer(
     harness: Harness, agent_env
 ):
     sent: list[dict] = []
@@ -439,8 +397,8 @@ async def test_a_sealed_version_wrong_kind_or_unclear_input_is_refused_before_th
         s = await study(harness, client)
         ws = await workspace(client, s, kind="explore", name="Explore")
         none = await _ask(client, s, ws)
-        sealed = {"outcome": "y", "constraints": [{"kind": "sealed_part", "columns": []}]}
-        await _pin(client, s, ws, await _handoff_object(harness, client, s, sealed))
+        # a handoff that names no version of the dataset
+        await _pin(client, s, ws, await _handoff_object(harness, client, s, {"outcome": "y"}))
         refused = await _ask(client, s, ws)
         await _pin(client, s, ws, await _handoff_object(harness, client, s, {}))
         two = await _ask(client, s, ws)
@@ -449,8 +407,6 @@ async def test_a_sealed_version_wrong_kind_or_unclear_input_is_refused_before_th
         harness.app.state.workspace_sandbox = lambda: None
         no_sandbox = await _ask(client, s, ws)
     assert none.status_code == 409 and none.json()["error"]["code"] == "EXPLORE_NO_INPUT"
-    # a sealed part is no refusal (test_explore_claims reads one whole when it cannot be traced):
-    # this handoff names a version that does not exist
     assert refused.status_code == 409
     assert refused.json()["error"]["code"] == "EXPLORE_TABLE_UNREADABLE"
     assert two.status_code == 422 and two.json()["error"]["code"] == "EXPLORE_INPUT_REQUIRED"
@@ -458,15 +414,3 @@ async def test_a_sealed_version_wrong_kind_or_unclear_input_is_refused_before_th
     assert no_sandbox.status_code == 503
     assert no_sandbox.json()["error"]["code"] == "EXPLORE_SANDBOX_OFF"
     assert sent == []
-
-
-def test_no_vietnamese_letter_outside_the_catalog():
-    root = Path(explore_package.__file__).parent
-    found = []
-    for path in sorted(root.glob("*.py")):
-        if path.name == "catalog.py":
-            continue
-        text = unicodedata.normalize("NFD", path.read_text(encoding="utf-8"))
-        if any((c.isalpha() or unicodedata.combining(c)) and not c.isascii() for c in text):
-            found.append(path.name)
-    assert found == []

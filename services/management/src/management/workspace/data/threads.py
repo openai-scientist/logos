@@ -19,7 +19,7 @@ from management.workspace.models import (
 )
 from management.workspace.run_scope import selected_run_id
 
-LABEL = "khám phá"
+LABEL = "exploratory"
 
 
 def step_item(step: WorkspaceExplorationStep) -> dict[str, Any]:

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from agents.sandbox import SandboxRunConfig
+from agents.sandbox.errors import ExecTransportError
 from agents.sandbox.types import ExecResult
 from agents.testing import ScriptedModel, assistant_message, function_call
 from agents.testing.sandbox import scripted_sandbox_session
@@ -26,7 +28,7 @@ from logos_agent import (
 from logos_agent.runtime import LiveSandboxes
 
 
-@tool(reads_outcome=False, changes_data=True, decision=True, title="Đổi {column}")
+@tool(reads_outcome=False, changes_data=True, decision=True, title="Change {column}")
 def change(column: str) -> Result:
     """Change a column (the researcher approves)."""
     return Result({"changed": {"n": 1}})
@@ -40,17 +42,21 @@ def _exec(printed: str) -> dict:
 class Client:
     """An SDK client that makes scripted sessions and counts them."""
 
-    def __init__(self) -> None:
+    def __init__(self, lost: int = 0, step: dict | None = None) -> None:
+        self.step = step or _exec('{"x": {"n": 300}}')  # what a session does with its command
         self.created: list = []
         self.deleted: list = []
         self.starts = 0
+        self.lost = lost  # how many starts lose Docker's exec reply while the files go in
 
     async def create(self, *, snapshot=None, manifest=None, options=None):
-        session = scripted_sandbox_session([_exec('{"x": {"n": 300}}')], manifest=manifest)
+        session = scripted_sandbox_session([self.step], manifest=manifest)
         start = session.start
 
         async def counted_start() -> None:
             self.starts += 1
+            if self.starts <= self.lost:
+                raise ExecTransportError(command=["mkdir", "-p", "/workspace"])
             await start()
 
         session.start = counted_start
@@ -151,3 +157,50 @@ async def test_a_turn_left_waiting_past_the_hold_gives_its_sandbox_back_and_goes
     events = await _collect(again.resume_stream(first.outcome.state, approve=["c1"]))
     assert events[-1]["status"] == "done"
     assert len(client.created) == 2 and client.deleted == client.created and live.held == {}
+
+
+@pytest.mark.parametrize(("lost", "status"), [(1, "done"), (2, "failed")])
+async def test_a_lost_exec_reply_at_the_sandbox_start_is_tried_once_more(lost, status):
+    """Docker's exec stream may lose a reply while the files are copied in: nothing ran yet, so
+    the turn starts a second session once. A second loss fails the turn, closed on the record."""
+    model = ScriptedModel(
+        [
+            _call("exec_command", {"cmd": "python3 a.py"}, "x1"),
+            {"output": [assistant_message("ok")]},
+        ]
+    )
+    client, live = Client(lost=lost), LiveSandboxes()
+    rt = _runtime(model, client, live)
+    events: list[dict] = []
+    try:
+        async for event in rt.stream("run a"):
+            events.append(event)
+    except ExecTransportError:
+        assert status == "failed"
+    types = [e["type"] for e in events]
+    assert types[0] == "turn.started" and types[-1] == "turn.finished"
+    assert events[-1]["status"] == status and client.starts == 2
+    if status == "failed":
+        assert events[-1]["error"] == "ExecTransportError"
+    assert client.deleted == client.created and live.held == {}
+
+
+async def test_a_command_whose_reply_is_lost_is_not_run_again():
+    """The reply of the command itself was lost: it may have run, so the turn never runs it a
+    second time by itself. The turn ends failed on the record, with the loss as its cause."""
+    model = ScriptedModel(
+        [
+            _call("exec_command", {"cmd": "python3 a.py"}, "x1"),
+            {"output": [assistant_message("the run was lost")]},
+        ]
+    )
+    lost = {"method": "exec", "error": ExecTransportError(command=["python3", "a.py"])}
+    client, live = Client(step=lost), LiveSandboxes()
+    events: list[dict] = []
+    with pytest.raises(ExecTransportError):
+        async for event in _runtime(model, client, live).stream("run a"):
+            events.append(event)
+    assert client.starts == 1 and len(client.created) == 1
+    assert events[-1]["type"] == "turn.finished" and events[-1]["status"] == "failed"
+    assert events[-1]["error"] == "ExecTransportError"
+    assert client.deleted == client.created and live.held == {}

@@ -34,17 +34,6 @@ from management.projects.schemas.projects import (
     ProjectMemberItem,
 )
 from management.projects.settings_service import effective_section, email_domain_allowed
-from management.research.models import ResearchRun
-
-
-async def get_project_run(db: AsyncSession, project_id: UUID, run_id: UUID) -> ResearchRun:
-    """The run of this project, or a 404. Comments need only the run, not the research service."""
-    run = await db.scalar(
-        select(ResearchRun).where(ResearchRun.id == run_id, ResearchRun.project_id == project_id)
-    )
-    if run is None:
-        raise APIError(404, "NOT_FOUND", "Run was not found")
-    return run
 
 
 def _project_item(project: Project, membership: ProjectMembership) -> ProjectItem:

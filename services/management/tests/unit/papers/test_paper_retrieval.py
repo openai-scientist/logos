@@ -57,7 +57,7 @@ async def test_vietnamese_followup_and_profile_are_search_hints():
             client,
             "project",
             ["a"],
-            "Giả định của nó là gì?",
+            "What are its assumptions?",
             False,
             context="Previous question: attention",
             profiles={"a": {"keywords": ["transformer"]}},
@@ -110,7 +110,6 @@ def test_assumptions_are_not_limitations_or_unrelated_mentions():
 def test_graph_contradictions_and_methodology_are_distinct():
     assert "method" in retrieval._dimensions("Create a methodology table")
     assert "contradictions" in retrieval._dimensions("Find conflicting findings")
-    assert "concepts" in retrieval._dimensions("Lập sơ đồ tri thức")
     assert "concepts" in retrieval._dimensions("Create a knowledge graph")
     model = chunk("a", "1", "Our model was evaluated on a dataset.")
     relation = chunk("a", "2", "The encoder is based on self-attention.")
@@ -118,9 +117,7 @@ def test_graph_contradictions_and_methodology_are_distinct():
     assert retrieval._coverage(relation, "concepts")
 
 
-@pytest.mark.parametrize(
-    "question", ["Còn bài thứ hai thì sao?", "What about the second paper?", "And the second one?"]
-)
+@pytest.mark.parametrize("question", ["What about the second paper?", "And the second one?"])
 def test_ordinal_follows_current_source_order(question):
     assert retrieval.resolve_sources(question, ["b", "a"]) == ["a"]
     with pytest.raises(APIError, match="clarify"):
@@ -161,7 +158,7 @@ async def test_noncomparison_multi_paper_and_ordinal_search_scope():
             client,
             "p",
             ["a", "b"],
-            "Còn bài thứ hai thì sao?",
+            "What about the second paper?",
             False,
             context="Previous question: What method was used?\nPrevious answer: [1]",
         )
@@ -230,7 +227,6 @@ def test_plural_ordinal_comparison_keeps_both_sources():
         "a",
         "b",
     ]
-    assert retrieval.resolve_sources("So sánh bài thứ nhất và thứ hai", ["a", "b"]) == ["a", "b"]
 
 
 @pytest.mark.asyncio
@@ -256,10 +252,10 @@ async def test_methodology_preserves_primary_method_and_interleaves_papers():
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(respond), base_url="http://papers"
     ) as client:
-        for question in ("Lập bảng methodology của hai paper", "Create a methodology table"):
-            items, _ = await retrieval.retrieve(client, "p", ["b", "a"], question, False)
-            assert [c["file_id"] for c in items[:6]] == ["b", "a", "b", "a", "b", "a"]
-            assert [c["chunk_id"] for c in items[:2]] == ["bprimary", "aprimary"]
+        question = "Create a methodology table"
+        items, _ = await retrieval.retrieve(client, "p", ["b", "a"], question, False)
+        assert [c["file_id"] for c in items[:6]] == ["b", "a", "b", "a", "b", "a"]
+        assert [c["chunk_id"] for c in items[:2]] == ["bprimary", "aprimary"]
 
 
 def test_limitation_prefers_direct_downside_over_competing_keyword():

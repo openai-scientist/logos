@@ -76,7 +76,6 @@ class NotificationItem(BaseModel):
     kind: NotificationKind
     project_id: str
     project_name: str
-    run_id: str | None
     dataset_id: str | None
     dataset_name: str | None
     note: str | None = Field(
@@ -148,7 +147,6 @@ def _item(
         kind=notification.kind,
         project_id=str(notification.project_id),
         project_name=project_name,
-        run_id=str(notification.run_id) if notification.run_id else None,
         dataset_id=str(notification.dataset_id) if notification.dataset_id else None,
         dataset_name=dataset_name,
         note=notification.note,

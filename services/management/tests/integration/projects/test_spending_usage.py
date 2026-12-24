@@ -10,28 +10,30 @@ from management.research.models import CostEntry, CostLedgerStart
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
-from tests.helpers.research import open_pipeline
 
 # 2026-10-15 12:00 in Ho Chi Minh City (UTC+7).
 NOW = datetime(2026, 10, 15, 5, tzinfo=UTC)
 
 
 @pytest.fixture
-async def pipeline(tmp_path):
-    async with open_pipeline(tmp_path) as state:
-        yield state
+async def spent(harness):
+    """A session on a project with its owner: (db, project id, owner id)."""
+    async with harness.client() as client:
+        owner = await login(harness, client, uid="owner", email="owner@example.com")
+        project = await create_project(client, owner)
+    async with harness.factory() as db:
+        yield db, UUID(project["id"]), UUID(owner["user"]["id"])
 
 
-def entry(run, when, tokens, *, model="gpt-x"):
+def entry(project_id, when, tokens, *, model="gpt-x"):
     """An entry of `tokens` (input, output)."""
     return CostEntry(
         id=uuid4(),
-        project_id=run.project_id,
-        run_id=run.id,
-        source="stage",
+        project_id=project_id,
+        source="workspace",
         source_id=uuid4(),
         source_key=uuid4().hex,
-        role="stage",
+        role="assistant",
         provider="openai" if model else None,
         model=model,
         input_tokens=tokens[0],
@@ -40,41 +42,39 @@ def entry(run, when, tokens, *, model="gpt-x"):
     )
 
 
-async def save_spending(db, run, version=0, **values):
+async def save_spending(db, project_id, owner_id, **values):
     await patch_section(
         db,
-        project_id=run.project_id,
+        project_id=project_id,
         section="spending",
-        version=version,
+        version=0,
         values=values,
-        actor_user_id=run.created_by_user_id,
+        actor_user_id=owner_id,
         request_id=None,
     )
 
 
-async def test_month_follows_the_project_timezone_and_counts_tokens(pipeline):
-    _, db, run, _, _ = pipeline
+async def test_month_follows_the_project_timezone_and_counts_tokens(spent):
+    db, project_id, _ = spent
     db.add(CostLedgerStart(id=1, started_at=datetime(2026, 9, 1, tzinfo=UTC)))
     db.add_all(
         [
             # 30 Sep 18:00 UTC is already 1 Oct in Ho Chi Minh City.
-            entry(run, datetime(2026, 9, 30, 18, tzinfo=UTC), (1000, 250)),
-            entry(run, datetime(2026, 10, 10, tzinfo=UTC), (500, 250), model="claude-y"),
+            entry(project_id, datetime(2026, 9, 30, 18, tzinfo=UTC), (1000, 250)),
+            entry(project_id, datetime(2026, 10, 10, tzinfo=UTC), (500, 250), model="claude-y"),
             # Still September there.
-            entry(run, datetime(2026, 9, 30, 16, tzinfo=UTC), (9000, 0)),
+            entry(project_id, datetime(2026, 9, 30, 16, tzinfo=UTC), (9000, 0)),
         ]
     )
     await db.flush()
 
-    usage = await read_usage(db, run.project_id, None, now=NOW)
+    usage = await read_usage(db, project_id, None, now=NOW)
     assert usage.month == "2026-10" and usage.unit == "tokens"
     assert usage.start_at == datetime(2026, 9, 30, 17, tzinfo=UTC)
     assert usage.end_at == datetime(2026, 10, 31, 17, tzinfo=UTC)
     assert usage.as_of == NOW
     assert usage.coverage.status == "complete"
     assert usage.totals.tokens == 2000
-    assert usage.totals.run_count == 1
-    assert usage.totals.average_tokens_per_run == 2000
     assert (usage.totals.input_tokens, usage.totals.output_tokens) == (1500, 500)
     assert [(m.model_id, m.tokens) for m in usage.by_model] == [
         ("gpt-x", 1250),
@@ -82,28 +82,28 @@ async def test_month_follows_the_project_timezone_and_counts_tokens(pipeline):
     ]
     assert usage.budget.status == "within_budget" and usage.budget.enforced is True
 
-    september = await read_usage(db, run.project_id, "2026-09", now=NOW)
+    september = await read_usage(db, project_id, "2026-09", now=NOW)
     assert september.totals.tokens == 9000 and september.budget is None
     # The ledger began on 1 Sep UTC, after the month began in local time.
     assert september.coverage.status == "partial"
     assert september.coverage.reason_code == "PARTIAL_USAGE_COVERAGE"
 
 
-async def test_budget_status(pipeline):
-    _, db, run, _, _ = pipeline
+async def test_budget_status(spent):
+    db, project_id, owner_id = spent
     db.add(CostLedgerStart(id=1, started_at=datetime(2026, 1, 1, tzinfo=UTC)))
-    db.add(entry(run, datetime(2026, 10, 2, tzinfo=UTC), (800, 50)))
+    db.add(entry(project_id, datetime(2026, 10, 2, tzinfo=UTC), (800, 50)))
     await db.flush()
-    await save_spending(db, run, capped=True, token_limit=1000, warn_at="80")
+    await save_spending(db, project_id, owner_id, capped=True, token_limit=1000, warn_at="80")
 
-    budget = (await read_usage(db, run.project_id, None, now=NOW)).budget
+    budget = (await read_usage(db, project_id, None, now=NOW)).budget
     assert (budget.status, budget.remaining, budget.used_percent) == ("warning", 150, 85.0)
     assert budget.token_limit == 1000
     assert budget.enforced is True and budget.reason_code is None
 
-    db.add(entry(run, datetime(2026, 10, 3, tzinfo=UTC), (400, 0)))
+    db.add(entry(project_id, datetime(2026, 10, 3, tzinfo=UTC), (400, 0)))
     await db.flush()
-    budget = (await read_usage(db, run.project_id, None, now=NOW)).budget
+    budget = (await read_usage(db, project_id, None, now=NOW)).budget
     assert (budget.status, budget.remaining, budget.used_percent) == ("exceeded", 0, 125.0)
 
 

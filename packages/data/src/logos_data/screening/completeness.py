@@ -13,10 +13,6 @@ degrees of freedom. A row with no filled column takes no part."""
 
 from __future__ import annotations
 
-import math
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-
 import numpy as np
 import pandas as pd
 from scipy.cluster.hierarchy import fcluster, linkage
@@ -24,19 +20,16 @@ from scipy.spatial.distance import squareform
 from scipy.stats import chi2, chi2_contingency
 from scipy.stats import t as t_dist
 
-from logos_data.fdr import fdr_keep
-from logos_data.screening.logit import auc, coded, fit, log_likelihood
+from logos_data.row_groups import row_groups
 from logos_data.screening.model import (
     DECIMALS,
     NOT_READ,
-    TOO_FEW_ROWS,
     Found,
     Gate,
     Hit,
     ScreeningArgs,
     Skip,
     Table,
-    shown_share,
 )
 from logos_data.small import is_small
 
@@ -44,13 +37,10 @@ _EM_ITERATIONS = 1000
 _EM_TOLERANCE = 1e-8
 _MAX_CONDITION = 1e10  # a covariance matrix of standardised columns beyond this is singular
 _SAME_DISTANCE = 1e-12  # an overlap exactly at the limit stays linked after the subtraction
-_ORDER_SEED = 20261109  # fixed, so that a table gives the same answer wherever it is read
 _NOT_ESTIMABLE = "not_estimable"  # a covariance matrix is singular or the iterations ran out
 _NO_PATTERNS = "no_missing_pattern"
 _TOO_FEW_COLUMNS = "too_few_columns"  # fewer than two numeric columns that vary, cells missing
 _TOO_MANY_COLUMNS = "too_many_columns"  # columns with missing cells past the limit of the test
-_TOO_FEW_CORE_COLUMNS = "too_few_core_columns"  # too few columns most rows answer to see a stop
-_NO_PREDICTORS = "no_predictors"  # no column could be tested against a missing mask
 
 
 def _rounded(value: float) -> float:
@@ -64,24 +54,6 @@ def _masks(table: Table) -> pd.DataFrame:
     names = [*table.numeric, *table.categorical, *a.outcomes]
     masks = table.frame[names].isna()
     return masks.loc[:, masks.sum() >= a.min_cell]
-
-
-def missing_patterns(table: Table) -> list[Found]:
-    """Each set of two or more columns missing on the same rows and on no other column of the set,
-    holding at least ``missing_pattern_share`` of the rows."""
-    a = table.args
-    masks = _masks(table)
-    rows = len(table.frame)
-    if masks.shape[1] < 2 or rows == 0:
-        return []
-    patterns, sizes = np.unique(masks.to_numpy(), axis=0, return_counts=True)
-    found: list[Found] = []
-    for pattern, size in zip(patterns, sizes, strict=True):
-        if pattern.sum() >= 2 and size >= a.min_cell and size / rows >= a.missing_pattern_share:
-            statistic = {"name": "pattern_share", "value": _rounded(size / rows)}
-            columns = [str(c) for c, on in zip(masks.columns, pattern, strict=True) if on]
-            found.append(Hit(columns, {"n_pattern": int(size), "n_rows": rows}, statistic))
-    return found
 
 
 def co_missing(table: Table) -> list[Found]:
@@ -193,103 +165,6 @@ def gates(table: Table) -> dict[str, Gate]:
     return best
 
 
-def gated_missing(table: Table) -> list[Found]:
-    """Each column with a gate (``gates``): the levels, how many rows hold them, and how much of
-    the column's empty cells they account for. Only the mask of the column is read."""
-    rows = len(table.frame)
-    found: list[Found] = []
-    for target, gate in table.gates.items():
-        missing = int(table.frame[target].isna().sum())
-        closed = int(gate.closed.sum())
-        counts = {"n_missing": missing, "n_closed": closed, "n_rows": rows}
-        statistic = {"name": "gated_share", "value": _rounded(closed / missing)}
-        found.append(Hit([target, gate.by], counts, statistic, levels=gate.levels))
-    return found
-
-
-@dataclass(frozen=True)
-class _Stops:
-    """Who stopped before the end of the file. ``core`` are the file positions of the columns read
-    for this, ``cut`` the empty columns at the end that make a stop, ``answered`` the matrix of the
-    core columns, ``stopped`` the rows, and ``last_position`` the file position of the last core
-    column each row answered, -1 for none."""
-
-    core: np.ndarray
-    cut: int
-    answered: np.ndarray
-    stopped: np.ndarray
-    last_position: np.ndarray
-
-
-def _tails(answered: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """For each row, how many columns at the end are empty, and the index of the last column it
-    answered (-1 for none)."""
-    width = answered.shape[1]
-    has = answered.any(axis=1)
-    last = width - 1 - np.argmax(answered[:, ::-1], axis=1)
-    return np.where(has, width - 1 - last, width), np.where(has, last, -1)
-
-
-def _stops(table: Table) -> _Stops | None:
-    """Rows with at least ``break_off_tail_share`` of the core columns empty at the end of the file,
-    as the R package dropout detects a dropout: a run of empty cells that reaches the last
-    question. A column is core when at least ``break_off_core_fill`` of the rows answered it or a
-    gate closes it for them, so a block few people answer does not make everyone look stopped, and
-    a closed cell counts as answered, so a person routed past a block has not stopped. None with
-    fewer than ``break_off_min_columns`` core columns."""
-    a = table.args
-    measured = {*table.numeric, *table.categorical, *a.outcomes}
-    names = [str(c) for c in table.frame.columns if c in measured]
-    if not names or table.frame.empty:
-        return None
-    answered = table.frame[names].notna().to_numpy()
-    for j, name in enumerate(names):
-        if name in table.gates:
-            answered[:, j] |= table.gates[name].closed
-    core = np.flatnonzero(answered.mean(axis=0) >= a.break_off_core_fill)
-    if len(core) < a.break_off_min_columns:
-        return None
-    held = answered[:, core]
-    cut = int(np.ceil(a.break_off_tail_share * len(core)))
-    tails, last = _tails(held)
-    # a core column is named by its place in the file, not among the measured columns
-    positions = np.array([table.frame.columns.get_loc(names[j]) for j in core])
-    last_position = np.where(last >= 0, positions[last.clip(min=0)], -1)
-    return _Stops(positions, cut, held, tails >= cut, last_position)
-
-
-def break_off(table: Table) -> list[Found]:
-    """Rows that stop before the end of the form, when the order of the file carries that signal.
-
-    The order of the columns is only a guess at the order of the questions. Shuffling the columns
-    breaks a real stop, and leaves a pattern that the order does not explain: a permutation test of
-    the column order at the level ``order_alpha``, with the fewest shuffles that can reach it
-    (``ceil(1 / order_alpha) - 1``): the count of stopped rows must pass the count of every shuffled
-    order. The column named is the one most of these rows stop before."""
-    a = table.args
-    stops = _stops(table)
-    rows = len(table.frame)
-    if stops is None or rows == 0:
-        # too few columns answered by most rows to tell where a form ends: nothing was judged
-        return [Skip([], _TOO_FEW_CORE_COLUMNS)]
-    stopped = int(stops.stopped.sum())
-    if stopped < max(a.min_cell, a.break_off_share_min * rows):
-        return []
-    rng = np.random.default_rng(_ORDER_SEED)
-    width = stops.answered.shape[1]
-    shuffles = math.ceil(1 / a.order_alpha) - 1
-    chance = [
-        int((_tails(stops.answered[:, rng.permutation(width)])[0] >= stops.cut).sum())
-        for _ in range(shuffles)
-    ]
-    if (1 + sum(c >= stopped for c in chance)) / (1 + shuffles) > a.order_alpha:
-        return []
-    next_answer = _tails(stops.answered[stops.stopped])[1] + 1
-    column = str(table.frame.columns[stops.core[int(np.bincount(next_answer).argmax())]])
-    statistic = {"name": "stopped_share", "value": _rounded(stopped / rows)}
-    return [Hit([column], {"n_stopped": stopped, "n_rows": rows}, statistic)]
-
-
 def _parts(
     missing: np.ndarray, closed: np.ndarray | None, stopped: np.ndarray | None, min_cell: int
 ) -> dict[str, int | None]:
@@ -305,33 +180,6 @@ def _parts(
         "n_left_blank": int((left & ~at_stop).sum()),
     }
     return dict.fromkeys(counts) if any(is_small(n, min_cell) for n in counts.values()) else counts
-
-
-def blank_kinds(table: Table) -> list[Found]:
-    """For each column of the question with empty cells, what those cells are (``_parts``). A row
-    has stopped before a column only when the column lies after the last one it answered: an
-    empty question earlier in the form was left blank. Only the mask of the column is read."""
-    a = table.args
-    frame = table.frame
-    stops = _stops(table)
-    rows = len(frame)
-    found: list[Found] = []
-    for column in a.question_columns:
-        if column not in frame.columns:
-            continue
-        missing = frame[column].isna().to_numpy()
-        if not missing.any():
-            continue
-        gate = table.gates.get(column)
-        stopped = None
-        if stops is not None:
-            stopped = stops.stopped & (frame.columns.get_loc(column) > stops.last_position)
-        parts = _parts(missing, gate.closed if gate else None, stopped, a.min_cell)
-        counts = {"n_missing": int(missing.sum()), **parts, "n_rows": rows}
-        share = shown_share(int(missing.sum()), rows, a.min_cell)
-        statistic = {"name": "missing_share", "value": share}
-        found.append(Hit([column], counts, statistic))
-    return found
 
 
 def _effect(
@@ -366,51 +214,11 @@ def _effect(
     return float(np.sqrt(statistic / table.sum())), float(p_value)
 
 
-def completers(table: Table) -> list[Found]:
-    """For each outcome, the columns that tell the rows that have its value from the rows that
-    lack it, strongest first. Only the mask of the outcome is read: a value of it is never an
-    input. Rows at the closed levels of the outcome's gate are left out of both sides, since they
-    were not asked and are no non-answer. A column is reported when its effect (``_effect``)
-    reaches ``completers_min_effect`` and its p-value passes ``mcar_alpha`` divided by the
-    number of columns compared (Bonferroni)."""
-    a = table.args
-    frame = table.frame
-    measured = [*table.numeric, *table.categorical]
-    found: list[Found] = []
-    for outcome in a.outcomes:
-        if outcome not in frame.columns:
-            continue
-        gate = table.gates.get(outcome)
-        rows = ~gate.closed if gate is not None else np.ones(len(frame), dtype=bool)
-        answered = frame[outcome].notna().to_numpy()[rows]
-        part = frame[rows]
-        if answered.sum() < a.min_cell or (~answered).sum() < a.min_cell:
-            continue
-        limit = a.mcar_alpha / max(len(measured), 1)
-        effects = []
-        for column in measured:
-            if column == outcome or (gate is not None and column == gate.by):
-                continue
-            result = _effect(
-                answered, part[column], column in table.numeric, a.min_cell, a.max_levels
-            )
-            if result is not None and result[0] >= a.completers_min_effect and result[1] < limit:
-                effects.append((result[0], column))
-        effects = sorted(effects, reverse=True)[: a.completers_max_columns]
-        counts = {"n_filled": int(answered.sum()), "n_missing": int((~answered).sum())}
-        found += [
-            Hit([outcome, column], counts, {"name": "completers_effect", "value": _rounded(effect)})
-            for effect, column in effects
-        ]
-    return found
-
-
-def _em(x: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+def _maximum_likelihood_moments(x: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
     """Means and covariances of ``x`` (NaN for a missing cell) by maximum likelihood, or None when
     a covariance is singular or the iterations end first."""
     observed = ~np.isnan(x)
-    patterns, index = np.unique(observed, axis=0, return_inverse=True)
-    index = index.ravel()
+    patterns, index, _ = row_groups(observed)
     width = x.shape[1]
     groups = []
     for j, p in enumerate(patterns):
@@ -469,13 +277,12 @@ def little_statistic(x: np.ndarray) -> tuple[float, int, float, int] | None:
     number of patterns. None when it is not defined."""
     filled = np.nanstd(x, axis=0)
     z = (x - np.nanmean(x, axis=0)) / filled
-    estimate = _em(z)
+    estimate = _maximum_likelihood_moments(z)
     if estimate is None:
         return None
     mu, sigma = estimate
     observed = ~np.isnan(z)
-    patterns, index = np.unique(observed, axis=0, return_inverse=True)
-    index = index.ravel()
+    patterns, index, _ = row_groups(observed)
     statistic = 0.0
     seen_columns = 0
     try:
@@ -535,126 +342,3 @@ def _read(cells: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     """The rows filled in a predictor, and its cells on those rows."""
     keep = cells.notna().all(axis=1).to_numpy()
     return keep, cells.to_numpy(dtype=float)[keep]
-
-
-def _scored_all(
-    masks: np.ndarray, keep: np.ndarray, held: np.ndarray
-) -> list[tuple[float, int] | None]:
-    """The score test of "this predictor does not change the chance of being missing" for every
-    column of ``masks`` (rows x masks, True where missing), in one pass over the rows filled in the
-    predictor (``keep`` and ``held`` come from ``_read``): ``n r**2`` for a number
-    (Cochran-Armitage), Pearson's chi-squared for the indicators of a category. A mask that is
-    constant there, or a predictor with an empty level, has no test. ``masks`` may already be
-    floats: the masks enter only through products with the predictor, zero on the other rows, so
-    the matrix is neither cut to these rows nor centred."""
-    y = np.asarray(masks, dtype=float)
-    n = int(keep.sum())
-    none: list[tuple[float, int] | None] = [None] * masks.shape[1]
-    if n == 0:
-        return none
-    ones = keep.astype(float) @ y
-    if held.shape[1] == 1:
-        x = held[:, 0]
-        if x.std() == 0:
-            return none
-        xc = np.zeros(len(keep))
-        xc[keep] = x - x.mean()
-        # the squares of a centred mask add up to ones * (n - ones) / n
-        with np.errstate(divide="ignore", invalid="ignore"):
-            statistic = n**2 * (xc @ y) ** 2 / ((xc**2).sum() * ones * (n - ones))
-        df = 1
-    else:
-        groups = np.column_stack([1 - held.sum(axis=1), held])
-        size = groups.sum(axis=0)
-        if (size == 0).any():
-            return none
-        spread = np.zeros((len(keep), groups.shape[1]))
-        spread[keep] = groups
-        filled = spread.T @ y
-        observed = np.stack([filled, size[:, None] - filled], axis=2)  # groups x masks x 2
-        totals = np.stack([ones, n - ones], axis=1)  # masks x 2
-        with np.errstate(divide="ignore", invalid="ignore"):
-            expected = size[:, None, None] * totals[None] / n
-            statistic = ((observed - expected) ** 2 / expected).sum(axis=(0, 2))
-        df = groups.shape[1] - 1
-    return [(float(statistic[k]), df) if 0 < ones[k] < n else None for k in range(masks.shape[1])]
-
-
-def missing_model(table: Table) -> list[Found]:
-    """For each column with missing cells, the columns that tell its missing rows from the others.
-
-    Each predictor is screened by a score test over the rows filled in it; the tests of the whole
-    table are held to the false discovery rate ``missing_model_alpha`` (Benjamini and Hochberg
-    1995). The predictors of one column that pass, the strongest ``missing_model_max_predictors``,
-    enter one logistic regression of its missing indicator. A finding when that model's AUC reaches
-    ``missing_model_auc``; its p-value is the likelihood ratio test against the intercept alone. A
-    mask with fewer than ``min_cell`` filled rows is named as too few rows, and the columns past
-    ``max_columns`` as predictors it did not try."""
-    a = table.args
-    frame = table.frame
-    targets = _masks(table)
-    numeric = set(table.numeric)
-    measured = [*table.numeric, *table.categorical]
-    predictors = {
-        name: part
-        for name in measured[: a.max_columns]
-        if (part := coded(frame[name], name in numeric, a.min_cell, a.max_levels)) is not None
-    }
-    read = {name: _read(part) for name, part in predictors.items()}
-    tests: list[tuple[str, str, tuple[float, int]]] = []
-    thin = [str(t) for t in targets.columns if (~targets[t].to_numpy()).sum() < a.min_cell]
-    tested = [t for t in targets.columns if str(t) not in thin]
-    masks = targets[tested].to_numpy(dtype=float) if tested else np.zeros((len(frame), 0))
-    # every mask against one predictor at a time, then listed target by target as they always were
-    scored = {name: _scored_all(masks, keep, held) for name, (keep, held) in read.items()}
-    for position, target in enumerate(tested):
-        for name in read:
-            if name != target and (result := scored[name][position]) is not None:
-                tests.append((str(target), name, result))
-    if not tests:
-        # a column with missing cells and nothing to test it against was not modelled
-        return (
-            [Skip([str(c) for c in targets.columns], _NO_PREDICTORS)]
-            if len(targets.columns)
-            else []
-        )
-    p_values = chi2.sf([r[0] for _, _, r in tests], [r[1] for _, _, r in tests]).tolist()
-    keep = fdr_keep(p_values, a.missing_model_alpha)
-    chosen: dict[str, list[tuple[float, str]]] = {}
-    for (target, name, (score, _)), passed in zip(tests, keep, strict=True):
-        if passed:
-            chosen.setdefault(target, []).append((score, name))
-    found: list[Found] = [Skip(thin, TOO_FEW_ROWS)] if thin else []
-    if past := measured[a.max_columns :]:
-        found.append(Skip(past, _TOO_MANY_COLUMNS))
-
-    def modelled(item: tuple[str, list[tuple[float, str]]]) -> Found | None:
-        """The result of the model of one column; None when it does not reach the AUC."""
-        target, ranked = item
-        names = [n for _, n in sorted(ranked, reverse=True)][: a.missing_model_max_predictors]
-        design = pd.concat([predictors[n] for n in names], axis=1).dropna()
-        y = targets[target].loc[design.index].to_numpy(dtype=float)
-        if len(y) < max(a.min_cell, design.shape[1] + 2) or y.sum() == 0 or y.sum() == len(y):
-            return Skip([target, *names], TOO_FEW_ROWS)
-        chance, fitted = fit(design.to_numpy(dtype=float), y)
-        value = auc(y, chance)
-        if value < a.missing_model_auc:
-            return None
-        null = log_likelihood(y, np.full(len(y), y.mean()))
-        statistic = {
-            "name": "missing_auc",
-            "value": _rounded(value),
-            "df": design.shape[1],
-            "p_value": _rounded(float(chi2.sf(max(2 * (fitted - null), 0.0), design.shape[1]))),
-        }
-        counts = {"n_rows": len(y), "n_missing": int(y.sum())}
-        return Hit([target, *names], counts, statistic)
-
-    # a model only reads the columns it is given: with threads they are fitted side by side, and
-    # their results are listed in the order of the columns as they are with one
-    if a.threads > 1 and len(chosen) > 1:
-        with ThreadPoolExecutor(max_workers=min(a.threads, len(chosen))) as pool:
-            results = list(pool.map(modelled, chosen.items()))
-    else:
-        results = [modelled(item) for item in chosen.items()]
-    return [*found, *(r for r in results if r is not None)]

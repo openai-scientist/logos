@@ -51,7 +51,7 @@ VOTE_OUTCOMES = ("approve", "reject", "request_changes")
 RECEIPT_OUTCOMES = ("approved", "answered", "unknown")
 
 
-def _in(column: str, values: tuple[str, ...]) -> str:
+def _one_of(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN (" + ", ".join(f"'{v}'" for v in values) + ")"
 
 
@@ -64,8 +64,8 @@ class ApprovalRequest(Base):
 
     __tablename__ = "approval_requests"
     __table_args__ = (
-        CheckConstraint(_in("kind", KINDS), name="ck_approval_requests_kind"),
-        CheckConstraint(_in("state", REQUEST_STATES), name="ck_approval_requests_state"),
+        CheckConstraint(_one_of("kind", KINDS), name="ck_approval_requests_kind"),
+        CheckConstraint(_one_of("state", REQUEST_STATES), name="ck_approval_requests_state"),
         CheckConstraint("required_votes >= 1", name="ck_approval_requests_votes"),
         Index("ix_approval_requests_project_state", "project_id", "state"),
         Index("ix_approval_requests_subject", "subject_type", "subject_id"),
@@ -103,7 +103,7 @@ class ApprovalVote(Base):
 
     __tablename__ = "approval_votes"
     __table_args__ = (
-        CheckConstraint(_in("outcome", VOTE_OUTCOMES), name="ck_approval_votes_outcome"),
+        CheckConstraint(_one_of("outcome", VOTE_OUTCOMES), name="ck_approval_votes_outcome"),
         UniqueConstraint("request_id", "voter_user_id", name="uq_approval_votes_voter"),
     )
 
@@ -155,8 +155,8 @@ class AuthorityReceipt(Base):
 
     __tablename__ = "authority_receipts"
     __table_args__ = (
-        CheckConstraint(_in("kind", KINDS), name="ck_authority_receipts_kind"),
-        CheckConstraint(_in("outcome", RECEIPT_OUTCOMES), name="ck_authority_receipts_outcome"),
+        CheckConstraint(_one_of("kind", KINDS), name="ck_authority_receipts_kind"),
+        CheckConstraint(_one_of("outcome", RECEIPT_OUTCOMES), name="ck_authority_receipts_outcome"),
         UniqueConstraint("approval_request_id", name="uq_authority_receipts_request"),
         UniqueConstraint("decision_ref", name="uq_authority_receipts_decision"),
         Index("ix_authority_receipts_subject", "subject_type", "subject_id"),

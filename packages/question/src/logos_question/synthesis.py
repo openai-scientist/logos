@@ -33,12 +33,20 @@ def group_reports(
     ids = sorted(set(reports))
     if len(ids) < 2 or set(ids) - review.found(record).keys():
         raise ValueError("Identify two or more reports held in this review.")
-    for group in record.items(StudyGroup):
-        if ids == group.reports:
-            return group
-        if set(ids).intersection(group.reports):
-            raise ValueError("One of these reports already belongs to a study in the matrix.")
-    return record.append(StudyGroup(reports=ids, reason=reason, by=by))
+    joined = [g for g in current_groups(record) if set(ids).intersection(g.reports)]
+    ids = sorted({*ids, *(r for g in joined for r in g.reports)})
+    if len(joined) == 1 and joined[0].reports == ids:
+        return joined[0]
+    return record.append(
+        StudyGroup(reports=ids, reason=reason, by=by, based_on=[g.id for g in joined])
+    )
+
+
+def current_groups(record: StudyRecord) -> list[StudyGroup]:
+    """The groups as they stand: one that a report was added to is replaced by the larger one."""
+    groups = list(record.items(StudyGroup))
+    replaced = {b for g in groups for b in g.based_on}
+    return [g for g in groups if g.id not in replaced]
 
 
 def add_finding(record: StudyRecord, **fields: Any) -> EvidenceFinding:

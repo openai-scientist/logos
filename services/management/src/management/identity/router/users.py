@@ -17,6 +17,7 @@ from management.access.service import (
     require_tenant_admin,
 )
 from management.audit.service import record_audit
+from management.core.clock import as_utc
 from management.core.config import Settings
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ErrorResponse, ok, paginated
@@ -24,7 +25,6 @@ from management.core.roles import PlatformRole
 from management.core.search import SearchTerm, matches
 from management.core.sessions import (
     Principal,
-    as_utc,
     ensure_recent_auth,
     normalize_email,
     require_active_csrf,

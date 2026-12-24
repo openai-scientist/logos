@@ -60,7 +60,7 @@ async def test_an_approval_needs_another_person_on_the_same_digest_and_leaves_on
 
         self_vote = await vote(researcher, res, DIGEST)
         assert code(self_vote) == (403, "SELF_APPROVAL")
-        assert self_vote.json()["error"]["reason"] == "M05.SOD_VIOLATION"
+        assert self_vote.json()["error"]["reason"] == "SOD_VIOLATION"
         assert code(await vote(pm, manager, OTHER)) == (409, "RECEIPT_STALE")
         approved = await vote(pm, manager, DIGEST)
         assert approved.status_code == 200, approved.text
@@ -128,100 +128,6 @@ async def test_an_approval_needs_another_person_on_the_same_digest_and_leaves_on
     ]
 
 
-async def test_an_independent_review_is_voted_only_by_its_assigned_reviewer_without_a_conflict(
-    harness: Harness,
-) -> None:
-    from tests.helpers.research import ready_project, start_run
-
-    async with (
-        harness.client() as pm,
-        harness.client() as res,
-        harness.client() as a,
-        harness.client() as b,
-    ):
-        manager = await login(harness, pm, uid="pm", email="pm@example.com")
-        author = await login(harness, res, uid="res", email="res@example.com")
-        rev_a = await login(harness, a, uid="ra", email="ra@example.com")
-        rev_b = await login(harness, b, uid="rb", email="rb@example.com")
-        project, version = await ready_project(pm, manager)
-        pid = project["id"]
-        await add_member(pm, manager, pid, "res@example.com", "researcher")
-        await add_member(pm, manager, pid, "ra@example.com", "reviewer")
-        await add_member(pm, manager, pid, "rb@example.com", "reviewer")
-        run = (await start_run(res, author, pid, version["id"])).json()["data"]
-        url = f"{PROJECTS}/{pid}/runs/{run['id']}/review-assignments"
-        pm_headers = mutation_headers(manager["csrf_token"])
-
-        def assign(session):
-            return pm.post(
-                url, json={"reviewer_user_id": session["user"]["id"]}, headers=pm_headers
-            )
-
-        def vote(client, session, request_id, digest):
-            return client.post(
-                f"{PROJECTS}/{pid}/approvals/{request_id}/votes",
-                json={"outcome": "approve", "subject_digest": digest, "version": 1},
-                headers=mutation_headers(session["csrf_token"]),
-            )
-
-        refused = await assign(author)
-        assert code(refused) == (403, "SELF_APPROVAL")
-        assert refused.json()["error"]["reason"] == "M05.SOD_VIOLATION"
-
-        first = (await assign(rev_a)).json()["data"]
-        mine = (await a.get("/api/v1/review-assignments")).json()["data"]
-        assert [(m["id"], m["state"]) for m in mine] == [(first["id"], "assigned")]
-        assert (await b.get("/api/v1/review-assignments")).json()["data"] == []
-        request_id, digest = first["approval_request_id"], first["subject_digest"]
-        assert code(await vote(b, rev_b, request_id, digest)) == (403, "FORBIDDEN")
-        assert code(await vote(a, rev_a, request_id, OTHER)) == (409, "RECEIPT_STALE")
-
-        conflict = await a.post(
-            f"{url}/{first['id']}/conflict",
-            json={"reason": "I co-wrote the study"},
-            headers=mutation_headers(rev_a["csrf_token"]),
-        )
-        assert conflict.json()["data"]["state"] == "withdrawn"
-        assert code(await assign(rev_a)) == (403, "FORBIDDEN")
-
-        # A Reviewer sees only the runs they were asked to review.
-        run_url = f"{PROJECTS}/{pid}/runs/{run['id']}"
-        assert code(await b.get(run_url)) == (404, "NOT_FOUND")
-        # A withdrawn reviewer reads the run no more, alone or in the list.
-        assert code(await a.get(run_url)) == (404, "NOT_FOUND")
-        assert (await a.get(f"{PROJECTS}/{pid}/runs")).json()["data"] == []
-        assert (await b.get(f"{PROJECTS}/{pid}/runs")).json()["data"] == []
-        assert (await pm.get(run_url)).status_code == 200  # positive control
-        from uuid import UUID
-
-        from management.notifications.service import notify_project_members
-
-        async def finished_notice():
-            async with harness.factory() as db:
-                await notify_project_members(db, UUID(pid), "run_finished", run_id=UUID(run["id"]))
-                await db.commit()
-
-        async def run_notices(client):
-            listed = (await client.get("/api/v1/notifications")).json()["data"]
-            return [n["kind"] for n in listed if n["run_id"] == run["id"]]
-
-        await finished_notice()
-        assert await run_notices(b) == []
-        assert "run_finished" in await run_notices(pm)  # positive control
-        second = (await assign(rev_b)).json()["data"]
-        await finished_notice()
-        assert "run_finished" in await run_notices(b)
-        assert (await b.get(run_url)).status_code == 200
-        assert [r["id"] for r in (await b.get(f"{PROJECTS}/{pid}/runs")).json()["data"]] == [
-            run["id"]
-        ]
-        approved = await vote(b, rev_b, second["approval_request_id"], second["subject_digest"])
-        assert approved.status_code == 200, approved.text
-        assert approved.json()["data"]["state"] == "approved"
-        closed = (await b.get("/api/v1/review-assignments")).json()["data"]
-        assert [(c["id"], c["state"]) for c in closed] == [(second["id"], "closed")]
-
-
 async def test_a_vote_needs_a_sign_in_or_a_fresh_code_from_the_last_five_minutes(
     harness: Harness,
 ) -> None:
@@ -259,7 +165,7 @@ async def test_a_vote_needs_a_sign_in_or_a_fresh_code_from_the_last_five_minutes
 
         stale = await pm.post(url, json=body, headers=headers)
         assert code(stale) == (403, "REAUTH_REQUIRED")
-        assert stale.json()["error"]["reason"] == "M01.REAUTH_REQUIRED"
+        assert stale.json()["error"]["reason"] == "REAUTH_REQUIRED"
         async with harness.factory() as db:
             assert (await db.scalars(select(ApprovalVote))).all() == []
 

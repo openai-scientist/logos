@@ -13,8 +13,8 @@ def _front(path):
     return dict(re.findall(r"^(\w+):\s*(.+)$", head, re.M))
 
 
-def test_there_are_skills():
-    assert len(FILES) >= 6
+def test_the_folder_of_skills_is_not_empty():
+    assert FILES  # else the next test has no case and passes unseen
 
 
 @pytest.mark.parametrize("path", FILES, ids=lambda p: p.stem)

@@ -3,7 +3,7 @@
 import ast
 import math
 
-from logos_design.model import Config, Decisions, Protocol
+from logos_design.model import Config, Decisions, OwnMethod, Protocol
 from logos_design.problems import Problem
 from logos_design.standard import Arm, Standard
 
@@ -40,25 +40,84 @@ def names(protocol: Protocol) -> set[str]:
     return {name for c in protocol.matrix for name in config_methods(c)}
 
 
+#: names that reach a file, another module or the caller's own names
+OUTSIDE = ("open", "eval", "exec", "compile", "__import__", "globals", "locals", "input")
+#: the question types whose number an ``estimator`` can give
+ESTIMATED = ("compare_groups", "describe")
+
+
+def estimator(decisions: Decisions) -> OwnMethod | None:
+    """The estimator written for this study, which the main analysis uses in place of the
+    platform's own."""
+    return next((m for m in estimators(decisions) if not m.beside), None)
+
+
+def estimators(decisions: Decisions) -> list[OwnMethod]:
+    return [m for m in decisions.own_methods if m.kind == "estimator"]
+
+
+def beside(decisions: Decisions) -> list[OwnMethod]:
+    """The other ways to the same number, run beside the main one and read by the same rule."""
+    return [m for m in estimators(decisions) if m.beside]
+
+
+def rehearsed(protocol: Protocol) -> bool | None:
+    """Whether the dry run tried the methods written for this study; None when there is none.
+    It runs every estimator, the main one and the ways beside it."""
+    if names(protocol) or estimators(protocol.decisions):
+        return bool(protocol.dry_run and protocol.dry_run.status == "passed")
+    return None  # one declared and used by no arm runs nowhere
+
+
+def sent(method: OwnMethod) -> dict:
+    """An estimator as the harness reads it."""
+    return {"id": method.id, "code": method.code, "columns": method.columns}
+
+
 def plan_problems(decisions: Decisions, qtype: str) -> list[Problem]:
-    """Reject declarations unsupported by the fitted-model protocol."""
+    """Reject declarations the question's analysis cannot use."""
     if not decisions.own_methods:
         return []
-    if qtype not in ("predict", "compare_methods"):
-        message = "Only prediction and method comparisons can fit declared methods."
+    written = estimators(decisions)
+    if written and qtype not in ESTIMATED:
+        message = "An estimator serves a comparison of groups or a description: declare a model."
+    elif sum(not m.beside for m in written) > 1:
+        message = "One estimator gives the main number: mark the others ``beside``."
+    elif found := [x for m in written for x in estimator_problems(m.code or "")]:
+        return found
+    elif len(written) == len(decisions.own_methods):
+        return []
+    elif qtype not in ("predict", "compare_methods"):
+        message = (
+            "A comparison of groups fits no declared model or step: declare an estimator, whose "
+            "code gives the difference and its standard error."
+        )
     elif decisions.feature_sets and sum(m.kind == "model" for m in decisions.own_methods) > 1:
         message = "A comparison of feature sets must use the same single model on every set."
     else:
         return []
-    return [Problem(code="EX-ED-38", field="own_methods", message=message)]
+    return [Problem(code="OWN_METHOD_INVALID", field="own_methods", message=message)]
 
 
-def source_problems(tree: ast.Module) -> list[Problem]:
-    """Reject work outside a fold and external access in own-method source."""
+def estimator_problems(code: str) -> list[Problem]:
+    """Reject an estimator that is not one function ``estimate`` or reaches outside its rows."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError as error:
+        message = f"The estimator is not valid Python (line {error.lineno}: {error.msg})."
+        return [Problem(code="OWN_METHOD_INVALID", field="own_methods", message=message)]
+    if not any(isinstance(n, ast.FunctionDef) and n.name == "estimate" for n in tree.body):
+        message = "Define estimate(rows, y, group, adjust_for) and return (estimate, se, df)."
+        return [Problem(code="OWN_METHOD_INVALID", field="own_methods", message=message)]
+    return source_problems(tree, folds=False)
+
+
+def source_problems(tree: ast.Module, *, folds: bool = True) -> list[Problem]:
+    """Reject external access in own-method source and, with ``folds``, work outside a fold."""
     problems = []
 
     def external(name):
-        return name.startswith(("read_", "fetch_", "load_")) or name in {
+        return name in OUTSIDE or name.startswith(("read_", "fetch_", "load_")) or name in {
             "load",
             "save",
             "loadtxt",
@@ -76,8 +135,8 @@ def source_problems(tree: ast.Module) -> list[Problem]:
     def reject(node, what):
         problems.append(
             Problem(
-                code="EX-ED-38",
-                field="run_function",
+                code="OWN_METHOD_INVALID",
+                field="run_function" if folds else "own_methods",
                 message=f"Line {node.lineno}: {what}.",
             )
         )
@@ -93,7 +152,7 @@ def source_problems(tree: ast.Module) -> list[Problem]:
 
         def visit_Call(self, node):
             if isinstance(node.func, ast.Attribute):
-                if node.func.attr.startswith("fit") and not self.fitting:
+                if folds and node.func.attr.startswith("fit") and not self.fitting:
                     reject(node, "fit only within the pipeline's fold")
                 if external(node.func.attr):
                     reject(node, "the run function cannot read or write external files")
@@ -116,6 +175,7 @@ def source_problems(tree: ast.Module) -> list[Problem]:
                 "scipy",
                 "sklearn",
                 "imblearn",
+                "statsmodels",
                 "math",
                 "collections",
                 "random",
@@ -178,7 +238,9 @@ def twin_problems(protocol: Protocol, scores: dict | None) -> list[Problem]:
             message = "Performance on shuffled outcomes exceeded the chance tolerance."
         else:
             continue
-        problems.append(Problem(code="BR-ED-08", field=f"matrix.{config.id}", message=message))
+        problems.append(
+            Problem(code="SHUFFLED_OUTCOME_LEAK", field=f"matrix.{config.id}", message=message)
+        )
     return problems
 
 

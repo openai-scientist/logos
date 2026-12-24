@@ -23,9 +23,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
 from management.audit.service import record_audit
 from management.core.errors import APIError
+from management.core.heavy import PARQUET
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset, DatasetVersionResource
@@ -37,7 +37,8 @@ from management.datasets.schemas import DatasetPreview
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.projects.settings_service import effective_section
-from management.workspace import runs, skill_context
+from management.workspace import plain, runs, skill_context
+from management.workspace.access import open_workspace
 from management.workspace.data import critic, dossier, evidence, formulator, service
 from management.workspace.data.jobs import FINISHED, KNOWN, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
@@ -47,6 +48,7 @@ from management.workspace.data.tables import (
     cached_parent,
     workspace_table,
 )
+from management.workspace.exposure import study_columns
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads
 from management.workspace.run_scope import requested_run, selected_run_id
@@ -164,12 +166,7 @@ async def _data_workspace(
     write: bool,
     run_scoped: bool = True,
 ) -> Workspace:
-    project, _ = await require_project_access(db, principal, project_id, contribute=write)
-    if write:
-        ensure_writable_project(project)
-    row = await db.get(Workspace, workspace_id)
-    if row is None or row.project_id != project_id:
-        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    row = await open_workspace(db, principal, project_id, workspace_id, write=write)
     if row.kind != "data":
         raise APIError(409, "NOT_A_DATA_WORKSPACE", "This route is for a data Workspace")
     if run_scoped:
@@ -182,7 +179,7 @@ def _user(principal: Principal) -> Actor:
     return Actor("user", principal.user.id, None)
 
 
-def _by(principal: Principal) -> str:
+def _actor_id(principal: Principal) -> str:
     return str(principal.user.id)
 
 
@@ -324,6 +321,7 @@ async def submit_checks(
             unreadable=unreadable,
         ),
         _user(principal),
+        size=len(data) * (PARQUET if name == TABLE_NAME else 1),
     )
 
 
@@ -337,7 +335,7 @@ async def declare_outcome(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Declare the outcome column of the latest data version after the checks ran without one
-    (the same declaration ``checks`` makes), before the seal. Answers
+    (the same declaration ``checks`` makes), before or after the seal. Answers
     ``{dataset_version, outcome}``; 409 DATA_REFUSED when the column is not in the table or
     another outcome is already declared; 409 when there are no checks yet."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
@@ -528,22 +526,18 @@ async def decide_seal(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[JobItem]:
     """Seal the latest data version (once: another decision on the same content is refused) and
-    run the suite again, the outcome read on the exploration rows only. The seal needs a declared
-    outcome (``checks`` with ``outcome``, or ``outcome``): 409 OUTCOME_REQUIRED without one."""
+    run the suite again, the outcome read on the exploration rows only. With no outcome declared
+    yet the seal is made all the same and its result says so in ``notes``: the sealed rows are
+    kept apart, and what they can confirm waits for the outcome (``outcome``)."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     outcome = await _run(request, workspace, principal, service.declared_outcome)
-    if outcome is None:
-        raise APIError(
-            409,
-            "OUTCOME_REQUIRED",
-            "Choose the outcome column before sealing: the seal keeps part of its rows apart.",
-        )
-    # the outcome's distribution may already have been seen in the upload profile: say so
-    from management.workspace.data.pre_seal import note_pre_seal_view
+    if outcome is not None:
+        # the outcome's distribution may already have been seen in the upload profile: say so
+        from management.workspace.data.pre_seal import note_pre_seal_view
 
-    await note_pre_seal_view(request.app.state, db, workspace, str(outcome), principal.user.id)
-    await db.commit()
+        await note_pre_seal_view(request.app.state, db, workspace, str(outcome), principal.user.id)
+        await db.commit()
     return await _job(
         request,
         workspace,
@@ -615,7 +609,7 @@ async def restore_finding(
     history shows both opinions."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     return ok(
         await _run(
             request,
@@ -654,12 +648,81 @@ async def confirm_column(
     """The researcher confirms a column's role."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     made = await _run(
         request, workspace, principal, lambda r: service.confirm(r, column, body.role, by)
     )
     await service.mark_stale_after_role(request.app.state, workspace.id, made, made["stale"])
     return ok(made)
+
+
+class DocumentExtractAsk(BaseModel):
+    kind: Literal["column_meaning", "unit", "code", "timing", "sampling", "collection", "other"]
+    content: str = Field(min_length=1, max_length=4000)
+    quote: str = Field(min_length=1, max_length=4000)
+    columns: list[str] = []
+    role: str = ""
+    unit: str = ""
+    code: str = ""
+
+
+@router.post(
+    "/documents/{sha256}/extracts", status_code=201, response_model=ApiResponse[dict[str, Any]]
+)
+async def extract_from_document(
+    project_id: UUID,
+    workspace_id: UUID,
+    sha256: str,
+    body: DocumentExtractAsk,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher keeps one thing a source document says, quoting it word for word, as the
+    assistant's ``data_extract_from_document`` does: a ``column_meaning`` with its role goes
+    into the column dictionary as sourced. A quote not in the document is refused."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    by = _actor_id(principal)
+    asked = body.model_dump()
+    made = await _run(
+        request,
+        workspace,
+        principal,
+        lambda r: service.extract_from_document(
+            r, by, document_sha256=sha256, kind=asked["kind"], content=asked["content"],
+            quote=asked["quote"], columns=asked["columns"], role=asked["role"] or None,
+            unit=asked["unit"] or None, code=asked["code"] or None,
+        ),
+    )  # fmt: skip
+    if made["context"] is not None:
+        await service.mark_stale_after_context(
+            request.app.state, workspace.id, made["context"]["context"], made["context"]["replaced"]
+        )
+    return ok(made)
+
+
+class UnitUnknown(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/unit/unknown", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def declare_unit_unknown(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: UnitUnknown,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The researcher settles, with why, that what one row is cannot be established, as the
+    assistant's ``data_declare_unit_unknown`` does: the handoff carries that rows may repeat one
+    case."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
+    await db.commit()
+    return ok(
+        await _run(request, workspace, principal, lambda r: service.unit_unknown(r, body.reason))
+    )
 
 
 @router.post("/documents", response_model=ApiResponse[dict[str, Any]], status_code=201)
@@ -720,7 +783,7 @@ async def classify_finding(
     """A new version of the finding: an error, a signal, or still unknown, with why."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     return ok(
         await _run(
             request,
@@ -749,7 +812,7 @@ async def keep_finding_as_is(
     and a limitation of its columns that the handoff carries."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     return ok(
         await _run(
             request,
@@ -864,6 +927,15 @@ async def verify_version(
 class Decision(BaseModel):
     choice: Literal["assistant", "critic", "neither", "fixed"]
     reason: str = Field(min_length=1, max_length=4000)
+    needs: str = Field(
+        default="",
+        max_length=4000,
+        description=(
+            "With `critic`: what the repair takes beyond this stage (the sealed part, a later "
+            "stage's plan, new rows), or that you accept the finding as a limitation. The "
+            "finding then travels on the label as a limitation and no longer stops the handoff."
+        ),
+    )
 
 
 @router.post("/critique", status_code=202, response_model=ApiResponse[dict[str, Any]])
@@ -911,7 +983,8 @@ async def read_critic_review(
     if state is not None and state["state"] in ("running", "failed", "unavailable"):
         return ok(state)
     async with study_reads(request.app.state, workspace.id) as reads:
-        return ok(await critic.latest(reads, workspace))
+        found = await critic.latest(reads, workspace)
+        return ok(plain.say(found, columns=await study_columns(reads, workspace.project_id)))
 
 
 @router.post("/critique/disagreements/{index}/decision", response_model=ApiResponse[dict[str, Any]])
@@ -930,7 +1003,13 @@ async def decide_disagreement(
     await db.commit()
     return ok(
         await critic.resolve(
-            request.app.state, workspace, principal.user.id, index, body.choice, body.reason
+            request.app.state,
+            workspace,
+            principal.user.id,
+            index,
+            body.choice,
+            body.reason,
+            needs=body.needs,
         )
     )
 
@@ -1005,7 +1084,7 @@ async def read_job(
     return ok(JobItem(**state))
 
 
-# ---- phase 6: the picture story and the gate of the outcome --------------------------------------
+# ---- the picture story and the gate of the outcome --------------------------------------
 
 
 @router.get("/eda", response_model=ApiResponse[JobItem | None])
@@ -1110,7 +1189,7 @@ async def ask_formulator(
     return ok(answer)
 
 
-# ---- phase 8: the handoff --------------------------------------------------------------------
+# ---- the handoff --------------------------------------------------------------------
 
 
 @router.get("/handoff/questions", response_model=ApiResponse[list[dict[str, Any]]])
@@ -1141,7 +1220,7 @@ async def answer_timing(
     forbidden predictor. A later answer on the same column replaces this one."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     asked = body.model_dump()
     return ok(
         await _run(
@@ -1169,7 +1248,7 @@ async def create_purpose_view(
     not hold a forbidden column."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     asked = body.model_dump()
     return ok(
         await _run(request, workspace, principal, lambda r: service.purpose_view(r, by, **asked))
@@ -1308,7 +1387,7 @@ async def change_params(
     the bound of an integrity rule is refused."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     made = await _run(
         request,
         workspace,
@@ -1349,7 +1428,7 @@ async def correct_context(
     goes stale."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
-    by = _by(principal)
+    by = _actor_id(principal)
     made = await _run(
         request,
         workspace,
@@ -1373,8 +1452,7 @@ async def list_skills(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
     """The Skills the agents of this Workspace read, from the Skill Registry: the version each
-    reads (pinned once read), its hash, and ``upgrade`` when a newer version is offered. Empty
-    when they read none (the ablation ``LOGOS_AGENT_SKILLS=off``)."""
+    reads (pinned once read), its hash, and ``upgrade`` when a newer version is offered."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
     await db.commit()
     return ok(await skill_context.list_skills(request.app.state, workspace))
@@ -1420,6 +1498,10 @@ class FindingCard(BaseModel):
     numbers: dict[str, Any]
     readings: list[str] | None
     status: Literal["error", "signal", "unknown"]
+    attention: Literal["first", "look", "more"] = Field(
+        description="Where to show it: `first` likely wrong data, `look` strange but maybe real, "
+        "`more` good to know (fold it away, never drop it). The cards come in this order."
+    )
     status_basis: str
     explanation: Levels
     missing: dict[str, str] = Field(description="For each null field, why it is null.")

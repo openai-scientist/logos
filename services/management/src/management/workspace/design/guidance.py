@@ -23,7 +23,7 @@ async def for_review(
     turn_id = str(uuid4())
     actor = Actor("agent", context.user_id, f"{role}:{context.model}")
     source = await skill_source(context.app_state, workspace, actor, platform_only=True)
-    skill = await source.read("design-review", turn_id=turn_id) if source is not None else None
+    skill = None if source is None else await source.read("design-review", turn_id=turn_id)
     if skill is None:
         return ReviewGuidance(instructions, turn_id)
     return ReviewGuidance(

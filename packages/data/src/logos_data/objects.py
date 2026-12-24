@@ -216,6 +216,9 @@ class Run(Stored):
     output_sha256: str | None = None
     reads_outcome: bool = False
     sequence: int = Field(ge=0)
+    #: the agent's tool call that ran it, so the registry is matched to the calls by id (left
+    #: out when unknown, so a run recorded before keeps its id)
+    call_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="before")
     @classmethod
@@ -447,8 +450,8 @@ class ParamsChange(Stored):
 
 
 class Verification(Stored):
-    """Phase 7 on a clean version: the five conditions, each with whether it holds and why, the
-    rebuilt hash, the limitations and the label."""
+    """The verification of a clean version: the five conditions, each with whether it holds and why,
+    the rebuilt hash, the limitations and the label."""
 
     clean_version: str
     conditions: list[dict[str, Any]]
@@ -555,12 +558,14 @@ class Multiverse(Stored):
 
 class TimingAnswer(Stored):
     """The researcher's answer to "is this column known before the outcome?". A column known only
-    after the outcome is a forbidden predictor; the latest answer on a column is the one kept."""
+    after the outcome is a forbidden predictor; the latest answer on a column is the one kept.
+    ``sure``: false when the agent filled it in and nothing says when the value is written."""
 
     column: str
     known_before: bool
     reason: str
     by: str
+    sure: bool = True
 
 
 class PurposeView(Stored):

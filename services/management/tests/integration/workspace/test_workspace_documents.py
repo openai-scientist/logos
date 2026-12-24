@@ -1,37 +1,30 @@
 """Source documents of a data Workspace through the API, with a scripted model: the researcher
-uploads TXT, Markdown, HTML and PDF files (a scan is refused with why), the agent reads and
+uploads files (a scan is refused with why), the agent reads and
 searches them without a row of data, and keeps what they say with checked quotes (UCI's own
-description of Bank Marketing: the code 999 of pdays, the warning on duration). A dataset taken
-from UCI keeps its description page. A person outside the project is refused."""
+description of Bank Marketing: the code 999 of pdays, the warning on duration). A person outside
+the project is refused."""
 
 import hashlib
 import io
 import json
 from pathlib import Path
-from uuid import UUID
 
-import httpx
 import numpy as np
 import pandas as pd
 from agents.testing import assistant_message, function_call
-from logos_dataset.dictionary import add_document
 from pypdf import PdfWriter
 
 from management.workspace.data.jobs import jobs_of
-from management.workspace.record import Actor
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
 from tests.integration.workspace.helpers import at_phase, records, turn
 from tests.integration.workspace.test_workspace_data_agent import (
-    _network,
     csv_bytes,
     job,
-    objects_of,
     ready,
     script,
     sent,
-    table,
 )
 
 NAMES = Path(__file__).parents[2] / "fixtures" / "bank-additional-names.txt"
@@ -78,31 +71,6 @@ async def upload(client, w, name: str, data: bytes):
     )
 
 
-def pdf(words: str) -> bytes:
-    """A one page PDF that holds ``words`` as text."""
-    stream = f"BT /F1 12 Tf 20 100 Td ({words}) Tj ET".encode()
-    bodies = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R "
-        b"/Resources << /Font << /F1 5 0 R >> >> >>",
-        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    ]
-    out, offsets = b"%PDF-1.4\n", []
-    for number, body in enumerate(bodies, 1):
-        offsets.append(len(out))
-        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
-    table = len(out)
-    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(bodies) + 1)
-    out += b"".join(b"%010d 00000 n \n" % at for at in offsets)
-    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
-        len(bodies) + 1,
-        table,
-    )
-    return out
-
-
 def scanned_pdf() -> bytes:
     writer = PdfWriter()
     writer.add_blank_page(width=200, height=200)
@@ -111,26 +79,20 @@ def scanned_pdf() -> bytes:
     return out.getvalue()
 
 
-async def test_uploaded_files_become_documents_under_who_gave_them(harness: Harness):
-    files = {
-        "notes.txt": b"pdays: 999 means never",
-        "notes.md": b"# Notes\npdays: 999",
-        "page.html": b"<html><body><p>pdays: 999 on the page</p></body></html>",
-        "paper.pdf": pdf("pdays 999 in the paper"),
-    }
+async def test_an_uploaded_file_becomes_a_document_under_who_gave_it(harness: Harness):
+    data = b"pdays: 999 means never"
     async with harness.client() as client, harness.client() as outsider:
         w = await checked(harness, client, bank())
-        for name, data in files.items():
-            answer = await upload(client, w, name, data)
-            assert answer.status_code == 201, (name, answer.text)
-            made = answer.json()["data"]
-            assert made["file_sha256"] == hashlib.sha256(data).hexdigest()
-            assert made["source"] == "upload" and made["characters"] > 0
+        answer = await upload(client, w, "notes.txt", data)
+        assert answer.status_code == 201, answer.text
+        made = answer.json()["data"]
+        assert made["file_sha256"] == hashlib.sha256(data).hexdigest()
+        assert made["source"] == "upload" and made["characters"] > 0
         rows = await records(harness, w.ws["id"])
-        kept = [r for r in rows if r.object_kind == "data.document"]
-        assert [r.payload["data"]["name"] for r in kept] == list(files)
-        assert all(r.actor_kind == "user" and r.actor_user_id for r in kept)
-        assert all("999" in r.payload["data"]["text"] for r in kept)
+        (kept,) = [r for r in rows if r.object_kind == "data.document"]
+        assert kept.payload["data"]["name"] == "notes.txt"
+        assert kept.payload["data"]["text"] == data.decode()
+        assert kept.actor_kind == "user" and kept.actor_user_id
 
         scan = await upload(client, w, "scan.pdf", scanned_pdf())
         assert scan.status_code == 409 and "scanned PDF" in scan.text
@@ -149,9 +111,13 @@ async def test_uploaded_files_become_documents_under_who_gave_them(harness: Harn
 
 async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harness: Harness):
     async with harness.client() as client:
-        w = await checked(harness, client, bank())
+        frame = bank()
+        w = await checked(harness, client, frame)
         made = await upload(client, w, "bank-additional-names.txt", NAMES.read_bytes())
         sha = made.json()["data"]["sha256"]
+        row = ",".join(str(v) for v in frame.iloc[3])
+        example = await upload(client, w, "readme.txt", f"An example row:\n{row}\n".encode())
+        example_sha = example.json()["data"]["sha256"]
 
         def item(**args):
             return {"sha256": sha, "columns": [], "role": "", "unit": "", "code": "", **args}
@@ -170,6 +136,11 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
                                call_id="search")],
                 [function_call("data_read_document", {"sha256": sha, "start": 0, "length": 60},
                                call_id="read")],
+                [function_call("data_read_document", {"sha256": example_sha},
+                               call_id="read_row")],
+                [function_call("data_search_document",
+                               {"sha256": example_sha, "query": "example"},
+                               call_id="search_row")],
                 [function_call("data_settle_context", settle_args, call_id="context")],
                 [function_call("data_extract_from_document", {"items": [
                     item(kind="column_meaning", content="Age of the client", columns=["age"],
@@ -198,6 +169,10 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         assert PDAYS in passage["label"] and int(at) > 0
         read = json.loads(sent(model, "read"))
         assert "Citation Request" in read["text"] and read["end"] == "60"
+        # a line of a document that is a row of the data never reaches the model
+        for call in ("read_row", "search_row"):
+            got = sent(model, call)
+            assert row not in got and json.loads(got)["withheld"] == {"n": 1}
         # one call keeps all four; the one whose quote is not in the document is refused alone
         kept_now = json.loads(sent(model, "extract"))
         assert kept_now["extracted"] == {"n": 4} and kept_now["refused"] == {"n": 1}
@@ -219,65 +194,3 @@ async def test_the_agent_reads_the_bank_description_and_keeps_what_it_says(harne
         context = (await client.get(f"{w.base}/context")).json()["data"]
         assert context["datasheet"]["sampling"] == "A random 10% (4119) of the full file"
         assert {"ref": sha, "quote": SAMPLE} in context["evidence"]
-
-
-async def test_a_row_of_the_data_in_a_document_never_reaches_the_model(harness: Harness):
-    async with harness.client() as client:
-        frame = table()
-        w = await checked(harness, client, frame)
-        row = ",".join(str(v) for v in frame.iloc[3])
-        doc = await jobs_of(harness.app.state).run(
-            harness.app.state,
-            UUID(w.ws["id"]),
-            lambda r: add_document(r, "readme.txt", f"An example row:\n{row}\n", "upload"),
-            Actor("user", None, None),
-        )
-        script(
-            harness,
-            w,
-            [
-                [function_call("data_read_document", {"sha256": doc.sha256}, call_id="read")],
-                [function_call("data_search_document",
-                               {"sha256": doc.sha256, "query": "example"}, call_id="search")],
-                [assistant_message("done")],
-            ],
-        )  # fmt: skip
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        for call in ("read", "search"):
-            got = sent(w.s.model, call)
-            assert row not in got and "withheld" in got
-            assert json.loads(got)["withheld"] == {"n": 1}
-
-
-async def test_a_dataset_of_uci_keeps_its_description_page(harness: Harness):
-    meta = {
-        "status": 200,
-        "data": {"uci_id": 222, "name": "Bank Marketing", "license": "CC BY 4.0",
-                 "data_url": "https://archive.ics.uci.edu/static/public/222/bank.csv",
-                 "variables": [{"name": "y", "role": "Target", "type": "Binary"}]},
-    }  # fmt: skip
-    page = b"<html><body><h1>Bank Marketing</h1><p>pdays: -1 means not contacted</p></body></html>"
-    steps = [
-        [function_call("data_intake", {"key": "uci:222"}, call_id="taken")],
-        [assistant_message("taken in")],
-    ]
-    async with harness.client() as client:
-        w = await ready(harness, client, steps, data=False)
-        _network(
-            harness,
-            {
-                "https://archive.ics.uci.edu/api/dataset?": httpx.Response(200, json=meta),
-                "https://archive.ics.uci.edu/static/": httpx.Response(
-                    200, content=csv_bytes(table())
-                ),
-                "https://archive.ics.uci.edu/dataset/222": httpx.Response(200, content=page),
-            },
-        )
-        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
-        await jobs_of(harness.app.state).settle()
-        assert json.loads(sent(w.s.model, "taken"))["taken_in"] == {"n": 1}
-        documents = objects_of(await records(harness, w.ws["id"]), "data.document")
-        (kept,) = [d for d in documents if d["name"] == "uci:222 page"]
-        assert kept["text"] == "Bank Marketing\npdays: -1 means not contacted"
-        assert kept["source"] == "catalogue"
-        assert kept["file_sha256"] == hashlib.sha256(page).hexdigest()

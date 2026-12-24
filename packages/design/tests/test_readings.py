@@ -6,12 +6,12 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from fixtures import gpa_data
+from fixtures import bank_data, bank_decisions, bank_question, gpa_data
 from test_inputs import AGG, gpa_input
 
 from logos_design import fill
 from logos_design.check import content_hash, plan_hash
-from logos_design.export import document, latex
+from logos_design.export import document
 from logos_design.fill import readings_of
 from logos_design.inputs import DesignInput, prefilled, question_of, tightened
 
@@ -51,9 +51,29 @@ def test_each_result_of_the_rule_has_its_reading_and_the_predicted_side_fits():
     assert by["inconclusive"].hypothesis == "not_settled"
     assert "0.15" in by["better_meaningful"].when
     assert "Working more than 15 h" in by["worse"].say
+    # of groups a side is higher or lower: more deaths are not "better" (bench 1222-181941-93d6)
+    assert "is lower than" in by["worse"].say and by["worse"].conclusion == "Lower"
+    said = " ".join([p.analysis.rule.text, *(r.say + r.conclusion + r.when for r in by.values())])
+    assert "better" not in said.lower() and "worse" not in said.lower()
     # what qualifies every reading: the refutation the hypothesis stage named, the rivals left open
     assert "±0.15" in by["falsified"].say
     assert by["rivals_open"].hypothesis == "qualifies"
+
+
+def test_a_model_predicted_to_score_lower_is_not_read_as_predicted_better():
+    """predicted-side-flipped-at-lock: "AP model minus baseline" predicted below 0."""
+
+    def fits(direction, metric="average_precision"):
+        question = bank_question(question_type="predict", hypothesis={"direction": direction})
+        decisions = bank_decisions(arms=[], primary_metric=metric)
+        return {r.id: r.hypothesis for r in fill(question, bank_data(), decisions)
+                .protocol.readings}  # fmt: skip
+
+    lower, higher = fits("decrease"), fits("increase")
+    assert (lower["worse"], lower["better_meaningful"]) == ("fits", "against")
+    assert (higher["worse"], higher["better_meaningful"]) == ("against", "fits")
+    # where less is better, a lower score is the better side
+    assert fits("decrease", "brier")["better_meaningful"] == "fits"
 
 
 def test_an_exploration_reads_every_result_as_a_lead():
@@ -66,6 +86,13 @@ def test_a_hypothesis_of_no_difference_is_supported_only_by_equivalence():
     p = _filled(gpa_input(direction="no_difference")).protocol
     by = {r.id: r.hypothesis for r in p.readings}
     assert by["equivalent"] == "fits" and by["better_meaningful"] == "against"
+
+
+def test_a_difference_predicted_short_of_the_size_that_matters_is_read_on_that_size():
+    by = {r.id: r for r in _filled(gpa_input(direction="below_size")).protocol.readings}
+    assert by["one_side_fits"].hypothesis == "fits" and "below 0.15" in by["one_side_fits"].when
+    assert by["equivalent"].hypothesis == by["worse"].hypothesis == "fits"
+    assert by["better_meaningful"].hypothesis == "against"
 
 
 def test_the_figures_follow_the_question_and_the_checks_kept():
@@ -82,6 +109,8 @@ def test_a_single_hypothesis_has_no_family():
 
 def test_two_primary_hypotheses_share_the_level_by_holm_at_confirmation():
     p = _filled(_two()).protocol
+    admin = {"title": "H1", "version": 1, "status": "draft", "lock_hash": None, "history": []}
+    assert "family" in {section["id"] for section in document(p, admin)["sections"]}
     assert p.family is not None and p.family.primary == 2
     assert p.family.combine == "holm" and p.family.combine_set_by == "standard"
     assert p.family.alpha == 0.025
@@ -128,20 +157,6 @@ def test_the_readings_follow_a_new_diagnosis():
     low = p.diagnosis.model_copy(update={"adequate": False, "power_at_sesoi": 0.42})
     again = readings_of(p.model_copy(update={"diagnosis": low}))
     assert any(r.id == "low_power" and "42%" in r.say for r in again)
-
-
-def test_the_plan_document_prints_the_readings_the_figures_and_the_family():
-    p = _filled(_two()).protocol
-    admin = {"title": "H1", "version": 1, "status": "draft", "lock_hash": None, "history": []}
-    ids = [s["id"] for s in document(p, admin)["sections"]]
-    assert {"readings", "figures", "family"} <= set(ids)
-
-
-def test_the_latex_prints_the_new_sections():
-    p = _filled(_two()).protocol
-    admin = {"title": "H1", "version": 1, "status": "draft", "lock_hash": None, "history": []}
-    text = latex(p, admin)
-    assert "How each result will be read" in text and "Figures the report will show" in text
 
 
 def test_a_hypothesis_of_a_family_says_so_in_its_analysis():

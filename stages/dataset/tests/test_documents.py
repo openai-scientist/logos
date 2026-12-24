@@ -21,7 +21,7 @@ from logos_dataset.dictionary import (
     read_passage,
     search_document,
 )
-from tests.bank_like import checked_bank
+from tests.bank_like import checked_bank, copy_of
 
 TEXT = (
     "Attribute information.\n"
@@ -72,10 +72,7 @@ def bank(tmp_path_factory):
 
 def _work(bank):
     record, version = bank
-    copy = type(record)()
-    copy.lines = list(record.lines)
-    copy.raws = dict(record.raws)
-    copy.tier1 = dict(record.tier1)
+    copy = copy_of(record)
     return copy, Cleaning(copy, version)
 
 
@@ -96,7 +93,6 @@ def test_the_text_of_each_kind_of_file():
         ("scan.pdf", scanned_pdf(), "scanned PDF"),
         ("broken.pdf", b"not a pdf", "could not be read"),
         ("empty.txt", b"  \n", "no text"),
-        ("table.xlsx", b"x", "a document is one of"),
     ],
 )
 def test_a_file_without_text_is_refused_with_why(name, data, why):

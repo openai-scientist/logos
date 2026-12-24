@@ -21,6 +21,11 @@ def test_a_code_is_fixed_only_when_no_row_holds_it():
     assert recheck(pd.DataFrame({"other": [999]}), code) == 0
 
 
+def test_a_unit_the_agent_recorded_without_its_bound_is_not_counted():
+    # a live study recorded one, and verify stopped at it
+    assert recheck(pd.DataFrame({"price": [5.0, 500.0]}), _finding("unit_scale", ["price"])) is None
+
+
 def test_a_missing_word_is_counted_after_strip_and_case():
     word = _finding("missing_word", ["job"], words=["unknown"])
     assert recheck(pd.DataFrame({"job": ["admin", " Unknown ", "unknown"]}), word) == 2

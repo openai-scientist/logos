@@ -33,9 +33,12 @@ def pairs(protocol: Protocol) -> list[tuple[str, str]]:
     sets = [c for c in matrix if c.columns]
     if sets:
         # nested sets of columns: each against the one before it, the smallest against the
-        # constant baseline
+        # constant baseline, and the largest too when the hypothesis is about it
         chain = [c for c in matrix if c.role == "baseline"][:1] + sets
-        return [(b.id, a.id) for a, b in zip(chain, chain[1:], strict=False)]
+        found = [(b.id, a.id) for a, b in zip(chain, chain[1:], strict=False)]
+        if protocol.decisions.full_against_baseline and len(sets) > 1:
+            found.append((chain[-1].id, chain[0].id))
+        return found
     if qtype == "compare_methods":
         arms = list(dict.fromkeys(protocol.decisions.arms))
         armed = [c for c in matrix if c.arm in arms]

@@ -31,14 +31,13 @@ Verification = Literal[
     "verified", "not_contradicted", "checking", "unchecked", "contradicted", "decided"
 ]
 TYPES: tuple[str, ...] = Type.__args__  # type: ignore[attr-defined]
-VERIFICATIONS: tuple[str, ...] = Verification.__args__  # type: ignore[attr-defined]
 
 
 class Entry(BaseModel):
     """One thing the system tells the researcher, with what backs it."""
 
     id: str = Field(description="The object or record it is: open it to see everything.")
-    claim: str = Field(description="What is claimed, in the researcher's language.")
+    claim: str = Field(description="What is claimed.")
     type: Type
     source: dict[str, Any] = Field(description="Where it comes from: `kind` and its references.")
     method: str | None = Field(default=None, description="How it was computed or concluded.")

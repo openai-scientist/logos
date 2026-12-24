@@ -11,7 +11,7 @@ from logos_data.phase_plan import (
     Row,
     check,
     failed,
-    na,
+    not_applicable,
     passed,
     unknown,
 )
@@ -41,7 +41,7 @@ def _rows(x=NO, y=NO, z=NO, w=NO, c_applies=True, work=(), b_applies=True):
 
 
 def test_a_criterion_is_one_of_four_states_and_only_pass_or_na_is_met():
-    assert passed("ok").met and na("not here").met
+    assert passed("ok").met and not_applicable("not here").met
     assert not failed("no").met and not unknown("not known").met
     assert check(False, "y", "n", ids=["q1"]) == Criterion("fail", "n", {"ids": ["q1"]})
     with pytest.raises(ValueError, match="one of"):
@@ -105,7 +105,7 @@ def test_a_move_forward_waits_for_the_minimum_and_goes_to_the_next_phase_only():
     assert forward["back"] is False and forward["counts"] == {"n": 1} and forward["carried"] == []
     # a condition past the minimum left open is carried to the handoff as a limitation
     on = PLAN.change(PLAN.progress(_rows(x=passed("ok"), y=passed("ok")), "b"), "c")
-    assert on["carried"] == ["Second: z holds (fail: not yet)"]
+    assert on["carried"] == ["Second: z holds (not met: not yet)"]
     # a phase that does not apply is passed over
     over = PLAN.change(PLAN.progress(_rows(x=passed("ok"), b_applies=False), "a"), "c")
     assert over["to"] == "c"
@@ -118,10 +118,10 @@ def test_a_condition_met_after_going_back_is_no_longer_carried():
     ok = passed("ok")
     PLAN.move(record, PLAN.progress(_rows(x=ok), "a"), "b", by="ana", summary="a done")
     PLAN.move(record, PLAN.progress(_rows(x=ok, y=ok), "b"), "c", by="ana", summary="b done")
-    assert PLAN.carried(record) == ["Second: z holds (fail: not yet)"]
+    assert PLAN.carried(record) == ["Second: z holds (not met: not yet)"]
     PLAN.move(record, PLAN.progress(_rows(x=ok, y=ok), "c"), "b", by="ana", summary="back",
               reason="z")  # fmt: skip
-    assert PLAN.carried(record) == ["Second: z holds (fail: not yet)"]  # going back fixes nothing
+    assert PLAN.carried(record) == ["Second: z holds (not met: not yet)"]  # not fixed by it
     PLAN.move(record, PLAN.progress(_rows(x=ok, y=ok, z=ok), "b"), "c", by="ana", summary="z")
     assert PLAN.carried(record) == []
 
@@ -129,7 +129,7 @@ def test_a_condition_met_after_going_back_is_no_longer_carried():
 def test_going_back_is_always_allowed_and_carries_nothing():
     back = PLAN.change(PLAN.progress(_rows(), "c"), "a")
     assert back["back"] is True and back["carried"] == []
-    assert back["open"] == ["Third: w holds (fail: not yet)"]
+    assert back["open"] == ["Third: w holds (not met: not yet)"]
     with pytest.raises(ValueError, match="already"):
         PLAN.change(PLAN.progress(_rows(), "b"), "b")
 
@@ -150,25 +150,26 @@ def test_a_phase_that_does_not_apply_carries_nothing_and_shows_no_work():
 def test_the_agent_reads_the_phase_who_does_what_the_work_left_and_the_guide():
     work = [{"text": "do y", "tool": "tool_y", "ids": ["q1", "q2"]}]
     text = PLAN.now_text(PLAN.progress(_rows(work=work), "b"), open_before=["First: x holds"])
-    assert text.startswith(
-        "## Current phase: 2 of 3, Second (b), in_progress, decision blocked, minimum open: "
-        "finish it before the next phase"
-    )
-    assert "Why it matters: worth b" in text
-    assert "Who does what: code counts; you judges; the researcher decides." in text
-    assert "- Out B (open): holds b" in text and "- View (drawn by code): drawn" in text
-    assert "- fail (minimum): y holds (not yet); next: make y" in text
-    assert "- fail: z holds (not yet); next: make z" in text
-    assert "Work left in this phase (worked out by code):\n- do y [q1, q2] -> tool_y" in text
-    assert "Open from earlier phases: First: x holds" in text
-    assert "The phases, in order: 1. First (a, done), 2. Second (b, in_progress), 3. Third" in text
-    assert text.endswith(GUIDE)
+    lines = text.splitlines()
+    for said in ("Second (b)", "in_progress", "decision blocked", "minimum open"):
+        assert said in lines[0]  # where the study stands heads the text
+    for said in ("worth b", "counts", "judges", "decides", "First: x holds", GUIDE):
+        assert said in text
+    # each output and each open condition is there with its state and what to do next
+    (output,) = [line for line in lines if "Out B" in line]
+    assert "open" in output
+    (owed,) = [line for line in lines if "y holds" in line]
+    assert "fail (minimum)" in owed and "make y" in owed
+    (optional,) = [line for line in lines if "z holds" in line]
+    assert "minimum" not in optional and "make z" in optional
+    (left,) = [line for line in lines if "do y" in line]
+    assert "q1" in left and "q2" in left and "tool_y" in left
     # the work of the other phases is not shown: the agent works on the current one only
     other = PLAN.now_text(PLAN.progress(_rows(work=work), "a"))
     assert "do y" not in other
 
 
-def test_a_plan_that_allows_it_leaves_a_minimum_open_with_a_reason_never_an_integrity_one():
+def test_a_plan_that_allows_it_leaves_a_minimum_open_never_an_integrity_one():
     from dataclasses import replace
 
     lenient = replace(PLAN, open_with_reasons=True)
@@ -181,18 +182,20 @@ def test_a_plan_that_allows_it_leaves_a_minimum_open_with_a_reason_never_an_inte
     rows = _rows()
     rows["a"] = Row({"x": NO, "v": passed("ok")}, True)
     out = lenient.progress(rows, "a")
-    with pytest.raises(ValueError, match="reason for each condition.*x"):
-        lenient.change(out, "b")
+    # no reason given: the record's own words go with it, and nothing is refused
+    assert lenient.change(out, "b")["carried"] == ["First: x holds (left open: not yet)"]
     with pytest.raises(ValueError, match="minimum is open"):
         PLAN.change(PLAN.progress(_rows(), "a"), "b", {"x": "tried"})  # not in a strict plan
     moved = lenient.change(out, "b", {"x": "the source is closed"})
     assert moved["carried"] == ["First: x holds (left open: the source is closed)"]
     rows["a"] = Row({"x": NO, "v": NO}, True)
-    with pytest.raises(ValueError, match="integrity condition cannot be left open, so do its work on the current version first: v"):
+    refusal = "cannot be left open, so do its work on the current version first: v"
+    with pytest.raises(ValueError, match=refusal):
         lenient.change(lenient.progress(rows, "a"), "b", {"x": "a", "v": "b"})
 
 
-def test_a_plan_with_no_empty_leaves_no_phase_forward_until_it_added_something():
+def test_a_plan_with_no_empty_hands_on_that_a_phase_added_nothing():
+    """39 moves of 40 runs were refused for it, and nothing it protects is an integrity rule."""
     from dataclasses import replace
 
     from logos_data.objects import Constraint
@@ -200,16 +203,13 @@ def test_a_plan_with_no_empty_leaves_no_phase_forward_until_it_added_something()
 
     strict = replace(PLAN, no_empty=True)
     done = strict.progress(_rows(x=passed("ok")), "a")
-    with pytest.raises(ValueError, match="added nothing"):
-        strict.change(done, "b", added=[])
-    assert strict.change(done, "b", added=["decision-1"])["counts"]["added"] == 1
-    assert PLAN.change(done, "b", added=[])["to"] == "b"  # a plan without it is unchanged
+    said = strict.change(done, "b", added=[])
+    assert said["to"] == "b" and said["counts"]["added"] == 0
+    assert any("added nothing" in line for line in said["carried"])
+    held = strict.change(done, "b", added=["decision-1"])
+    assert held["counts"]["added"] == 1 and "added nothing" not in str(held["carried"])
+    assert "added nothing" not in str(PLAN.change(done, "b", added=[])["carried"])
     record = MemoryRecord()
-    with pytest.raises(ValueError, match="added nothing"):
-        strict.move(record, done, "b", by="person:a", summary="nothing")
     kept = record.append(Constraint(kind="kept", columns=["x"]))
     strict.move(record, done, "b", by="person:a", summary="kept x")
     assert strict.added(record) == [] and kept.id not in strict.added(record)
-    with pytest.raises(ValueError, match="added nothing"):  # the next phase starts empty
-        strict.change(strict.progress(_rows(x=passed("ok"), y=passed("ok")), "b"), "c",
-                      added=strict.added(record))  # fmt: skip

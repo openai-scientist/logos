@@ -102,7 +102,7 @@ async def advance(
             k: before.get(k)
             for k in (
                 "question", "parent_cell_id", "code", "output_variable", "dialog", "model_saw",
-                "chart_intent", "asked_with", "language",
+                "chart_intent", "asked_with",
             )
             if before.get(k) is not None
         }  # fmt: skip

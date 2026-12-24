@@ -10,8 +10,8 @@ reads past its last ``seq`` never misses one.
 import asyncio
 import hashlib
 import json
-from collections.abc import AsyncIterator, Iterable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -33,6 +33,8 @@ AUDIT_ACTION = "study_record.appended"
 CORE = "core"
 #: What joins a core id to the Workspace in an object id.
 MARK = "~"
+#: before the id of an object an earlier Workspace handed on
+INPUT = "input:"
 
 
 def object_id(core_id: str, workspace_id: UUID) -> str:
@@ -196,6 +198,21 @@ DOMAIN_PREFIXES = ("object.", "phase.", "input.", "ask.", "claim.", "run.")
 #: The request or agent turn a chain of records comes from, and the record that caused the next.
 CORRELATION: ContextVar[str | None] = ContextVar("study_correlation", default=None)
 CAUSATION: ContextVar[UUID | None] = ContextVar("study_causation", default=None)
+
+
+@contextmanager
+def caused_by(record_id: UUID | None) -> Iterator[None]:
+    """The records written inside name ``record_id`` as their cause: code that writes after an
+    agent's turn (what the turn found) links each record to that turn, or to the call that asked
+    for it. ``None`` keeps the cause already set."""
+    if record_id is None:
+        yield
+        return
+    token = CAUSATION.set(record_id)
+    try:
+        yield
+    finally:
+        CAUSATION.reset(token)
 
 
 class RecordMoved(Exception):

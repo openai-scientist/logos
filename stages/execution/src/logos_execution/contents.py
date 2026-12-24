@@ -11,6 +11,7 @@ Workspaces wrote, carried as written with the platform's ids taken out (``ids.Re
 - ``designs``: each locked plan in its parts: estimand, rule, choices and what was ruled out,
   variables, prepared readings, rivals, forks, diagnosis, sample size;
 - ``results``: each result read by its rule, with the plan's prepared sentence for its conclusion;
+- ``coverage``: planned runs, their recorded status, and the scope of the data they handled;
 - ``figures`` and ``tables``: each one the plan promised, with its rows, or why it has none;
 - ``promises``: everything the plan promised, delivered or not, with where or why;
 - ``explorations``: what was analysed beside the plan, counted by part and by time;
@@ -27,8 +28,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from logos_design.model import FigurePlan, Protocol, TablePlan
+from logos_design.reading import predicts
 from logos_design.standard import standard_of
 
+from logos_execution.answer import answers, kind_of
 from logos_execution.family import Reading
 from logos_execution.forks import ForkReading, variants
 from logos_execution.ids import Reader
@@ -89,15 +92,21 @@ class Work:
     drafts: dict[str, str] = field(default_factory=dict)
     #: every independent review, in order; a point has an ``id`` (``review_rounds``)
     reviews: list[dict[str, Any]] = field(default_factory=list)
+    review_basis: str | None = None
     #: what took up a review's point: ``{point, by: analysis | draft, ref}``
     answers: list[dict[str, Any]] = field(default_factory=list)
     #: each result set beside a paper: ``{member, paper, relation, why}``
     literature: list[dict[str, Any]] = field(default_factory=list)
     requests: list[dict[str, Any]] = field(default_factory=list)
+    #: the second rounds the researcher approved, by hypothesis
+    rounds: dict[str, dict[str, Any]] = field(default_factory=dict)
     not_computed: list[str] = field(default_factory=list)
-    #: the record's sequence number of the reading: an analysis after it saw the read results
-    read_at: int | None = None
+    #: the record's sequence number from which the assistant had seen a result of the runs (the
+    #: reading, or earlier a figure, table, estimate or prediction shown to it): an analysis after
+    #: it is not blind. Not ``trace.read_at``, which is when the family was read.
+    seen_at: int | None = None
     seal: dict[str, Any] | None = None
+    run_coverage: list[dict[str, Any]] = field(default_factory=list)
 
 
 class NotDelivered(Exception):  # noqa: N818 - a reason, not an error
@@ -336,7 +345,9 @@ def data_section(protocol: Protocol, sources: Sources, r: Reader) -> dict[str, A
                 "step": i,
                 "kind": s.get("kind"),
                 "columns": list(s.get("columns") or []),
-                "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"},
+                # a step written as code keeps its text beside its hash: the listed cleaning
+                # runs again from the package alone
+                "params": dict(s.get("params") or {}),
                 "reason": r.text(s.get("reason")),
                 "reviewed": s.get("reviewer") is not None,
                 "review_reason": r.text(s.get("review_reason")) or None,
@@ -462,6 +473,7 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         "variables": [x.model_dump(mode="json") for x in p.variables],
         "readings": [x.model_dump(mode="json") for x in p.readings],
         "rivals": [x.model_dump(mode="json") for x in p.rivals],
+        "received": [x.model_dump(mode="json") for x in p.received],
         "if_then": [x.model_dump(mode="json") for x in p.if_then],
         "forks": [x.model_dump(mode="json") for x in p.forks],
         "diagnosis": None
@@ -502,7 +514,10 @@ def results_section(work: Work) -> list[dict[str, Any]]:
     for x in work.readings:
         p = work.protocols[x.design]
         d = x.decision
-        said = next((g for g in p.readings if d is not None and g.id == d.conclusion), None)
+        read_as = None if d is None else d.conclusion
+        if d is not None and predicts(p.question, p.analysis.rule).startswith("short"):
+            read_as = {"yes": "one_side_fits", "no": "one_side_against"}.get(kind_of(x, p), read_as)
+        said = next((g for g in p.readings if g.id == read_as), None)
         item = next(
             (
                 i
@@ -532,6 +547,7 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "for_the_hypothesis": said.hypothesis if said else None,
                 "level": x.level,
                 "level_reasons": list(x.reasons),
+                "conditions": list(x.conditions),
                 "p": dict(d.p) if d else {},
                 "p_adjusted": dict(d.p_adjusted) if d else {},
                 "adjusted_by": d.adjusted_by if d else None,
@@ -549,6 +565,19 @@ def results_section(work: Work) -> list[dict[str, Any]]:
 
 
 # ---- the figures --------------------------------------------------------------------------------
+
+
+def answers_section(work: Work) -> list[dict[str, Any]]:
+    """What the study answers, one per hypothesis; none before the results are read."""
+    if not work.readings:
+        return []
+    values = {
+        f"{design}/{part}/{i.key}": list(i.evidence.values)
+        for (design, part), run in work.runs.items()
+        for i in run.result.items
+    }
+    found = answers(work.protocols, work.members, work.readings, values)
+    return [{**a, "round_two_approved": a["member"] in work.rounds} for a in found]
 
 
 def _references(p: Protocol) -> list[dict[str, Any]]:
@@ -679,6 +708,7 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
             "result": f.key,
             "kind": f.kind,
             "holds": f.holds,
+            "why": f.why,
         }
         if f.decision is not None:
             row |= {
@@ -1053,10 +1083,17 @@ def promises(work: Work, figures: list[dict], tables: list[dict]) -> list[dict[s
                     }
                 )
                 continue
-            done = any(
-                x["state"] == DELIVERED
-                for x in out
-                if x["kind"] == "fork" and x["design"] == design and x["id"] in rival_forks
+            own = f"rival:{i}"
+            # one with no fork is told apart by the main run: a model of the matrix, or a column
+            # it already holds equal
+            done = (
+                any(
+                    x["state"] == DELIVERED
+                    for x in out
+                    if x["kind"] == "fork" and x["design"] == design and x["id"] == own
+                )
+                if own in rival_forks
+                else any(d == design for (d, _) in work.runs)
             )
             out.append(
                 {
@@ -1091,6 +1128,9 @@ def review_rounds(work: Work) -> list[dict[str, Any]]:
     return [
         {
             **{k: x.get(k) for k in ("state", "stage", "model", "reason", "seq")},
+            "covers_current_work": x.get("state") == "done"
+            and work.review_basis is not None
+            and x.get("basis") == work.review_basis,
             "points": [
                 {
                     **{k: pt.get(k) for k in ("id", "on", "text", "evidence")},
@@ -1136,14 +1176,23 @@ def explorations(work: Work) -> dict[str, Any]:
                 "fork": a.get("fork"),
                 "purpose": a.get("purpose"),
                 "planned": bool(a.get("fork")),
-                "after_the_reading": work.read_at is not None
-                and (a.get("seq") or 0) > work.read_at,
+                # after the results were seen, or found by the platform to report their numbers
+                "after_the_reading": (
+                    work.seen_at is not None and (a.get("seq") or 0) > work.seen_at
+                )
+                or bool((a.get("independent_check") or {}).get("unmarked")),
                 "after_the_review": bool(reviewed) and (a.get("seq") or 0) > reviewed[0],
                 "items": (a.get("result") or {}).get("items") or [],
                 "tables": (a.get("result") or {}).get("tables") or [],
                 "notes": (a.get("result") or {}).get("notes") or None,
                 "failure": a.get("failure"),
                 "same_on_a_rerun": a.get("reproduced"),
+                # what the prelude saw at run time beside the reads of the runs' results
+                "locked_model_fitted": a.get("locked_model_fitted") or [],
+                "prelude": a.get("prelude"),
+                "findings": a.get("findings") or [],
+                # the platform's own check of its numbers against the frozen run
+                "independent_check": a.get("independent_check"),
                 "level": "exploration",
             }
         )
@@ -1191,7 +1240,10 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
                     "source": "diagnosis",
                     "member": member,
                     "kind": "too_weak_for_its_margin",
+                    "method": dg.method,
+                    "text": r.text(dg.note),
                     "power_at_the_margin": dg.power_at_sesoi,
+                    "power_at_the_margin_low": dg.power_at_sesoi_low,
                 }
             )
         size = p.sample_size
@@ -1246,7 +1298,9 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "question": question_section(sources, r),
         "data": data_section(first, sources, r),
         "designs": [design_section(d, work.members[d], p, r) for d, p in work.protocols.items()],
+        "answers": answers_section(work),
         "results": results_section(work),
+        "coverage": {"runs": work.run_coverage},
         "not_computed": list(work.not_computed),
         "figures": figures,
         "tables": tables,

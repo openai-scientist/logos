@@ -1,1 +1,1 @@
-"""The LOGOS benchmark: one package per level that is built."""
+"""The LOGOS benchmark: cases with a planted truth, a driver, a trace and a scorer."""

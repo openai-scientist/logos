@@ -16,7 +16,6 @@ def test_data_titles():
     "question, expected",
     [
         ("show me subscription by job", "Subscription by job"),
-        ("cho tôi xem   tỉ lệ đăng ký", "Tỉ lệ đăng ký"),
     ],
 )
 def test_fallback(question, expected):
@@ -43,13 +42,14 @@ async def test_model_failure_uses_fallback(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "question, response",
+    "response, title",
     [
-        ("Show jobs by subscription", "Subscription by Job"),
-        ("Tỉ lệ đăng ký theo nghề nghiệp?", "Tỉ lệ đăng ký theo nghề nghiệp"),
+        ('"Subscription by Job."', "Subscription by Job"),
+        ("Subscription " * 6, "Show jobs by subscription"),  # too long: the question stands
     ],
 )
-async def test_model_title_follows_question_language(monkeypatch, question, response):
+async def test_the_models_title_is_cleaned_and_a_long_one_is_dropped(monkeypatch, response, title):
+    question = "Show jobs by subscription"
     from types import SimpleNamespace
 
     class Factory:
@@ -74,7 +74,6 @@ async def test_model_title_follows_question_language(monkeypatch, question, resp
 
         async def post(self, url, **kwargs):
             assert question in kwargs["json"]["messages"][1]["content"]
-            assert "question's language" in kwargs["json"]["messages"][0]["content"]
             return SimpleNamespace(
                 raise_for_status=lambda: None,
                 json=lambda: {"choices": [{"message": {"content": response}}]},
@@ -85,4 +84,4 @@ async def test_model_title_follows_question_language(monkeypatch, question, resp
     state = SimpleNamespace(
         session_factory=Factory, settings=SimpleNamespace(explorer_timeout_seconds=1)
     )
-    assert await titles.generate(state, question, ["Bank"]) == response
+    assert await titles.generate(state, question, ["Bank"]) == title

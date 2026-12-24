@@ -15,7 +15,6 @@ from logos_agent import (
     AnswerNotOffered,
     CellDisclosure,
     MemoryRecord,
-    Mode,
     Option,
     Refused,
     Runtime,
@@ -24,7 +23,6 @@ from logos_agent import (
     tool,
 )
 
-ALL_MODES = [Mode.GUIDED, Mode.TOGETHER, Mode.AUTO]
 OPTIONS = [
     {"label": "yes", "consequence": "999 becomes missing", "recommended": True},
     {"label": "no", "consequence": "999 stays a number", "recommended": False},
@@ -47,7 +45,7 @@ def make_ask(got: list):
         asks=_check,
         waits=lambda a: a.get("kind") != "method",
         words=["response", "text"],
-        title="Hỏi bạn",
+        title="Ask you",
     )
     def ask(question: str, kind: str, options: list[Option]) -> dict:
         """Ask the researcher."""
@@ -60,14 +58,13 @@ def make_ask(got: list):
     return ask
 
 
-def runtime(model, tools, record, mode) -> Runtime:
+def runtime(model, tools, record) -> Runtime:
     return Runtime(
         model=model,
         tools=tools,
         instructions="ask",
         record=record,
         disclosure=CellDisclosure(),
-        mode=mode,
     )
 
 
@@ -75,26 +72,24 @@ def _args(**more) -> dict:
     return {"question": "Is 999 a code?", "kind": "fact", "options": OPTIONS, **more}
 
 
-@pytest.mark.parametrize("mode", ALL_MODES)
-async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_tool(mode):
+async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_tool():
     got: list = []
     model = ScriptedModel(
         [[function_call("ask", _args(), call_id="q1")], [assistant_message("thanks")]]
     )
     record = MemoryRecord()
-    waiting = await runtime(model, [make_ask(got)], record, mode).run("go")
+    waiting = await runtime(model, [make_ask(got)], record).run("go")
     assert got == [] and waiting.state is not None
     (asked,) = record.of_type("approval.requested")
     assert asked["options"] == OPTIONS and asked["kind"] == "fact"
     assert asked["question"] == "Is 999 a code?" and asked["responses"] == list(RESPONSES)
 
-    later = runtime(model, [make_ask(got)], record, mode)
+    later = runtime(model, [make_ask(got)], record)
     with pytest.raises(AnswerNotOffered):  # "choose" names an option the question has not
         await later.resume(waiting.state, answers={"q1": {"response": "choose", "text": "maybe"}})
     with pytest.raises(AnswerNotOffered):  # nobody hands a question to the system any more
         await later.resume(waiting.state, answers={"q1": {"response": "delegate"}})
-    # a response needs no prediction, in guided mode too
-    done = await runtime(model, [make_ask(got)], record, mode).resume(
+    done = await runtime(model, [make_ask(got)], record).resume(
         waiting.state, answers={"q1": {"response": "defer"}}
     )
     assert done.status == "done" and got == [{"response": "defer", "text": None}]
@@ -116,8 +111,18 @@ async def test_a_question_waits_shows_its_frame_and_its_response_reaches_the_too
         ({"response": "dont_know"}, None),
     ],
 )  # fmt: skip
-def test_the_five_responses_and_what_each_needs(given, made):
+def test_each_kind_of_response_and_what_it_needs(given, made):
     assert response_of(_args(), given) == made
+
+
+def test_several_options_are_taken_together_only_where_the_question_offers_it():
+    both = {"response": "choose", "text": "yes; no"}
+    assert response_of(_args(pick="several"), both) == both
+    assert response_of(_args(pick="several"), {**both, "text": "yes; maybe"}) is None
+    assert response_of(_args(), both) is None
+    odd = [{**OPTIONS[0], "label": x} for x in ("a; b", "c")]
+    taken = {"response": "choose", "text": "a; b; c"}
+    assert response_of(_args(pick="several", options=odd), taken) == taken
 
 
 async def test_a_value_question_without_a_recommended_option_is_refused_at_once():
@@ -127,7 +132,7 @@ async def test_a_value_question_without_a_recommended_option_is_refused_at_once(
         [[function_call("ask", args, call_id="q1")], [assistant_message("I will fix it")]]
     )
     record = MemoryRecord()
-    done = await runtime(model, [make_ask(got)], record, Mode.TOGETHER).run("go")
+    done = await runtime(model, [make_ask(got)], record).run("go")
     assert done.status == "done" and got == []
     assert record.of_type("approval.requested") == []
     sent = next(
@@ -145,7 +150,7 @@ async def test_a_question_that_does_not_wait_runs_at_once_and_the_turn_goes_on()
         [[function_call("ask", _args(kind="method"), call_id="m")], [assistant_message("went on")]]
     )
     record = MemoryRecord()
-    done = await runtime(model, [make_ask(got)], record, Mode.GUIDED).run("go")
+    done = await runtime(model, [make_ask(got)], record).run("go")
     assert done.status == "done" and got == [None]
     assert record.of_type("approval.requested") == []
 
@@ -163,7 +168,7 @@ async def test_a_turn_resumed_after_a_nudged_run_counts_every_model_call():
     record = MemoryRecord()
 
     def make() -> Runtime:
-        made = runtime(model, [make_ask(got)], record, Mode.AUTO)
+        made = runtime(model, [make_ask(got)], record)
         made.settle = lambda: next(nudges, None)
         return made
 
@@ -191,7 +196,7 @@ async def test_the_nudges_of_a_turn_are_counted_across_its_resumed_runs():
     record = MemoryRecord()
 
     def make() -> Runtime:
-        made = runtime(model, [make_ask(got)], record, Mode.AUTO)
+        made = runtime(model, [make_ask(got)], record)
         made.settle = lambda: nudged.append(1) or "go on"
         return made
 
@@ -200,3 +205,46 @@ async def test_the_nudges_of_a_turn_are_counted_across_its_resumed_runs():
         call = f"q{len(nudged) - 1}"
         outcome = await make().resume(outcome.state, answers={call: {"response": "defer"}})
     assert len(nudged) == SETTLE_NUDGES
+
+
+async def test_a_turn_that_ends_with_no_reply_is_asked_for_one():
+    """Bench run 1222-181941-93d6: three questions answered in the plan's notes, none in words."""
+    model = ScriptedModel([[assistant_message("")], [assistant_message("The rule is saved.")]])
+    outcome = await runtime(model, [make_ask([])], MemoryRecord()).run("Which rule is saved?")
+    assert outcome.output == "The rule is saved." and len(model.calls) == 2
+
+
+def test_the_research_words_on_a_card_are_explained_beside_it():
+    from logos_agent.glossary import terms_in
+
+    card = {"why": "The adjusted gap has a 95% interval of -80 to -14.", "options": ["Lock it"]}
+    assert {"adjusted", "interval", "lock"} == set(terms_in(card))
+    # the person's own columns and everyday words are not taken for research words
+    assert terms_in("Clock time and block, page_media: 12 stones sold for more.") == {}
+    assert terms_in({"rivals": ["Does a larger family size go with fewer cars?"]}) == {}
+
+
+async def test_a_card_and_a_message_pass_one_door_and_the_answer_still_names_its_option():
+    got: list = []
+    ends = [assistant_message("Done: a_code")]
+    asked = {"question": "Is a_code right?", "kind": "value", "why": "to know", "options": [
+        {"label": "Take a_code", "consequence": "Uses a_code", "recommended": True},
+        {"label": "Leave it", "consequence": "Nothing", "recommended": False},
+    ]}  # fmt: skip
+    model = ScriptedModel([[function_call("ask", asked, call_id="q")], ends])
+    record = MemoryRecord()
+
+    def make() -> Runtime:
+        made = runtime(model, [make_ask(got)], record)
+        made.plain = lambda shown: json.loads(json.dumps(shown).replace("a_code", "the words"))
+        return made
+
+    outcome = await make().run("go")
+    (card,) = record.of_type("approval.requested")
+    assert card["question"] == "Is the words right?"
+    assert card["options"][0]["label"] == "Take a_code"
+    assert card["options"][0]["consequence"] == "Uses the words"
+    await make().resume(outcome.state, answers={"q": {"response": "choose", "text": "Take a_code"}})
+    assert got[-1]["text"] == "Take a_code"
+    assert [e["text"] for e in record.of_type("message.done")] == ["Done: the words"]
+    assert "How you write for the researcher" in model.calls[0].system_instructions

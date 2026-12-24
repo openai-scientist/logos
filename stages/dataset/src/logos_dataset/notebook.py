@@ -18,7 +18,7 @@ from logos_dataset.cards import measured
 from logos_dataset.combine import Part, combine
 from logos_dataset.intake import build_intake
 from logos_dataset.rebuild import table_bytes, table_from_bytes
-from logos_dataset.steps import apply_step
+from logos_dataset.steps import STEP_WORDS, apply_step
 
 
 @dataclass
@@ -34,6 +34,11 @@ class Origin:
     raw_sha256: str
     details: dict[str, Any]
     refs: list[dict[str, Any]]
+    #: whether its Intake read decimal commas as numbers (an Intake recorded before kept them as
+    #: text): built again the same way
+    decimal_comma: bool = False
+    #: whether it read them in a column of whole numbers too (one recorded before did not)
+    int_decimal_comma: bool = False
 
 
 @dataclass
@@ -72,6 +77,8 @@ class FilePart:
     file_sha256: str
     kind: str
     output_sha256: str | None
+    decimal_comma: bool = False  # an intake: as ``Origin.decimal_comma``
+    int_decimal_comma: bool = False  # an intake: as ``Origin.int_decimal_comma``
 
 
 @dataclass
@@ -105,7 +112,14 @@ def recipe_entry(step: dict[str, Any]) -> dict[str, Any]:
 def part_table(part: FilePart, data: bytes) -> pd.DataFrame:
     """A part's table from its file, as the Platform read it."""
     if part.kind == "intake":
-        return table_from_bytes(build_intake(data, part.stored_name, header=True).table_bytes())
+        built = build_intake(
+            data,
+            part.stored_name,
+            header=True,
+            decimal_comma=part.decimal_comma,
+            int_decimal_comma=part.int_decimal_comma,
+        )
+        return table_from_bytes(built.table_bytes())
     return table_from_bytes(data)
 
 
@@ -116,7 +130,13 @@ def replay(
     ``parts``: the tables of ``study.parts``, in their order, combined with the table before
     the last stage (the revision's), as the line's table was."""
     # the Platform's Intake reads the first row as the header: built again the same way
-    intake = build_intake(data, study.origin.stored_name, header=True)
+    intake = build_intake(
+        data,
+        study.origin.stored_name,
+        header=True,
+        decimal_comma=study.origin.decimal_comma,
+        int_decimal_comma=study.origin.int_decimal_comma,
+    )
     frame = table_from_bytes(intake.table_bytes())
     hidden = study.hidden()
     for position, stage in enumerate(study.stages):
@@ -288,7 +308,8 @@ def _part_cells(study: Study) -> list[tuple[str, str]]:
             f"assert hashlib.sha256(data).hexdigest() == {p.file_sha256!r}, "
             f"'not the same file: {p.file_name}'",
             f"part = FilePart({p.role!r}, {p.label!r}, {p.key!r}, {p.file_name!r}, "
-            f"{p.stored_name!r}, {p.file_sha256!r}, {p.kind!r}, {p.output_sha256!r})",
+            f"{p.stored_name!r}, {p.file_sha256!r}, {p.kind!r}, {p.output_sha256!r}, "
+            f"decimal_comma={p.decimal_comma!r}, int_decimal_comma={p.int_decimal_comma!r})",
             "table = part_table(part, data)",
         ]
         if p.kind == "published":
@@ -308,9 +329,13 @@ def _part_cells(study: Study) -> list[tuple[str, str]]:
     ]
 
 
+def step_words(step: dict[str, Any]) -> str:
+    return STEP_WORDS.get(step["kind"], step["kind"])
+
+
 def _step_text(number: int, stage: Stage, step: dict[str, Any]) -> str:
     lines = [
-        f"### Step {number}: {step['kind']} on {', '.join(step['columns'])} ({stage.label})",
+        f"### Step {number}: {step_words(step)} in {', '.join(step['columns'])} ({stage.label})",
         "",
         f"- Why: {step['reason']}",
         f"- Who: {who_approved(step)}",
@@ -345,7 +370,8 @@ def _cells(study: Study) -> list[tuple[str, str]]:
             "from logos_dataset.steps import apply_step\n\n"
             f"raw = Path({o.file_name!r}).read_bytes()\n"
             f"assert hashlib.sha256(raw).hexdigest() == {o.raw_sha256!r}, 'not the same raw file'\n"
-            f"intake = build_intake(raw, {o.stored_name!r}, header=True)\n"
+            f"intake = build_intake(raw, {o.stored_name!r}, header=True, "
+            f"decimal_comma={o.decimal_comma!r}, int_decimal_comma={o.int_decimal_comma!r})\n"
             "df = table_from_bytes(intake.table_bytes())\n"
             f"OUTCOME = {study.outcome!r}\n"
             f"OUTCOMES = {study.hidden()!r}  # every outcome: no step sees one",

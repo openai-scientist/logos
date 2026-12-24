@@ -29,7 +29,7 @@ async def test_a_claim_the_data_lowered_before_the_pin_lowers_the_question(harne
     async with harness.client() as client:
         s = await study(harness, client)
         data = await workspace(client, s, kind="data", name="data")
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
         data_id, question_id = UUID(data["id"]), UUID(ws["id"])
         async with harness.factory() as db:
             await _lower(db, data_id, "the outcome was left to the system")
@@ -56,7 +56,7 @@ async def test_a_lowering_with_a_scope_does_not_lower_the_whole_question(harness
     async with harness.client() as client:
         s = await study(harness, client)
         data = await workspace(client, s, kind="data", name="data")
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
     data_id, question_id = UUID(data["id"]), UUID(ws["id"])
     async with harness.factory() as db:
         await _lower(db, data_id, "age is coarse", scope=["age"])

@@ -37,13 +37,13 @@ INSTRUCTIONS = (
     "help from the question and the state of the work: say where it fits in the phases and what "
     "it decides, show it on their own data or record, explain the idea at their level and ask "
     "them to predict before you show, look things up for them, or challenge a conclusion and "
-    "name its limits. Rest every fact on the record or the data you read with your tools and "
-    "cite it by its id; say so when you are not sure. You change nothing: you write no finding, "
-    "decision or step, put no question to the researcher on a card and answer none for them. "
-    "When they ask you to choose, say which option you lean to and why, and leave the choice to "
-    "them. When they want the work done, tell them in one line what to ask the agent at work. "
-    "Before you read the outcome, tell them that looking at it is logged and makes later "
-    "findings exploratory."
+    "name its limits. Rest every fact on the record or the data you read with your tools and name "
+    "the record it comes from; say so when you are not sure. You change nothing: you write no "
+    "finding, decision or step, put no question to the researcher on a card and answer none for "
+    "them. When they ask you to choose, say which option you lean to and why, and leave the choice "
+    "to them. When they want the work done, tell them in one line what to ask the agent at work. "
+    "Before you read the outcome, tell them that looking at it is logged and makes later findings "
+    "exploratory."
 )
 
 #: How much the tutor explains, by what the researcher set (``agent.explanation``).
@@ -178,9 +178,17 @@ def review_tool(context) -> ToolSpec:
     return read_review
 
 
-async def start(app_state, workspace: Workspace, session: AgentSession, user_id: UUID, text: str):
+async def start(
+    app_state,
+    workspace: Workspace,
+    session: AgentSession,
+    user_id: UUID,
+    text: str,
+    *,
+    said: str | None = None,
+):
     """Start a turn of the tutor on ``text`` in the background, within the project's budget. It
-    opens no Run: a question is not research work."""
+    opens no Run: a question is not research work. ``said``: the researcher's own words in it."""
     from management.workspace.turns import (
         ensure_turn_allowed,
         make_runtime,
@@ -199,8 +207,9 @@ async def start(app_state, workspace: Workspace, session: AgentSession, user_id:
             row.status = "idle"
         raise
     turns_of(app_state).start(
-        app_state, session.id, runtime, workspace.id, text=text, turn_id=session.turn_id, own=True
-    )
+        app_state, session.id, runtime, workspace.id, text=text, turn_id=session.turn_id, own=True,
+        said=said,
+    )  # fmt: skip
     return str(session.turn_id)
 
 

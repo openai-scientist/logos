@@ -26,8 +26,6 @@ from logos_data.quality import suppress_counts
 NINES = re.compile(r"^9+[78]?$")
 MAD_SCALE = 1.4826  # makes the median absolute deviation a standard deviation for normal data
 IQR_SCALE = 0.7413  # makes the interquartile range a standard deviation for normal data
-#: The default fewest rows read; ``logos_tables`` and the dataset stage read this name.
-NEAR_COPY_ROWS: int = Params.model_fields["near_copy_rows"].default
 
 
 def _numbers(series: pd.Series) -> pd.Series:
@@ -167,13 +165,6 @@ def suspect_codes(
     return found
 
 
-def holds_suspect_code(numbers: pd.Series, *, p: Params | None = None) -> bool:
-    """Whether a column's numbers hold a value ``suspect_codes`` would name, at the same floor."""
-    p = p or Params()
-    floor = max(p.min_code_rows, math.ceil(p.min_code_share * len(numbers)))
-    return any(_stranded(numbers, floor, side, p) for side in (1, -1))
-
-
 def _without_codes(series: pd.Series, codes: Sequence[float], p: Params) -> pd.Series:
     """The numbers of a column without its declared missing codes and its suspect codes."""
     numbers = _numbers(series)
@@ -185,7 +176,7 @@ def _without_codes(series: pd.Series, codes: Sequence[float], p: Params) -> pd.S
     return numbers
 
 
-def _far(numbers: pd.Series, distance: float) -> pd.Series:
+def _far_from_median(numbers: pd.Series, distance: float) -> pd.Series:
     """Which numbers lie more than ``distance`` robust spreads from the median."""
     spread = _spread(numbers)
     if spread <= 0:
@@ -193,27 +184,27 @@ def _far(numbers: pd.Series, distance: float) -> pd.Series:
     return (numbers - float(numbers.median())).abs() > distance * spread
 
 
+def _apart(numbers: pd.Series, p: Params) -> int:
+    """How many numbers stand apart from the rest: past Tukey's fence and across an empty stretch
+    at least as wide as the middle half of the column. A long tail goes on from the rest with no
+    such stretch, so a lopsided column of real values has none; a few rows in another unit, or a
+    code just past the largest value, do."""
+    ordered = np.sort(numbers.to_numpy(dtype=float))
+    first, third = np.quantile(ordered, [0.25, 0.75])
+    middle = third - first
+    if not middle > 0:
+        return 0
+    steps = np.diff(ordered) >= p.apart_stretch * middle
+    above = np.flatnonzero(steps & (ordered[1:] > third + p.apart_fence * middle))
+    below = np.flatnonzero(steps & (ordered[:-1] < first - p.apart_fence * middle))
+    return (len(ordered) - 1 - int(above[0]) if len(above) else 0) + (
+        int(below[-1]) + 1 if len(below) else 0
+    )
+
+
 def _declared_numbers(declared: Sequence[str]) -> list[float]:
     """The declared missing codes of a column that are numbers."""
     return [c for c in (_code_of(str(t)) for t in declared) if c is not None]
-
-
-def far_from_middle(
-    series: pd.Series,
-    distance: float,
-    declared: Sequence[str] = (),
-    *,
-    p: Params | None = None,
-) -> pd.Series:
-    """For each row of a column, whether ``extreme_values`` counts its value as far from the rest:
-    a number more than ``distance`` robust spreads from the median, the declared missing codes
-    (``declared``) and the suspect codes set aside. A column with too few filled rows to be judged
-    has no such row."""
-    p = p or Params()
-    numbers = _without_codes(series, _declared_numbers(declared), p)
-    if len(numbers) < p.near_copy_rows:
-        return pd.Series(False, index=series.index)
-    return _far(numbers, distance).reindex(series.index, fill_value=False)
 
 
 def extreme_values(
@@ -241,8 +232,9 @@ def extreme_values(
     coded scale, whose quartiles sit on a few steps, so it is never lopsided. A column with fewer
     than ``near_copy_rows`` filled rows is left alone. A declared
     missing code and a suspect code (``suspect_codes``) are set aside first, so that a code is
-    reported once. At most ``max_columns`` columns are read; ``n_beyond`` is None when it lies
-    between 1 and ``min_cell - 1``."""
+    reported once. ``n_apart`` counts the values an empty stretch parts from the rest (``_apart``).
+    At most ``max_columns`` columns are read; a count is None when it lies between 1 and
+    ``min_cell - 1``."""
     p = p or Params()
     found: list[dict[str, Any]] = []
     for column in list(numeric)[:max_columns]:
@@ -252,52 +244,25 @@ def extreme_values(
         if len(numbers) < p.near_copy_rows:
             continue
         median = float(numbers.median())
-        beyond = int(_far(numbers, distance).sum())
+        beyond = int(_far_from_median(numbers, distance).sum())
         q1, q3 = (float(q) for q in numbers.quantile([0.25, 0.75]))
         skew = (q3 + q1 - 2 * median) / (q3 - q1) if q3 > q1 else 0.0
         coded = numbers.nunique() <= ordinal_max_levels and bool((numbers == numbers.round()).all())
         lopsided = abs(skew) >= skew_max and not coded
-        if beyond == 0 and not lopsided:
+        apart = _apart(numbers, p)
+        if beyond == 0 and apart == 0 and not lopsided:
             continue
         found.append(
             {
                 "column": str(column),
                 "n_beyond": suppress_counts({"n": beyond}, min_cell)["n"],
+                "n_apart": suppress_counts({"n": apart}, min_cell)["n"],
                 "skew": round(abs(skew), 2),
                 "negative": skew < 0,
                 "lopsided": lopsided,
             }
         )
     return found
-
-
-def near_copies(
-    frame: pd.DataFrame,
-    numeric: Sequence[str],
-    identifiers: Sequence[str],
-    max_columns: int,
-    *,
-    p: Params | None = None,
-) -> dict[str, Any]:
-    """Pairs of numeric columns whose absolute Pearson correlation is at least ``near_copy_r`` over
-    at least ``near_copy_rows`` rows that hold both. A pair of identifiers is left out. Only the
-    first ``max_columns`` numeric columns are compared; ``limited`` says when more were there."""
-    p = p or Params()
-    columns = [
-        c for c in numeric if c in frame.columns and not pd.api.types.is_bool_dtype(frame[c])
-    ]
-    compared = columns[:max_columns]
-    data = pd.DataFrame({c: pd.to_numeric(frame[c], errors="coerce") for c in compared})
-    data = data.replace([np.inf, -np.inf], np.nan)
-    matrix = data.corr(min_periods=p.near_copy_rows).abs()
-    skip = set(identifiers)
-    pairs = [
-        [a, b]
-        for i, a in enumerate(compared)
-        for b in compared[i + 1 :]
-        if not (a in skip and b in skip) and matrix.loc[a, b] >= p.near_copy_r
-    ]
-    return {"pairs": pairs, "compared": len(compared), "limited": len(columns) > len(compared)}
 
 
 def _power(ratio: float, p: Params) -> int | None:
@@ -310,63 +275,6 @@ def _power(ratio: float, p: Params) -> int | None:
     if power < 10 or not power / tolerance <= ratio <= power * tolerance:
         return None
     return power
-
-
-def scale_shifts(
-    frame: pd.DataFrame, numeric: Sequence[str], max_columns: int, *, p: Params | None = None
-) -> list[dict[str, Any]]:
-    """A numeric column that looks recorded in another unit in some levels of a categorical column
-    of 2 to ``scale_max_levels`` levels. Groups of at least ``scale_group_rows`` filled rows are
-    compared; every compared group needs a positive median and a spread. When the ratio of the
-    largest median to the smallest and the ratio of the spreads of those two groups both lie
-    within ``scale_tolerance`` of the same power of ten, the levels on the side with fewer levels
-    (the lower side on a tie) are the ones in the other unit."""
-    p = p or Params()
-    numerics = [c for c in numeric if c in frame.columns][:max_columns]
-    groupers = [
-        c
-        for c in frame.columns
-        if c not in numeric
-        and not pd.api.types.is_numeric_dtype(frame[c])
-        and not pd.api.types.is_datetime64_any_dtype(frame[c])
-        and 2 <= frame[c].nunique() <= p.scale_max_levels
-    ][:max_columns]
-    found: list[dict[str, Any]] = []
-    # each grouper is read once, as the sorted position of each row's level as text
-    levels = {by: pd.factorize(frame[by].astype(str), sort=True) for by in groupers}
-    for column in numerics:
-        numbers = _numbers(frame[column])
-        rows = frame.index.get_indexer(numbers.index)
-        values = numbers.to_numpy(dtype=float)
-        by_value = np.argsort(values, kind="stable")  # once per column, not per grouper
-        for by in groupers:
-            codes, names = levels[by]
-            held = codes[rows].astype(np.int16)  # a row with no level (-1) is in no group
-            centres, counts = _centres(values, held, by_value, len(names))
-            compared = centres[counts >= p.scale_group_rows]
-            # the spreads cost a sort each: read them only when the medians can make a finding
-            if (
-                len(compared) < 2
-                or compared.min() <= 0
-                or _power(float(compared.max() / compared.min()), p) is None
-            ):
-                continue
-            stats = _group_stats(values[held >= 0], held[held >= 0], [str(n) for n in names], p=p)
-            if len(stats) < 2 or any(m <= 0 or d == 0 for m, d in stats.values()):
-                continue
-            low = min(stats, key=lambda g: stats[g][0])
-            high = max(stats, key=lambda g: stats[g][0])
-            power = _power(stats[high][0] / stats[low][0], p)
-            if power is None or power != _power(stats[high][1] / stats[low][1], p):
-                continue
-            middle = math.sqrt(stats[low][0] * stats[high][0])
-            lower = [g for g in stats if stats[g][0] < middle]
-            upper = [g for g in stats if stats[g][0] >= middle]
-            affected = upper if len(upper) < len(lower) else lower
-            found.append(
-                {"column": str(column), "by": str(by), "levels": sorted(affected), "power": power}
-            )
-    return found
 
 
 def scaled_rows(
@@ -399,7 +307,7 @@ def scaled_rows(
         if len(positive) < p.near_copy_rows:
             continue
         logs = np.log10(positive)
-        far = _far(logs, distance)
+        far = _far_from_median(logs, distance)
         for side, rows in (
             ("above", far & (logs > logs.median())),
             ("below", far & (logs < logs.median())),
@@ -448,221 +356,3 @@ def scaled_rows(
     return found
 
 
-def _level_medians(numbers: pd.Series, order: pd.Series, p: Params) -> pd.Series:
-    """The median of each value of ``order`` with enough filled rows, in the order of its values."""
-    groups = numbers.groupby(order.loc[numbers.index])
-    return groups.median()[groups.size() >= p.break_level_rows].sort_index()
-
-
-def _deviation(numbers: pd.Series) -> float:
-    return float((numbers - numbers.median()).abs().median())
-
-
-def _one_change(logs: np.ndarray, p: Params) -> int:
-    """The place of the single change of mean in ``logs`` that leaves the least squared error on
-    each side (``ruptures``' exact search for one break), ``break_window`` or more from each
-    end."""
-    import ruptures
-
-    found = ruptures.Dynp(model="l2", min_size=p.break_window, jump=1).fit(logs)
-    return int(found.predict(n_bkps=1)[0])
-
-
-def _unit_break(numbers: pd.Series, order: pd.Series, p: Params) -> tuple[float, float] | None:
-    """The ratio and the place of the one jump of ``numbers`` along ``order``: the change point of
-    the logged medians of the levels that ``ruptures`` finds. It counts when the change of the
-    median between the ``break_window`` levels just before and just after it is at least
-    ``break_min_ratio``, the medians within each side stay closer together than that change, and
-    the whole sides and their spreads change by the same ratio."""
-    medians = _level_medians(numbers, order, p)
-    if len(medians) < 2 * p.break_window or (medians <= 0).any():
-        return None
-    logs = np.log(medians.to_numpy(dtype=float))
-    place = _one_change(logs, p)
-    cut = medians.index[place]
-    window = p.break_window
-    near = float(
-        np.exp(abs(logs[place : place + window].mean() - logs[place - window : place].mean()))
-    )
-    held = order.loc[numbers.index]
-    before, after = numbers[held < cut], numbers[held >= cut]
-    least = max(p.scale_group_rows, p.break_min_share * len(numbers))
-    if near < p.break_min_ratio or min(len(before), len(after)) < least:
-        return None
-    wander = max(np.ptp(logs[:place]), np.ptp(logs[place:]))
-    if wander >= float(np.log(near)):
-        return None
-    low, high = sorted((before, after), key=lambda side: float(side.median()))
-    if float(low.median()) <= 0 or _deviation(low) == 0:
-        return None
-    ratio = float(high.median()) / float(low.median())
-    tolerance = 1 + p.break_tolerance
-    if not near / tolerance <= ratio <= near * tolerance:
-        return None
-    if not ratio / tolerance <= _deviation(high) / _deviation(low) <= ratio * tolerance:
-        return None
-    return ratio, float(cut)
-
-
-def ranking_items(numbers: Mapping[str, pd.Series], *, p: Params | None = None) -> set[str]:
-    """The columns that are the items of one ranking question: at least ``rank_min_items`` columns
-    that share a name before a trailing number and hold only whole numbers from 1 to ``rank_max``.
-    The ranks of a respondent who ranks only some items lean on each other by construction, which
-    looks like a jump but is no unit."""
-    p = p or Params()
-    stems: dict[str, list[str]] = {}
-    for name, values in numbers.items():
-        if (
-            not values.empty
-            and bool((values == values.round()).all())
-            and values.min() >= 1
-            and (values.max() <= p.rank_max)
-        ):
-            stems.setdefault(re.sub(r"[\s_.-]*\d+$", "", name), []).append(name)
-    return {
-        name
-        for stem, names in stems.items()
-        if stem and len(names) >= p.rank_min_items
-        for name in names
-    }
-
-
-def unit_breaks(
-    frame: pd.DataFrame,
-    numeric: Sequence[str],
-    identifiers: Sequence[str],
-    missing_codes: Mapping[str, Sequence[str]],
-    max_columns: int,
-    *,
-    p: Params | None = None,
-) -> list[dict[str, Any]]:
-    """A numeric column that looks recorded in another unit from one point of an ordered column on
-    (a month, a year, a wave): one of the first ``break_max_orders`` columns of whole numbers of at
-    least zero with ``break_min_levels`` to ``break_max_levels`` values, not an identifier, and the
-    strongest such jump. Declared missing codes are left out. A steady trend has no single jump,
-    and a change of the median alone leaves the spread as it was, so neither counts. The answer
-    names the columns and the point: the size of a jump is a relation between two columns, and it
-    stays here."""
-    p = p or Params()
-    numbers: dict[str, pd.Series] = {}
-    for name in numeric[:max_columns]:
-        if name in frame.columns and name not in identifiers:
-            values = _numbers(frame[name])
-            codes = {_code_of(text) for text in missing_codes.get(name, ())} - {None}
-            numbers[str(name)] = values[~values.isin(codes)]
-    orders = [
-        c
-        for c, values in numbers.items()
-        if p.break_min_levels <= values.nunique() <= p.break_max_levels
-        and bool((values == values.round()).all())
-        and float(values.min()) >= 0
-    ][: p.break_max_orders]
-    ordered = {by: numbers[by].reindex(frame.index) for by in orders}  # once, not per column
-    found: list[dict[str, Any]] = []
-    ranks = ranking_items(numbers, p=p)
-    for column, values in numbers.items():
-        if column in ranks:
-            continue
-        hits = [
-            (*hit, by)
-            for by in orders
-            if by != column and (hit := _unit_break(values, ordered[by], p))
-        ]
-        if hits:
-            _, cut, by = max(hits)
-            found.append({"column": column, "by": by, "cut": cut})
-    return found
-
-
-def _medians(values: np.ndarray, codes: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
-    """The median and the row count of ``values`` in each of the ``size`` groups of ``codes``, in
-    one sort: the middle value of a group, or the mean of its two middle values."""
-    return _middles(values[np.lexsort((values, codes))], np.bincount(codes, minlength=size), size)
-
-
-def _centres(
-    values: np.ndarray, held: np.ndarray, by_value: np.ndarray, size: int
-) -> tuple[np.ndarray, np.ndarray]:
-    """``_medians`` of the rows with a level (``held`` >= 0), from ``by_value``, the positions of
-    ``values`` in increasing order: a stable sort of small integers keeps that order in each group
-    and takes one pass."""
-    kept = by_value[held[by_value] >= 0]
-    codes = held[kept]
-    ranked = values[kept[np.argsort(codes, kind="stable")]]
-    return _middles(ranked, np.bincount(codes, minlength=size), size)
-
-
-def _middles(ranked: np.ndarray, counts: np.ndarray, size: int) -> tuple[np.ndarray, np.ndarray]:
-    """The middle of each group of ``ranked``, which holds the groups in turn, each increasing."""
-    starts = np.cumsum(counts) - counts
-    last = np.maximum(counts, 1) - 1
-    low = ranked[np.minimum(starts + last // 2, len(ranked) - 1)] if len(ranked) else np.zeros(size)
-    high = ranked[np.minimum(starts + (last + 1) // 2, len(ranked) - 1)] if len(ranked) else low
-    return (low + high) / 2, counts
-
-
-def _group_stats(
-    values: np.ndarray, codes: np.ndarray, names: list[str], *, p: Params | None = None
-) -> dict[str, tuple[float, float]]:
-    """Median and median absolute deviation of each group with enough filled rows. ``codes`` is the
-    position in ``names`` (sorted) of the level of each of the ``values``."""
-    p = p or Params()
-    centre, counts = _medians(values, codes, len(names))
-    spread, _ = _medians(np.abs(values - centre[codes]), codes, len(names))
-    return {
-        names[k]: (float(centre[k]), float(spread[k]))
-        for k in range(len(names))
-        if counts[k] >= p.scale_group_rows
-    }
-
-
-def _is_currency_column(name: str, column: pd.Series, p: Params) -> bool:
-    """A column of text that names a currency: its name says so, or most of its levels start with
-    a three-letter capital code ("USD", "EUR United States dollar")."""
-    if "currenc" in name.lower():
-        return True
-    levels = column.dropna().astype(str).unique()
-    coded = sum(bool(re.match(r"[A-Z]{3}\b", level)) for level in levels)
-    return len(levels) >= p.money_min_groups and coded >= p.money_coded_share * len(levels)
-
-
-def mixed_units(
-    frame: pd.DataFrame,
-    numeric: Sequence[str],
-    ratio_min: float,
-    max_columns: int,
-    *,
-    p: Params | None = None,
-) -> list[dict[str, Any]]:
-    """An amount of money that may be recorded in many units: a numeric column that is positive and
-    spread over a wide range, read together with a column that names a currency
-    (``_is_currency_column``). The median of each currency with at least ``scale_group_rows`` filled
-    rows is taken; when at least ``money_min_groups`` currencies are compared and the 90th
-    percentile of those medians is at least ``ratio_min`` times their 10th percentile, the column is
-    reported with that ratio. The table suggests it: the column may not hold one unit, and which
-    column to read or which currency to keep is the researcher's choice."""
-    p = p or Params()
-    currencies = [
-        c for c in frame.columns if c not in numeric and _is_currency_column(str(c), frame[c], p)
-    ]
-    found: list[dict[str, Any]] = []
-    for column in list(numeric)[:max_columns]:
-        if column not in frame.columns or pd.api.types.is_bool_dtype(frame[column]):
-            continue
-        numbers = _numbers(frame[column])
-        if len(numbers) < p.near_copy_rows or (numbers > 0).mean() < p.money_positive_share:
-            continue
-        positive = numbers[numbers > 0]
-        low, high = (float(q) for q in positive.quantile([0.1, 0.9]))
-        if high < p.money_spread_min * low:
-            continue
-        for by in currencies:
-            groups = positive.groupby(frame[by].loc[positive.index].astype(str))
-            medians = groups.median()[groups.size() >= p.scale_group_rows].to_numpy()
-            if len(medians) < p.money_min_groups or (medians <= 0).any():
-                continue
-            ratio = float(np.quantile(medians, 0.9) / np.quantile(medians, 0.1))
-            if ratio >= ratio_min:
-                found.append({"column": str(column), "by": str(by), "ratio": round(ratio, 0)})
-                break
-    return found

@@ -72,9 +72,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.audit.service import record_audit
 from management.core.errors import APIError
+from management.core.heavy import PARQUET, run_heavy
 from management.datasets.models import Dataset, DatasetVersion
 from management.infra.file_store import FileStore
-from management.workspace import objects
+from management.workspace import objects, settled
 from management.workspace.data.store import KIND_PREFIX, SOURCE_PREFIX, facts_of
 from management.workspace.data.tables import (
     RECIPE,
@@ -96,8 +97,6 @@ PUBLISHED = "dataset.published"
 HANDOFF = "data.handoff"
 STALE = "input.stale"
 WITHDRAWN = "input.withdrawn"
-#: ``describe``: a description of one population, maybe weighted; it needs no outcome.
-PURPOSES = ("explore", "predict_or_test", "describe", "prepare_for_others")
 OPENABLE = ("intake", "published")
 CLAIMS = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 #: The readiness level a confirmatory claim needs (``logos_dataset.handoff.readiness``).
@@ -287,8 +286,9 @@ def warnings_for(version: DatasetVersion, replaced_by: DatasetVersion | None) ->
 
 
 async def replacement(db: AsyncSession, version: DatasetVersion) -> DatasetVersion | None:
-    """The active published version of the same line, for a superseded one."""
-    if version.status != "superseded":
+    """The active published version of the same line, for a superseded or withdrawn
+    one."""
+    if version.status == "active":
         return None
     root = await line_root(db, version)
     for candidate in await db.scalars(
@@ -348,7 +348,9 @@ async def revision_output(
         table = await line_table(app_state, db, parent, inputs or [])
     except ParentUnreadable:
         return None
-    child, made = await run_in_threadpool(build_from_table, table, recipe_of(steps), outcomes)
+    child, made = await run_heavy(
+        PARQUET * len(table), build_from_table, table, recipe_of(steps), outcomes
+    )
     cache_of(app_state).put(made["output_sha256"], table_bytes(child))
     return made["output_sha256"]
 
@@ -633,7 +635,9 @@ async def _rebuilt(run_code, table: bytes, recipe, hidden) -> tuple[dict | None,
                     _rebuild_in_sandbox, run_code, table, recipe, hidden
                 )
             else:
-                again = await asyncio.to_thread(rebuild_table_elsewhere, table, recipe, hidden)
+                again = await run_heavy(
+                    PARQUET * len(table), rebuild_table_elsewhere, table, recipe, hidden
+                )
             return again, ""
         except RebuildError as error:
             failed = str(error)
@@ -682,7 +686,9 @@ async def assess(
     if table is not None:
         recipe = recipe_of(steps)
         try:
-            child, made = await run_in_threadpool(build_from_table, table, recipe, hidden)
+            child, made = await run_heavy(
+                PARQUET * len(table), build_from_table, table, recipe, hidden
+            )
         except StepRefused as error:
             errors.append({"code": "recipe_fails", "message": str(error)})
         else:
@@ -848,11 +854,15 @@ async def publish(
     user_id: UUID,
     request_id: str | None,
     contract: dict[str, Any] | None = None,
+    again: DatasetVersion | None = None,
 ) -> DatasetVersion:
     """Record a published version of ``revision`` (its assessment has no error), supersede the
     older published versions of its line and tell the Workspaces on them. ``contract``: the
     research contract (``service.research_contract``), frozen with the version and committed as
-    a ``data.handoff`` object another Workspace can pin."""
+    a ``data.handoff`` object another Workspace can pin. ``again``: the version of this revision
+    published before, when the researcher publishes it again: the same table keeps that
+    version's seal and replaces it; a table that came out different is published beside it,
+    superseding nothing, so the researcher decides which one to use."""
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     # the row lock numbers the versions: two Workspaces may publish into one dataset at once
     dataset = await db.get(Dataset, parent.dataset_id, with_for_update=True)
@@ -872,9 +882,15 @@ async def publish(
 
     stored = await store.put(key, chunks())
     sealed = None
+    same = again is not None and again.output_sha256 == assessment.output_sha256
     try:
         recipe = recipe_of(revision.steps)
-        sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
+        earlier_part = (again.source_details or {}).get("seal_part") if same else None
+        if earlier_part:
+            # the same rows: the part each had when it was published, not today's seal
+            sealed = await _copied_part(store, earlier_part, key)
+        elif not same:
+            sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
         if sealed is None and sealing(await core_items(db, workspace.id)).held_out:
             assessment.limitations.append(SEAL_NOT_FOLLOWED)
         env = environment()
@@ -920,6 +936,11 @@ async def publish(
             status="active",
             created_by_user_id=user_id,
         )
+        if again is not None:
+            version.source_details = {
+                **version.source_details,
+                "republished_from": compared(again, version),
+            }
         db.add(version)
         await db.flush()
         record_audit(
@@ -953,7 +974,7 @@ async def publish(
             .with_for_update()
         )
         for old in list(older):
-            if await line_root(db, old) != root:
+            if await line_root(db, old) != root or (again is not None and not same):
                 continue
             old.status = "superseded"
             old.status_reason = f"Replaced by v{number} ({version.id})"
@@ -995,6 +1016,10 @@ async def publish(
             # one handoff per dataset of the Workspace, a new version at each publication: a
             # Workspace that pinned an earlier one is told its input is stale
             earlier = await handoff_of(db, workspace.id, dataset.id)
+            if again is not None and not same:
+                # published beside the old table: a handoff of its own, so the one pinned
+                # stays current and may still be approved
+                earlier = None
             facts = await facts_of(db, workspace)
             facts["columns"] = version.column_names
             facts["transformations"] = [
@@ -1002,6 +1027,22 @@ async def publish(
                  "params": {k: v for k, v in (s.get("params") or {}).items() if k != "code"}}
                 for i, s in enumerate(recipe_of(revision.steps), start=1)
             ]  # fmt: skip
+            # why, by whom and on what ground: for the assistants after this one (``settled``)
+            facts[settled.STEPS] = [
+                {**done, **{k: s.get(k) for k in ("reason", "approved_by", "basis")}}
+                for done, s in zip(
+                    facts["transformations"],
+                    (s for s in revision.steps if s["state"] == "approved"),
+                    strict=True,
+                )
+            ]
+            # how much of each column is empty in the published table, the outcome left out
+            known = {str(o) for o in assessment.outcomes}
+            facts["missing"] = {
+                str(c): round(float(share), 6)
+                for c, share in child.isna().mean().items()
+                if str(c) not in known
+            }
             for key_name in ("roles", "confirmed", "known_before", "distinct"):
                 facts[key_name] = {
                     column: value
@@ -1113,3 +1154,93 @@ async def published_from_recipe(
         and (revision is None or (v.source_details or {}).get("revision") == revision)
         for v in versions
     )
+
+
+async def corrected_by_the_researcher(
+    db: AsyncSession, workspace: Workspace, number: int | None
+) -> bool:
+    """Whether ``number`` corrects a version already published from this recipe and the researcher
+    approved each step it adds; one that takes a step away waits for them."""
+    recipe = await recipe_id(db, workspace.id)
+    if recipe is None or number is None:
+        return False
+    published = [
+        (v.source_details or {}).get("revision")
+        for v in await db.scalars(
+            select(DatasetVersion)
+            .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+            .where(Dataset.project_id == workspace.project_id, DatasetVersion.kind == "published")
+        )
+        if (v.source_details or {}).get("recipe_object_id") == recipe
+    ]
+    before = max((n for n in published if n is not None and n < number), default=None)
+    if before is None:
+        return False
+    old = await revision_at(db, workspace, before)
+    new = await revision_at(db, workspace, number)
+    if old is None or new is None:
+        return False
+    was, now = (
+        {s["id"]: s for s in r.steps if s["state"] == "approved"} for r in (old, new)
+    )  # fmt: skip
+    added = [s for i, s in now.items() if i not in was]
+    return (
+        bool(added)
+        and not was.keys() - now.keys()
+        and all(s.get("approved_by") == "researcher" for s in added)
+    )
+
+
+async def published_of_revision(
+    db: AsyncSession, workspace: Workspace, revision: int
+) -> DatasetVersion | None:
+    """The active published version made from this revision of the Workspace's recipe."""
+    recipe = await recipe_id(db, workspace.id)
+    if recipe is None:
+        return None
+    versions = await db.scalars(
+        select(DatasetVersion)
+        .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
+        .where(
+            Dataset.project_id == workspace.project_id,
+            DatasetVersion.kind == "published",
+            DatasetVersion.status == "active",
+        )
+        .order_by(DatasetVersion.version_number.desc())
+    )
+    return next(
+        (
+            v
+            for v in versions
+            if (v.source_details or {}).get("recipe_object_id") == recipe
+            and (v.source_details or {}).get("revision") == revision
+        ),
+        None,
+    )
+
+
+def compared(before: DatasetVersion, after: DatasetVersion) -> dict[str, Any]:
+    """How a version published again differs from the one it was published from."""
+    old, new = list(before.column_names or []), list(after.column_names or [])
+    return {
+        "version_id": str(before.id),
+        "version_number": before.version_number,
+        "same_table": before.output_sha256 == after.output_sha256,
+        "rows": {"before": before.row_count, "after": after.row_count},
+        "columns_added": [c for c in new if c not in old],
+        "columns_removed": [c for c in old if c not in new],
+        "output_sha256": {"before": before.output_sha256, "after": after.output_sha256},
+    }
+
+
+async def _copied_part(store: FileStore, part: dict[str, Any], key: str) -> dict[str, Any]:
+    """The seal part of an earlier version, copied beside a version published again from the
+    same table: its rows keep the part they had."""
+    data = b"".join([chunk async for chunk in store.open(part["storage_key"])])
+
+    async def chunks():
+        yield data
+
+    part_key = key.removesuffix("published.parquet") + "published.part.parquet"
+    stored = await store.put(part_key, chunks())
+    return {**part, "storage_key": part_key, "sha256": stored.sha256}

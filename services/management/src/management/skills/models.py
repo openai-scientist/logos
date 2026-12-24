@@ -27,7 +27,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from management.db.base import Base
 
 SCOPES = ("platform", "project")
-STATUSES = ("draft", "published", "deprecated")
 
 
 def _now() -> datetime:

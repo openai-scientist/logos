@@ -66,6 +66,54 @@ def test_a_value_step_is_local_rebuilds_in_the_sandbox_and_is_only_rebuildable(b
     assert "only rebuildable" in CODE_LIMITATION_TEXT
 
 
+def test_rows_may_be_put_in_order_and_the_sealed_rows_stay_the_same(bank):
+    """Bench run 1222-194038-a4d3: a person asked three times for a table in time order."""
+    _, cleaning = bank
+    by_age = "def step(df):\n    return df.sort_values('age', kind='stable')\n"
+    kept = set(cleaning.exploration(cleaning.frame).index)
+    with code_runner(FakeSandbox()):
+        cleaning.approve(cleaning.propose_code(by_age, reason="order", by="agent").id, "ana")
+        table = cleaning.tier2(cleaning.head())
+        assert table["age"].is_monotonic_increasing and len(table) == len(cleaning.frame)
+        assert set(cleaning.exploration(table).index) == kept
+        assert next(c for c in verify(cleaning, cleaning.head()).conditions
+                    if c["name"] == "rebuild")["holds"]  # fmt: skip
+        with pytest.raises(StepRefused, match="already is as this code leaves it, after"):
+            cleaning.propose_code("def step(df):\n    return df\n", reason="r", by="agent")
+
+
+def test_a_column_that_marks_rows_treats_its_finding_and_makes_no_repeated_row_new(bank):
+    """A Diamonds version was "not clean" on two false alarms: the marked conflict read as not
+    checked again, and the repeats already explained read as new beside the added column."""
+    from logos_data.objects import Finding
+    from logos_dataset import verify as checks
+
+    record, cleaning = bank
+    conflict = record.append(
+        Finding(check="agent:conflict", check_version="agent", kind="cross_rule",
+                columns=["age"], status="error", part="all", reads_outcome=False, source="agent",
+                reason="agent: sourced", based_on=[cleaning.version.id])
+    )  # fmt: skip
+    mark = "def step(df):\n    df['odd_age'] = (df['age'] > 60).astype(int)\n    return df\n"
+    with code_runner(FakeSandbox()):
+        step = cleaning.propose_code(mark, reason="mark", by="agent", findings=[conflict.id])
+        assert step.columns == ["odd_age"]
+        cleaning.approve(step.id, "ana")
+        result = verify(cleaning, cleaning.head())
+    found = next(c for c in result.conditions if c["name"] == "findings")
+    assert conflict.id in found["treated_by_step"] and found["not_rechecked"] == []
+
+    def repeats(n, *columns):
+        return Finding(check="exact_duplicates", check_version="1", kind="exact_duplicates",
+                       columns=list(columns), counts={"n_duplicates": n}, status="unknown",
+                       part="all", reads_outcome=False, source="library", based_on=["v"])
+
+    before = [repeats(171, "a", "b")]
+    assert checks._same_rows(repeats(171, "a", "b", "odd"), before)
+    assert not checks._same_rows(repeats(172, "a", "b", "odd"), before)  # more rows repeat now
+    assert not checks._same_rows(repeats(171, "a"), before)
+
+
 def test_a_step_that_drops_rows_is_of_class_rows(bank):
     _, cleaning = bank
     with code_runner(FakeSandbox()):
@@ -120,3 +168,15 @@ def test_numbers_a_pattern_or_a_feature_writes_that_it_rests_on_nothing_are_warn
         (strange.id, ["95"]),
         (feature.id, ["37%"]),
     ]
+
+
+def test_a_step_written_as_code_rests_on_the_evidence_it_cites(bank):
+    record, cleaning = bank
+    run = record.append(
+        Run(command="count", image="i", status="ok", output={"codes": {"n": 9}},
+            sequence=record.count(Run), based_on=[cleaning.version.id])
+    )  # fmt: skip
+    with code_runner(FakeSandbox()):
+        bare = cleaning.propose_code(NINES, reason="999", by="agent")
+        cited = cleaning.propose_code(NINES, reason="999", by="agent", evidence=[run.id])
+    assert (bare.basis, cited.basis) == ("assumption", "evidence")

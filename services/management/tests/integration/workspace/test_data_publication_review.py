@@ -31,6 +31,7 @@ async def test_review_preview_reports_publish_blockers_until_rechecked(harness, 
             "text": "Check customer grouping",
             "critic_evidence": ["check"],
             "blocking_purposes": ["explore"],
+            "rule": "provenance",
             "clear_when": "Verify disjoint customer groups",
         }
 

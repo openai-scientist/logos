@@ -1,9 +1,9 @@
-"""Search what the caller may read now: projects, datasets and runs.
+"""Search what the caller may read now: projects and datasets.
 
 The query reads the live tables, so nothing stale is found. Permission is part of the query, not
 a filter after it: a project is searched only while the caller is an active member of it in their
 own, active tenant, so an object out of reach is never in the results or in the total. A
-Reviewer finds the project and the runs assigned to them, never its datasets. A dataset whose
+Reviewer finds the project, never its datasets. A dataset whose
 classification was ever raised above `internal` is left out: its narrower access is checked
 only where it lives. A hit names the object and its own title, never other content.
 """
@@ -13,10 +13,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.run_scope import assigned_runs
 from management.core.responses import ApiResponse, paginated
 from management.core.roles import ProjectRole
 from management.core.search import matches
@@ -25,11 +24,10 @@ from management.datasets.models import Dataset, DatasetClassification
 from management.db.session import get_db
 from management.identity.models import Tenant
 from management.projects.models import Project, ProjectMembership
-from management.research.models import ResearchRun
 
 router = APIRouter(prefix="/search", tags=["search"])
 
-Kind = Literal["project", "dataset", "run"]
+Kind = Literal["project", "dataset"]
 NARROW_LEVELS = ("confidential", "restricted")
 
 
@@ -37,7 +35,7 @@ class SearchHit(BaseModel):
     kind: Kind
     id: str
     project_id: str
-    #: The object's own name: the project or dataset name, the run's research question.
+    #: The object's own name: the project or dataset name.
     title: str
 
 
@@ -60,12 +58,9 @@ def _queries(principal: Principal, q: str) -> list[tuple[Kind, Select]]:
     user_id, tenant_id = principal.user.id, principal.user.tenant_id
     members = _member_projects(user_id, tenant_id)
     readers = _member_projects(user_id, tenant_id, {ProjectRole.MANAGER, ProjectRole.RESEARCHER})
-    reviewers = _member_projects(user_id, tenant_id, {ProjectRole.REVIEWER})
-    problem = ResearchRun.research_case[("problem", "text")].as_string()
     narrow = select(DatasetClassification.dataset_id).where(
         DatasetClassification.level.in_(NARROW_LEVELS)
     )
-    assigned = assigned_runs(user_id)
     return [
         (
             "project",
@@ -83,18 +78,6 @@ def _queries(principal: Principal, q: str) -> list[tuple[Kind, Select]]:
             )
             .order_by(Dataset.name, Dataset.id),
         ),
-        (
-            "run",
-            select(ResearchRun.id, ResearchRun.project_id, problem)
-            .where(
-                or_(
-                    ResearchRun.project_id.in_(readers),
-                    ResearchRun.project_id.in_(reviewers) & ResearchRun.id.in_(assigned),
-                ),
-                matches(q, problem),
-            )
-            .order_by(ResearchRun.created_at.desc(), ResearchRun.id),
-        ),
     ]
 
 
@@ -106,7 +89,7 @@ async def search(
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[SearchHit]]:
-    """Projects first, then datasets, then runs; the total counts only what the caller may
+    """Projects first, then datasets; the total counts only what the caller may
     read. A suspended tenant finds nothing."""
     tenant_state = await db.scalar(
         select(Tenant.state).where(Tenant.id == principal.user.tenant_id)

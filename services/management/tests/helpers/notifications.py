@@ -5,10 +5,10 @@ from contextlib import asynccontextmanager
 
 from httpx import AsyncClient
 
+from tests.helpers.datasets import ready_project
 from tests.helpers.harness import ORIGIN, Harness
 from tests.helpers.identity import login
 from tests.helpers.projects import add_member
-from tests.helpers.research import ready_project
 
 NOTIFICATIONS = "/api/v1/notifications"
 

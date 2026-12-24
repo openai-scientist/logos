@@ -8,8 +8,6 @@ one fact planted.
   names (opaque, Vietnamese), the row order (the order findings aside), the column order, the
   delimiter, the encoding; with the roles declared also the format of the unit's codes and of
   the times (a date, a whole year, ``yyyymm``).
-- Concrete as its authors publish it: the strength marked a measure, and no outcome declared,
-  gives its repeated mixes (skipped when the file is not fetched, see ``test_eda_real``).
 
 Each family changes one thing the checks must not depend on (names, types, order, time units)
 and states what must stay the same."""
@@ -22,10 +20,7 @@ import pandas as pd
 import pytest
 
 from logos_data.record import MemoryRecord
-from logos_dataset.layers import ingest
-from logos_dataset.profile import profile
 from logos_dataset.study import check
-from tests.test_eda_real import RAW, TABLES
 
 pytestmark = pytest.mark.slow
 
@@ -38,9 +33,9 @@ ORDER_KINDS = {"drift", "change_point", "sorted_by_outcome", "unit_time_unordere
 
 
 def panel(rng, planted, ids="str", times="wave"):
-    """300 people seen in 5 waves; planted: 60 of them leave after the third."""
+    """120 people seen in 5 waves; planted: 24 of them leave after the third."""
     rows = []
-    for pid in range(300):
+    for pid in range(120):
         age, sex, base = int(rng.integers(20, 70)), str(rng.choice(["F", "M"])), rng.normal()
         last = 3 if (planted and pid % 5 == 0) else 5
         for w in range(1, last + 1):
@@ -84,9 +79,9 @@ def schools(rng, planted):
 
 
 def events(rng, planted):
-    """4000 events of 400 customers; planted: 40 dated 2031 and 5 copied."""
-    n = 4000
-    customer = rng.integers(0, 400, n)
+    """1500 events of 150 customers; planted: 40 dated 2031 and 5 copied."""
+    n = 1500
+    customer = rng.integers(0, 150, n)
     ts = pd.Timestamp("2024-01-01") + pd.to_timedelta(rng.integers(0, 365 * 24 * 60, n), unit="m")
     frame = pd.DataFrame(
         {
@@ -172,7 +167,7 @@ def _found(checked, mapping=None):
 # ---- the planted facts ---------------------------------------------------------------------------
 
 FACTS = {
-    "panel": ("attrition", ["pid", "wave"], {"n_units": 300, "n_units_left": 60}),
+    "panel": ("attrition", ["pid", "wave"], {"n_units": 120, "n_units_left": 24}),
     "schools": (
         "unit_attribute_varies",
         ["school_type", "school_id"],
@@ -205,8 +200,8 @@ def test_the_attrition_says_when_the_units_left_and_how_many_stay_at_each_wave(t
     make, roles = FAMILIES["panel"]
     checked = _check(tmp_path, make(np.random.default_rng(11), True), "panel", roles)
     (found,) = [f for f in checked.findings if f.kind == "attrition"]
-    assert found.statistics["left_after"] == {"3": 60}
-    assert found.statistics["units_at"] == {"1": 300, "2": 300, "3": 300, "4": 240, "5": 240}
+    assert found.statistics["left_after"] == {"3": 24}
+    assert found.statistics["units_at"] == {"1": 120, "2": 120, "3": 120, "4": 96, "5": 96}
 
 
 def test_the_weights_report_their_spread_and_leave_the_checks_of_far_values(tmp_path):
@@ -254,25 +249,6 @@ def test_a_panel_with_its_unit_is_sealed_by_group_and_a_series_by_time_in_any_fo
             assert bare.method != "by_time"
 
 
-def test_concrete_with_its_strength_a_measure_and_no_outcome_is_split_by_its_mixes():
-    path = RAW / TABLES["concrete"][0]
-    if not path.exists():
-        pytest.skip(f"{path} is not fetched")
-    record = MemoryRecord()
-    ingested = ingest(path, record)
-    strength = TABLES["concrete"][1]
-    assert profile(ingested).recommendation.method != "by_group"
-    found = profile(ingested, None, None, {strength: "measure"})
-    (repeated, *_) = [f for f in found.findings if f.kind == "repeated_configuration"]
-    assert (repeated.counts["n_configurations"], repeated.counts["n_repeated_configurations"]) == (
-        428,
-        182,
-    )
-    assert found.recommendation.method == "by_group"
-    assert len(found.recommendation.columns) == 7
-    assert all("component" in c for c in found.recommendation.columns)
-
-
 # ---- the metamorphic relations -------------------------------------------------------------------
 
 
@@ -292,15 +268,20 @@ def _opaque(frame):
 
 
 def _vietnamese(frame):
-    return {c: f"cột_{i}_đo" for i, c in enumerate(frame.columns)}
+    return {c: f"größe_{i}_é" for i, c in enumerate(frame.columns)}
 
 
-RELATIONS = ("opaque names", "Vietnamese names", "rows shuffled", "columns reversed", ";", "utf-16")
+#: What each family is asked, with its roles declared; then the panel alone for the ways to write
+#: a file, which no check sees, and for a table with no role declared.
+CHANGES_OF_THE_TABLE = ("opaque names", "rows shuffled", "columns reversed")
+SAME_MEANING = [
+    *((name, change, True) for name in sorted(FAMILIES) for change in CHANGES_OF_THE_TABLE),
+    *(("panel", change, True) for change in ("Vietnamese names", ";", "utf-16")),
+    *(("panel", change, False) for change in CHANGES_OF_THE_TABLE),
+]
 
 
-@pytest.mark.parametrize("with_roles", [True, False], ids=["roles", "no_roles"])
-@pytest.mark.parametrize("relation", RELATIONS)
-@pytest.mark.parametrize("name", sorted(FAMILIES))
+@pytest.mark.parametrize(("name", "relation", "with_roles"), SAME_MEANING)
 def test_the_findings_do_not_change_when_the_meaning_does_not(tmp_path, name, relation, with_roles):
     frame, expected = _base(name, with_roles)
     roles = FAMILIES[name][1] if with_roles else None

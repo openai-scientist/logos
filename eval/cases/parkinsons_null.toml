@@ -1,0 +1,42 @@
+table = "parkinsons_telemonitoring"
+file = "recordings.csv"
+limitations = ["motor_UPDRS is a part of total_UPDRS, so the outcome is drawn without it: in this table it goes with the total only through the other columns, unlike the real table."]
+about = "About 140 recordings of each of 42 patients: the rows are far fewer patients than they look; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I follow people with Parkinson's disease at home. Each row is one voice recording; column subject#
+says whose it is, and 42 patients made the 5,875 recordings. Column total_UPDRS is the score of the
+illness at that time (higher is worse), and motor_UPDRS is a part of that score. The file lists the
+patients one after the other.
+Before each recording a draw decided whether the patient read a text or held a vowel first, noted in the
+column {planted}. I want to know whether reading first changes the total score. A difference under 2 points
+in the mean score would mean nothing for a patient.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed. Those rows are the last eight or so patients.
+"""
+
+[outcome]
+column = "total_UPDRS"
+kind = "continuous"
+floor = 0.0
+ceiling = 176.0       # the range of the scale
+drop_from_model = ["motor_UPDRS"]
+
+[planted]
+names = ["warm_up", "first_task", "start_with"]
+levels = ["text", "vowel"]
+effect = 0.0
+says = "what the patient did first in the recording, drawn at random for each recording (categorical: text, vowel)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 2.0
+unit = "mean total UPDRS score, in points"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

@@ -1,0 +1,43 @@
+table = "diamonds"
+file = "stones.csv"
+about = "The compared column was chosen, not drawn: larger stones were filmed more often. The video changes nothing."
+shuffled = true       # the source sorts its rows by price
+confirmation = "the last fifth of the rows, in the order of the file: an order that means nothing"
+brief = """
+I run an online diamond shop. Each row is one stone we sold: its weight in carats, its cut,
+colour and clarity, its size in mm, and the price it sold at (column price, in US dollars). The
+rows are in the order our system exported them, which means nothing.
+Our photographers chose which stones got a 360-degree video on their page and which got photos
+only; column {planted} says which.
+I want to know whether the video raises the price a stone sells at. A difference under 250 US
+dollars in the mean price of a stone would not pay for the filming.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows of the
+file aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "price"
+kind = "continuous"
+count = true          # whole dollars: a mean on the log scale, a negative binomial around it
+
+[planted]
+names = ["listing_media", "page_media", "product_media"]
+levels = ["video", "photos"]
+effect = 0.0
+says = "what the stone's page showed, chosen by our photographers before the stone was put up for sale (categorical: video, photos)"
+given_by = { column = "carat", strength = 0.5 }
+
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+rival_required = true   # rows nobody drew at random: another explanation is always there
+smallest = 250.0
+unit = "mean price of a stone, in US dollars"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

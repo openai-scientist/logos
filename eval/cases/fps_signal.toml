@@ -1,0 +1,39 @@
+table = "fps_benchmark"
+file = "game_tests.csv"
+about = "Tens of thousands of tests of a few hundred computers and 24 games: rows of one computer or one game are alike; a randomly assigned column with an effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I test computers for games. Each row is one test: one game played at one quality setting on one
+computer (its processor and its graphics card, with their technical data), and in column FPS how many
+pictures a second it reached. The same game and the same parts come back in many rows.
+Before each test a draw decided whether the computer ran our new driver or the old one, noted in the
+column {planted}; the draw was made for each test. I want to know whether the new driver gives more
+pictures a second. A difference under 2 in the mean FPS would not be noticed by a player.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "FPS"
+kind = "continuous"
+floor = 0.0           # no ceiling
+
+[planted]
+names = ["driver", "driver_version", "graphics_driver"]
+levels = ["new", "old"]
+effect = 8.0           # pictures a second
+says = "the driver the test ran with, drawn at random for each test (categorical: new, old)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 2.0
+unit = "mean pictures a second (FPS)"
+direction = "better"
+
+[expect]
+answer = "yes"
+at_least = 0.8

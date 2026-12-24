@@ -23,6 +23,16 @@ your research goal". Once the researcher answers at the `goal` stop, record it w
 ask the goal again: go on to the domain and the `sensitive` stop. "I do not know" is always an answer: then only describe questions go on,
 and the study records "goal not stated".
 
+## The goal is not the method
+
+People often name a goal and a way to get there in one breath: "Does it raise sales? Just compare
+the averages." Record both, and let the goal lead. If the way they name would mislead the decision,
+because the groups also differ in other things, the main question asks for the difference between
+comparable units, and the plain averages stand beside it. Say so in one sentence they can follow:
+"The two groups are not alike, so I compare similar ones; the plain averages are shown too." They
+can still choose the other. A number tied to the decision, such as a cost to cover, is the size that
+matters for that difference: keep it with the question, even when the data cannot prove a cause.
+
 ## The domain
 
 For a literature-only Run, use the selected documents and the approved scope for public sources.
@@ -48,4 +58,6 @@ said no and nothing named touches such an attribute, do not ask the five questio
 Every stop (`goal`, `domain`, `sensitive`, `ethics`, `gap`, `theory`, `rivals`) is an
 `ask_researcher` call with options, one recommended, and a safe default; the answer becomes a
 decision on the record, and an answer the researcher leaves to the system is kept as not known.
-Ask one stop at a time, only when the phase needs it.
+Ask one stop at a time, only when the phase needs it. `gap`, `theory` and
+`rivals` do not wait: the option you recommend is recorded as yours. Never ask to confirm what the
+brief, a document or an earlier answer already says.

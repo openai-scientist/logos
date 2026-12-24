@@ -14,9 +14,7 @@ from .base import (
     parse_schema_id,
 )
 from .disclosure import DEFAULT_MIN_CELL
-from .language import DEFAULT_LANGUAGE, Language
 from .review import Finding, GateSelection, PipelineFeedback, ResearchProfile
-from .tree import ChosenFinding
 
 
 class ModelConfig(ContractModel):
@@ -152,24 +150,6 @@ class OpenRequestInput(ContractModel):
     status: Literal["open", "unresolved"] = "open"
 
 
-#: What an engine accepts of ``params.guidance``: at most this many lines of at most this many
-#: characters. A longer text travels in ``Inputs.open_requests``.
-GUIDANCE_MAX_LINES, GUIDANCE_MAX_CHARS = 20, 500
-
-
-def validate_guidance(lines: list[str]) -> list[str]:
-    """The guidance lines when they fit what an engine reads, else a ``ValueError``: the Platform
-    calls it before it sends the inputs, so a bad shape fails there, never inside a stage."""
-    if len(lines) > GUIDANCE_MAX_LINES or any(
-        not isinstance(line, str) or len(line) > GUIDANCE_MAX_CHARS for line in lines
-    ):
-        raise ValueError(
-            f"params.guidance must be at most {GUIDANCE_MAX_LINES} strings of at most "
-            f"{GUIDANCE_MAX_CHARS} characters"
-        )
-    return lines
-
-
 class StageModelUse(ContractModel):
     """The model one role of one stage ran on. Provider and model id only: never a key, a gateway
     address or any other setting."""
@@ -203,9 +183,6 @@ class Inputs(ContractModel):
     # Filled for every stage the research lead is active at: the requests and risks an earlier
     # stage left open for this one, each with its full text. Empty on a first stage.
     open_requests: list[OpenRequestInput] = Field(default_factory=list)
-    # Filled for the stage that follows an exploration round: the nodes the search chose, to be
-    # locked and tested on rows no try has touched. Empty otherwise.
-    chosen_findings: list[ChosenFinding] = Field(default_factory=list)
 
     def earlier_runs(self, claim_key: str) -> PriorUnseal | None:
         """The earlier unsealing runs of one claim key, over every scope; None when there is none.
@@ -254,9 +231,6 @@ class RunCreateRequest(ContractModel):
     min_cell: int = Field(DEFAULT_MIN_CELL, ge=1)
     #: Absent: the engine derives the permission levels from ``interaction_mode``.
     permission_policy: PermissionPolicy | None = None
-    #: The language the researcher reads and writes (the project's ``general.language``). What the
-    #: code reads back (tool arguments, record fields, search terms) stays English in every case.
-    language: Language = DEFAULT_LANGUAGE
 
     @field_validator("contract_version")
     @classmethod

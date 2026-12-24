@@ -30,7 +30,7 @@ async def test_execution_background_steps_are_independent(monkeypatch):
     entered = []
     release = asyncio.Event()
 
-    async def step(_app, _workspace, _user, *, asked):
+    async def step(_app, _workspace, _user):
         entered.append(requested_run.get()[1])
         await release.wait()
 

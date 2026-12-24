@@ -7,10 +7,9 @@ from sqlalchemy import select
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.identity.models import User
 from management.projects.models import Project
-from management.research.models import CostEntry, ResearchRun, StageRun
+from management.research.models import CostEntry
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
-from tests.helpers.research import case_dict
 
 OVERVIEW = "/api/v1/admin/overview"
 ADMIN_EMAIL = "overview-admin@example.com"
@@ -64,98 +63,12 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
                 archived_at=now,
                 created_at=previous_start,
             )
-            first_run_id = uuid4()
             db.add_all([active_project, completed_project, archived_project])
-            db.add_all(
-                [
-                    ResearchRun(
-                        id=first_run_id,
-                        project_id=active_project.id,
-                        created_by_user_id=admin.id,
-                        research_case=case_dict(),
-                        token_budget=1_000_000,
-                        tokens_used=2_500,
-                        status="completed",
-                        created_at=start,
-                        started_at=start,
-                        finished_at=start + timedelta(minutes=5),
-                    ),
-                    ResearchRun(
-                        id=uuid4(),
-                        project_id=completed_project.id,
-                        created_by_user_id=admin.id,
-                        research_case=case_dict(),
-                        token_budget=1_000_000,
-                        tokens_used=0,
-                        status="completed",
-                        created_at=previous_start,
-                        started_at=start,
-                        finished_at=start + timedelta(minutes=8),
-                    ),
-                    ResearchRun(
-                        id=uuid4(),
-                        project_id=completed_project.id,
-                        created_by_user_id=admin.id,
-                        research_case=case_dict(),
-                        token_budget=1_000_000,
-                        status="failed",
-                        created_at=previous_start,
-                        finished_at=previous_start + timedelta(hours=1),
-                    ),
-                    ResearchRun(
-                        id=uuid4(),
-                        project_id=completed_project.id,
-                        created_by_user_id=admin.id,
-                        research_case=case_dict(),
-                        token_budget=1_000_000,
-                        status="failed",
-                        created_at=end,
-                        finished_at=end,
-                    ),
-                    ResearchRun(
-                        id=uuid4(),
-                        project_id=active_project.id,
-                        created_by_user_id=admin.id,
-                        research_case=case_dict(),
-                        token_budget=1_000_000,
-                        status="running",
-                        created_at=start + timedelta(hours=1),
-                    ),
-                ]
-            )
-            pending_run = ResearchRun(
-                id=uuid4(),
-                project_id=active_project.id,
-                created_by_user_id=admin.id,
-                research_case=case_dict(),
-                token_budget=1_000_000,
-                status="failed",
-                created_at=previous_start,
-            )
-            db.add(pending_run)
-            await db.flush()
-            db.add(
-                StageRun(
-                    research_run_id=first_run_id,
-                    stage_key="hypothesis",
-                    engine_key="hypothesis",
-                    tokens_used=2_500,
-                    created_at=start,
-                    config_snapshot={
-                        "models": {"stage": {"model": "gpt-x"}, "review": {"model": "judge-y"}},
-                        "usage": {
-                            "stage": {"input": 1_500, "output": 500},
-                            "review": {"input": 400, "output": 100},
-                        },
-                    },
-                )
-            )
-            # A stage run's two roles, then one outside the window.
+            # Two roles in the window, then one outside it.
             db.add_all(
                 CostEntry(
                     project_id=active_project.id,
-                    run_id=first_run_id,
-                    source="stage",
+                    source="workspace",
                     source_id=uuid4(),
                     source_key=uuid4().hex,
                     role=role,
@@ -199,12 +112,6 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
         assert data["metrics"]["active_projects"]["value"] == 1
         assert data["metrics"]["total_projects"]["value"] == 3
         assert data["metrics"]["archived_projects"]["value"] == 1
-        assert data["metrics"]["experiment_runs"]["value"] == 2
-        assert data["metrics"]["successful_runs_rate"]["value"] == 100
-        assert data["metrics"]["successful_runs_rate"]["previous_value"] == 0
-        assert data["metrics"]["successful_runs_rate"]["change"] == 100
-        assert data["metrics"]["active_runs"]["value"] == 1
-        assert data["metrics"]["review_queue"]["value"] == 0
         assert "money_metrics" not in data
         token_usage = data["metrics"]["token_usage"]
         assert (token_usage["value"], token_usage["unit"], token_usage["available"]) == (
@@ -219,4 +126,3 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
             {"id": "review:judge-y", "label": "judge-y (review)", "value": 500},
         ]
         assert by_model["total"] == 2_500
-        assert [run["status"] for run in data["recent_runs"]] == ["running", "completed"]

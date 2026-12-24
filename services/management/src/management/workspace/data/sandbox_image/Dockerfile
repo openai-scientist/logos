@@ -1,6 +1,5 @@
 # The data agent's sandbox image, for the SDK's SandboxAgent (Docker backend, network off).
-# The kernel image's libraries (same base digest, same pins as packages/exec/image/Dockerfile;
-# change them together) plus ruptures (BSD-2-Clause) and cleanlab (Apache-2.0), so the agent's own
+# The usual analysis libraries plus ruptures (BSD-2-Clause) and cleanlab (Apache-2.0), so the agent's own
 # code can look for change points and wrong labels, and altair (BSD-3-Clause; its dependencies
 # jinja2 and markupsafe BSD-3-Clause, jsonschema, referencing, rpds-py, attrs and narwhals MIT,
 # packaging Apache-2.0 OR BSD-2-Clause, typing-extensions PSF-2.0) so it can write Vega-Lite specs,

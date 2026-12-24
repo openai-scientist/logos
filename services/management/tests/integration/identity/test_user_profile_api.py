@@ -82,7 +82,7 @@ async def test_platform_role_is_granted_and_removed_by_name(harness: Harness) ->
 
         forbidden = await member.get(USERS)
         granted = await admin.put(role_url, json={"role": "platform_admin"}, headers=headers)
-        # The operator role manages no users (M01 §9); the tenant's Tenant Admin role does.
+        # The operator role manages no users; the tenant's Tenant Admin role does.
         operator_only = await member.get(USERS)
         named = await admin.put(
             f"/api/v1/tenants/{DEFAULT_TENANT_ID}/members/{session['user']['id']}/role",

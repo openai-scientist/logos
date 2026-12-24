@@ -14,9 +14,8 @@ router = APIRouter(prefix="/inbox/platform", tags=["inbox"])
     response_model=ApiResponse[list[InboxItem]],
     summary="What is waiting for me",
     description=(
-        "My open items that are not research-run decisions: project invitations to accept or "
-        "decline. Newest first; `meta.pagination.total` is "
-        "the count for a badge. Other services add their own kinds."
+        "My open items: project invitations to accept or decline. Newest first; "
+        "`meta.pagination.total` is the count for a badge. Other services add their own kinds."
     ),
 )
 async def read_inbox(

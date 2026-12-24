@@ -1,4 +1,4 @@
-"""The test that reads a design's result, from how its rows were resampled (D9).
+"""The test that reads a design's result, from how its rows were resampled.
 
 A test must fit the resampling: folds that share training rows make a plain t-test understate
 the variance, so a comparison over folds or origins is read with the corrected resampled t. This

@@ -18,7 +18,7 @@ PDF = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"
 CSV = b"student_id,score\n1,70\n"
 XLSX = b"PK\x03\x04" + b"\x00" * 26
 XLS = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 24
-TXT = "Mã sinh viên: mã số của sinh viên.\n".encode()
+TXT = "Prénom: the first name of the student.\n".encode()
 MD = b"# Codebook\n\n- score: exam score, 0 to 100\n"
 
 
@@ -114,7 +114,7 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
 
         created = {}
         for filename, content in (
-            ("Báo cáo.pdf", PDF),
+            ("Résumé.pdf", PDF),
             ("scores.csv", CSV),
             ("Budget.XLSX", XLSX),
             ("legacy.xls", XLS),
@@ -138,7 +138,7 @@ async def test_upload_list_download_and_delete(harness: Harness) -> None:
             refused = await upload_file(client, session, project["id"], filename, content)
             assert (refused.status_code, refused.json()["error"]["code"]) == (status, code)
 
-        pdf = created["Báo cáo.pdf"]
+        pdf = created["Résumé.pdf"]
         assert pdf["kind"] == "pdf"
         assert pdf["content_type"] == "application/pdf"
         assert pdf["size_bytes"] == len(PDF)

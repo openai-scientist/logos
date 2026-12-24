@@ -1,1 +1,1 @@
-"""The design Workspace: experiment design on the ED core (``logos_design``)."""
+"""The design Workspace: experiment design on the design core (``logos_design``)."""

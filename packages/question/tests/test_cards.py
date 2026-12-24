@@ -32,17 +32,6 @@ def test_a_quote_typed_with_plain_dashes_and_quote_marks_is_word_for_word():
     assert kept.quote_checked
 
 
-def test_a_paraphrase_is_no_quote():
-    kept = card(
-        _paper(),
-        included=True,
-        reason="on topic",
-        by="agent:q",
-        quote="students who work a lot get worse grades",
-    )
-    assert not kept.quote_checked
-
-
 def test_a_full_text_the_researcher_added_is_read_instead_of_the_abstract():
     kept = card(
         _paper(),

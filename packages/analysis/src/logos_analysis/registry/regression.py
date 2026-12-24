@@ -22,7 +22,6 @@ from statsmodels.regression.linear_model import OLS
 from statsmodels.stats.diagnostic import het_breuschpagan
 from statsmodels.tools.sm_exceptions import PerfectSeparationError
 
-from logos_analysis.registry.contract import having
 from logos_analysis.registry.core import CI_LEVEL, Analysis, NotComputedError, family
 
 _HETEROSCEDASTICITY_P = 0.05
@@ -35,14 +34,6 @@ _SEPARATION_SE = 100.0
 _SEPARATION_COEF = 20.0
 _MAX_ITER = 200
 _EXPOSURE = "exposure"
-_CR1 = {"use_correction": True, "df_correction": True}
-#: Fewer units than this make a cluster-robust interval unreliable (Cameron and Miller 2015).
-FEW_CLUSTERS = 30
-#: The families that cluster their standard errors by a repeated unit: the contract families
-#: that cluster, plus mean_difference.
-CLUSTER_FAMILIES = having(lambda c: c.clusters) | {AnalysisFamily.mean_difference}
-#: The name of the clustered method: the CR1 factor G / (G - 1) * (n - 1) / (n - k).
-CLUSTER_METHOD = "cluster_cr1"
 
 
 class ConstantCovariateError(NotComputedError):
@@ -52,15 +43,6 @@ class ConstantCovariateError(NotComputedError):
     def __init__(self, columns: list[str]) -> None:
         super().__init__("design_invalid")
         self.columns = columns
-
-
-def constant_covariates(analysis: Analysis) -> list[str]:
-    """The covariates of the row that hold one value in the rows of the analysis."""
-    return [
-        name
-        for name in analysis.row.covariates
-        if name in analysis.frame.columns and analysis.frame[name].nunique() < 2
-    ]
 
 
 @dataclass(frozen=True)
@@ -165,27 +147,6 @@ def _indicator_entry(
     return _entry(role, variable, "indicators", levels[1:], levels[0])
 
 
-def fitted_design(analysis: Analysis, family: AnalysisFamily) -> list[dict[str, object]] | None:
-    """How each variable of the regression of ``family`` entered the fit: the exposure first, then
-    the covariates in the plan's order. A ``numeric`` entry is one column; an ``indicators`` entry
-    is one 0/1 column per fitted level against ``reference``. None for a family that fits no
-    design, or when the rows give no design."""
-    if family not in (
-        AnalysisFamily.linear_regression,
-        AnalysisFamily.logistic_regression,
-        AnalysisFamily.ordinal_regression,
-        AnalysisFamily.multinomial_regression,
-    ):
-        return None
-    try:
-        design = _design(
-            analysis, multi_level_exposure=family == AnalysisFamily.multinomial_regression
-        )
-    except NotComputedError:
-        return None
-    return [dict(e) for e in design.entries]
-
-
 def _event(analysis: Analysis, outcome: pd.Series) -> pd.Series:
     """1 where the outcome is the event level; the outcome must show exactly two levels."""
     event = analysis.row.event_level
@@ -254,7 +215,7 @@ def _smallest_cell(analysis: Analysis, *, by_outcome: bool) -> int | None:
     return int(pd.crosstab(exposure, outcome).to_numpy().min())
 
 
-def _vif(design: _Design) -> list[DiagnosticResult]:
+def _variance_inflation(design: _Design) -> list[DiagnosticResult]:
     """The largest variance inflation factor, when the model has two predictors or more."""
     if design.x.shape[1] < 2:
         return []
@@ -313,92 +274,10 @@ def _convergence(fit_result_or_error: NotComputedError | None) -> DiagnosticResu
     return DiagnosticResult(check="not_converged", bad=bad)
 
 
-# cluster-robust standard errors by a repeated unit
-
-
-def cluster_groups(analysis: Analysis) -> np.ndarray | None:
-    """The number of the unit of each row when the standard errors are clustered by unit: the
-    analysis names a unit and at least one unit has two rows among the rows used (no survey
-    design applies). None for independent rows. ``too_few_rows`` when all rows are one unit."""
-    units = analysis.units
-    if units is None or analysis.design is not None or len(units) != len(analysis.frame):
-        return None
-    if len(np.unique(units)) < 2:
-        raise NotComputedError("too_few_rows")
-    return units
-
-
-def se_method(analysis: Analysis, name: AnalysisFamily | None = None) -> str:
-    """How the family's standard errors are computed on this analysis: ``cluster_cr1`` for a
-    regression family on rows of a repeated unit, ``hc3`` for a linear regression on independent
-    rows, ``design`` under a survey design, ``model`` for the other families (their own standard
-    error or test)."""
-    chosen = name or analysis.row.family
-    if analysis.design is not None:
-        return "design"
-    if chosen not in CLUSTER_FAMILIES:
-        return "model"
-    try:
-        clustered = cluster_groups(analysis) is not None
-    except NotComputedError:
-        clustered = True
-    if clustered:
-        return CLUSTER_METHOD
-    return "hc3" if chosen == AnalysisFamily.linear_regression else "model"
-
-
-def cluster_diagnostics(analysis: Analysis) -> list[DiagnosticResult]:
-    """The unit count check of a family that clusters without a model of its own: nothing for
-    independent rows."""
-    try:
-        return _few_clusters(cluster_groups(analysis))
-    except NotComputedError:
-        return []
-
-
-def clustered_difference(
-    analysis: Analysis, outcome: np.ndarray, other: np.ndarray, groups: np.ndarray
-) -> Estimate:
-    """The difference of the group means of rows that repeat a unit: ``other`` marks the rows of
-    the non-reference group and ``groups`` numbers the units.
-
-    It is the coefficient of the group indicator in a least-squares fit of the outcome, with
-    standard errors clustered by unit (CR1) and a t reference on the units - 1 degrees of freedom
-    (Cameron and Miller 2015). The metric is the one of the independent-rows estimate,
-    ``mean_difference``."""
-    sizes = (int(other.sum()), int((~other).sum()))
-    if min(sizes) < 2:
-        raise NotComputedError("too_few_rows")
-    exog = np.column_stack([np.ones(len(other)), other.astype(float)])
-    result = _fit_quietly(
-        lambda: OLS(outcome, exog).fit(
-            cov_type="cluster", cov_kwds={"groups": groups, **_CR1}, use_t=True
-        )
-    )
-    return _wald_estimate(
-        "mean_difference",
-        float(result.params[1]),
-        float(result.bse[1]),
-        float(result.pvalues[1]),
-        analysis,
-        int(result.nobs),
-        df=float(len(np.unique(groups)) - 1),
-        min_cell=min(sizes),
-    )
-
-
-def _few_clusters(groups: np.ndarray | None) -> list[DiagnosticResult]:
-    """The count of units when the interval is clustered; bad when it is below ``FEW_CLUSTERS``."""
-    if groups is None:
-        return []
-    count = len(np.unique(groups))
-    return [DiagnosticResult(check="few_clusters", value=float(count), bad=count < FEW_CLUSTERS)]
-
-
 # linear_regression
 
 
-def _ols(analysis: Analysis):
+def _least_squares(analysis: Analysis):
     if "ols" not in analysis.fits:
         analysis.fits["ols"] = _fit_ols(analysis)
     return analysis.fits["ols"]
@@ -414,24 +293,14 @@ def _fit_ols(analysis: Analysis):
     # rank, a decomposition of the whole matrix, is needed only when the rows do not exceed them
     if len(outcome) <= exog.shape[1] and len(outcome) - np.linalg.matrix_rank(exog) < 1:
         raise NotComputedError("too_few_rows")
-    groups = cluster_groups(analysis)
     model = OLS(outcome.astype(float).to_numpy(), exog)
-    if groups is None:
-        result = _fit_quietly(lambda: model.fit(cov_type="HC3", use_t=True))
-    else:
-        result = _fit_quietly(
-            lambda: model.fit(
-                cov_type="cluster",
-                cov_kwds={"groups": groups, **_CR1},
-                use_t=True,
-            )
-        )
+    result = _fit_quietly(lambda: model.fit(cov_type="HC3", use_t=True))
     return design, exog, result
 
 
 def _diagnose_linear(analysis: Analysis) -> list[DiagnosticResult]:
     try:
-        design, exog, result = _ols(analysis)
+        design, exog, result = _least_squares(analysis)
     except NotComputedError:
         return []
     p_value = float(het_breuschpagan(result.resid, exog)[1])
@@ -440,17 +309,14 @@ def _diagnose_linear(analysis: Analysis) -> list[DiagnosticResult]:
             check="heteroscedasticity", value=p_value, bad=p_value < _HETEROSCEDASTICITY_P
         )
     ]
-    return checks + _vif(design) + _few_clusters(cluster_groups(analysis))
+    return checks + _variance_inflation(design)
 
 
-@family(AnalysisFamily.linear_regression, p_kind="symmetric", diagnose=_diagnose_linear)
+@family(AnalysisFamily.linear_regression, diagnose=_diagnose_linear)
 def linear_regression(analysis: Analysis) -> Estimate:
-    """The OLS coefficient of the exposure with HC3 standard errors and a t reference. Rows of a
-    repeated unit use standard errors clustered by unit (CR1) and a t reference on the units - 1
-    degrees of freedom (Cameron and Miller 2015)."""
-    _, _, result = _ols(analysis)
-    groups = cluster_groups(analysis)
-    df = float(result.df_resid) if groups is None else float(len(np.unique(groups)) - 1)
+    """The OLS coefficient of the exposure with HC3 standard errors and a t reference."""
+    _, _, result = _least_squares(analysis)
+    df = float(result.df_resid)
     return _wald_estimate(
         "linear_coefficient",
         float(result.params[1]),
@@ -461,39 +327,6 @@ def linear_regression(analysis: Analysis) -> Estimate:
         df=df,
         min_cell=_smallest_cell(analysis, by_outcome=False),
     )
-
-
-def exposure_t(analysis: Analysis) -> float:
-    """The t of the exposure coefficient that ``linear_regression`` reports on ``analysis`` (HC3,
-    or CR1 by a repeated unit), computed for that coefficient alone: one pseudo-inverse of the
-    design, the leverages and the residuals, with no covariance matrix of the other coefficients.
-    It is the statistic a permutation test of the exposure needs, and the p of the family is the
-    same function of it on every permutation (the degrees of freedom do not move). Not for a
-    survey design."""
-    design = _design(analysis)
-    outcome = _outcome(analysis)
-    if not _is_numeric(outcome):
-        raise NotComputedError("levels")
-    exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
-    y = outcome.astype(float).to_numpy()
-    try:
-        pinv = np.linalg.pinv(exog, rcond=1e-15)
-    except np.linalg.LinAlgError as error:
-        raise NotComputedError("error") from error
-    beta = pinv[1] @ y
-    resid = y - exog @ (pinv @ y)
-    groups = cluster_groups(analysis)
-    if groups is None:
-        leverage = np.einsum("ij,ji->i", exog, pinv)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            variance = float(np.sum(pinv[1] ** 2 * resid**2 / (1 - leverage) ** 2))
-    else:
-        _, codes = np.unique(groups, return_inverse=True)
-        count, (n, k) = int(codes.max()) + 1, exog.shape
-        score = np.bincount(codes, weights=pinv[1] * resid, minlength=count)
-        variance = float(count / (count - 1) * (n - 1) / (n - k) * np.sum(score**2))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return float(beta / np.sqrt(variance))
 
 
 # logistic_regression
@@ -546,11 +379,9 @@ def informative_rows(analysis: Analysis) -> Analysis:
         used = frame[keep]
         if used.empty or any(used[name].nunique() < 2 for name in categorical):
             raise NotComputedError("separation")
-        units = analysis.units
         kept = dataclasses.replace(
             analysis,
             frame=used.reset_index(drop=True),
-            units=None if units is None else units[keep],
         )
     analysis.fits["logit_rows"] = kept
     return kept
@@ -561,13 +392,13 @@ def _fit_logit(analysis: Analysis):
     design = _design(analysis)
     event = _event(analysis, _outcome(analysis))
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])
-    groups = cluster_groups(analysis)
-    cov = {} if groups is None else {"cov_type": "cluster", "cov_kwds": {"groups": groups, **_CR1}}
     # the rank check, a decomposition of the whole matrix, sets only the degrees of freedom of
     # the model, which neither the Wald test, the covariance nor any reader of the fit uses
     result = _fit_quietly(
         lambda: Logit(event.to_numpy(), exog, check_rank=False).fit(
-            method="newton", maxiter=_MAX_ITER, disp=0, **cov
+            method="newton",
+            maxiter=_MAX_ITER,
+            disp=0,
         )
     )
     # the slopes only: the intercept of an uncentred covariate (a year) is far from zero
@@ -593,8 +424,7 @@ def _diagnose_logistic(analysis: Analysis) -> list[DiagnosticResult]:
     return [
         DiagnosticResult(check="separation", value=float(np.max(result.bse)), bad=False),
         _convergence(None),
-        *_vif(design),
-        *_few_clusters(cluster_groups(informative_rows(analysis))),
+        *_variance_inflation(design),
     ]
 
 
@@ -603,11 +433,11 @@ def _diagnose_logistic(analysis: Analysis) -> list[DiagnosticResult]:
 STANDARDIZED_RD = "standardized_risk_difference"
 
 
-@family(AnalysisFamily.logistic_regression, p_kind="symmetric", diagnose=_diagnose_logistic)
+@family(AnalysisFamily.logistic_regression, diagnose=_diagnose_logistic)
 def logistic_regression(analysis: Analysis) -> Estimate:
-    """The log odds ratio of the event level per exposure step, with Wald interval and test. Rows
-    of a repeated unit use standard errors clustered by unit (CR1). The rows of a covariate level
-    that holds one outcome level are left out (``informative_rows``); ``n_used`` counts the rest.
+    """The log odds ratio of the event level per exposure step, with Wald interval and test. The
+    rows of a covariate level that holds one outcome level are left out (``informative_rows``);
+    ``n_used`` counts the rest.
     A row whose ``metric`` is ``standardized_risk_difference`` asks for the average marginal effect
     of the exposure instead (``marginal.average_marginal_effect``): the standardized risk
     difference with its delta-method interval, on the same fitted model."""
@@ -747,10 +577,10 @@ def _diagnose_ordinal(analysis: Analysis) -> list[DiagnosticResult]:
         design, _ = _ordered(analysis)
     except NotComputedError as failure:
         return [_convergence(failure)] if failure.reason == "not_converged" else []
-    return [_convergence(None), *_vif(design)]
+    return [_convergence(None), *_variance_inflation(design)]
 
 
-@family(AnalysisFamily.ordinal_regression, p_kind="symmetric", diagnose=_diagnose_ordinal)
+@family(AnalysisFamily.ordinal_regression, diagnose=_diagnose_ordinal)
 def ordinal_regression(analysis: Analysis) -> Estimate:
     """The proportional-odds log odds ratio: positive when higher categories become likelier."""
     _, result = _ordered(analysis)
@@ -793,10 +623,10 @@ def _diagnose_multinomial(analysis: Analysis) -> list[DiagnosticResult]:
         design, _, _ = _multinomial(analysis)
     except NotComputedError as failure:
         return [_convergence(failure)] if failure.reason == "not_converged" else []
-    return [_convergence(None), *_vif(design)]
+    return [_convergence(None), *_variance_inflation(design)]
 
 
-@family(AnalysisFamily.multinomial_regression, p_kind="omnibus", diagnose=_diagnose_multinomial)
+@family(AnalysisFamily.multinomial_regression, diagnose=_diagnose_multinomial)
 def multinomial_regression(analysis: Analysis) -> Estimate:
     """The likelihood-ratio statistic of the exposure; with no interval, the bounds equal it."""
     _, full, reduced = _multinomial(analysis)

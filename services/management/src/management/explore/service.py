@@ -51,7 +51,7 @@ from management.workspace.run_scope import finished_run, requested_run, studio_r
 LOOK_CHECK = "explore_project"
 MAX_VERSIONS = 5
 MAX_TABLES = 10
-LABEL = "khám phá"
+LABEL = "exploratory"
 
 
 async def unreadable(db: AsyncSession, store: FileStore, version: DatasetVersion) -> str | None:

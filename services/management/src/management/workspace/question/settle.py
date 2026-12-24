@@ -1,9 +1,8 @@
-"""The question agent's settle hook while another review round is the researcher's to start.
+"""The question agent's settle hook once the review rounds of its Run are spent.
 
-A question's review runs once (``final_review.ONCE``): when what it read changed after it, only
-the researcher starts another round. Telling the agent to go on (``phases.GO_ON``) then has it
-retry the refused review and restate the same wait, turn after turn; it is told once to end the
-turn instead."""
+After a real change another round reads the work (``run_final_review``) while the Run has rounds
+left. Once they are spent, telling the agent to go on (``phases.GO_ON``) has it retry the refused
+review and restate the same wait, turn after turn; it is told once to end the turn instead."""
 
 from __future__ import annotations
 
@@ -15,13 +14,6 @@ from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
 log = logging.getLogger(__name__)
-
-REVIEW_WAITS = (
-    "The independent review ran once and what it read has changed since; only the researcher "
-    "starts another round, with Re-run critique in the Critique screen. Do not retry "
-    "run_final_review or ask the researcher whether to review again: say in one short message "
-    "that the review is out of date and waits on Re-run critique, then end the turn."
-)
 
 ROUNDS_SPENT = (
     "The review rounds of this Run are spent and what the last review read has changed since: no "
@@ -35,7 +27,7 @@ ROUNDS_SPENT = (
 
 async def review_waits(app_state, workspace_id: UUID) -> str | None:
     """What the agent is told while the study waits on the researcher: a review ran and is stale,
-    and either another round is the researcher's to start or no round is left; None otherwise."""
+    and no round is left; None otherwise."""
     from logos_question import phases
 
     from management.workspace import final_review
@@ -49,7 +41,7 @@ async def review_waits(app_state, workspace_id: UUID) -> str | None:
             return None
         rounds = await final_review.rounds_of(app_state, db, workspace_id)
     spent = rounds is not None and rounds["used"] >= rounds["max"]
-    return ROUNDS_SPENT if spent else REVIEW_WAITS
+    return ROUNDS_SPENT if spent else None
 
 
 def waiting_on_review(app_state, workspace_id: UUID, settle=None):
@@ -63,12 +55,12 @@ def waiting_on_review(app_state, workspace_id: UUID, settle=None):
             waits = await review_waits(app_state, workspace_id)
         except Exception:  # a hook that cannot read the record must not break the turn
             log.warning("review wait check failed for workspace %s", workspace_id, exc_info=True)
-            waits = False
+            waits = None
         if waits:
             if told:
                 return None
             told = True
-            return waits if isinstance(waits, str) else REVIEW_WAITS
+            return waits
         if settle is None:
             return None
         result = settle()

@@ -1,0 +1,38 @@
+table = "yacht"
+file = "hulls.csv"
+about = "Experiments on 22 hulls, each towed at 14 speeds that decide nearly all of the outcome; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I test ship models in a towing tank. Each row is one run: one hull, described by five measures of its
+form, towed at one speed (column Froude number). We have 22 hulls and towed each at the same 14 speeds.
+The last column is the resistance we measured, which grows steeply with the speed.
+Before each run a draw decided whether the hull was waxed or not, noted in the column {planted}. I want
+to know whether wax changes the resistance. A difference under 2 in the mean resistance would not be
+worth the work.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed. Those rows are the last hulls.
+"""
+
+[outcome]
+column = "Residuary resistance per unit weight of displacement"
+kind = "continuous"
+floor = 0.0           # no ceiling
+
+[planted]
+names = ["waxed", "hull_wax", "coating"]
+levels = ["yes", "no"]
+effect = 0.0
+says = "whether the hull was waxed before the run, drawn at random for each run (categorical: yes, no)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 2.0
+unit = "mean residuary resistance, in the unit of the file"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

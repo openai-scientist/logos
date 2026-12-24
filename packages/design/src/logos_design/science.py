@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from logos_design import own
 from logos_design.model import (
     Balance,
     BalanceRow,
@@ -38,8 +39,6 @@ from logos_design.model import (
 from logos_design.standard import Standard
 
 PREDICTIVE = ("predict", "compare_methods", "ablation", "forecast")
-#: Questions whose analysis the platform runs as a registered method on complete cases.
-REGISTERED = ("compare_groups", "describe")
 
 
 def _table(s: Standard, name: str) -> dict[str, Any]:
@@ -79,6 +78,13 @@ def missing_plan(
     elif question.question_type in PREDICTIVE:
         primary = "impute_in_fold"
         sensitivity.append(texts.get("sens_complete_case", ""))
+    elif any(r.use == "adjust" and r.share for r in rows):
+        # with many columns to hold equal, the rows that miss none are few and not the study's:
+        # a filled column keeps every row, and the rows with every value run beside it
+        primary = "fill_covariates"
+        sensitivity.append(texts.get("sens_complete_rows", ""))
+        if mechanism != "mcar":
+            limit = texts.get("limit_filled", "")
     else:
         primary = "complete_case"
         if largest > cap:
@@ -101,12 +107,6 @@ def missing_plan(
         sensitivity=[x for x in sensitivity if x],
         limit=limit,
     )
-
-
-def needs_mechanism(plan: MissingPlan, s: Standard) -> bool:
-    """Whether the researcher must say why values are missing: more than the standard's share."""
-    cap = float(_table(s, "missing").get("complete_case_max", 0.05))
-    return plan.largest is not None and plan.largest > cap and plan.mechanism is None
 
 
 # --- balance --------------------------------------------------------------------------------------
@@ -447,6 +447,14 @@ def estimator(
         key = test if test in table else "cross_validated"
     else:
         return None
+    if (written := own.estimator(d)) is not None:
+        return Estimator(
+            name=written.label,
+            model=written.why,
+            contrast=f"{a} minus {b}" if qtype == "compare_groups" else outcome,
+            interval="t interval on the standard error the locked code gives",
+            source="Written for this study; the platform's own method runs beside it.",
+        )
     t = table.get(key)
     if not t:
         return None

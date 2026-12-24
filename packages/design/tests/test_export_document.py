@@ -37,7 +37,7 @@ def test_the_document_holds_every_section_of_the_plan_in_order():
         "precision",
         "leakage",
         "dry_run",
-        # the outputs of the nine steps (ed-1.2)
+        # the outputs of the nine steps
         "columns",
         "strategy",
         "if_then",

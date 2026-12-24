@@ -48,20 +48,16 @@ def _add(result: GuardResult, code: str, status: Status, reason: str) -> None:
 
 def _metric(question: str) -> str | None:
     for metric, pattern in {
-        "profit": r"\bprofit\b|lợi\s+nhuận",
-        "revenue": r"\brevenue\b|doanh\s+thu",
-        "cost": r"\bcost\b|chi\s+phí",
+        "profit": r"\bprofit\b",
+        "revenue": r"\brevenue\b",
+        "cost": r"\bcost\b",
     }.items():
         if re.search(pattern, question, re.IGNORECASE):
             return metric
     return None
 
 
-_METRIC_ALIASES = {
-    "profit": {"profit", "lợi nhuận", "loi_nhuan"},
-    "revenue": {"revenue", "doanh thu", "doanh_thu"},
-    "cost": {"cost", "chi phí", "chi_phi"},
-}
+_METRIC_ALIASES = {"profit": {"profit"}, "revenue": {"revenue"}, "cost": {"cost"}}
 
 
 def _source_labels(table: DataTable) -> set[str]:
@@ -134,11 +130,11 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
     """Resolve a deliberately small grammar, never invent relationships or definitions."""
     original = question.strip().rstrip("?.! ")
     text = original.casefold()
-    if len(tables) > 1 and not re.search(r"\bcompare\b|so sánh|\bjoin\b|\bnối\b", text):
+    if len(tables) > 1 and not re.search(r"\bcompare\b|\bjoin\b", text):
         matches = []
         for table in tables:
             for label in _source_labels(table):
-                suffix = re.search(r"(?:\bfor|của)\s+[`\"]?" + re.escape(label) + r"[`\"]?$", text)
+                suffix = re.search(r"\bfor\s+[`\"]?" + re.escape(label) + r"[`\"]?$", text)
                 if suffix:
                     matches.append((table, suffix.start()))
         unique = {table.source_id: (table, start) for table, start in matches}
@@ -147,31 +143,25 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
             _resolve(original[:start], [table], constraints)
             return
     text = re.sub(r"^how many\s+", "count ", text)
-    text = re.sub(r"^có bao nhiêu\s+", "đếm ", text)
     if re.fullmatch(
-        r"compare (?:the )?(?:row counts|number of rows)(?: for each file separately)?"
-        r"|so sánh số (?:dòng|bản ghi)(?: của từng bảng)?",
+        r"compare (?:the )?(?:row counts|number of rows)(?: for each file separately)?",
         text,
     ):
         constraints.setdefault("source_mode", "compare")
         constraints.setdefault("operation", "count")
         return
-    reverse = re.fullmatch(r"(.+?)\s+(trung bình|tổng)(?:\s+là bao nhiêu)?", text)
-    if reverse:
-        text = f"{reverse.group(2)} {reverse.group(1)}"
     if re.search(
-        r"\b(?:per|each)\s+(?:customer|client|user)\b(?!\s+(?:state|city|region|country|segment|group|type))"
-        r"|mỗi\s+khách\s+hàng",
+        r"\b(?:per|each)\s+(?:customer|client|user)\b"
+        r"(?!\s+(?:state|city|region|country|segment|group|type))",
         text,
     ):
         constraints.setdefault("operation", "mean_per_entity")
         return
     # one table has nothing left to join: a collection's files may already be combined into it
-    if len(tables) > 1 and re.search(r"\bjoin\b|\bnối\b", text):
+    if len(tables) > 1 and re.search(r"\bjoin\b", text):
         constraints.setdefault("source_mode", "join")
         raw_count = re.fullmatch(
-            r"(?:count (?:the )?rows (?:in|after) (?:the )?raw inner join on|"
-            r"đếm (?:số )?dòng (?:sau khi )?nối inner theo)\s+[`\"]?([\w]+)[`\"]?",
+            r"count (?:the )?rows (?:in|after) (?:the )?raw inner join on\s+[`\"]?([\w]+)[`\"]?",
             text,
         )
         if raw_count and len(tables) == 2:
@@ -190,7 +180,7 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
                     },
                 )
                 return
-        if re.search(r"\b(?:sum|total)\b|\btổng\b", text):
+        if re.search(r"\b(?:sum|total)\b", text):
             constraints.setdefault("operation", "sum")
         named = _named_join(text, tables)
         if named:
@@ -198,33 +188,28 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
         return
     if len(tables) > 1:
         compare = re.fullmatch(
-            r"(?:compare (?:the )?(?:mean|average)\s+([\w]+) "
+            r"compare (?:the )?(?:mean|average)\s+([\w]+) "
             r"(?:for each (?:file|source|table|dataset) separately|"
-            r"by (?:file|source|table|dataset)|per (?:file|source|table|dataset))"
-            r"|so sánh trung bình\s+([\w]+) "
-            r"(?:của từng (?:file|bảng|nguồn|bộ dữ liệu)(?: riêng)?|"
-            r"theo (?:từng )?(?:file|bảng|nguồn|bộ dữ liệu)))",
+            r"by (?:file|source|table|dataset)|per (?:file|source|table|dataset))",
             text,
         )
         if compare:
             constraints.setdefault("source_mode", "compare")
             constraints.setdefault("operation", "mean")
-            constraints.setdefault("comparison_column", compare.group(1) or compare.group(2))
+            constraints.setdefault("comparison_column", compare.group(1))
             constraints.setdefault("required_sources", [table.source_id for table in tables])
             return
     if len(tables) != 1:
         return
-    if re.match(r"^(?:compare|so sánh)\s+", text) and re.search(r"(?:\bby|theo)\s+[\w]+$", text):
-        text = re.sub(r"^(?:compare|so sánh)\s+", "", text)
+    if re.match(r"^compare\s+", text) and re.search(r"\bby\s+[\w]+$", text):
+        text = re.sub(r"^compare\s+", "", text)
     # Matching the whole question prevents silently dropping an unknown filter or condition.
     pattern = (
-        r"^(?:(?:what is|what's|calculate|show|find|give me|how many|"
-        r"hãy tính|tính|cho biết|có bao nhiêu)\s+(?:the\s+)?)?"
-        r"(?P<operation>average|mean|sum|total|count|number of|trung bình|tổng|số lượng|đếm)"
-        r"(?:\s+(?:of|của))?\s+(?P<column>[\w ]+?)"
-        r"(?:\s+(?:where|với)\s+(?P<filter>[\w]+)\s*=\s*['\"](?P<value>[^'\"]+)['\"])?"
-        r"(?:\s+(?:by|theo)\s+(?P<group>[\w]+))?"
-        r"(?:\s+(?:là bao nhiêu|là bao nhiêu vậy))?$"
+        r"^(?:(?:what is|what's|calculate|show|find|give me|how many)\s+(?:the\s+)?)?"
+        r"(?P<operation>average|mean|sum|total|count|number of)"
+        r"(?:\s+of)?\s+(?P<column>[\w ]+?)"
+        r"(?:\s+where\s+(?P<filter>[\w]+)\s*=\s*['\"](?P<value>[^'\"]+)['\"])?"
+        r"(?:\s+by\s+(?P<group>[\w]+))?$"
     )
     match = re.fullmatch(pattern, text)
     if not match:
@@ -232,9 +217,9 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
     raw_op, raw_column = match.group("operation"), match.group("column").strip()
     operation = (
         "mean"
-        if raw_op in {"average", "mean", "trung bình"}
+        if raw_op in {"average", "mean"}
         else "sum"
-        if raw_op in {"sum", "total", "tổng"}
+        if raw_op in {"sum", "total"}
         else "count"
     )
     table = tables[0]
@@ -247,7 +232,7 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
         candidate = constraints["metric_column"]
         if candidate in table.frame.columns:
             found = [candidate]
-    is_rows = raw_column in {"rows", "row", "records", "record", "dòng", "bản ghi"}
+    is_rows = raw_column in {"rows", "row", "records", "record"}
     if not (operation == "count" and is_rows) and len(found) != 1:
         return
     group = match.group("group")
@@ -261,9 +246,7 @@ def _resolve(question: str, tables: list[DataTable], constraints: dict[str, Any]
     if group:
         constraints.setdefault("group_by", [columns[group]])
     if filter_column:
-        literal = re.search(
-            r"(?:where|với)\s+[\w]+\s*=\s*['\"]([^'\"]+)['\"]", original, re.IGNORECASE
-        )
+        literal = re.search(r"where\s+[\w]+\s*=\s*['\"]([^'\"]+)['\"]", original, re.IGNORECASE)
         if literal is None:
             return
         constraints.setdefault(
@@ -281,7 +264,7 @@ def preflight(
         _add(result, "sources", "blocked", "Sources must be present and uniquely identified.")
         return result
     _resolve(question, tables, c)
-    if c.get("group_by") and not re.search(r"\bby\b|\btheo\b", question, re.IGNORECASE):
+    if c.get("group_by") and not re.search(r"\bby\b", question, re.IGNORECASE):
         _add(result, "group_scope", "unverified", "The question does not establish grouping.")
     source_id = c.get("source_id")
     if source_id is not None and source_id not in by_id:
@@ -333,7 +316,7 @@ def preflight(
             _add(result, "metric", "pass", "The metric is present in the requested sources.")
     mode = c.get("source_mode")
     if mode is None and re.search(
-        r"side.by.side|separately|each (?:file|source|table)|từng (?:file|bảng|nguồn)|riêng từng",
+        r"side.by.side|separately|each (?:file|source|table)",
         question,
         re.IGNORECASE,
     ):
@@ -376,14 +359,14 @@ def preflight(
         if unit:
             observed_units.add(str(unit).upper())
         for name in table.frame.columns:
-            if str(name).casefold() in {"currency", "currency_code", "đơn vị tiền tệ"}:
+            if str(name).casefold() in {"currency", "currency_code"}:
                 observed_units.update(
                     str(value).upper() for value in table.frame[name].dropna().unique()
                 )
             match = re.search(r"_(usd|eur|gbp|vnd)$", str(name), re.IGNORECASE)
             if match:
                 observed_units.add(match.group(1).upper())
-    currency_groups = set(c.get("group_by") or []) & {"currency", "currency_code", "đơn vị tiền tệ"}
+    currency_groups = set(c.get("group_by") or []) & {"currency", "currency_code"}
     grouped_by_currency = any(
         all(group in table.frame.columns for table in relevant_tables) for group in currency_groups
     )
@@ -736,8 +719,7 @@ def _verify_comparison(checked: GuardResult, tables: list[DataTable], output: pd
     label_columns = [
         col
         for col in output
-        if str(col).casefold()
-        in {"source", "source_id", "file", "filename", "dataset", "table", "nguồn", "bảng"}
+        if str(col).casefold() in {"source", "source_id", "file", "filename", "dataset", "table"}
     ]
     values = [
         col

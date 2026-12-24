@@ -1,7 +1,7 @@
 """The agent proposes a lasting change of the Workspace's configuration, on a card: its reason from
 the work, a choice of values each with what follows, and the researcher's own words. Only the
 value the researcher chooses is published, as the next version of the Workspace's configuration,
-under their name; the agent changes nothing by itself, in any mode."""
+under their name; the agent changes nothing by itself."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def toolkit(context) -> list[ToolSpec]:
         asks=problem,
         waits=lambda _arguments: True,
         words=["chosen", "setting", "applies", "response", "answer", "version"],
-        title="Propose a change of this Workspace's configuration: {setting}",
+        title="Suggest a change of this Workspace's settings",
     )
     async def propose_setting(
         setting: str,
@@ -138,8 +138,12 @@ def toolkit(context) -> list[ToolSpec]:
                         details={"version": row.version if row else 0, "changes": changes,
                                  "proposed_by": f"{context.role}:{context.model}"},
                     )  # fmt: skip
-                data |= {"chosen": chosen.label, "version": row.version if row else 0}
-                summary = f"{setting} changed to {json.dumps(chosen.value)}, {applies}."
+                data |= {"chosen": chosen.label, "version": str(row.version if row else 0)}
+                summary = (
+                    f"{setting} changed to {json.dumps(chosen.value)}, {applies}."
+                    if changes
+                    else f"{setting} stays as it is: {json.dumps(chosen.value)}."
+                )
             elif response == "answer":
                 data["answer"] = text
                 summary = f"{setting} stays; the researcher answered: {text}"
@@ -153,6 +157,6 @@ def toolkit(context) -> list[ToolSpec]:
                 actor_kind="agent", actor_user_id=context.user_id,
                 actor_label=f"{context.role}:{context.model}",
             )  # fmt: skip
-        return Result(data, words=[text, summary])
+        return Result(data, words=[text, summary, applies, str(data.get("version", ""))])
 
     return [propose_setting]

@@ -1,4 +1,4 @@
-"""Whether the data can answer a question (phase 7), checked by code on what the data stage
+"""Whether the data can answer a question, checked by code on what the data stage
 recorded; nothing is asked again and nothing is guessed.
 
 - **Columns**: every column the question names is in the data version.
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from logos_data.kinds import words
 from logos_question.data_view import DataView
 from logos_question.objects import Hypothesis, Question
 
@@ -46,7 +47,12 @@ ORDER_KINDS = frozenset({"drift", "change_point"})
 #: Finding kinds about the whole table, carried whatever the columns.
 TABLE_KINDS = ORDER_KINDS | {"exact_duplicates"}
 #: The data stage's checks that need the outcome named; skipped without one.
-OUTCOME_CHECKS = frozenset({"leakage", "outcome_profile", "outcome_relation", "sorted_by_outcome"})
+OUTCOME_CHECKS = {
+    "leakage": "whether a column gives the outcome away",
+    "outcome_profile": "how the outcome is spread",
+    "outcome_relation": "which columns go together with the outcome",
+    "sorted_by_outcome": "whether the file is sorted by the outcome",
+}
 #: The roles that name what a question explains.
 ANSWER_ROLES = ("target", "outcome", "y", "measure")
 
@@ -55,6 +61,11 @@ def _named(question: Question, hypotheses: list[Hypothesis]) -> set[str]:
     mine = [h for h in hypotheses if h.question == question.id]
     return {c for m in [question.targets, *(h.columns for h in mine)] for cs in m.values()
             for c in cs}  # fmt: skip
+
+
+def _unchecked(data: DataView) -> str:
+    """What the data stage could not check for want of an outcome, in words."""
+    return ", ".join(said for check, said in OUTCOME_CHECKS.items() if check in data.skipped)
 
 
 def issues_for(
@@ -69,14 +80,15 @@ def issues_for(
     for issue in data.issues:
         if on := named & set(issue.columns):
             by_kind.setdefault(issue.kind, set()).update(on)
-    out += [f"data stage found {kind} on {', '.join(sorted(on))}" for kind, on in by_kind.items()]
+    out += [f"data stage found {words(kind)} on {', '.join(sorted(on))}"
+            for kind, on in by_kind.items()]  # fmt: skip
     for issue in data.issues:
         if issue.kind in by_kind:
             continue
         if issue.kind in TABLE_KINDS and issue.kind not in seen:
             seen.add(issue.kind)
             cols = sorted({c for i in data.issues if i.kind == issue.kind for c in i.columns})
-            out.append(f"data stage found {issue.kind} in the table ({', '.join(cols[:8])})")
+            out.append(f"data stage found {words(issue.kind)} in the table ({', '.join(cols[:8])})")
     for role in TIME_ORDERED.get(question.family, ()):
         judged: dict[str, list[str]] = {}
         for column in question.targets.get(role, []):
@@ -87,8 +99,8 @@ def issues_for(
             f"judgement ({why}); design compares the result with and without them"
             for why, columns in judged.items()
         ]
-    if missing := sorted(OUTCOME_CHECKS & data.skipped):
-        out.append(f"data stage skipped {', '.join(missing)}: no outcome was named")
+    if missing := _unchecked(data):
+        out.append(f"data stage did not check {missing}: no outcome was named")
     return list(dict.fromkeys(out))
 
 
@@ -143,7 +155,9 @@ def feasibility(
     if question.family in TIME_ORDERED and any(i.kind in ORDER_KINDS for i in data.issues):
         out.append(_item(
             "order",
-            True if data.order_verified or data.order_source or data.order_judged else None,
+            False if data.order_refused
+            else True if data.order_verified or data.order_source or data.order_judged else None,
+            f"the rows are not in time order: {data.order_refused}" if data.order_refused else
             "a person verified the row order" if data.order_verified else
             f"the data's source gives the row order: {data.order_source}" if data.order_source else
             f"the assistant decided on the row order: {data.order_judged}" if data.order_judged else
@@ -151,10 +165,10 @@ def feasibility(
             "row order (stop row_order) before any split by time",
         ))  # fmt: skip
     answers = [c for r in ANSWER_ROLES for c in question.targets.get(r, [])]
-    if answers and (missing := sorted(OUTCOME_CHECKS & data.skipped)):
+    if answers and (missing := _unchecked(data)):
         out.append(_item(
             "outcome_checks", None,
-            f"the data stage skipped {', '.join(missing)} with no outcome named: run its checks "
+            f"the data stage did not check {missing}, with no outcome named: run its checks "
             f"with {answers[0]} as the outcome",
         ))  # fmt: skip
     after = [h for h in hypotheses if h.question == question.id and h.look == "after"]

@@ -17,6 +17,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.workspace import kinds, links
+from management.workspace.access import workspace_in
 from management.workspace.intake import QuestionIntake
 from management.workspace.models import Workspace
 from management.workspace.record import hub_of, study_writes
@@ -64,13 +65,6 @@ class LinkResponse(BaseModel):
     note: str | None = Field(default=None, max_length=4000)
 
 
-async def _workspace(db: AsyncSession, project_id: UUID, workspace_id: UUID) -> Workspace:
-    row = await db.get(Workspace, workspace_id)
-    if row is None or row.project_id != project_id:
-        raise APIError(404, "NOT_FOUND", "Workspace was not found")
-    return row
-
-
 async def _member(db, principal, project_id, *, manage=False) -> None:
     project, _ = await require_project_access(
         db, principal, project_id, manage=manage, contribute=not manage
@@ -111,10 +105,10 @@ async def request_link(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     await _member(db, principal, project_id)
-    await _workspace(db, project_id, body.source_workspace_id)
+    await workspace_in(db, project_id, body.source_workspace_id)
     async with study_writes(request.app.state, body.source_workspace_id) as writes:
-        source = await _workspace(writes, project_id, body.source_workspace_id)
-        target = await _workspace(writes, project_id, body.target_workspace_id)
+        source = await workspace_in(writes, project_id, body.source_workspace_id)
+        target = await workspace_in(writes, project_id, body.target_workspace_id)
         row = await links.request_link(
             writes, source, target, run_id=body.run_id,
             items=[i.model_dump() for i in body.items], message=body.message,
@@ -276,6 +270,10 @@ async def respond_link(
         made = links.item(row)
         target = await writes.get(Workspace, target_id)
     received = kinds.kind_of(target.kind).received
-    if body.accept and received is not None and (target.kind != "design" or body.start_assistant):
+    if (
+        body.accept
+        and received is not None
+        and (target.kind == "execution" or body.start_assistant)
+    ):
         received(request.app.state, target_id, principal.user.id)
     return ok(made, "Link answered")

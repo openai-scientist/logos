@@ -5,7 +5,17 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from logos_data.phase_plan import Exit, Output, Phase, PhasePlan, Roles, Row, check, na, unknown
+from logos_data.phase_plan import (
+    Exit,
+    Output,
+    Phase,
+    PhasePlan,
+    Roles,
+    Row,
+    check,
+    not_applicable,
+    unknown,
+)
 
 from logos_design.model import Protocol
 from logos_design.problems import Problem
@@ -19,7 +29,8 @@ DESIGN_REASONS = {
     "rows": "Specify the eligible rows and validation scheme.",
     "sealed": "Keep the sealed rows untouched.",
     "configs": "Specify the configurations and comparison plan.",
-    "reasons": "Explain the analysis choices and link computations for measured trade-offs.",
+    "reasons": "Explain the analysis choices, and link a computation (its run id in refs) to the "
+    "latest choice of the measure, the arms, the feature sets and why values are missing.",
     "rule": "State the decision rule before seeing results.",
     "power": "Compute the design diagnosis.",
     "ceiling": "Stay at or below the claim ceiling.",
@@ -33,30 +44,56 @@ DESIGN_REASONS = {
     "critiqued": "Get an independent critique of the current plan.",
     "answered": "Answer each critique point.",
     "no_blocker": "Resolve all blocking critique points.",
-    "package": "Draft the Design package and have the critic read it.",
-    "requests": "Have each request to Data or Question answered, or limited with the researcher.",
+    "requests": "Have each request to Data or Question answered, or carried as a limitation.",
     "locked": "Have the researcher lock the protocol with a verified hash.",
 }
 
+#: what follows when a look read the sealed rows: for an exploration, and for a confirmation
+SEEN_EXPLORATION = "The design goes on as an exploration; no confirmation can rest on them."
+SEEN_CLEAR = (
+    "A confirmation cannot rest on them: set the level to exploration (design_decide, field "
+    "level) to go on, or confirm on new rows from the data stage."
+)
+
 # A code has one primary owner. The step list also accounts for the field of each problem.
 PROBLEM_EXIT = {
-    "BR-ED-01": "estimand", "BR-ED-02": "estimand", "BR-ED-03": "configs",
-    "BR-ED-04": "rule", "BR-ED-05": "columns", "BR-ED-08": "leakage",
-    "BR-ED-10": "configs", "BR-ED-11": "no_blocker", "BR-ED-12": "locked",
-    "BR-ED-13": "sealed", "BR-ED-15": "rows", "BR-ED-16": "leakage",
-    "BR-ED-17": "aligned", "BR-ED-18": "budget", "BR-ED-20": "locked",
-    "EX-ED-01": "estimand", "EX-ED-02": "sealed", "EX-ED-03": "rows",
-    "EX-ED-04": "forbidden", "EX-ED-05": "configs", "EX-ED-06": "ceiling",
-    "EX-ED-07": "power", "EX-ED-08": "power", "EX-ED-09": "power",
-    "EX-ED-11": "configs", "EX-ED-12": "dry_run", "EX-ED-13": "budget",
-    "EX-ED-14": "no_blocker", "EX-ED-15": "dry_run", "EX-ED-17": "locked",
-    "EX-ED-19": "configs", "EX-ED-21": "locked", "EX-ED-23": "dry_run",
-    "EX-ED-24": "aligned", "EX-ED-26": "estimand", "EX-ED-27": "columns",
-    "EX-ED-28": "power", "EX-ED-29": "rule", "EX-ED-30": "sensitivity",
-    "EX-ED-32": "configs", "EX-ED-33": "sensitivity", "EX-ED-34": "sensitivity",
-    "EX-ED-35": "power", "EX-ED-36": "sensitivity", "EX-ED-37": "configs",
-    "REVIEW_STALE": "critiqued", "EX-ED-38": "own_checked",
-}  # fmt: skip
+    "EXPLORATION_ONLY": "estimand",
+    "DECISION_INVALID": "configs",
+    "COLUMN_UNKNOWN": "columns",
+    "SHUFFLED_OUTCOME_LEAK": "leakage",
+    "DEVIATION_INVALID": "configs",
+    "SUBMISSION_NOT_READY": "no_blocker",
+    "LOCK_REFUSED": "locked",
+    "SCORER_CHANGED": "leakage",
+    "DRY_RUN_REQUIRED": "aligned",
+    "INPUT_NOT_OFFICIAL": "estimand",
+    "VERSION_NOT_SUPPORTED": "sealed",
+    "DATA_FACT_MISSING": "rows",
+    "COLUMN_FORBIDDEN": "forbidden",
+    "CHOICE_NOT_ALLOWED": "configs",
+    "LEVEL_ABOVE_CEILING": "ceiling",
+    "SEALED_ROWS_SPENT": "power",
+    "SMALLEST_DIFFERENCE_MISSING": "power",
+    "PRECISION_TOO_LOW": "power",
+    "TOO_FEW_ROWS": "configs",
+    "DRY_RUN_FAILED": "dry_run",
+    "OVER_RUN_BUDGET": "budget",
+    "CRITIQUE_BLOCKING": "no_blocker",
+    "QUESTION_CHANGED": "no_blocker",
+    "CRITIC_NOT_INDEPENDENT": "dry_run",
+    "SEALED_ROWS_HELD": "locked",
+    "STANDARD_RULE_FIXED": "configs",
+    "CHANGED_SINCE_LOADED": "locked",
+    "RUN_FUNCTION_MISMATCH": "aligned",
+    "POWER_TOO_LOW": "rule",
+    "ADJUSTMENT_SET_INVALID": "sensitivity",
+    "FAMILY_READING_FIXED": "configs",
+    "GROUPS_UNBALANCED": "sensitivity",
+    "SUBGROUP_INVALID": "sensitivity",
+    "GROUPS_NOT_RUNNABLE": "configs",
+    "REVIEW_STALE": "critiqued",
+    "OWN_METHOD_INVALID": "own_checked",
+}
 
 
 def _phase(key, name, tools, minimum, additional="", integrity="") -> Phase:
@@ -67,7 +104,7 @@ def _phase(key, name, tools, minimum, additional="", integrity="") -> Phase:
         roles=Roles(
             code="checks each design against its record",
             agent="prepares the design and explains the evidence",
-            researcher="approves choices and phase moves",
+            researcher="decides what changes the question and approves the plan at the lock",
         ),
         outputs=(Output(key, name, f"{name} evidence for each design"),),
         exits=tuple(
@@ -125,13 +162,21 @@ PLAN = PhasePlan(
             "Critique and lock",
             (),
             "critiqued no_blocker locked",
-            "answered requests package",
+            "answered requests",
             "no_blocker requests locked",
         ),
     ),  # fmt: skip
     open_with_reasons=True,
     no_empty=True,
+    back_on=frozenset(
+        {"design.dry_run_failed", "design.critique", "design.researcher_answered",
+         "design.refreshed", "request.answered"}
+    ),
     by_code=False,
+    # a plan is repaired where the fault shows, without walking back and forth between steps
+    cross_phase_tools=frozenset(
+        {"design_decide", "design_own_method", "design_write_run_function", "design_dry_run"}
+    ),
 )
 
 
@@ -145,6 +190,8 @@ class Member:
     problems: tuple[Problem, ...] = ()
     running: bool = False
     sealed: bool | None = None
+    #: which looks read the sealed rows, when any did (``DataFacts.sealed_seen``)
+    sealed_seen: str = ""
     reasons: bool | None = None
     critiqued: bool | None = None
     locked: bool | None = None
@@ -154,11 +201,9 @@ class Member:
 
 @dataclass(frozen=True)
 class Progress:
-    """The phase evidence for all designs and their workspace package."""
+    """The phase evidence for all designs."""
 
     members: tuple[Member, ...] = ()
-    package: bool | None = None
-    package_id: str | None = None
     #: Design's requests to Data or Question with neither an answer nor a limitation
     open_requests: tuple[str, ...] = ()
 
@@ -183,16 +228,18 @@ def _conditions(member: Member) -> dict[str, bool | None]:
     }
     excluded.update(c.name for c in p.data.columns if c.forbidden or c.measured_after_outcome)
     explained = {v.column for v in p.variables if v.use == "excluded" and v.ground.strip()}
+    # rows already seen can confirm nothing; an exploration claims no confirmation on them
+    sealed = member.sealed or (p.level == "exploration" if member.sealed is False else None)
     conditions = {
-        "estimand": states.get("S1"), "columns": states.get("S2"),
+        "estimand": states.get("estimand"), "columns": states.get("variables"),
         "forbidden": True, "signals": set(expected) <= set(p.features) | explained | excluded,
-        "rows": states.get("S3"), "sealed": member.sealed, "configs": states.get("S4"),
-        "reasons": member.reasons, "rule": states.get("S5"),
-        "power": states.get("S6"),
+        "rows": states.get("rows"), "sealed": sealed, "configs": states.get("analysis"),
+        "reasons": member.reasons, "rule": states.get("rule"),
+        "power": states.get("power"),
         "ceiling": p.level == "exploration" or p.ceiling.level == "confirmation",
-        "sensitivity": states.get("S7"),
+        "sensitivity": states.get("robustness"),
         "rivals": set(p.question.rivals) <= {r.statement for r in p.rivals if r.how.strip()},
-        "dry_run": None if dry is None else states.get("S8") and dry.twin,
+        "dry_run": None if dry is None else states.get("dry_run") and dry.twin,
         "aligned": None if dry is None else dry.status in ("passed", "leak"),
         "leakage": None if dry is None else dry.status == "passed"
         and all(item.status != "fail" for item in dry.leakage),
@@ -215,7 +262,7 @@ def _conditions(member: Member) -> dict[str, bool | None]:
         # No dry-run record is evidence of unfinished work, not a run-function mismatch.
         key = (
             "dry_run"
-            if problem.code == "BR-ED-17" and problem.field == "dry_run"
+            if problem.code == "DRY_RUN_REQUIRED" and problem.field == "dry_run"
             else (PROBLEM_EXIT.get(problem.code))
         )
         if key is not None:
@@ -241,7 +288,7 @@ def rows(progress: Progress) -> dict[str, Row]:
             values = [conditions.get(key) for _, conditions in members]
             counts[key] = values.count(True)
             if not applicable:
-                criterion = na("Exploration designs do not need a dry run.")
+                criterion = not_applicable("Exploration designs do not need a dry run.")
             elif key == "requests" and not progress.members:
                 criterion = unknown(DESIGN_REASONS[key])
             elif key == "requests":
@@ -252,12 +299,13 @@ def rows(progress: Progress) -> dict[str, Row]:
                 )
                 if progress.open_requests:
                     criterion = replace(criterion, evidence={"open": list(progress.open_requests)})
-            elif key == "package":
-                criterion = _criterion(key, [progress.package])
-                if progress.package_id:
-                    criterion = replace(criterion, evidence={"id": progress.package_id})
             else:
                 criterion = _criterion(key, values)
+                # a locked design opened them itself, as it said it would
+                seen = [m.sealed_seen for m, _ in members if m.sealed is False and not m.locked]
+                if key == "sealed" and any(seen) and criterion.state != "unknown":
+                    after = SEEN_EXPLORATION if criterion.state == "pass" else SEEN_CLEAR
+                    criterion = replace(criterion, why=f"{next(filter(None, seen))} {after}")
                 relevant = [
                     m
                     for m, conditions in members

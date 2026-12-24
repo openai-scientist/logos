@@ -16,6 +16,7 @@ from logos_dataset import charts, eda
 from logos_dataset.layers import ingest
 from logos_dataset.seal import NotSealed, SealGate
 from logos_dataset.study import check
+from tests.bank_like import copy_of
 
 FAST = Params(permutations=40)
 
@@ -43,13 +44,21 @@ def _table(n=800, seed=1):
     )
 
 
+#: What the check of each table gave, by the seal and the bytes of its file (see ``bank_like``).
+_CHECKED = {}
+
+
 def _checked(tmp_path, seal_text=None, frame=None):
     path = tmp_path / "table.csv"
     (frame if frame is not None else _table()).to_csv(path, index=False)
-    record = MemoryRecord()
-    checked = check(path, record, outcome="y", positive="yes", seal_text=seal_text, p=FAST)
-    gate = SealGate(ingest(path, record).frame, checked.seal, record)
-    return checked, record, gate
+    key = (seal_text, path.read_bytes())
+    if key not in _CHECKED:
+        record = MemoryRecord()
+        checked = check(path, record, outcome="y", positive="yes", seal_text=seal_text, p=FAST)
+        _CHECKED[key] = (checked, ingest(path, record).frame, record)
+    checked, read, record = _CHECKED[key]
+    record = copy_of(record)
+    return checked, record, SealGate(read, checked.seal, record)
 
 
 def _specs(story):
@@ -72,6 +81,7 @@ def test_the_story_has_about_ten_honest_charts_in_layer_order(tmp_path):
             assert charts.honesty(item.spec) == []
             assert charts.schema_errors(item.spec) == []
             assert item.spec["usermeta"]["logos"]["n"] == item.n
+    json.dumps(story.as_dict(), allow_nan=False)
     assert record.count(Look) == looks  # the story reads no outcome
 
 
@@ -172,6 +182,7 @@ def test_a_predicted_look_gives_the_chart_with_its_noise_bar(tmp_path):
     assert view.questions
     assert {q["form"] for q in view.questions} <= {"describe", "predict", "compare"}
     assert all(q["note"] == eda.AFTER_LOOKING for q in view.questions)
+    json.dumps(view.as_dict(), allow_nan=False)
 
 
 def test_the_lineup_hides_the_real_chart_and_records_the_pick(tmp_path):
@@ -195,19 +206,7 @@ def test_the_lineup_hides_the_real_chart_and_records_the_pick(tmp_path):
         eda.choose(record, entry.id, 1)
 
 
-def test_the_story_and_the_chart_of_the_outcome_are_plain_json(tmp_path):
-    import json
-
-    checked, _, gate = _checked(tmp_path, "random:0.2")
-    story = eda.story(checked.profile, checked.findings)
-    json.dumps(story.as_dict(), allow_nan=False)
-    view = eda.outcome_view(checked.profile, gate, expected=["age"], p=FAST)
-    json.dumps(view.as_dict(), allow_nan=False)
-
-
 def test_a_level_of_fewer_rows_than_a_small_cell_is_merged_not_named(tmp_path):
-    import json
-
     frame = _table()
     frame.loc[3, "job"] = "Nguyen Van A 1980-01-01"  # one row's own value
     checked, _, gate = _checked(tmp_path, "random:0.2", frame=frame)
@@ -221,8 +220,6 @@ def test_a_level_of_fewer_rows_than_a_small_cell_is_merged_not_named(tmp_path):
 
 
 def test_no_relation_chart_tells_of_a_group_or_a_cell_of_too_few_rows(tmp_path):
-    import json
-
     frame = _table()
     for row, own in [(3, "astronaut"), (4, "diver"), (5, "pilot")]:
         frame.loc[row, "job"] = own  # three levels of one row each: "other" holds three rows
@@ -279,6 +276,8 @@ def test_histogram_bins_follow_numpy_freedman_diaconis_between_5_and_60():
     rng = np.random.default_rng(0)
     x = rng.normal(0, 1, 2000)
     assert np.allclose(eda._edges(x, False), np.histogram_bin_edges(x, bins="fd"))
+    few = len(eda._edges(x, False)) - 4  # a cap below the rule of Freedman and Diaconis
+    assert len(eda._edges(x, False, Params(hist_max_bins=few))) - 1 == few
     wide = np.concatenate([x, [1e9]])  # numpy alone would lay out billions of bins
     assert len(eda._edges(wide, False)) == 61
     assert len(eda._edges(np.array([1.0, 1.0, 1.0, 2.0]), False)) == 6

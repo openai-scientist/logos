@@ -11,14 +11,18 @@ documents and what an upstream Workspace handed on through its exit, so it is ``
 
 Whatever the scope, every tool result that reaches the model is one ``exposure`` record of the
 Study Record: which call, in which scope, on which part of the rows, whether it read the outcome,
-the objects it touched, and the hash and size of what was sent. It never holds a value; what code
-cannot know (the rows a free command printed) is recorded as unknown (``None``), never estimated.
+the objects it touched, the hash and size of what was sent, and, for a call that read or may have
+read the outcome, the columns of the study's data its call or its result names (``columns``). It
+never holds a value; what code cannot know (the rows a free command printed) is recorded as unknown
+(``None``), never estimated.
 What leaves the Workspace (publish, handoff, nomination) is checked at its exit, not here.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
@@ -118,8 +122,57 @@ def part_of(reads_outcome: bool | None, sealed: bool) -> str | None:
     return EXPLORATION if sealed else UNSEALED
 
 
-def exposure(event: Mapping[str, Any], scope: str, sealed: bool) -> dict[str, Any]:
-    """The ledger's line for one ``tool.finished`` event: what reached the model, never a value."""
+#: how the columns of a line were found
+NAMED = "named in the call or its result"
+_WORD = re.compile(r"[^\W\d][\w.\-]*")
+
+
+def columns_named(names: Iterable[str], *texts: str) -> list[str]:
+    """The columns of ``names`` a call's arguments or its result name, as words or quoted. A
+    column read without being named (a whole table loaded) is not found: the line says how its
+    columns were found (``NAMED``)."""
+    words = {w for t in texts for w in _WORD.findall(t)}
+    joined = "\n".join(texts)
+    return sorted({n for n in names if n in words or f'"{n}"' in joined or f"'{n}'" in joined})
+
+
+async def study_columns(db: AsyncSession, study_id: UUID) -> list[str]:
+    """The columns of every data version the study's record holds."""
+    rows = await db.scalars(
+        select(StudyRecord.payload).where(
+            StudyRecord.study_id == study_id, StudyRecord.object_kind == DATA_VERSION
+        )
+    )
+    ids: set[UUID] = set()
+    for payload in rows:
+        source = str(((payload or {}).get("data") or {}).get("source") or "")
+        if source.startswith(SOURCE_PREFIX):
+            try:
+                ids.add(UUID(source.removeprefix(SOURCE_PREFIX)))
+            except ValueError:
+                continue
+    if not ids:
+        return []
+    versions = await db.scalars(select(DatasetVersion).where(DatasetVersion.id.in_(ids)))
+    return sorted({c for v in versions for c in v.column_names or []})
+
+
+def columns_read(event: Mapping[str, Any], arguments: Any, names: Iterable[str]) -> dict[str, Any]:
+    """For a call that read the outcome, or may have (code in the sandbox): the columns it names.
+    Empty for a call that reads no outcome."""
+    if event.get("reads_outcome") is False:
+        return {}
+    texts = [str(event.get("sent_text"))]
+    if event.get("status") != "refused":  # a refused call ran on nothing: what it was sent only
+        texts.append(json.dumps(arguments, ensure_ascii=False, default=str))
+    return {"columns": columns_named(names, *texts), "columns_basis": NAMED}
+
+
+def exposure(
+    event: Mapping[str, Any], scope: str, sealed: bool, columns: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """The ledger's line for one ``tool.finished`` event: what reached the model, never a value.
+    ``columns``: the columns a call that read the outcome names (``columns_read``)."""
     reads = event.get("reads_outcome")
     return {
         "turn_id": event.get("turn_id"),
@@ -137,6 +190,7 @@ def exposure(event: Mapping[str, Any], scope: str, sealed: bool) -> dict[str, An
         "sent_bytes": event.get("sent_bytes"),
         "result_sha256": event.get("result_sha256"),
         "discarded": bool(event.get("discarded")),
+        **(columns or {}),
     }
 
 

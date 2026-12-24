@@ -14,11 +14,6 @@ from logos_contract.jobs import Estimate
 from scipy import optimize, stats
 
 from logos_analysis.registry.core import CI_LEVEL, Analysis, NotComputedError, family
-from logos_analysis.registry.regression import (
-    cluster_diagnostics,
-    cluster_groups,
-    clustered_difference,
-)
 
 BOOTSTRAP_RESAMPLES = 2000
 
@@ -111,18 +106,9 @@ def _named(estimate: Estimate, metric: str) -> Estimate:
     return estimate.model_copy(update={"metric": metric})
 
 
-@family(AnalysisFamily.mean_difference, p_kind="symmetric", diagnose=cluster_diagnostics)
+@family(AnalysisFamily.mean_difference)
 def mean_difference(analysis: Analysis) -> Estimate:
-    """The Welch difference of the group means; on rows that repeat a unit, the same difference
-    with standard errors clustered by unit."""
-    groups = cluster_groups(analysis)
-    if groups is not None:
-        outcome = _numbers(analysis, _column(analysis, analysis.row.outcome))
-        labels = _labels(analysis, _column(analysis, analysis.row.exposure))
-        reference = analysis.row.reference_level
-        if reference is None or len(set(labels)) != 2 or reference not in set(labels):
-            raise NotComputedError("levels")
-        return clustered_difference(analysis, outcome, labels != reference, groups)
+    """The Welch difference of the group means."""
     other, reference = _two_groups(analysis)
     if len(other) < 2 or len(reference) < 2:
         raise NotComputedError("too_few_rows")
@@ -154,7 +140,7 @@ def mean_difference(analysis: Analysis) -> Estimate:
     )
 
 
-@family(AnalysisFamily.rank_difference, p_kind="exact")
+@family(AnalysisFamily.rank_difference)
 def rank_difference(analysis: Analysis) -> Estimate:
     other, reference = _two_groups(analysis)
     n1, n2 = len(other), len(reference)
@@ -214,7 +200,7 @@ def _eta_squared_interval(f_value: float, df1: int, df2: int, total: int, level:
     return lower / (lower + total), upper / (upper + total)
 
 
-@family(AnalysisFamily.anova, p_kind="omnibus")
+@family(AnalysisFamily.anova)
 def anova(analysis: Analysis) -> Estimate:
     groups = _k_groups(analysis)
     total = sum(len(g) for g in groups)
@@ -271,7 +257,7 @@ def _epsilon_squared(position: np.ndarray, codes: np.ndarray, distinct: int) -> 
     return np.where(usable, h / (n - 1), np.nan)
 
 
-@family(AnalysisFamily.kruskal, p_kind="omnibus")
+@family(AnalysisFamily.kruskal)
 def kruskal(analysis: Analysis) -> Estimate:
     outcome = _numbers(analysis, _column(analysis, analysis.row.outcome))
     labels = _labels(analysis, _column(analysis, analysis.row.exposure))
@@ -362,11 +348,11 @@ def _correlation(analysis: Analysis, method: str) -> Estimate:
     return _named(_estimate(r, ci, ci90, p_value, n, residual_df=n - 2), method)
 
 
-@family(AnalysisFamily.pearson, p_kind="symmetric")
+@family(AnalysisFamily.pearson)
 def pearson(analysis: Analysis) -> Estimate:
     return _correlation(analysis, "pearson_r")
 
 
-@family(AnalysisFamily.spearman, p_kind="symmetric")
+@family(AnalysisFamily.spearman)
 def spearman(analysis: Analysis) -> Estimate:
     return _correlation(analysis, "spearman_rho")

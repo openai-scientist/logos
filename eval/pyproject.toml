@@ -5,30 +5,24 @@ build-backend = "hatchling.build"
 [project]
 name = "logos-eval"
 version = "0.1.0"
-description = "The LOGOS benchmark: answer keys, scorers and runners."
+description = "The LOGOS benchmark: cases with a planted truth, a driver, a trace and a scorer."
 requires-python = ">=3.12"
 dependencies = [
-    # the fetch rewrites California Housing as scikit-learn caches it
-    "joblib>=1.6,<2",
-    "numpy>=2",
-    # the files of the key as the one CSV every system gets, and California's own reader and docs
-    "pandas>=2.2",
-    "scikit-learn>=1.5",
-    "xlrd>=2.0",
-    # the one table of p60 that comes as .xlsx
-    "openpyxl>=3.1",
-    # the public API of the platform and its event stream
+    # only to put a study's own cleaning steps on the uploaded table again (truth.py)
+    "logos-dataset",
+    # the calibration runs Design's and Execution's own statistics (calibrate.py)
+    "logos-design",
+    "logos-execution",
     "httpx>=0.28,<1",
-    "httpx-sse>=0.4,<1",
-    # the plain agent: the same SDK and Docker sandbox as the system under test
-    "openai-agents[docker]==0.27.0",
-    # the value experiment: the statistics of the locked procedure, and the official real datasets
+    "numpy>=2",
+    "openpyxl>=3.1",
+    "pandas>=2.2",
+    "pyarrow>=17",
+    "scikit-learn>=1.5",
     "scipy>=1.13",
-    "openml>=0.15",
-    # the live run of the data Workspace writes an SPSS file that declares its missing codes
-    "pyreadstat>=1.2.8",
-    # the papers of the gold situations, read page by page as the platform reads an upload
-    "pypdf>=5",
+    # the truth of a comparison with adjustment, and the harness a package carries
+    "statsmodels>=0.14",
+    "xlrd>=2.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -37,12 +31,24 @@ packages = ["src/logos_eval"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-# kept as it was when the answer key was frozen
-extend-exclude = ["s1/build_key.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC"]
 
+[tool.ruff.lint.per-file-ignores]
+# the answers of the person are files: waiting for one is looking for it
+"src/logos_eval/drive.py" = ["ASYNC240"]
+"tests/*" = ["ASYNC110"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+pythonpath = ["."]
+markers = [
+    "slow: starts the management app; run before a merge, not on every edit",
+]
+
+[tool.uv.sources]
+logos-dataset = { workspace = true }
+logos-design = { workspace = true }
+logos-execution = { workspace = true }

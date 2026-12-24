@@ -16,8 +16,6 @@ class UsageCoverage(BaseModel):
 
 class UsageTotals(BaseModel):
     tokens: int | None = Field(description="Input plus output tokens. Null when unavailable")
-    run_count: int | None
-    average_tokens_per_run: int | None = Field(description="Null when no run used anything")
     input_tokens: int | None
     output_tokens: int | None
 
@@ -36,9 +34,8 @@ class UsageBudget(BaseModel):
 
 class ModelUsage(BaseModel):
     provider: str | None
-    model_id: str = Field(description="`unknown` when the engine did not say which model ran")
+    model_id: str = Field(description="`unknown` when the report did not say which model ran")
     display_name: str
-    run_count: int
     input_tokens: int
     output_tokens: int
     tokens: int

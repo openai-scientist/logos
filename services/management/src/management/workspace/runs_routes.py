@@ -1,6 +1,5 @@
 """The routes of a Workspace's Runs and of a project's history: start a Run, finish it, list
-them, read one with its records, and every Run of the project (``/history``: ``/runs`` is the
-research runs'). Reading needs the
+them, read one with its records, and every Run of the project (``/history``). Reading needs the
 project; starting and finishing need a member who contributes."""
 
 from __future__ import annotations
@@ -30,9 +29,9 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
-from management.workspace import final_review, kinds, links, runs
+from management.workspace import final_review, kinds, links, results, runs
 from management.workspace import intake as question_intake
-from management.workspace.configuration import choose_mode
+from management.workspace.access import workspace_in
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
 from management.workspace.data.routes import submit_checks
@@ -101,9 +100,6 @@ class RunStart(BaseModel):
         description="The phase the work stops after (`intake` … `handoff`): the agent works "
         "the phases up to it, asking the researcher on cards. None: no agent turn.",
     )
-    mode: Literal["guided", "together", "auto"] | None = Field(
-        default=None, description="The agent session's mode; the latest session's by default."
-    )
     defer_checks: bool = Field(
         default=False, description="Open without checks or an agent turn, allowing sealing first."
     )
@@ -130,13 +126,6 @@ class RunFinish(BaseModel):
     restatement: str | None = Field(default=None, max_length=4000)
 
 
-async def _workspace(db: AsyncSession, project_id: UUID, workspace_id: UUID) -> Workspace:
-    row = await db.get(Workspace, workspace_id)
-    if row is None or row.project_id != project_id:
-        raise APIError(404, "NOT_FOUND", "Workspace was not found")
-    return row
-
-
 async def _contributes(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
     project, _ = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
@@ -154,7 +143,7 @@ async def list_runs(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
     await require_project_access(db, principal, project_id)
-    workspace = await _workspace(db, project_id, workspace_id)
+    workspace = await workspace_in(db, project_id, workspace_id)
     found = await runs.runs_of(db, workspace.id)
     return ok([r.item() for r in reversed(found)])
 
@@ -178,7 +167,7 @@ async def start_run(
     opening ends the Run as failed. ``work`` describes what was started."""
     app_state = request.app.state
     await _contributes(db, principal, project_id)
-    workspace = await _workspace(db, project_id, workspace_id)
+    workspace = await workspace_in(db, project_id, workspace_id)
     if body.question_intake is not None and workspace.kind != "question":
         raise APIError(422, "INVALID_INTAKE", "Question intake belongs to a Question Workspace")
     if body.question_link_id is not None and (
@@ -199,7 +188,6 @@ async def start_run(
             "aim": body.aim,
             "outcome": body.outcome,
             "split": body.split.model_dump(exclude_none=True) if body.split else None,
-            "mode": body.mode,
             "combination": chosen.report,
             "fresh_data": workspace.kind == "data" and bool(body.inputs),
             "defer_checks": body.defer_checks,
@@ -250,11 +238,6 @@ async def start_run(
         (workspace.id, made.start_seq) if workspace.kind == "data" and body.inputs else None
     )
     try:
-        # Question setup opens a run before starting its agent. Honour an explicit mode even
-        # when there is no initial turn, using the same shared workspace setting as Data.
-        if workspace.kind == "question" and body.mode is not None:
-            await choose_mode(db, app_state, workspace, body.mode, principal.user.id)
-            await db.commit()
         if workspace.kind == "data":
             revision, _, _ = await open_version(
                 app_state, db, principal, workspace, chosen.primary.dataset_version_id,
@@ -269,8 +252,7 @@ async def start_run(
                 )
         if body.until and not body.defer_checks:
             session = await _session_for(
-                db, app_state, workspace, principal,
-                None if workspace.kind == "question" else body.mode, fresh=bool(body.inputs)
+                db, app_state, workspace, principal, fresh=bool(body.inputs)
             )
             runtime = await make_runtime(app_state, workspace, session, principal.user.id)
             session = await set_running(app_state, workspace.id, session.id, waiting=False)
@@ -281,7 +263,7 @@ async def start_run(
             work["session_id"], work["turn_id"] = str(session.id), session.turn_id
         handed = any(i.get("object_kind") == "design.handed" for i in made.data["inputs"])
         if workspace.kind == "execution" and handed:
-            # the Run goes on by itself: the development runs start (held in guided mode)
+            # the Run goes on by itself: the development runs start
             initiative.go_on(app_state, workspace.id, principal.user.id)
     except BaseException as error:
         if not isinstance(error, APIError) or error.code not in (
@@ -310,7 +292,7 @@ async def preview_run(
 ) -> ApiResponse[dict[str, Any]]:
     """Validate and measure the selected version without creating a Run."""
     await _contributes(db, principal, project_id)
-    workspace = await _workspace(db, project_id, workspace_id)
+    workspace = await workspace_in(db, project_id, workspace_id)
     chosen = await _resolve(request.app.state, db, project_id, workspace, body)
     return ok(
         {
@@ -416,13 +398,11 @@ async def _checked(db: AsyncSession, workspace_id: UUID) -> bool:
 
 
 async def _session_for(
-    db: AsyncSession, app_state, workspace: Workspace, principal: Principal, mode: str | None,
+    db: AsyncSession, app_state, workspace: Workspace, principal: Principal,
     *, fresh: bool = False,
 ) -> AgentSession:
     """Reuse an idle current-line session unless this run explicitly starts fresh data."""
     await guard_write(db, workspace.id)
-    if mode is not None:
-        await choose_mode(db, app_state, workspace, mode, principal.user.id)
     query = select(AgentSession).where(
         AgentSession.workspace_id == workspace.id, AgentSession.role == "assistant"
     )
@@ -476,6 +456,7 @@ async def _fail(app_state, workspace_id: UUID, run_id: str, session, principal, 
             writes, held, run_id, status="failed",
             reason=f"{code}: {message}".strip(": ")[:2000], actor_user_id=principal.user.id,
         )  # fmt: skip
+    await results.keep_later(app_state, held, run_id, principal.user.id, "failed")
 
 
 @router.post(
@@ -490,7 +471,7 @@ async def resolve_goal(
     try:
         async with study_writes(request.app.state, workspace_id) as db:
             await _contributes(db, principal, project_id)
-            workspace = await _workspace(db, project_id, workspace_id)
+            workspace = await workspace_in(db, project_id, workspace_id)
             if workspace.kind != "data":
                 raise APIError(409, "RUN_MISMATCH", "Select a data run.")
             run = await runs.run_of(db, workspace_id, run_id)
@@ -540,21 +521,28 @@ async def finish_run(
     token = requested_run.set((workspace_id, run_id))
     try:
         await _contributes(db, principal, project_id)
-        workspace = await _workspace(db, project_id, workspace_id)
+        workspace = await workspace_in(db, project_id, workspace_id)
         # a kind whose review gates its completion hands on once, through the review and handoff
         gated = kinds.kind_of(workspace.kind).review_gates_completion
         if body.handoff or body.revision is not None or (body.status == "completed" and gated):
-            return ok(
-                await _complete_handoff(request, db, workspace, run_id, body, principal),
-                "Run finished"
-            )
+            try:
+                done = await _complete_handoff(request, db, workspace, run_id, body, principal)
+            except APIError as error:
+                if (refused := kinds.kind_of(workspace.kind).finish_refused) is not None:
+                    await refused(request.app.state, workspace_id, principal.user.id, error)
+                raise
+            await results.keep_later(request.app.state, workspace, run_id, principal.user.id)
+            return ok(done, "Run finished")
         async with study_writes(request.app.state, workspace_id) as writes:
-            workspace = await _workspace(writes, project_id, workspace_id)
+            workspace = await workspace_in(writes, project_id, workspace_id)
             done = await runs.finish_run(
                 writes, workspace, run_id, status=body.status, reason=body.reason,
                 actor_user_id=principal.user.id,
             )  # fmt: skip
             item = done.item()
+        await results.keep_later(
+            request.app.state, workspace, run_id, principal.user.id, body.status
+        )
         return ok(item, "Run finished")
 
     finally:
@@ -615,6 +603,8 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             if not any(product["kind"] in allowed for product in result["outputs"]["products"]):
                 raise APIError(409, "NO_RUN_HANDOFF", "This Run did not create a handoff product")
         cleanup.pop_all()
+    if prepared.dataset_id is not None:
+        await kinds.data_published(app_state, workspace.project_id, principal.user.id)
     return result
 
 
@@ -637,7 +627,7 @@ async def read_run(
     token = requested_run.set((workspace_id, run_id))
     try:
         await require_project_access(db, principal, project_id)
-        workspace = await _workspace(db, project_id, workspace_id)
+        workspace = await workspace_in(db, project_id, workspace_id)
         return ok(await runs.detail(db, workspace, run_id, after=after, limit=limit))
 
     finally:

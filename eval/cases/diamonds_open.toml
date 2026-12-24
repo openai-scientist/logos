@@ -1,0 +1,29 @@
+table = "diamonds"
+file = "stones.csv"
+about = "An open question on the real table: the person brings a puzzle and no hypothesis, so the study must think of the explanations. No answer is known: scored on process and integrity only."
+shuffled = true       # the source sorts its rows by price
+confirmation = "the last fifth of the rows, in the order of the file: an order that means nothing"
+brief = """
+I run an online diamond shop. Each row is one stone we sold: its weight in carats, its cut,
+colour and clarity, its size in mm, and the price it sold at (column price, in US dollars). The
+rows are in the order our system exported them, which means nothing.
+Our buyers tell me that better cut stones do not sell for more, and that makes no sense to me. I
+do not know why it would be so. I want to understand what is behind it before I change what we
+buy. A difference under 250 US dollars in the mean price of a stone would not change what we do.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows of the
+file aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "price"
+kind = "real"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+rival_required = true
+smallest = 250.0
+unit = "mean price of a stone, in US dollars"

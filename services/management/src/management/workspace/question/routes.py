@@ -51,15 +51,16 @@ from logos_question.objects import (
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.workspace import evidence, final_review, intake, runs
+from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store
 from management.workspace.question import evidence as question_evidence
+from management.workspace.question.phase_hooks import CHOSEN, go_on
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -213,21 +214,10 @@ class DecisionMade(BaseModel):
     known: bool = True
 
 
-class PhaseChange(BaseModel):
-    to: str = Field(min_length=1, max_length=40)
-    summary: str = Field(min_length=1, max_length=4000)
-    reason: str | None = Field(default=None, max_length=4000)
-
-
 async def _question_workspace(
     db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, *, write: bool
 ) -> Workspace:
-    project, _ = await require_project_access(db, principal, project_id, contribute=write)
-    if write:
-        ensure_writable_project(project)
-    row = await db.get(Workspace, workspace_id)
-    if row is None or row.project_id != project_id:
-        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    row = await open_workspace(db, principal, project_id, workspace_id, write=write)
     if row.kind != "question":
         raise APIError(409, "NOT_A_QUESTION_WORKSPACE", "This route is for a question Workspace")
     await db.commit()
@@ -238,7 +228,7 @@ def _actor(principal: Principal) -> Actor:
     return Actor("user", principal.user.id, None)
 
 
-def _by(principal: Principal) -> str:
+def _actor_id(principal: Principal) -> str:
     return str(principal.user.id)
 
 
@@ -462,7 +452,9 @@ async def propose_question(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
-        made = proposals.new_question(record, data, **body.model_dump(), proposed_by=_by(principal))
+        made = proposals.new_question(
+            record, data, **body.model_dump(), proposed_by=_actor_id(principal)
+        )
         return _dump(made)
 
     return ok(await _run(request, workspace, principal, work))
@@ -505,7 +497,7 @@ async def name_threats(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
     """Name what else could explain the answer of a comparison, association or effect question,
-    and the rival theories (phase 5); a person reviews them at the ``rivals`` stop."""
+    and the rival theories; a person reviews them at the ``rivals`` stop."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
     return ok(
         await _run(
@@ -532,12 +524,15 @@ async def choose_question(
     """A person chooses the main question: a new version of it, and of any question that was main
     before, with the decision and its reason on the record."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
-    by = _by(principal)
+    by = _actor_id(principal)
 
     def work(record, data):
         return _dump(proposals.choose(record, data, question_id, by=by, reason=body.reason))
 
-    return ok(await _run(request, workspace, principal, work))
+    chosen = await _run(request, workspace, principal, work)
+    if await runs.open_run(db, workspace_id) is not None:  # else the researcher works alone
+        go_on(request.app.state, workspace_id, principal.user.id, CHOSEN)
+    return ok(chosen)
 
 
 @router.post("/hypotheses", status_code=201, response_model=Item)
@@ -557,7 +552,7 @@ async def write_hypothesis(
 
     def work(record, data):
         made = proposals.new_hypothesis(
-            record, data, question_id=question_id, proposed_by=_by(principal), **fields
+            record, data, question_id=question_id, proposed_by=_actor_id(principal), **fields
         )
         return _dump(made)
 
@@ -583,7 +578,7 @@ async def withdraw_hypothesis(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
-        made = proposals.withdraw_hypothesis(record, hypothesis_id, body.reason, _by(principal))
+        made = proposals.withdraw_hypothesis(record, hypothesis_id, body.reason, _actor_id(principal))
         return _dump(made)
 
     return ok(await _run(request, workspace, principal, work))
@@ -603,7 +598,7 @@ async def add_study_read(
     fields = body.model_dump()
 
     def work(record, _data):
-        return _dump(review.screen(record, cards.read_by_person(by=_by(principal), **fields)))
+        return _dump(review.screen(record, cards.read_by_person(by=_actor_id(principal), **fields)))
 
     return ok(await _run(request, workspace, principal, work))
 
@@ -626,7 +621,7 @@ async def write_purpose(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(framing.write_purpose(r, by=_by(principal), **fields)),
+            lambda r, _d: _dump(framing.write_purpose(r, by=_actor_id(principal), **fields)),
         )
     )
 
@@ -651,7 +646,7 @@ async def draw_sketch(
             workspace,
             principal,
             lambda r, _d: _dump(
-                framing.draw(r, proposals.find(r, question_id), edges, by=_by(principal))
+                framing.draw(r, proposals.find(r, question_id), edges, by=_actor_id(principal))
             ),
         )
     )
@@ -678,7 +673,7 @@ async def write_protocol(
             lambda r, _d: _dump(
                 review.write_protocol(
                     r,
-                    by=_by(principal),
+                    by=_actor_id(principal),
                     staged=r.question_intake is not None or bool(body.stopping_rule),
                     **fields,
                 )
@@ -755,7 +750,7 @@ async def write_screening(
             workspace,
             principal,
             lambda r, _d: screening.batch(
-                r, round_name=body.round_name, items=body.studies, by=_by(principal)
+                r, round_name=body.round_name, items=body.studies, by=_actor_id(principal)
             ),
         )
     )
@@ -778,7 +773,7 @@ async def appraise_study(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(review.appraise(r, by=_by(principal), **fields)),
+            lambda r, _d: _dump(review.appraise(r, by=_actor_id(principal), **fields)),
         )
     )
 
@@ -799,7 +794,7 @@ async def confirm_appraisal(
             request,
             workspace,
             principal,
-            lambda r, _d: _dump(review.confirm(r, card_id, _by(principal))),
+            lambda r, _d: _dump(review.confirm(r, card_id, _actor_id(principal))),
         )
     )
 
@@ -841,7 +836,7 @@ async def make_decision(
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
 
     def work(record, data):
-        decision = Decision(**body.model_dump(), by=_by(principal))
+        decision = Decision(**body.model_dump(), by=_actor_id(principal))
         return _dump(record.append(decision))
 
     return ok(await _run(request, workspace, principal, work))
@@ -864,7 +859,7 @@ async def give_intake(
     def work(record, _data):
         old = phases.intake_of(record)
         made = Intake(
-            **fields, by=_by(principal), version=1 if old is None else old.version + 1,
+            **fields, by=_actor_id(principal), version=1 if old is None else old.version + 1,
             based_on=[] if old is None else [old.id],
         )  # fmt: skip
         return _dump(record.append(made))
@@ -889,7 +884,7 @@ async def answer_objection(
 
     def work(record, _data):
         made = phases.resolve(
-            record, objection=number, outcome=body.outcome, why=body.why, by=_by(principal)
+            record, objection=number, outcome=body.outcome, why=body.why, by=_actor_id(principal)
         )
         return _dump(made)
 
@@ -904,7 +899,7 @@ async def run_critique(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
-    """The independent critique of the questions and hypotheses (phase 7), by the critic's own
+    """The independent critique of the questions and hypotheses, by the critic's own
     model; without one it is recorded as not independent. It changes nothing."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=True)
     return ok(await critic.critique(request.app.state, workspace, principal.user.id))
@@ -924,7 +919,7 @@ async def prepare_completion(
             await intake.check_documents(writes, held.project_id, record.question_intake)
         try:
             publish_handoff(
-                record, readiness, by=_by(principal), restatement=restatement, run_id=run.id
+                record, readiness, by=_actor_id(principal), restatement=restatement, run_id=run.id
             )
             await store.flush(writes, held, record, _actor(principal))
         except RecordMoved as error:
@@ -956,12 +951,6 @@ def publish_handoff(
     found = phases.critique_of(record)
     if found is None or found.state not in final_review.REVIEWED or not found.basis_sha256:
         raise APIError(409, "REVIEW_REQUIRED", _review_required_message(record))
-    stale = phases.critique_state(record) == "stale"
-    verified_repairs = any(
-        item.outcome == "fixed" and item.evidence
-        for item in phases.resolutions(record, found).values()
-    )
-    repair = (restatement or "").strip() if stale and verified_repairs else None
     try:
         previous = phases.handed_of(record)
         if (
@@ -975,12 +964,37 @@ def publish_handoff(
             data=data_view.read(record, readiness, record.facts),
             by=by,
             data_handoff=record.data_handoff,
-            repair_note=repair,
             run_id=run_id,
-            limits=[record.pin_reason] if record.pin_reason else (),
+            **_handoff_terms(record, restatement),
         )
     except (ValueError, HandoffRefused) as error:
         raise APIError(422, "QUESTION_REFUSED", str(error)) from error
+
+
+def _handoff_terms(record: store.QuestionRecord, restatement: str | None) -> dict[str, Any]:
+    """What the handoff document is built with beyond the record, the same for reading it and
+    publishing it: the repair note, once the review is stale and a repair is verified (fixed,
+    with evidence), and the limits. The note is the restatement, or what the record says of those
+    repairs when nobody restated them."""
+    found = phases.critique_of(record)
+    repairs = [] if found is None else [
+        f"#{index}: {item.why}"
+        for index, item in sorted(phases.resolutions(record, found).items())
+        if item.outcome == "fixed" and item.evidence
+    ]  # fmt: skip
+    stale = phases.critique_state(record) == "stale"
+    note = ((restatement or "").strip() or "; ".join(repairs)) if stale and repairs else ""
+    return {
+        "repair_note": note or None,
+        "limits": [record.pin_reason] if record.pin_reason else [],
+    }
+
+
+def _published_restatement(record: store.QuestionRecord) -> str | None:
+    """The repair note the current handoff was published with, if it is still current."""
+    handed = phases.handed_of(record)
+    critique = ((handed.document or {}).get("critique") or {}) if handed else {}
+    return critique.get("repair_note")
 
 
 @router.get("/handoff", response_model=Item)
@@ -994,4 +1008,11 @@ async def read_handoff(
     """The document the design stage would get now; refused until a person chose one main
     question that holds the hypotheses its family needs."""
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(await _run(request, workspace, principal, lambda r, d: handoff.handoff(r, data=d)))
+    return ok(
+        await _run(
+            request,
+            workspace,
+            principal,
+            lambda r, d: handoff.handoff(r, data=d, **_handoff_terms(r, _published_restatement(r))),
+        )
+    )

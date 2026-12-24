@@ -1,4 +1,4 @@
-"""Build ED's design input from a verified HWS snapshot and explicitly supplied fields."""
+"""Build the design input from a verified question snapshot and explicitly supplied fields."""
 
 from __future__ import annotations
 
@@ -14,13 +14,38 @@ from logos_question.objects import Handed
 
 SCHEMA = json.loads(files("logos_question").joinpath("design-input.schema.json").read_text("utf-8"))
 Draft202012Validator.check_schema(SCHEMA)
+#: the words of the hypothesis's test that go with it as they are
+ASKED = ("quantity", "supports", "undecided", "decision")
+#: the direction of the question stage in the words of the design input
+DIRECTIONS = {"> 0": "increase", "< 0": "decrease", "!= 0": "differ", "≈ 0": "no_difference",
+              "< size": "below_size", "> -size": "above_minus_size"}  # fmt: skip
+#: the roles that name the outcome of a hypothesis
+OUTCOME_ROLES = ("outcome", "target", "y", "measure")
+EXPOSURE_ROLES = ("exposure", "x", "predictors", "group", "features")
 _VALIDATOR = Draft202012Validator(SCHEMA)
+#: how to clear a schema error: the shapes the design fields most often get wrong
+SHAPES = (
+    '. Fix the fields named above: a hypothesis "outcome" is {"column": "<column name>"}; '
+    '"data.dictionary" is an array of {"name", "meaning", "kind", "role", "measured"} items; '
+    "the platform fills data.workspace_id, data.clean_version_id, data.sha256 and data.rows "
+    "from the snapshot's data handoff, so leave them out."
+)
 
 
 class InputRefused(ValueError):
     def __init__(self, message: str, *, code: str = "INPUT_INVALID") -> None:
         super().__init__(message)
         self.code = code
+
+
+#: the roles under which a hypothesis names the columns its comparison is adjusted for
+ADJUSTED_ROLES = ("covariates", "covariate", "confounders", "confounder", "adjust_for")
+
+
+def _adjusted(h: dict[str, Any], question: dict[str, Any]) -> list[str]:
+    """The columns the hypothesis, or else its question, says its comparison is adjusted for."""
+    held = {**(question.get("targets") or {}), **(h.get("columns") or {})}
+    return list(dict.fromkeys(c for r in ADJUSTED_ROLES for c in held.get(r) or []))
 
 
 def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str, Any]:
@@ -31,16 +56,25 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
         raise InputRefused("The handoff holds no hypothesis: design tests a hypothesis")
     if not isinstance(specs, list) or not specs:
         raise InputRefused(
-            "Supply the design fields for at least one approved hypothesis", code="INPUT_INCOMPLETE"
+            "Supply the design fields for at least one approved hypothesis: send "
+            '{"hypotheses": [{"id": "<approved hypothesis id>", ...}]} with an id of '
+            f"{', '.join(approved)}",
+            code="INPUT_INCOMPLETE",
         )
     hypotheses = []
     seen: set[str] = set()
     for spec in specs:
         if not isinstance(spec, dict) or not isinstance(spec.get("id"), str):
-            raise InputRefused("Each design hypothesis must have an approved hypothesis ID")
+            raise InputRefused(
+                'Give each item of "hypotheses" an "id" copied from the approved snapshot, one '
+                f"of {', '.join(approved)}"
+            )
         hypothesis_id = spec["id"]
         if hypothesis_id not in approved or hypothesis_id in seen:
-            raise InputRefused(f"{hypothesis_id} must name a distinct approved hypothesis")
+            raise InputRefused(
+                f"{hypothesis_id} must name a distinct approved hypothesis: use each of "
+                f"{', '.join(approved)} at most once"
+            )
         seen.add(hypothesis_id)
         original = approved[hypothesis_id]
         origin = spec.get("origin")
@@ -53,12 +87,155 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
             "statement": original["statement"],
             "falsification": original["refuted_if"],
         }
+        model["rivals"] = _rivals(document, hypothesis_id, spec.get("rivals"))
+        if mechanism := (original.get("chain") or {}).get("mechanism"):
+            model.setdefault("mechanism", mechanism)
         test = original.get("test") or {}
+        asked = {k: test[k] for k in ASKED if test.get(k)}
+        if asked:
+            model["test"] = asked
         given = original["prediction"] or test.get("supports") or test.get("direction")
         if given and "prediction" not in spec:
             model["prediction"] = given
+        if test.get("against"):
+            model["contrast"] = _against(test["against"], original["columns"]["predictors"])
+        if original["sesoi"] and "sesoi_suggestion" not in spec:
+            size = original["sesoi"]
+            model["sesoi_suggestion"] = {
+                "value": size["value"],
+                "basis": "practical",
+                "source": f"{size['source']} (in {size['metric']})",
+            }
+        model["asked"] = asked_of(document, original)
+        if model.get("question_type") == "compare_groups":
+            _adjust(model, _adjusted(original, document.get("question") or {}), fields)
+        _defaults(model, model["asked"])
         hypotheses.append(model)
     return _validated(fields, snapshot, at, hypotheses)
+
+
+def _adjust(model: dict[str, Any], columns: list[str], fields: dict[str, Any]) -> None:
+    """The columns the approved comparison is adjusted for enter the plan's confounders when whoever
+    fills the design fields leaves them out: without them the plan answers a crude difference. One
+    they placed after the exposure stays where they put it, and so does one known too late."""
+    said = {c.get("name") for c in model.get("confounders") or [] if isinstance(c, dict)}
+    said |= {*(model.get("mediators") or []), *(model.get("colliders") or [])}
+    known = {c.get("name"): c.get("measured")
+             for c in (fields.get("data") or {}).get("dictionary") or []}  # fmt: skip
+    late = ("after_time_zero", "at_outcome")
+    added = [c for c in columns if c not in said and c in known and known[c] not in late]
+    if added:
+        model["confounders"] = [
+            *(model.get("confounders") or []),
+            *(
+                {
+                    "name": c,
+                    "measured": True,
+                    "reason": "The approved hypothesis compares with this column held equal.",
+                }
+                for c in added
+            ),
+        ]
+
+
+def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
+    """What the question stage handed on for hypothesis ``h``, in its own values, for the design
+    to be read against before it is locked: the same fields the question stage shows as chosen
+    for the design (claim kind, level, outcome, population, contrast, when it is answered, rivals,
+    confounders) and the direction it predicts and the rows it is confirmed on."""
+    q = document.get("question") or {}
+    test = h.get("test") or {}
+    targets = {**(q.get("targets") or {}), **(h.get("columns") or {})}
+    outcome = next((targets[r] for r in OUTCOME_ROLES if targets.get(r)), [])
+    exposures = {c for r in EXPOSURE_ROLES for c in targets.get(r, [])}
+    edges = [e for e in q.get("dag") or [] if isinstance(e, dict)]
+
+    def into(ends: set[str]) -> set[str]:
+        return {e.get("cause") for e in edges if e.get("effect") in ends}
+
+    against = [s["label"] for s in test.get("against") or []]
+    contrast = test.get("quantity")
+    if contrast and against:
+        contrast += f" (against: {', '.join(against)})"
+    asked = {
+        "claim_kind": q.get("family") or None,
+        "level": "exploratory" if h.get("look") == "after" else "confirmatory",
+        "confirm_on": h.get("confirm_on") or None,
+        "outcome": ", ".join(outcome) or None,
+        "population": q.get("population") or None,
+        "contrast": contrast or None,
+        "answered_when": q.get("done_when") or None,
+        "rivals": _named(document, h["id"]),
+        "confounders": sorted(
+            {c for c in into(set(outcome)) & into(exposures) if c} | {*_adjusted(h, q)}
+        ),
+        "direction": h.get("prediction") or test.get("direction") or None,
+        # the size that matters as the question set it, whatever the input suggests
+        "sesoi": (h.get("sesoi") or {}).get("value"),
+    }
+    return {k: v for k, v in asked.items() if v not in (None, [])}
+
+
+def _defaults(model: dict[str, Any], asked: dict[str, Any]) -> None:
+    """The design fields the question already settled. The direction is the approved one, as the
+    statement is: Design has no step that changes it, so one written differently would leave the
+    plan at odds with its own question. The population and when the question is answered are
+    filled when left out; one they write differently is kept and read against ``asked``."""
+    if (direction := DIRECTIONS.get(asked.get("direction", ""))) is not None:
+        model["direction"] = direction
+    if len(asked.get("population") or "") >= 3:
+        model.setdefault("population", {"text": asked["population"]})
+    if len(asked.get("answered_when") or "") >= 3:
+        model.setdefault("answered_when", asked["answered_when"])
+
+
+def _structured(document: dict[str, Any], hypothesis_id: str) -> list[dict[str, Any]]:
+    """Every other explanation the question stage named, each an item the design answers (tells
+    it apart or says why not): a rival hypothesis with what it predicts instead, a rival or a
+    threat of the question. ``id`` says where it was named, so the answer can be traced."""
+    question = document.get("question") or {}
+    out = [
+        {"id": h["id"], "source": "hypothesis", "statement": h["statement"]
+         + (f" ({h['rival_prediction']})" if h["rival_prediction"] else ""),
+         **({"prediction": h["rival_prediction"]} if h["rival_prediction"] else {})}
+        for h in document["hypotheses"]
+        if h["rival"] and h["id"] != hypothesis_id
+    ]  # fmt: skip
+    for source, key in (("question", "rivals"), ("threat", "threats")):
+        out += [
+            {"id": f"{source}-{i}", "source": source, "statement": text}
+            for i, text in enumerate(question.get(key) or [], start=1)
+        ]
+    held: set[str] = set()
+    return [x for x in out if not (x["statement"] in held or held.add(x["statement"]))]
+
+
+def _named(document: dict[str, Any], hypothesis_id: str) -> list[str]:
+    return [x["statement"] for x in _structured(document, hypothesis_id)]
+
+
+def _rivals(document: dict[str, Any], hypothesis_id: str, given: Any) -> list[dict[str, Any]]:
+    """Every other explanation the question stage named, copied, so that none is lost by whoever
+    fills in the design fields. They may add how one is told apart (its ``check``) or why it is
+    not (``why_not``), and more; where it was named is copied onto theirs."""
+    named = {x["statement"]: x for x in _structured(document, hypothesis_id)}
+    given = [r for r in given if isinstance(r, dict)] if isinstance(given, list) else []
+    held = {r.get("statement") for r in given}
+    kept = [{**named.get(r.get("statement"), {}), **r} for r in given]
+    return [*kept, *(x for text, x in named.items() if text not in held)]
+
+
+def _against(sets: list[dict[str, Any]], predictors: list[str]) -> dict[str, Any]:
+    """The comparison the approved hypothesis promised: its own columns against each smaller set.
+    It is copied, never left to whoever fills in the design fields."""
+    held = {c for s in sets for c in s["columns"]}
+    added = ", ".join(c for c in predictors if c not in held)
+    return {
+        "kind": "feature_sets",
+        "sets": [*sets, {"id": "full", "label": "All predictors", "columns": predictors}],
+        "text": f"The model with every predictor against {', then '.join(s['label'] for s in sets)}"
+        f" (it adds {added}), and against the constant baseline",
+    }
 
 
 def _validated(
@@ -73,7 +250,7 @@ def _validated(
     }
     errors = sorted(_VALIDATOR.iter_errors(output), key=lambda error: error.json_path)
     if errors:
-        detail = "; ".join(f"{e.json_path}: {e.message}" for e in errors)
+        detail = "; ".join(f"{e.json_path}: {e.message}" for e in errors) + SHAPES
         missing = all(error.validator == "required" for error in errors)
         code = "INPUT_INCOMPLETE" if missing else "INPUT_INVALID"
         raise InputRefused(detail, code=code)

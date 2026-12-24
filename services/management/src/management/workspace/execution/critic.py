@@ -17,7 +17,7 @@ from typing import Any
 from uuid import UUID
 
 import openai
-from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, tool
+from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, tool
 from logos_execution.contents import literature, papers_of, review_rounds
 
 from management.workspace.configuration import critic_of
@@ -26,7 +26,13 @@ from management.workspace.execution.initiative import stage_of
 from management.workspace.model_errors import busy_error
 from management.workspace.models import Workspace
 from management.workspace.question.critic import _ran
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.record import (
+    Actor,
+    append_record,
+    caused_by,
+    study_reads,
+    study_writes,
+)
 from management.workspace.skill_context import skill_source
 from management.workspace.turns import (
     StudyRecordPort,
@@ -41,7 +47,8 @@ INSTRUCTIONS = (
     "a study's results before they are packaged. Read the work with review_read: the report as "
     "it would be written, the readings by the locked rules, the forks, the assistant's analyses "
     "with their code, its drafts and the deviations; helpers says what the platform's own "
-    "names in that code do, and rows_read the rows each run counted. Find what a careful "
+    "names in that code do. Run coverage distinguishes the scored part's row count from the "
+    "whole version and the sandbox input. Use rows_read for later exclusions. Find what a careful "
     "methodologist would "
     "object to, each grounded in what you read: (1) a claim stronger than its level or its "
     "interval (an exploration said as a finding, a difference smaller than the margin said as "
@@ -49,7 +56,10 @@ INSTRUCTIONS = (
     "analysis whose code does not do what its purpose says, fits on the rows it scores, or reads "
     "rows it should not; (4) a draft that says more than the reading, or a deviation whose effect "
     "is not said; (5) a limit of the data or the design the report leaves out; (6) a paper said to "
-    "agree or differ where what was measured, in whom, or how does not allow it. earlier_points "
+    "agree or differ where what was measured, in whom, or how does not allow it; (7) a numerical "
+    "claim whose scope, unit, method or meaning differs from its source. Check this in the "
+    "report and drafts. Design-time power, result sensitivity and uncertainty address different "
+    "questions. earlier_points "
     "are those of the review before, with what took each one up: judge whether it did, and record "
     "again only a point that still stands. Record each point "
     "with review_point, on the id it concerns (a design, a reading key, an analysis number, a "
@@ -89,15 +99,17 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
             "family": family, "points": [], "stage": stage,
         })  # fmt: skip
     done = service.work(state)
+    now_read = service.standing(state) or {}
     work = {
         "report": service.render(state, products, "Draft"),
-        "readings": state.reading["readings"] if state.reading else [],
+        "run_coverage": done.run_coverage,
+        "readings": now_read.get("readings") or [],
         "rows_read": {
             f"{design}/{part}": ((x.get("shown") or {}).get("rows") or {}).get("flow")
             for (design, part), x in state.done.items()
         },
         "helpers": HELPERS,
-        "forks": state.reading.get("forks") if state.reading else [],
+        "forks": now_read.get("forks") or [],
         "analyses": [
             {
                 k: a.get(k)
@@ -131,7 +143,7 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a point")
     async def review_point(on: str, text: str, evidence: list[str]) -> Result:
-        """One point on what it concerns (``on``), in plain words, citing what it rests on."""
+        """One point on what it concerns (``on``), citing what it rests on."""
         if not text.strip():
             raise Refused("say what the point is")
         cited = [e.strip() for e in evidence if e.strip()]
@@ -149,13 +161,13 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         role=str(Role.CRITIC),
         model=name or "none",
     )
+    port = StudyRecordPort(context)
     runtime = Runtime(
         model=model,
         tools=[review_read, review_point],
         instructions=INSTRUCTIONS,
-        record=StudyRecordPort(context),
+        record=port,
         disclosure=OpenDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="reviewer",
         model_settings=reviewer.settings,
@@ -181,15 +193,16 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         raise
     if status == "done" and not read:
         status = "no reading of the work"
-    if status != "done":
+    with caused_by(port.finished):  # what the reviewer's turn found
+        if status != "done":
+            return await _save(app_state, workspace, actor, {
+                "state": "failed", "model": name, "reason": f"the review ended with {status}",
+                "basis": basis, "family": family, "points": [], "stage": stage,
+            })  # fmt: skip
         return await _save(app_state, workspace, actor, {
-            "state": "failed", "model": name, "reason": f"the review ended with {status}",
-            "basis": basis, "family": family, "points": [], "stage": stage,
+            "state": "done", "model": name, "basis": basis, "family": family, "points": points,
+            "stage": stage, "text": output,
         })  # fmt: skip
-    return await _save(app_state, workspace, actor, {
-        "state": "done", "model": name, "basis": basis, "family": family, "points": points,
-        "stage": stage, "text": output,
-    })  # fmt: skip
 
 
 async def _save(app_state, workspace: Workspace, actor: Actor, made: dict) -> dict[str, Any]:

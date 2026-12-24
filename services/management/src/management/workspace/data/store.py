@@ -67,7 +67,7 @@ SEAL_DECIDED = "seal.decided"
 #: The Study Record's own records of a change of phase, beside the core objects that hold it.
 PHASE_ENTERED = "phase.entered"
 PHASE_SUMMARY = "phase.summary"
-T = TypeVar("T")
+Computed = TypeVar("T")
 
 
 def data_id(core: str, workspace_id: UUID, floor: int = 0) -> str:
@@ -135,7 +135,7 @@ class WorkspaceRecord(MemoryRecord):
     def new_lines(self) -> list[str]:
         return self.lines[self.loaded :]
 
-    def read(self, compute: Callable[[], T]) -> T:
+    def read(self, compute: Callable[[], Computed]) -> Computed:
         """``compute()`` as a read: what it appends (a clean version named as it is computed)
         leaves the record, so nothing of it is written."""
         held = len(self.lines)
@@ -164,10 +164,10 @@ class WorkspaceRecord(MemoryRecord):
     def derived(
         self,
         name: Hashable,
-        compute: Callable[[], T],
+        compute: Callable[[], Computed],
         key: Hashable = None,
         moves_with_lines: bool = True,
-    ) -> T:
+    ) -> Computed:
         """``compute()`` for the record as it stands (and ``key``), once. With
         ``moves_with_lines`` False, ``key`` alone says what the value rests on."""
         now = (self.state_key() if moves_with_lines else None, key)
@@ -506,7 +506,10 @@ async def flush(
                 db,
                 workspace.id,
                 kind=SEAL_DECIDED,
-                payload={"summary": f"Sealed: {item.method} {item.fraction}."},
+                payload={
+                    "summary": f"Kept {item.fraction:.0%} of the rows aside, unread, for one final "
+                    "check."
+                },
                 refs=[mine],
                 **actor_args,
             )

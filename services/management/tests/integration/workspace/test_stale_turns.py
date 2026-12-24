@@ -6,10 +6,10 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 
+from management.workspace import continuity
 from management.workspace.models import AgentSession, StudyRecord
 from management.workspace.record import append_record
 from management.workspace.run_scope import requested_run
-from management.workspace.turns import interrupt_stale
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import study, workspace
 
@@ -48,17 +48,18 @@ async def test_a_turn_cut_by_a_restart_is_ended(harness: Harness, state, status)
         finally:
             requested_run.reset(token)
 
-        assert await interrupt_stale(harness.app.state) == 1
-        assert await interrupt_stale(harness.app.state) == 0  # a second start finds nothing
+        assert await continuity.recover(harness.app.state) == 1
+        assert await continuity.recover(harness.app.state) == 0  # a second start finds nothing
 
         async with harness.factory() as db:
             assert (await db.get(AgentSession, session_id)).status == status
             ends = (
                 await db.scalars(select(StudyRecord).where(StudyRecord.kind == "turn.finished"))
             ).all()
-        assert [(r.run_id, r.payload["turn_id"], r.payload["status"]) for r in ends] == [
-            (run, "dead", "interrupted")
-        ]
+        # a turn that waited for the researcher still waits: it did not end
+        assert [(r.run_id, r.payload["turn_id"], r.payload["status"]) for r in ends] == (
+            [(run, "dead", "interrupted")] if state is None else []
+        )
         if state is None:  # the Run can be closed again, where it was RUN_BUSY
             closed = await client.post(
                 f"{url}/{run}/finish",

@@ -1,14 +1,21 @@
 # Logos
 
-An AI research platform. A researcher prepares the data in the Dataset Workspace; engines turn a
-research case into evidence-linked hypotheses, an independently reviewed experiment plan, the results of that plan
-and a paper, with an AI Principal Investigator making the pipeline decisions the researcher hands
-over.
+An AI research platform. A researcher works in four Workspaces, each handing its approved result to
+the next: Dataset (prepare and explore the data), Question (from the literature to a hypothesis),
+Experimental Design (lock one plan per hypothesis) and Execution (run the plans, read the results,
+pack them). An agent works in each; the person makes the decisions that change the meaning.
 
-- `task --list`: the commands; each `task test:*` says when to run it.
-- The code is the reference for how things work; start from a stage's `engine.py`, and for the
-  Dataset Workspace from `services/management/src/management/workspace/data` and
-  `stages/dataset/src/logos_dataset`.
+| Folder | Holds |
+|---|---|
+| `services/management` | The Platform API: identity, projects, datasets, the Workspaces (`src/management/workspace`) and Explore |
+| `services/explorer`, `services/papers` | Standalone services: data questions, and paper parsing and retrieval |
+| `stages/dataset`, `packages/question`, `packages/design`, `stages/execution` | The core of each Workspace |
+| `packages/agent`, `packages/data`, `packages/analysis`, `packages/contract` | Shared: agent turns, the data core, the analysis families, the contract |
+| `eval` | The benchmarks |
+| `deploy` | Compose stacks, backup and restore |
+
+The code is the reference for how things work; `task --list` shows every command, and each
+`task test:*` says when to run it.
 
 ```bash
 uv sync --all-packages     # the whole workspace

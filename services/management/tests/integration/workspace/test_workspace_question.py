@@ -2,6 +2,7 @@
 proposes and chooses a question, the handoff waits for that choice, going back needs a reason,
 and nothing is written to the data Workspace."""
 
+from management.workspace import report
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -18,12 +19,14 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
         data = await workspace(client, s)
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
         base = f"{s.base}/{ws['id']}/question"
         phases_url = f"{s.base}/{ws['id']}/phases"
 
         progress = (await client.get(f"{base}/progress")).json()["data"]
         assert progress["data"]["workspace_id"] == data["id"]
+        wrong_kind = await client.get(f"{s.base}/{data['id']}/question/progress")
+        assert wrong_kind.status_code == 409, wrong_kind.text
         # nothing held out yet: no rows, and nothing said about a seal
         assert progress["data"]["held_out"] == {
             "rows": None,
@@ -93,51 +96,6 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
     )
 
 
-async def test_a_question_route_refuses_a_data_workspace(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        data = await workspace(client, s)
-        answer = await client.get(f"{s.base}/{data['id']}/question/progress")
-        assert answer.status_code == 409, answer.text
-
-
-async def test_a_question_names_only_columns_of_the_data_version(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        data = await workspace(client, s)
-        uploaded = await upload_dataset(
-            client, s.session, s.project["id"], content=table(), filename="bank.csv"
-        )
-        assert uploaded.status_code == 201, uploaded.text
-        version_id = await intake_of(client, s, uploaded.json()["data"])
-        await open_data(client, s, data, version_id, outcome="y")
-        await _job(
-            harness,
-            client,
-            f"{s.base}/{data['id']}/data",
-            await client.post(
-                f"{s.base}/{data['id']}/data/checks",
-                json={"dataset_version_id": version_id, "outcome": "y", "positive": "yes"},
-                headers=s.headers,
-            ),
-        )
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
-        base = f"{s.base}/{ws['id']}/question"
-        f"{s.base}/{ws['id']}/phases"
-
-        progress = (await client.get(f"{base}/progress")).json()["data"]
-        assert progress["data"]["version"] is not None
-
-        answer = await client.post(
-            f"{base}/questions",
-            json={"text": "How old are clients?", "kind": "describe", "family": "describe",
-                  "targets": {"target": ["no_such_column"]}},
-            headers=s.headers,
-        )  # fmt: skip
-        assert answer.status_code == 422, answer.text
-        assert "no_such_column" in answer.text
-
-
 async def _checked_data(harness, client, s) -> dict:
     """A data Workspace whose checks ran on the bank table: a data version with its columns."""
     data = await workspace(client, s)
@@ -163,7 +121,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
     async with harness.client() as client:
         s = await study(harness, client)
         await _checked_data(harness, client, s)
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
         base = f"{s.base}/{ws['id']}/question"
         phases_url = f"{s.base}/{ws['id']}/phases"
 
@@ -206,6 +164,13 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         await decide("domain", "a bank's phone campaign for term deposits")
         assert (await phase("context"))["state"] == "done"
 
+        # a question names only columns of the data version
+        unknown = await client.post(
+            f"{base}/questions",
+            json={**effect, "targets": {"exposure": ["no_such_column"], "outcome": ["y"]}},
+            headers=s.headers,
+        )
+        assert unknown.status_code == 422 and "no_such_column" in unknown.text, unknown.text
         question = await post("/questions", effect)
         # the data stage's clean version is not verified: ready for exploration only
         assert question["ceiling"] == "explore"
@@ -271,7 +236,7 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         await post("/hypotheses", {**body, "refuted_if": "mine", "chain": chain}, status=422)
         hypothesis = await post("/hypotheses", {**body, "chain": chain})
         assert hypothesis["refuted_if"].startswith("The claim is wrong if the association of pdays")
-        assert hypothesis["zone"] == [None, 0.02]  # below the size that matters refutes it
+        assert hypothesis["zone"] == [None, 0.0]  # under the size that matters is not refuted
         assert hypothesis["look"] in ("before", "after")
         registry = (await client.get(f"{base}/evidence")).json()["data"]
         by_id = {e["id"]: e for e in registry["entries"]}
@@ -335,3 +300,61 @@ async def test_an_effect_question_goes_through_every_phase_to_its_handoff(harnes
         )
         assert edited.status_code == 201, edited.text
         assert edited.json()["data"]["chosen_by"] is None  # a change of meaning loses the choice
+
+        # what the Workspace adds up to: every phase, takeaways led by what is still open,
+        # every analysis drawable or saying why it is empty, every file made from it
+        url = f"{s.base}/{ws['id']}/results"
+        made = (await client.get(url)).json()["data"]
+        o = made["overview"]
+        assert [p["key"] for p in made["phases"]][0] == "context"
+        # the edit took the choice away: the results say so instead of the old question
+        assert made["first_screen"]["what_it_is"] == "No question is chosen yet"
+        importance = [t["importance"] for t in o["takeaways"]]
+        assert importance == sorted(importance, reverse=True)
+        # every warning of the highest importance reaches the first screen
+        top = [t["importance"] for t in made["first_screen"]["most_important"]]
+        assert top and top.count(5) == importance.count(5)
+        assert o["failed"] == []
+        # every number of a takeaway is found in the cells it names, by the report's own checker
+        for t in o["takeaways"]:
+            looked = report._looked_up({"text": t["text"], "from": t.get("basis") or []}, o)
+            assert "not_found" not in looked and "why" not in looked, (t["text"], looked)
+        flow = {r["stage"]: r["count"] for r in
+                next(a for a in o["analyses"] if a["key"] == "search_flow")["rows"]}  # fmt: skip
+        parts = ("not_screened", "awaiting_next_round", "unavailable", "excluded_found",
+                 "included_found")  # fmt: skip
+        assert sum(flow[k] for k in parts) == flow["found"]
+        assert flow["included"] == flow["included_found"] + (
+            flow["not_from_a_search"] - (flow["excluded"] - flow["excluded_found"])
+        )
+        assert all(a["rows"] or a["empty"] for a in o["analyses"])
+        assert {"hypotheses", "objections", "search_flow"} <= {a["key"] for a in o["analyses"]}
+        one = await client.get(f"{url}/analyses/hypotheses")
+        assert one.status_code == 200 and len(one.json()["data"]["rows"]) == 2, one.text
+        for f in o["take_away"]:
+            got = await client.get(f"{url}/files/{f['name']}")
+            # no search ran here: the reference files are empty, the rest are not
+            assert got.status_code == 200, (f["name"], got.text)
+            assert got.content or f["name"].startswith("references"), f["name"]
+        # a kept version reads back as kept, and gives its files from what was kept
+        kept = await client.post(f"{url}/keep", headers=s.headers)
+        assert kept.status_code == 200 and kept.json()["data"]["kept"], kept.text
+        first = kept.json()["data"]["versions"][0]
+        old = (await client.get(url, params={"version": first["version"]})).json()["data"]
+        assert old["version"] == first["version"] and old["overview"]["takeaways"]
+        got = await client.get(f"{url}/files/report.md", params={"version": first["version"]})
+        assert got.status_code == 200 and got.content, got.text
+        # a later keep adds a version and leaves the older one readable, hash and all
+        changed = await client.patch(
+            f"{base}/questions/{edited.json()['data']['id']}",
+            json={"text": "Does a recent contact raise subscription in spring?"},
+            headers=s.headers,
+        )
+        assert changed.status_code == 201, changed.text
+        again = await client.post(f"{url}/keep", headers=s.headers)
+        versions = again.json()["data"]["versions"]
+        assert len(versions) == 2 and versions[1]["sha256"] == first["sha256"], versions
+        still = (await client.get(url, params={"version": first["version"]})).json()["data"]
+        assert still["overview"] == old["overview"]
+        newer = await client.get(f"{url}/files/report.md", params={"version": first["version"]})
+        assert newer.content == got.content

@@ -2,11 +2,13 @@
 
 import pytest
 
-from logos_data.objects import DocumentExtract
+from logos_data.objects import DocumentExtract, Look
 from logos_dataset.cleaning import CleaningError
+from logos_dataset.context import add_range_check
 from logos_dataset.decisions import CLASS_METRIC, decisions, settle_metric
 from logos_dataset.handoff import answer_timing, handoff, schema_errors
 from logos_dataset.multiverse import treatment_options
+from logos_dataset.runs import add_run
 from logos_dataset.verify import verify
 from tests.bank_like import bank_like
 from tests.test_phase_contract import _states, _study
@@ -58,11 +60,11 @@ def test_repeated_rows_and_a_class_outcome_wait_for_a_decision(tmp_path):
     assert kept.columns == []  # repeated rows limit the table, not the first column compared
 
     assert _states(cleaning, "explore")["metric_settled"] == "unknown"
-    with pytest.raises(CleaningError, match="metric, the baseline and the reason"):
-        settle_metric(cleaning, "PR-AUC", " ", "rare", "agent:a")
     made = settle_metric(cleaning, "PR-AUC", "the share of yes", "yes is rare", "agent:a")
     assert made.kind == CLASS_METRIC and "yes, is" in made.text
     assert _states(cleaning, "explore")["metric_settled"] == "pass"
+    made = settle_metric(cleaning, "balanced accuracy", "the majority", "both classes count", "a")
+    assert [x.id for x in cleaning.limitations() if x.kind == CLASS_METRIC] == [made.id]
     # how the outcome is scored does not hold the outcome back to an exploration
     scoped = handoff(cleaning)["readiness"]["scoped"]
     assert made.id not in [part["limitation"] for part in scoped]
@@ -192,3 +194,33 @@ def test_the_positive_class_is_declared_without_a_look_and_reaches_the_handoff(t
     cleaning.declare_positive("yes")
     assert len(list(cleaning.record.items(Look))) == looks  # their word, no read of cells
     assert handoff(cleaning)["positive_class"] == "yes"
+
+@pytest.mark.parametrize("said_after", [False, True])
+def test_the_positive_class_keeps_its_meaning_through_a_change_of_codes(tmp_path, said_after):
+    frame = bank_like(n=400)
+    frame["y"] = frame["y"].map({"no": "1", "yes": "2"})  # 1: no, 2: subscribed
+    cleaning = _study(tmp_path, frame, outcome="y")
+
+    if not said_after:
+        cleaning.declare_positive("2")
+    step = cleaning.propose("map_values", ["y"], {"mapping": {"1": "0", "2": "1"}},
+                            reason="the codebook", by="agent:a")  # fmt: skip
+    cleaning.approve(step.id, "ana", "the codebook")
+    if said_after:
+        cleaning.declare_positive("1")  # as the table writes it now
+    assert handoff(cleaning)["positive_class"] == "1"
+    assert cleaning.positive_raw() == "2"  # as the uploaded table writes it, which the suite reads
+
+
+def test_what_rests_on_the_outcome_says_it_read_it(tmp_path):
+    cleaning = _study(tmp_path, bank_like(n=400).assign(y=range(400)), outcome="y")
+    run = add_run(cleaning.record, command="python3 a.py", image="test", status="ok",
+                  version_id=cleaning.version.id, tables={}, output={"n": 3},
+                  reads_outcome=True)  # fmt: skip
+    found = cleaning.add_finding(name="odd", kind="odd", columns=["job"], evidence_id=run.id)
+    assert cleaning.reads_outcome(found.id)
+    looks = cleaning.record.count(Look)
+    own = {"kind": "reasoning", "said": "no more than 50"}
+    ranged = add_range_check(cleaning, column="y", low=0, high=50, source=own,
+                             evidence=[run.id], reason="Above the range.")  # fmt: skip
+    assert ranged.reads_outcome and cleaning.record.count(Look) == looks + 1

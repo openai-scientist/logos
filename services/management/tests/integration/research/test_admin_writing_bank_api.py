@@ -37,8 +37,11 @@ async def test_writing_bank_pages_are_for_platform_admins_only(tmp_path):
         harness.app.state.writing_bank = FakeWritingBank().client()
         async with harness.client() as client:
             await login(harness, client, uid="member", email="member@example.com")
-            assert (await client.get(f"{BASE}/status")).status_code == 403
-            assert (await client.get(f"{BASE}/journals")).status_code == 403
+            for page in (
+                "status", "journals", "library", "library/rules/rule.cr.key-concepts-thread",
+                "checks",
+            ):  # fmt: skip
+                assert (await client.get(f"{BASE}/{page}")).status_code == 403, page
 
 
 async def test_without_a_key_the_status_says_not_configured_and_reads_answer_503(admin):
@@ -53,7 +56,7 @@ async def test_without_a_key_the_status_says_not_configured_and_reads_answer_503
     assert bank.requests == []
 
 
-async def test_journals_are_listed_off_until_an_admin_enables_one(admin):
+async def test_a_journal_is_off_and_its_contexts_on_until_an_admin_chooses(admin):
     _, client, _, _ = admin
     data = (await client.get(f"{BASE}/journals")).json()["data"]
     assert data["release"]["release"] == "2026.11.7" and data["stale"] is False
@@ -62,22 +65,10 @@ async def test_journals_are_listed_off_until_an_admin_enables_one(admin):
     assert eswa["settings"]["enabled"] is False and eswa["settings"]["is_default"] is False
     # Every context counts as on until an admin turns one off.
     assert eswa["settings"]["enabled_contexts"] == eswa["contexts"]
-
-
-async def test_a_journal_shows_its_contexts_each_on_by_default(admin):
-    _, client, _, _ = admin
-    data = (await client.get(f"{BASE}/journals/{ESWA}")).json()["data"]
-    assert data["journal"]["id"] == ESWA
-    assert data["contexts"] and all(c["settings"]["enabled"] for c in data["contexts"])
-    assert all(c["settings"]["explicit"] is False for c in data["contexts"])
-
-
-async def test_a_context_is_served_with_its_blueprint(admin):
-    _, client, _, _ = admin
-    data = (await client.get(f"{BASE}/journals/{ESWA}/contexts/{CONTEXT}")).json()["data"]
-    assert data["context"]["id"] == CONTEXT
-    assert data["blueprint"]["sections"]
-    assert data["settings"]["enabled"] is True
+    detail = (await client.get(f"{BASE}/journals/{ESWA}")).json()["data"]
+    assert detail["journal"]["id"] == ESWA
+    assert detail["contexts"] and all(c["settings"]["enabled"] for c in detail["contexts"])
+    assert all(c["settings"]["explicit"] is False for c in detail["contexts"])
 
 
 async def test_an_unknown_journal_or_context_is_not_found(admin):
@@ -177,11 +168,13 @@ async def test_refresh_reads_the_new_release_at_once(admin):
     assert "writing_bank.refreshed" in await _actions(harness)
 
 
-async def test_a_context_passes_on_the_techniques_the_bank_gives_it(admin):
+async def test_a_context_has_its_blueprint_and_the_techniques_the_bank_gives_it(admin):
     _, client, _, bank = admin
     url = f"{BASE}/journals/{ESWA}/contexts/{CONTEXT}"
     # A bank release cut before the library existed sends none.
     first = (await client.get(url)).json()["data"]
+    assert first["context"]["id"] == CONTEXT
+    assert first["blueprint"]["sections"] and first["settings"]["enabled"] is True
     assert first["techniques"] == [] and first["usage"] is None
     technique = {
         "id": "tq.cr-key-concepts-thread",
@@ -225,15 +218,3 @@ async def test_the_library_refuses_bad_names_and_unknown_entries(admin):
     assert (await client.get(f"{BASE}/library/Rules")).status_code == 422
     assert (await client.get(f"{BASE}/library/rules/rule.nope")).status_code == 404
     assert (await client.get(f"{BASE}/library/no-such-bank")).status_code == 404
-
-
-async def test_the_library_is_for_platform_admins_only(tmp_path):
-    async with open_harness(tmp_path) as harness:
-        harness.app.state.writing_bank = FakeWritingBank().client()
-        async with harness.client() as client:
-            await login(harness, client, uid="member", email="member@example.com")
-            assert (await client.get(f"{BASE}/library")).status_code == 403
-            assert (await client.get(f"{BASE}/checks")).status_code == 403
-            assert (
-                await client.get(f"{BASE}/library/rules/rule.cr.key-concepts-thread")
-            ).status_code == 403

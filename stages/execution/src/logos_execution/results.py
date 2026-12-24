@@ -10,7 +10,7 @@ this module turns them into the items a result is read from, each with its evide
   difference of groups);
 - ``stability``: the stability of a clustering over its resamples.
 
-No single shape is forced on every question (the old pipeline's one exposure, one outcome and
+No single shape is forced on every question (one exposure, one outcome and
 one estimate key): each kind of question has the result its estimand names."""
 
 from __future__ import annotations
@@ -31,11 +31,11 @@ Kind = Literal["comparison", "estimate", "stability"]
 GUESS = "guess"
 
 
-class _M(BaseModel):
+class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class Item(_M):
+class Item(_Frozen):
     key: str
     kind: Kind
     metric: str | None
@@ -49,7 +49,7 @@ class Item(_M):
     units: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
-class Arm(_M):
+class Arm(_Frozen):
     """What one configuration scored by itself, beside the differences the rule reads."""
 
     config: str
@@ -62,7 +62,7 @@ class Arm(_M):
     by_fold: list[float] = Field(default=[], exclude_if=lambda v: not v)
 
 
-class Result(_M):
+class Result(_Frozen):
     """What one run of one design found: frozen once written."""
 
     design: str
@@ -105,6 +105,17 @@ def _differences(folds: dict[str, Any], compared: str, reference: str, metric: s
         for f in folds.get(compared) or []
         if f.get(metric) is not None and (f["repeat"], f["fold"]) in base
     ]
+
+
+def _repeats(folds: dict[str, Any], compared: str, reference: str, metric: str) -> set[int]:
+    """The repeats the differences of ``_differences`` come from: folds both models scored."""
+
+    def keys(config):
+        return {
+            (f["repeat"], f["fold"]) for f in folds.get(config) or [] if f.get(metric) is not None
+        }
+
+    return {repeat for repeat, _ in keys(compared) & keys(reference)}
 
 
 def _arms(scores: dict[str, Any], metrics: list[str], names: dict[str, str]) -> list[Arm]:
@@ -213,7 +224,13 @@ def read(
             except ValueError:
                 missing.append(f"{c} against {r}: too few bootstrap draws gave a metric.")
                 continue
-            items.append(_comparison(c, r, metric, names, evidence, "on the sealed rows"))
+            where = "on the sealed rows"
+            if found.get("widened"):
+                where += (
+                    ", the interval widened on a side to the spread of a random ranking "
+                    "(few positives)"
+                )
+            items.append(_comparison(c, r, metric, names, evidence, where))
         for c, r in pairs(protocol):
             scored = any(i.compared == c and i.reference == r for i in items)
             if not scored and not any(m.startswith(f"{c} against {r}") for m in missing):
@@ -226,7 +243,7 @@ def read(
             if len(diffs) < 2:
                 missing.append(f"{c} against {r}: fewer than two folds have the metric.")
                 continue
-            evidence = corrected_t(diffs, ratio)
+            evidence = corrected_t(diffs, ratio, len(_repeats(folds, c, r, metric or "")))
             items.append(_comparison(c, r, metric, names, evidence, f"over {len(diffs)} folds"))
     failed = [c.get("id") for c in facts.get("configs") or [] if c.get("error")]
     for config in failed:

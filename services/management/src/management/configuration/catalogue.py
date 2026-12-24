@@ -2,7 +2,7 @@
 it and when a change takes effect. Nothing else names a default: the runtime reads only values
 resolved from here (``resolve``), and an unknown key is an error, never a silent default.
 
-The titles and help are the catalogue's own English; a screen shows them in the reader's language.
+The titles and help are what a screen shows.
 """
 
 from __future__ import annotations
@@ -24,14 +24,13 @@ SCOPES = (PLATFORM, PROJECT, WORKSPACE)
 #: ``now``: it holds from the next step that reads it.
 Applies = Literal["run", "design", "now"]
 #: What the researcher means by a setting; None: an advanced one.
-Intent = Literal["breadth", "depth", "autonomy", "evidence", "explanation"]
+Intent = Literal["breadth", "depth", "evidence", "explanation"]
 
 
 def _distinct(values: list[Any]) -> list[Any]:
     return list(dict.fromkeys(values))
 
 
-Mode = Literal["guided", "together", "auto"]
 Explanation = Literal["brief", "standard", "teaching"]
 Source = Literal["openalex", "crossref", "arxiv", "semantic_scholar"]
 Sources = Annotated[list[Source], Field(min_length=1), AfterValidator(_distinct)]
@@ -98,24 +97,17 @@ CATALOGUE: Mapping[str, Setting] = {
             intent="evidence", kinds=("question",),
         ),
         Setting(
-            "agent.mode", Mode, "together", "now",
-            "How far the agent goes by itself",
-            "The mode a new session starts in. It never replaces an approval: what needs your "
-            "decision needs it in every mode.",
-            intent="autonomy",
-        ),
-        Setting(
             "cleaning.auto_assumption", bool, False, "run",
-            "Agent applies value changes on an assumption in auto mode",
-            "In auto mode, the agent may apply a change of values that cites no evidence. The "
-            "change keeps an assumption-based limitation in the handoff. Off: it waits for you.",
+            "Agent applies value changes on an assumption",
+            "On: the agent may apply a change of values that cites no evidence, and the change "
+            "keeps an assumption-based limitation in the handoff. Off: it waits for you.",
             intent="autonomy", kinds=("data",),
         ),
         Setting(
             "cleaning.confirm_destructive", bool, True, "run",
             "Dropping or merging rows waits for you",
-            "On: a step that drops or merges rows waits for your approval in every mode. Off: in "
-            "auto mode the agent may approve it, and it is recorded with its impact.",
+            "On: a step that drops or merges rows waits for your approval. Off: the agent may "
+            "approve it, and it is recorded with its impact.",
             intent="autonomy", kinds=("data",),
         ),
         Setting(

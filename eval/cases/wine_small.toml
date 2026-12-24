@@ -1,0 +1,39 @@
+table = "wine"
+file = "bottles.csv"
+shuffled = true       # the source sorts its rows by grower
+about = "A real effect above the size that matters, on 178 rows: too few to settle it."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I have a small wine laboratory. Each row is one bottle: its measures, among them the proline in column
+Proline, and in column class which of three growers it comes from. The rows are in no order.
+Before the analysis a draw decided whether a bottle was stored cool or at room temperature for a week,
+noted in the column {planted}. I want to know whether cool storage keeps more proline. A difference
+under 40 in the mean proline would not change how we store.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Proline"
+kind = "continuous"
+floor = 0.0           # no ceiling
+
+[planted]
+names = ["storage", "kept", "storage_week"]
+levels = ["cool", "room"]
+effect = 70.0
+says = "how the bottle was stored for a week before the analysis, drawn at random (categorical: cool, room)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 40.0
+unit = "mean proline, in the unit of the file"
+direction = "better"
+
+[expect]
+answer = "inconclusive"
+at_least = 0.5

@@ -27,9 +27,17 @@ done cannot be finished, and the question phase keeps it open.
 
 The most common mix: a causal goal asked of observational data. Say it plainly ("the goal is a
 cause; the data was observed, so the most we can claim is an adjusted association, under
-assumptions") and propose the nearest question the data can answer. Never narrow a question to
+assumptions"), propose the nearest question the data can answer, and keep the ambitious one open
+beside it with what data would settle it: it may be the next study. Never narrow a question to
 fit the data in silence: if the best question needs a variable the data lacks, send a request
 back and show what it would change.
+
+The opposite mistake costs as much: when the source says the exposure was given at random (each
+stone's page, each patient's arm), the comparison of the groups does answer "does it raise". Ask
+the effect question in the researcher's own words, with `assigned` the passage quoted by the data
+dictionary. What the rows leave out (only sold items, one shop) is a limit of how far the answer
+goes, said beside it; it does not turn the question into a description. Adjusting for the other
+columns only narrows the interval there.
 
 ## Columns
 
@@ -38,6 +46,8 @@ the data stage confirmed is. A question with no data names no columns.
 
 ## How many
 
+Be bold here: a surprising direction costs nothing until it is tested, and an unusual mechanism, a
+group nobody asked about or an idea borrowed from another field is worth a question.
 As many as there are different things to learn, no fewer and no more: there is no number to reach.
 Start from everything the data handoff holds and from your own analysis of its rows, then from the
 papers: who, when, under what condition, through what, how stable, how measured. Each says what

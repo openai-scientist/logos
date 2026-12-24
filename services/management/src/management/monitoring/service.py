@@ -4,6 +4,7 @@ from typing import Any, Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.core.sse import sse_event
 from management.monitoring.models import MonitoringAlert, MonitoringEvent, MonitoringWorkerState
@@ -42,20 +43,14 @@ def _alert_out(alert: MonitoringAlert) -> MonitoringAlertOut:
         severity=alert.severity,
         code=alert.code,
         message=alert.message,
-        started_at=_as_utc(alert.started_at),
-        resolved_at=_as_utc(alert.resolved_at),
-        acknowledged_at=_as_utc(alert.acknowledged_at),
+        started_at=as_utc(alert.started_at),
+        resolved_at=as_utc(alert.resolved_at),
+        acknowledged_at=as_utc(alert.acknowledged_at),
         acknowledged_by_user_id=(
             str(alert.acknowledged_by_user_id) if alert.acknowledged_by_user_id else None
         ),
         details=alert.details,
     )
-
-
-def _as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value.replace(tzinfo=UTC) if value.utcoffset() is None else value.astimezone(UTC)
 
 
 def _event_out(event: MonitoringEvent) -> LogEventOut:
@@ -120,16 +115,16 @@ async def _pipeline_status(db: AsyncSession, *, environment: str, now: datetime)
     if not active:
         telemetry_status = "unknown"
         observed_at = None
-    elif any(_as_utc(state.heartbeat_at) < now - timedelta(seconds=45) for state in active):
+    elif any(as_utc(state.heartbeat_at) < now - timedelta(seconds=45) for state in active):
         telemetry_status = "unknown"
-        observed_at = min(_as_utc(state.heartbeat_at) for state in active)
+        observed_at = min(as_utc(state.heartbeat_at) for state in active)
     else:
         telemetry_status = (
             "degraded"
             if any(state.status != "ready" or state.dropped_count > 0 for state in active)
             else "healthy"
         )
-        observed_at = min(_as_utc(state.heartbeat_at) for state in active)
+        observed_at = min(as_utc(state.heartbeat_at) for state in active)
     return {
         "telemetry_connected": telemetry_status,
         "audit_pipeline_status": "unknown",

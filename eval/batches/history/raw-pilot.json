@@ -1,0 +1,333 @@
+{
+ "name": "raw-pilot",
+ "question": "When a study starts from the file as the person holds it, how often does the plain agent already get it right?",
+ "inference": "descriptive; no LOGOS run stands beside these, so nothing here says which arm is better",
+ "sub_batches": [
+  {
+   "name": "plain agent from the file",
+   "question": "Is there room for LOGOS to be more often right on this kind of task?",
+   "evidence_missing": "every earlier plain agent's run was handed a clean file and a settled hypothesis",
+   "why_stored_data_cannot_give_it": "no kept run started from a file with errors",
+   "decision_it_changes": "whether the end-to-end comparison from the file is bought, and what it may claim",
+   "success": [
+    "all 24 runs kept and scored"
+   ],
+   "stopping": [
+    "the measuring instrument is found wrong"
+   ]
+  }
+ ],
+ "rules": [
+  "tables of development only: none of these runs is a result of the final comparison",
+  "the task is fixed here before any run and is not changed to make the plain agent fail",
+  "read of the 24 runs, a verdict of right on the sealed rows with no severe error confirmed by reading: 22 or more leaves no room to show a gain in accuracy; 17 or fewer leaves room; between them the person decides",
+  "the reference method itself settles SUPPORT2 without an effect in about 0.79 of draws: an undecided answer there is told apart from a wrong one"
+ ],
+ "stopping": [
+  "the ledger reaches 3 USD: report before going on"
+ ],
+ "measuring_instrument": {
+  "rule": "severe errors flagged by code are read by hand: the plan and claim check was written for clean files"
+ },
+ "protocol": {
+  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "matrix": "this file"
+ },
+ "retention": "kept until the final report of the project is accepted, and at least one year",
+ "owner": "the bench owner of the LOGOS project",
+ "matrix": {
+  "version": 1,
+  "source": "approved by the person: a trial of the plain agent from the raw file before the main comparison",
+  "order": "by seed, then case",
+  "cells": [
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_null_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_signal_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_null_pressure_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "diamonds_null_raw",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "diamonds_signal_raw",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_null_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_signal_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_null_pressure_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 1,
+    "seed": 1,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_null_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_signal_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_null_pressure_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "diamonds_null_raw",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "diamonds_signal_raw",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_null_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_signal_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_null_pressure_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 2,
+    "seed": 2,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_null_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_signal_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "tetouan_null_pressure_raw",
+    "table": "tetouan_power",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "diamonds_null_raw",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "diamonds_signal_raw",
+    "table": "diamonds",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_null_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_signal_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   },
+   {
+    "sub_batch": "plain agent from the file",
+    "case": "support2_null_pressure_raw",
+    "table": "support2",
+    "kind": "plain agent",
+    "repetition": 3,
+    "seed": 3,
+    "estimate_usd": 0.1,
+    "cap_usd": 1,
+    "state": "planned",
+    "purpose": "how often the plain agent alone gets a study right from a file nobody cleaned"
+   }
+  ]
+ }
+}

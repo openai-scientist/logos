@@ -5,11 +5,13 @@ import asyncio
 import httpx
 import pytest
 
+from logos_question.literature.providers.crossref import CrossrefProvider
 from logos_question.literature.providers.http import (
     CircuitBreaker,
     ProviderError,
     request_with_retry,
 )
+from logos_question.literature.search import MultiSourceSearch
 
 
 def test_a_spent_daily_quota_stops_the_source_at_once_and_says_when_it_resets():
@@ -32,3 +34,23 @@ def test_a_spent_daily_quota_stops_the_source_at_once_and_says_when_it_resets():
 
     asyncio.run(go())
     assert len(asked) == 1  # no retry spent on a quota that resets hours later
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        lambda: httpx.Response(400, text="bad filter"),
+        lambda: httpx.Response(200, json={"status": "ok", "message": {}}),
+    ],
+)
+async def test_a_crossref_failure_is_a_failed_source_never_zero_hits(answer):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _: answer()))
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    provider = CrossrefProvider(client, sleep=no_sleep, min_interval=0)
+    report = await MultiSourceSearch([provider], sleep=no_sleep).search(["q one"], limit=5)
+    stats = report.per_source["crossref"]
+    assert stats.errors and stats.papers == 0
+    assert report.errors and report.errors[0].startswith("crossref: 'q one'")

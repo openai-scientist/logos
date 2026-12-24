@@ -19,13 +19,14 @@ def _hanging(monkeypatch, phase_key: str, found, published=False):
     async def blockers(*_args):
         return found
 
-    async def is_published(*_args):
+    async def is_published(*_args, **_kwargs):
         return published
 
     monkeypatch.setattr(data_agent, "_blockers_text", blockers)
     monkeypatch.setattr(data_agent, "_published", is_published)
+    monkeypatch.setattr(data_agent, "_reported", is_published)
     phase = lambda: SimpleNamespace(key=phase_key)  # noqa: E731
-    return data_agent.hanging_of(None, None, None, "auto", phase)
+    return data_agent.hanging_of(None, None, None, phase)
 
 
 @pytest.mark.asyncio
@@ -46,7 +47,7 @@ async def test_without_blockers_only_an_unpublished_handoff_goes_on(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_before_the_handoff_auto_mode_still_goes_on(monkeypatch):
+async def test_before_the_handoff_it_still_goes_on(monkeypatch):
     told = await _hanging(monkeypatch, "verify", ("review:1:1", "#1 x"))()
 
     assert told == data_agent.GO_ON.format(phase="verify")

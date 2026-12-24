@@ -99,11 +99,6 @@ async def test_list_endpoints_search_and_filter(harness: Harness) -> None:
         ]
         assert names_found == ["Lab results"]
 
-        # Runs: status filter returns nothing when no run is in that state.
-        runs = f"{PROJECTS}/{protein['id']}/runs"
-        assert (await admin.get(runs, params={"status": "running"})).json()["data"] == []
-        assert (await admin.get(runs, params={"status": "bogus"})).status_code == 422
-
         # Notifications: kind filter, for the person whose invitations were accepted.
         notifications = "/api/v1/notifications"
         added = await admin.get(notifications, params={"kind": "invite_accepted"})

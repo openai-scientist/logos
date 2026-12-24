@@ -7,6 +7,8 @@ import json
 import numpy as np
 import pandas as pd
 from agents.testing import assistant_message, function_call
+from logos_dataset import mining
+from logos_dataset.steps import StepRefused
 
 from management.workspace.data.jobs import jobs_of
 from tests.helpers.harness import Harness
@@ -29,7 +31,10 @@ def planted(n: int = 1200) -> pd.DataFrame:
                          "y": y})  # fmt: skip
 
 
-async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
+async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness, monkeypatch):
+    # 39 tables with no structure still give a p value under 0.05; production draws 199
+    settings = mining.MiningParams
+    monkeypatch.setattr(mining, "MiningParams", lambda: settings(nulls=39))
     async with harness.client() as client:
         w = await checked(harness, client, planted())
         await at_phase(harness, w.ws["id"], "explore")
@@ -63,6 +68,13 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         before = [r.payload["data"] for r in await records(harness, w.ws["id"])
                   if r.object_kind == "data.look"]  # fmt: skip
         assert [k["seal"] for k in before if k["check"] == "mining_subgroups"] == ["unsealed"]
+        # the ledger says which columns a call that read the outcome named
+        seen = {r.payload["call_id"]: r.payload for r in await records(harness, w.ws["id"])
+                if r.kind == "exposure"}  # fmt: skip
+        assert seen["early"]["reads_outcome"] is True
+        assert {"region", "plan"} <= set(seen["early"]["columns"])
+        assert seen["early"]["columns_basis"] == "named in the call or its result"
+        assert "columns" not in seen["clusters"]  # it reads no outcome
         sealed = await client.post(
             f"{w.base}/seal", json={"method": "random", "fraction": 0.2}, headers=w.s.headers
         )
@@ -97,7 +109,13 @@ async def test_the_agent_mines_and_a_pattern_rests_on_the_run(harness: Harness):
         ])  # fmt: skip
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
         await jobs_of(harness.app.state).settle()
-        assert json.loads(sent(w.s.model, "pattern"))["recorded"] == {"n": 1}
+        # the pattern comes back with its id, corrected already when its run gave p values
+        said = json.loads(sent(w.s.model, "pattern"))
+        rows = await records(harness, w.ws["id"])
+        held = [r.payload["data"] for r in rows if r.object_kind == "data.pattern"
+                and "data" in r.payload][-1]  # fmt: skip
+        assert said["recorded"] == {"n": 1, "label": held["id"]}
+        assert ("checked" in said) == (held["claim"] == "corrected")
         handoff = (await client.get(f"{w.base}/handoff")).json()["data"]
         (question,) = handoff["candidate_questions"]
         assert question["text"] == "Do the three groups differ in what they buy?"
@@ -157,7 +175,11 @@ class HereRunner:
         self.tables.append(table)
         space: dict = {}
         exec(compile(code, "step.py", "exec"), space)  # noqa: S102 - the test's own code
-        return [space["step"](table.copy()), *(space["step"](table.loc[p].copy()) for p in parts)]
+        try:
+            return [space["step"](table.copy()),
+                    *(space["step"](table.loc[p].copy()) for p in parts)]  # fmt: skip
+        except KeyError as failed:  # as the sandbox says it: the name of the error only
+            raise StepRefused("code_failed", "the code failed: exit code 1, KeyError") from failed
 
 
 CORRELATION = "def mine(df):\n    return {'r': abs(df['spend'].corr(df['visits']))}\n"
@@ -188,3 +210,22 @@ async def test_any_mining_code_of_the_agent_is_checked_and_a_pattern_rests_on_it
         (run,) = [r.payload["data"] for r in rows if r.object_kind == "data.run"
                   and r.payload["data"].get("image") == "logos_dataset.mining.harness"]  # fmt: skip
         assert run["command"] == CORRELATION and run["output"]["tests"]
+
+        # a pattern on that run is corrected by code and can be placed at once; code that reads
+        # the outcome is told it is not there and what to run instead
+        script(harness, w, [
+            [function_call("data_add_pattern", {
+                "description": "spend and visits move apart",
+                "run_id": checked_now["run"]["label"], "columns": ["spend", "visits"],
+                "size": checked_now["run"]["n"]}, call_id="pattern"),
+             function_call("data_check_pattern", {
+                "code": "def mine(df):\n    return {'n': float((df['y'] == 'yes').sum())}\n",
+                "null": "shuffle_columns"}, call_id="blind")],
+            [assistant_message("recorded")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await jobs_of(harness.app.state).settle()
+        said = json.loads(sent(w.s.model, "pattern"))
+        assert said["checked"] == {"n": 1} and said["recorded"]["label"].startswith("pattern-")
+        assert "df holds no y" in sent(w.s.model, "blind")
+        assert "data_load_outcome" in sent(w.s.model, "blind")

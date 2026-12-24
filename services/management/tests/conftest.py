@@ -1,6 +1,12 @@
 import asyncio
+import contextlib
 import dataclasses
+import io
+import json
+import os
 import sys
+import tempfile
+import threading
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -9,8 +15,12 @@ import fastapi.routing
 import pytest
 import pytest_asyncio
 
-from tests.fakes.engines import engine_overrides, install_fake_engines
-from tests.helpers.harness import (
+# The tables of the tests are small: more threads only wait for each other. Set before any test
+# imports the numeric libraries, which read it once.
+for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_name, "1")
+
+from tests.helpers.harness import (  # noqa: E402
     APP_URL,
     GOOGLE_CLIENT_ID,
     GOOGLE_CONNECTIONS_REDIRECT_URI,
@@ -66,7 +76,7 @@ def _sandboxes_of_this_run_are_removed():
 def _sqlite_on_the_loop():
     """Run each aiosqlite call on the event loop instead of handing it to its worker thread.
 
-    The hand-over costs about 0.9ms per statement on Windows (0.15ms inline), and a research
+    The hand-over costs about 0.9ms per statement on Windows (0.15ms inline), and a Workspace
     flow test runs over a thousand statements. Tests use SQLite in memory, where a statement
     takes microseconds, so blocking the loop for it is cheaper than the thread. Production runs
     on Postgres (asyncpg) and never uses aiosqlite.
@@ -81,6 +91,72 @@ def _sqlite_on_the_loop():
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(aiosqlite.core.Connection, "_execute", _execute)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _few_null_tables():
+    """Judge the groups of rows of a Workspace's results against few tables with no structure:
+    every Run that ends keeps its results, and the tests of `logos_dataset` judge the method."""
+    from logos_dataset import analyses
+
+    held, analyses.MINING = (
+        analyses.MINING,
+        analyses.MINING.model_copy(
+            update={"nulls": 5, "sample": 200, "component_nulls": 19, "resamples": 5}
+        ),
+    )
+    yield
+    analyses.MINING = held
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _rebuild_in_this_process():
+    """Build a clean version again in this process instead of a new one.
+
+    The platform rebuilds in a fresh Python process, which spends about 2s loading its libraries
+    at every verification and publication. The tests of `logos_dataset` run the real process;
+    here the same entry point runs on the same inputs.
+    """
+    from logos_dataset import rebuild
+
+    one_at_a_time = threading.Lock()  # standard output belongs to the process, jobs run in threads
+
+    def here(name, data, request):
+        with tempfile.TemporaryDirectory() as folder, io.StringIO() as printed:
+            (Path(folder) / name).write_bytes(data)
+            (Path(folder) / rebuild.REQUEST).write_text(json.dumps(request), encoding="utf-8")
+            try:
+                with one_at_a_time, contextlib.redirect_stdout(printed):
+                    rebuild.main(["rebuild", folder])
+            except Exception as error:
+                raise rebuild.RebuildError(f"the rebuild process failed: {error}") from error
+            return json.loads(printed.getvalue().strip().splitlines()[-1])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rebuild, "_elsewhere", here)
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _light_outlier_models():
+    """A plain covariance and a small forest where each check of a table fits the robust ones
+    (about a second): the tests of `logos_dataset` fit the real models."""
+    import sklearn.covariance
+    import sklearn.ensemble
+
+    forest = sklearn.ensemble.IsolationForest
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            sklearn.covariance,
+            "MinCovDet",
+            lambda random_state: sklearn.covariance.EmpiricalCovariance(),
+        )
+        patch.setattr(
+            sklearn.ensemble,
+            "IsolationForest",
+            lambda n_estimators, random_state: forest(n_estimators=10, random_state=random_state),
+        )
         yield
 
 
@@ -152,8 +228,7 @@ def run(request):
 
 @pytest_asyncio.fixture
 async def harness(tmp_path) -> AsyncIterator[Harness]:
-    async with open_harness(tmp_path, **engine_overrides()) as harness:
-        install_fake_engines(harness)
+    async with open_harness(tmp_path) as harness:
         yield harness
 
 

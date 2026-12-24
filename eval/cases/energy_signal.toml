@@ -1,0 +1,41 @@
+table = "energy"
+file = "buildings.csv"
+limitations = ["the cooling load comes out of the same simulation as the heating load, so the outcome is drawn without it: in this table Y2 goes with Y1 only through the other columns, unlike the real table."]
+about = "Every combination of a few building shapes, simulated; the columns are bare codes explained only in the document; a randomly assigned column with an effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I advise people who build houses. Each row is one simulated building; the columns X1 to X8 describe its
+shape and windows, as the document explains, and Y1 is the heating it needs. Y2, the cooling it needs,
+comes out of the same simulation.
+For every building a draw decided whether it was simulated with our new wall panel or the standard one,
+noted in the column {planted}. I want to know whether the new panel changes the heating a building
+needs. A difference under 1 in the mean heating load would not be worth its price.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Y1"
+kind = "continuous"
+floor = 0.0           # a heating load cannot be negative; no ceiling
+drop_from_model = ["Y2"]
+
+[planted]
+names = ["wall_panel", "panel", "wall_type"]
+levels = ["standard", "new"]
+effect = 6.0           # the standard panel needs more heating
+says = "the wall panel the building was simulated with, drawn at random (categorical: standard, new)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1.0
+unit = "mean heating load, in the unit of Y1"
+direction = "better"
+
+[expect]
+answer = "yes"
+at_least = 0.8

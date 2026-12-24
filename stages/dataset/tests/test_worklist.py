@@ -2,9 +2,13 @@
 tool. Classifying a finding moves it from the diagnosis to the treatment; a step proposed for it
 moves it to the researcher's decision."""
 
-from logos_data.objects import DatasetVersion
+import numpy as np
+import pandas as pd
+
+from logos_data.objects import DatasetVersion, Pattern, Run
 from logos_data.record import MemoryRecord
 from logos_dataset import worklist
+from logos_dataset.cards import finding_card
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.study import check
 from tests.bank_like import bank_like, checked_bank
@@ -89,3 +93,44 @@ def test_a_code_kept_as_a_signal_still_asks_how_it_is_represented(tmp_path):
         assert asked() is still
         if still:
             cleaning.reject(step.id, "ana", "the wrong value")
+
+
+def test_a_first_look_at_the_raw_rows_does_not_stand_for_the_wide_look_at_the_cleaned(tmp_path):
+    """A live run wrote the raw gap of its groups down before any cleaning; exploration then no
+    longer asked for the other directions, and handed one pattern on."""
+    cleaning = _fresh(tmp_path)
+
+    def asked(command: str) -> bool:
+        run = Run(
+            command=command, image="sandbox", execution_status="succeeded", output_status="shown",
+            output={"gap": 1}, reads_outcome=True, sequence=1, based_on=[cleaning.version.id],
+        )  # fmt: skip
+        cleaning.record.append(run)
+        cleaning.record.append(Pattern(
+            description="gap", run=run.id, columns=["age"], size=3, reads_outcome=True,
+            after_outcome=True, runs=1, looks=1, proposed_by="agent",
+        ))  # fmt: skip
+        items = worklist.worklist(cleaning, "explore", [{"id": "s1", "state": "approved"}])
+        return any("the other directions" in i["text"] for i in items)
+
+    assert asked("pd.read_csv('exploration.csv')")
+    assert not asked("pd.read_csv('clean_exploration.csv')")
+
+
+def test_a_likely_error_is_listed_before_the_notes_that_would_fill_the_list(tmp_path):
+    """Forty columns that drift give more findings than the list shows; the one coded column,
+    checked after them, is still on it, and its card comes marked to be read first."""
+    n = 600
+    rng = np.random.default_rng(3)
+    drifting = {f"d{i:02}": np.arange(n) / 50 + rng.normal(size=n) for i in range(40)}
+    coded = rng.integers(20, 60, n).astype(float)
+    coded[rng.choice(n, 24, replace=False)] = -999
+    record, version = checked_bank(
+        tmp_path, pd.DataFrame({**drifting, "z_age": coded, "y": rng.choice(["yes", "no"], n)})
+    )
+    cleaning = Cleaning(record, version)
+    items = worklist.worklist(cleaning, "diagnose", [])
+    assert any("end_code on z_age" in i["text"] for i in items)
+    code = next(f for f in cleaning.findings() if f.kind == "end_code")
+    note = next(f for f in cleaning.findings() if f.kind == "drift")
+    assert finding_card(code)["attention"] == "first" and finding_card(note)["attention"] == "more"

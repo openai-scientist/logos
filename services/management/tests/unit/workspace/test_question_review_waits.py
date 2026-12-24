@@ -1,5 +1,5 @@
-"""While the question's review waits on the researcher's next round, the agent is told once and
-the turn may end, instead of being told to go on until the nudges run out."""
+"""Once the review rounds of a question Run are spent, the agent is told once and the turn may end,
+instead of being told to go on until the nudges run out."""
 
 import pytest
 
@@ -15,20 +15,12 @@ def _hook(monkeypatch, waits, inner=None):
 
 
 @pytest.mark.asyncio
-async def test_a_stale_review_is_told_once(monkeypatch):
-    hook = _hook(monkeypatch, True, inner=lambda: "go on")
-
-    assert await hook() == question_settle.REVIEW_WAITS
-    assert await hook() is None  # the turn may end now
-
-
-@pytest.mark.asyncio
 async def test_without_a_stale_review_the_inner_hook_decides(monkeypatch):
     async def inner():
         return "go on"
 
-    assert await _hook(monkeypatch, False, inner=inner)() == "go on"
-    assert await _hook(monkeypatch, False)() is None
+    assert await _hook(monkeypatch, None, inner=inner)() == "go on"
+    assert await _hook(monkeypatch, None)() is None
 
 
 @pytest.mark.asyncio

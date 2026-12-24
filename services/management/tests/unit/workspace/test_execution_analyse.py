@@ -48,8 +48,12 @@ def test_a_table_leaves_only_as_groups_and_a_curve_names_its_columns():
     table = {"title": "share by fifth", "rows": rows, "x": "fifth", "y": "share"}
     kept = _checked({"items": [], "tables": [table]}, 5)["tables"][0]
     assert kept["rows"] == rows and (kept["x"], kept["y"]) == ("fifth", "share")
-    with pytest.raises(ValueError, match="at least one item or table"):
+    with pytest.raises(ValueError, match="an item, a table or notes"):
         _checked({"items": []}, 5)
+    # what was learnt is kept without a number made up to carry it
+    assert _checked({"items": [], "notes": "a"}, 5, code="save(notes='a')")["notes"] == "a"
+    with pytest.raises(ValueError, match="save each number as an item"):
+        _checked({"items": [], "notes": "mean 3.2"}, 5, code="save(notes=f'mean {m}')")
     with pytest.raises(ValueError, match="fewer than 5"):
         _checked({"items": [], "tables": [{**table, "rows": [{**rows[0], "n": 4}]}]}, 5)
     with pytest.raises(ValueError, match="two columns"):

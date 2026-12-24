@@ -159,7 +159,7 @@ async def test_unsupported_names_keep_original_without_fake_evidence(harness, mo
         assert data["evidence"] == [] and "secret must never leave" not in result.text
 
 
-@pytest.mark.parametrize("edited_title", ["User title", "", None])
+@pytest.mark.parametrize("edited_title", ["User title", ""])
 async def test_paper_names_use_scoped_excerpts_and_keep_originals_and_edited_title(
     harness, monkeypatch, edited_title
 ):

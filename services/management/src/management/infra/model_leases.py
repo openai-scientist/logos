@@ -1,8 +1,4 @@
-"""What every holder of a model lease shares: the gateway's URL, a token's hash and its revoking.
-
-A research run's engines, the PI and a Workspace all lease the model gateway; each feature makes
-its own leases, and this module is what they have in common.
-"""
+"""A model lease's basics: the gateway's URL, a token's hash and its revoking."""
 
 import hashlib
 from datetime import UTC, datetime

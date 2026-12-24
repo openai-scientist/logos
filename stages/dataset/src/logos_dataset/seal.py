@@ -29,6 +29,7 @@ writes a ``Look`` to the study record."""
 from __future__ import annotations
 
 import hashlib
+from functools import partial
 
 import numpy as np
 import pandas as pd
@@ -75,12 +76,13 @@ def _ordering(values: pd.Series, column: str) -> pd.Series:
         raise SealError(f"column {column} has empty cells, which have no place in an order")
     if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
         return values
-    numbers = pd.to_numeric(values, errors="coerce")
-    if numbers.notna().all():
-        return numbers
-    times = pd.to_datetime(values, errors="coerce", format="mixed")
-    if times.notna().all():
-        return times
+    # the first cell tells that a column of words is neither: the others need not be read
+    for read in (partial(pd.to_numeric, errors="coerce"),
+                 partial(pd.to_datetime, errors="coerce", format="mixed")):  # fmt: skip
+        if read(values.iloc[:1]).notna().all():
+            made = read(values)
+            if made.notna().all():
+                return made
     raise SealError(f"column {column} holds values that are neither numbers nor times")
 
 
@@ -130,24 +132,67 @@ def current_seals(record: StudyRecord) -> list[Seal]:
 NOT_A_UNIT = ("outcome", "measure", "time", "weight", "stratum")
 
 
+#: How an open unit candidate is read (``unit_readings``). The values alone cannot tell the last
+#: two from an entity: an id issued over time drifts as a monthly index does, and a patient whose
+#: sex alone is recorded looks as a disease group and its class do. They stay open until settled.
+UNIT = "it behaves as a unit"
+GROUPING = "a unit or a grouping: fewer other columns are constant within it than a unit needs"
+SHARED = "a unit or a feature the rows of one period share: its values drift with the row order"
+
+
+def unit_readings(findings: list[Finding], roles: dict[str, str]) -> dict[str, str]:
+    """Every column that may still name a unit, with how it reads. A decision settles one: a
+    rejection of its finding (``source``), or its role in the column dictionary. A column given
+    the role ``unit`` is one, a candidate or not, and settles no other: rows named by a visit may
+    still repeat a patient, whose id may hold one attribute only or drift with the row order."""
+    declared = {c for c, role in roles.items() if role == "unit"}
+    drifting = {
+        f.columns[0]
+        for f in findings
+        if f.kind == "drift" and len(f.columns) == 1 and f.source != "rejected"
+    }
+    out = dict.fromkeys(declared, UNIT)
+    for f in findings:
+        if f.kind != "unit_candidate" or not f.columns or f.source == "rejected":
+            continue
+        column = f.columns[0]
+        if column in declared or roles.get(column) in NOT_A_UNIT:
+            continue
+        doubt = (
+            GROUPING
+            if "attributes_held" in f.statistics
+            else SHARED
+            if column in drifting
+            else None
+        )
+        out[column] = doubt or UNIT
+    return dict(sorted(out.items()))
+
+
 def unit_columns(findings: list[Finding], roles: dict[str, str]) -> list[str]:
-    """The columns that may still name a unit: a unit candidate (in the latest version of its
-    finding) not rejected, whose role, as the column dictionary holds it now, may name one."""
-    return sorted(
-        {
-            f.columns[0]
-            for f in findings
-            if f.kind == "unit_candidate" and f.columns and f.status != "rejected"
-            and roles.get(f.columns[0]) not in NOT_A_UNIT
-        }
-    )  # fmt: skip
+    """The columns that may still name a unit (``unit_readings``)."""
+    return list(unit_readings(findings, roles))
 
 
-def _units_text(units: list[str]) -> str:
-    return (
+def _units_text(units: list[str], readings: dict[str, str], roles: dict[str, str]) -> str:
+    text = (
         f"a seal over rows that repeat a unit ({', '.join(units)}): rows of one unit are on both "
         "sides; seal by_group on the unit to confirm"
     )
+    if doubted := [c for c in units if readings.get(c) in (GROUPING, SHARED)]:
+        each = "; ".join(f"{c}: {readings[c]}" for c in doubted)
+        text += (
+            f". Not settled ({each}): read what the source document says of each, then give it "
+            "the role unit if it names the case, or measure or stratum if it describes it"
+        )
+    declared = sorted(c for c, role in roles.items() if role == "unit")
+    others = [c for c in units if c not in declared]
+    if declared and others:
+        text += (
+            f". The declared unit ({', '.join(declared)}) does not settle {', '.join(others)}: "
+            "if both name a case, which one must stay independent is the researcher's decision"
+        )
+    return text
 
 
 def _split_units(frame: pd.DataFrame, seal: Seal, units: list[str]) -> list[str]:
@@ -172,15 +217,21 @@ def unit_limitation(
     part is not independent of the exploration part: a random seal over rows that repeat a unit
     always may; any other seal does when one unit's rows straddle it, on ``frame``. A seal by
     group on the unit keeps them together."""
-    units = [c for c in unit_columns(findings, roles) if c not in seal.columns]
+    readings = unit_readings(findings, roles)
+    units = [c for c in readings if c not in seal.columns]
     if seal.method == "none" or not units:
         return None
-    if seal.method != "random":
-        units = _split_units(frame, seal, units) if frame is not None else []
-        if not units:
-            return None
+    found = {f.columns[0] for f in findings if f.kind == "unit_candidate" and f.columns}
+    split = _split_units(frame, seal, units) if frame is not None else []
+    # a random seal may always split a column known to repeat; a declared unit need not repeat
+    units = [c for c in units if c in split or (seal.method == "random" and c in found)]
+    if not units:
+        return None
     return Limitation(
-        kind=UNITS_SPLIT, text=_units_text(units), columns=units, based_on=[version.id, seal.id]
+        kind=UNITS_SPLIT,
+        text=_units_text(units, readings, roles),
+        columns=units,
+        based_on=[version.id, seal.id],
     )
 
 
@@ -190,14 +241,14 @@ def units_now(
     """``limitations`` as they hold now: a seal that splits units names only the columns that may
     still name one (``unit_columns``), and is no limitation once none may: a finding rejected or
     a role settled after the seal was decided changes what it limits."""
-    units = set(unit_columns(findings, roles))
+    units = unit_readings(findings, roles)
     out = []
     for x in limitations:
-        left = [c for c in x.columns if c in units] if x.kind == UNITS_SPLIT else x.columns
-        if not left and x.kind == UNITS_SPLIT:
-            continue
-        if left != x.columns:
-            x = x.model_copy(update={"columns": left, "text": _units_text(left)})
+        if x.kind == UNITS_SPLIT:
+            left = [c for c in x.columns if c in units]
+            if not left:
+                continue
+            x = x.model_copy(update={"columns": left, "text": _units_text(left, units, roles)})
         out.append(x)
     return out
 

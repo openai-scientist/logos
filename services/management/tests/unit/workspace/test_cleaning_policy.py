@@ -1,4 +1,4 @@
-"""Who approves a cleaning step (spec 9.3) and what ``step.applied`` keeps of it (9.5)."""
+"""Who approves a cleaning step and what ``step.applied`` keeps of it."""
 
 from types import SimpleNamespace
 
@@ -19,36 +19,35 @@ def _step(step_class: str, basis: str = "evidence", kind: str = "map_values"):
 
 @pytest.fixture
 def waits(monkeypatch):
-    def check(step, mode, policy=None):
+    def check(step, policy=None):
         work = SimpleNamespace(steps=lambda: [step])
         monkeypatch.setattr(service, "cleaning", lambda _record: work)
-        return service.researcher_approves(None, step.id, mode, policy)
+        return service.researcher_approves(None, step.id, policy)
 
     return check
 
 
-def test_guided_and_code_always_wait(waits):
-    assert waits(_step("format"), "guided")
-    assert waits(_step("value", kind="code"), "auto", CleaningPolicy(auto_assumption=True))
+def test_format_and_evidenced_values_are_the_agents_however_they_are_written(waits):
+    assert not waits(_step("format"))
+    assert not waits(_step("value"))
+    assert not waits(_step("value", kind="code"))
 
 
-def test_format_and_evidenced_values_are_the_agents_outside_guided(waits):
-    assert not waits(_step("format"), "together")
-    assert not waits(_step("value"), "together")
+def test_a_step_that_touches_the_outcome_always_waits(waits):
+    lifted = CleaningPolicy(auto_assumption=True, confirm_destructive=False)
+    assert waits(_step("outcome"), lifted)
 
 
-def test_assumptions_are_the_agents_only_in_auto_when_the_policy_allows(waits):
+def test_assumptions_are_the_agents_only_when_the_policy_allows(waits):
     step = _step("value", basis="assumption")
-    assert waits(step, "auto")  # the default keeps it with the researcher
-    assert waits(step, "together", CleaningPolicy(auto_assumption=True))
-    assert not waits(step, "auto", CleaningPolicy(auto_assumption=True))
+    assert waits(step)  # the default keeps it with the researcher
+    assert not waits(step, CleaningPolicy(auto_assumption=True))
 
 
-def test_dropping_rows_waits_unless_auto_mode_lifts_the_confirmation(waits):
+def test_dropping_rows_waits_unless_the_policy_lifts_the_confirmation(waits):
     step = _step("rows")
-    assert waits(step, "auto")
-    assert waits(step, "together", CleaningPolicy(confirm_destructive=False))
-    assert not waits(step, "auto", CleaningPolicy(confirm_destructive=False))
+    assert waits(step)
+    assert not waits(step, CleaningPolicy(confirm_destructive=False))
 
 
 def test_the_policy_reads_the_workspace_settings():
@@ -56,7 +55,7 @@ def test_the_policy_reads_the_workspace_settings():
     assert CleaningPolicy.of({"cleaning.auto_assumption": True}).auto_assumption
 
 
-def test_applied_keeps_mode_hashes_impact_and_predicted_findings():
+def test_applied_keeps_hashes_impact_and_predicted_findings():
     before = SimpleNamespace(id="cleanversion-1", tier2_sha256="a" * 64)
     after = SimpleNamespace(id="cleanversion-2", tier2_sha256="b" * 64)
     impact = {
@@ -65,9 +64,9 @@ def test_applied_keeps_mode_hashes_impact_and_predicted_findings():
                                "columns": ["contract_type"]}], "new": []},
     }  # fmt: skip
     applied = applied_of(_step("value", basis="assumption"), before, after, impact,
-                         mode="auto", by_agent=True)  # fmt: skip
+                         by_agent=True)  # fmt: skip
 
-    assert applied["mode"] == "auto" and applied["approved_by"] == "agent"
+    assert applied["approved_by"] == "agent"
     assert applied["before"]["sha256"] == "a" * 64 and applied["after"]["id"] == "cleanversion-2"
     assert applied["impact"] == {"cells_changed": 8, "rows_dropped": 0, "outcome_touched": False}
     assert applied["predicted_findings"]["gone"][0]["check"] == "label_variants"

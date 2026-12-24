@@ -62,7 +62,9 @@ async def with_intake(
     db: AsyncSession, store: FileStore, project_id: UUID, csv: StoredCsv
 ) -> StoredCsv:
     """The stored file with its Intake, built before any lock is taken."""
-    found = await prepare_intake(db, store, project_id, csv.storage_key, csv.stored.sha256)
+    found = await prepare_intake(
+        db, store, project_id, csv.storage_key, csv.stored.sha256, csv.stored.size_bytes
+    )
     return replace(csv, intakes=found)
 
 
@@ -70,11 +72,6 @@ def storage_key(
     project_id: UUID, dataset_id: UUID, version_id: UUID, extension: str = ".csv"
 ) -> str:
     return f"projects/{project_id}/datasets/{dataset_id}/{version_id}/original{extension}"
-
-
-def dataset_download_path(engine_key: str, version_id: UUID) -> str:
-    """Where an engine downloads the stored file of a dataset version, without the API prefix."""
-    return f"/internal/engines/{engine_key}/datasets/{version_id}"
 
 
 MEDIA_TYPES = {

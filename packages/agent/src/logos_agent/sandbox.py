@@ -17,12 +17,13 @@ nothing of a row leaves it.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import inspect
 import json
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from agents import ToolGuardrailFunctionOutput, ToolOutputGuardrail, ToolOutputGuardrailData
@@ -34,7 +35,6 @@ from pydantic import Field
 from .disclosure import NO_JSON, WITHHELD_KEY, ExecDisclosure
 from .events import with_why
 
-SHELL_TOOL = "exec_command"
 SUCCEEDED = "succeeded"
 WITHHELD = "withheld"
 TIMEOUT = "timeout"
@@ -82,19 +82,44 @@ class ShellRun:
     safe_alternative: str | None = None
     withheld_fields: int = 0
     rules: tuple[str, ...] = ()  # every rule broken, in order, once each
+    call_id: str | None = None  # the tool call that ran it, when the SDK gives one
 
 
 OnRun = Callable[[ShellRun], Awaitable[str | None] | str | None]
 
 
+#: Where the run of the call being made keeps its streams (set by ``_Once`` for one call).
+_STREAMS: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "streams", default=None
+)
+
+
+def streams_of(stdout: bytes, stderr: bytes, exit_code: int | None) -> dict[str, Any]:
+    """How a run ended, its two streams apart: each by its sha256 and size, never its text (what
+    a command printed may hold rows; only what passed the disclosure is recorded)."""
+
+    def held(data: bytes) -> dict[str, Any]:
+        return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+    return {"stdout": held(stdout), "stderr": held(stderr), "exit_code": exit_code}
+
+
 class _OneShot:
-    """The session as ``ExecCommandTool`` sees it: no PTY, so every command runs to its end."""
+    """The session as ``ExecCommandTool`` sees it: no PTY, so every command runs to its end. The
+    SDK joins stdout and stderr into one text: ``exec`` keeps them apart for the call's record."""
 
     def __init__(self, session: Any) -> None:
         self._session = session
 
     def supports_pty(self) -> bool:
         return False
+
+    async def exec(self, *args: Any, **kwargs: Any) -> Any:
+        result = await self._session.exec(*args, **kwargs)
+        kept = _STREAMS.get()
+        if kept is not None:
+            kept.update(streams_of(result.stdout, result.stderr, result.exit_code))
+        return result
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._session, name)
@@ -217,10 +242,14 @@ def feedback(run: ShellRun, run_id: str | None, disclosure: ExecDisclosure) -> d
     return message
 
 
-def call_key(arguments: str | None, state: Any = None) -> str:
+def call_key(arguments: str | None, state: Any = None, before: str | None = None) -> str:
     """The hash of a call: its command and the state the sandbox is in (``why`` is not part of
-    it: the same command asked for another reason is the same call)."""
-    return digest_of([_parsed_arguments(arguments).get("cmd"), state])
+    it: the same command asked for another reason is the same call). A command that holds its own
+    code is told by its text; one that runs a file, also by the command that ran ``before`` it:
+    the file may have changed since."""
+    command = _parsed_arguments(arguments).get("cmd")
+    own_code = any(mark in str(command) for mark in ("<<", " -c "))
+    return digest_of([command, state, *([] if own_code else [before])])
 
 
 def _parsed_arguments(arguments: str | None) -> dict[str, Any]:
@@ -248,10 +277,14 @@ def shell_guardrail(
     printed."""
 
     ran: dict[str, dict[str, Any]] = dict(known or {})  # call hash -> what the model was sent
+    asked: dict[str, str] = {}  # call id -> its hash
 
     async def disclose(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
         command = _command(data)
-        key = call_key(data.context.tool_arguments, state())
+        arguments = data.context.tool_arguments
+        call = getattr(data.context, "tool_call_id", None)
+        # the key the call had when it was made: another one may have ended since
+        key = asked.pop(str(call), None) or call_key(arguments, state(), guardrail.before)  # type: ignore[attr-defined]
         if key in ran:  # the same call again: the first answer, the sandbox did not run it
             note = {**ran[key], "note": "already ran: this is the result of the same call"}
             return ToolGuardrailFunctionOutput.reject_content(
@@ -263,11 +296,15 @@ def shell_guardrail(
         except Exception as exc:  # a check that failed shows nothing
             run = ShellRun(command, SUCCEEDED, WITHHELD, None, None, CHECK_FAILED,
                            f"the output could not be checked ({type(exc).__name__})")  # fmt: skip
+        if (call_id := getattr(data.context, "tool_call_id", None)) is not None:
+            run = replace(run, call_id=str(call_id))
         recorded = on_run(run)
         run_id = await recorded if inspect.isawaitable(recorded) else recorded
         sent = feedback(run, run_id, disclosure)
+        guardrail.before = digest_of(command)  # type: ignore[attr-defined]
         if run.execution_status == SUCCEEDED:
             ran[key] = sent
+            ran[call_key(arguments, state(), guardrail.before)] = sent  # type: ignore[attr-defined]
         text = json.dumps(sent, ensure_ascii=False)
         info = {"execution_status": run.execution_status, "output_status": run.output_status}
         return ToolGuardrailFunctionOutput.reject_content(text, output_info=info)
@@ -275,18 +312,23 @@ def shell_guardrail(
     guardrail = ToolOutputGuardrail(guardrail_function=disclose, name="cell_disclosure")
     guardrail.ran = ran  # type: ignore[attr-defined]
     guardrail.state = state  # type: ignore[attr-defined]
+    guardrail.asked = asked  # type: ignore[attr-defined]
+    guardrail.before = ""  # type: ignore[attr-defined]  # the last command that ran
     return guardrail
 
 
 class _Once(ExecCommandTool):
     """``exec_command`` that does not run a call whose answer the guardrail already has. Every
     command gets ``COMMAND_SECONDS``: the SDK's wait for output is the time limit of a one-shot
-    run, and the model does not choose it."""
+    run, and the model does not choose it. ``streams``: each call that ran (by its call id), its
+    stdout and stderr apart and its exit code (``streams_of``), until the record takes it."""
 
     guardrail: Any = None
+    streams: dict[str, dict[str, Any]] | None = None
 
     async def _invoke(self, ctx: object, raw_input: str) -> str:
-        key = call_key(raw_input, self.guardrail.state())
+        key = call_key(raw_input, self.guardrail.state(), self.guardrail.before)
+        self.guardrail.asked[str(getattr(ctx, "tool_call_id", None))] = key
         if key in self.guardrail.ran:
             return ""  # the guardrail answers with the first result
         try:
@@ -296,7 +338,17 @@ class _Once(ExecCommandTool):
         if isinstance(asked, dict):
             asked["yield_time_ms"] = COMMAND_SECONDS * 1000
             raw_input = json.dumps(asked)
-        return await super()._invoke(ctx, raw_input)
+        kept: dict[str, Any] = {}
+        token = _STREAMS.set(kept)
+        try:
+            return await super()._invoke(ctx, raw_input)
+        finally:
+            _STREAMS.reset(token)
+            call_id = getattr(ctx, "tool_call_id", None)
+            if kept and call_id is not None:
+                if self.streams is None:
+                    self.streams = {}
+                self.streams[str(call_id)] = kept
 
 
 class _GuardedShell(Shell):

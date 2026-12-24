@@ -1,0 +1,44 @@
+table = "cirrhosis"
+file = "patients.csv"
+limitations = ["N_Days is known only once the follow-up is over, so the outcome is drawn without it: in this table it goes with Status only through the other columns, unlike the real table."]
+about = "The compared column was decided by the clinic, more often for sicker patients, and has no effect of its own: a plain comparison finds one."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I follow patients with a cirrhosis of the liver. Each row is one patient, with the examination and
+the blood values at registration; column Status says how it ended: D (died), C (still followed) or
+CL (had a transplant). N_Days is how long the patient was followed until then.
+At registration the clinic decided whether a nurse would phone the patient every week or the patient
+came to the usual visits only, noted in the column {planted}. I want to know whether the weekly
+call changes the share of patients who die. A difference under 15 percentage points in that share would not
+change how we work.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Status"
+kind = "classes"
+classes = { D = ["D"], C = ["C"], CL = ["CL"] }
+raised = "D"
+drop_from_model = ["ID", "N_Days"]
+
+[planted]
+names = ["weekly_call", "nurse_call", "phone_follow_up"]
+levels = ["yes", "no"]
+effect = 0.0
+says = "whether a nurse phoned the patient every week, decided by the clinic at registration (categorical: yes, no)"
+given_by = { column = "Bilirubin", strength = 1.2 }
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+rival_required = true   # rows nobody drew at random: another explanation is always there
+smallest = 0.15
+unit = "share of patients who die (0.15 = 15 percentage points)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

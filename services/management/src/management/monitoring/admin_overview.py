@@ -6,11 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.monitoring.admin_overview_series import (
-    active_runs_series,
-    run_success_series,
-    series_interval,
-)
+from management.monitoring.admin_overview_series import series_interval
 from management.monitoring.models import MonitoringEvent
 from management.monitoring.queries import (
     MAX_EVENT_ROWS,
@@ -23,7 +19,7 @@ from management.monitoring.queries import (
     request_events,
 )
 from management.projects.models import Project
-from management.research.models import FINISHED_RUN_STATUSES, CostEntry, ResearchRun
+from management.research.models import CostEntry
 
 OverviewSection = Literal["overview", "operations", "projects", "governance"]
 MAX_WINDOW = timedelta(days=366)
@@ -80,29 +76,6 @@ def _count_metric(
     }
 
 
-def _rate_metric(
-    value: float | None,
-    *,
-    previous_value: float | None,
-    available: bool,
-    desirable_direction: Literal["up", "down"] | None,
-) -> dict[str, Any]:
-    return {
-        "value": value,
-        "unit": "percent",
-        "scope": "window",
-        "previous_value": previous_value,
-        "change": value - previous_value
-        if value is not None and previous_value is not None
-        else None,
-        "change_unit": "percentage_points"
-        if value is not None and previous_value is not None
-        else None,
-        "desirable_direction": desirable_direction,
-        "available": available,
-    }
-
-
 def _unavailable(
     reason_code: str = "SOURCE_NOT_CONFIGURED", *, unit: str = "count"
 ) -> dict[str, Any]:
@@ -129,30 +102,6 @@ def _unavailable_series(key: str, unit: str = "count") -> dict[str, Any]:
     }
 
 
-async def _run_status_counts(db: AsyncSession, start: datetime, end: datetime) -> dict[str, int]:
-    rows = await db.execute(
-        select(ResearchRun.status, func.count())
-        .where(ResearchRun.created_at >= start, ResearchRun.created_at < end)
-        .group_by(ResearchRun.status)
-    )
-    return {status: int(count) for status, count in rows}
-
-
-async def _terminal_status_counts(
-    db: AsyncSession, start: datetime, end: datetime
-) -> dict[str, int]:
-    rows = await db.execute(
-        select(ResearchRun.status, func.count())
-        .where(
-            ResearchRun.status.in_(FINISHED_RUN_STATUSES),
-            ResearchRun.finished_at >= start,
-            ResearchRun.finished_at < end,
-        )
-        .group_by(ResearchRun.status)
-    )
-    return {status: int(count) for status, count in rows}
-
-
 async def _project_snapshot(db: AsyncSession) -> tuple[dict[str, int], int]:
     rows = await db.execute(
         select(Project.status, func.count())
@@ -167,51 +116,6 @@ async def _project_snapshot(db: AsyncSession) -> tuple[dict[str, int], int]:
         or 0
     )
     return active_status_counts, archived
-
-
-async def _run_project_breakdown(
-    db: AsyncSession, start: datetime, end: datetime
-) -> list[dict[str, Any]]:
-    rows = await db.execute(
-        select(Project.id, Project.name, func.count(ResearchRun.id).label("run_count"))
-        .join(ResearchRun, ResearchRun.project_id == Project.id)
-        .where(ResearchRun.created_at >= start, ResearchRun.created_at < end)
-        .group_by(Project.id, Project.name)
-        .order_by(func.count(ResearchRun.id).desc(), Project.id.asc())
-        .limit(5)
-    )
-    return [
-        {"id": str(project_id), "label": name, "value": int(count)}
-        for project_id, name, count in rows
-    ]
-
-
-async def _recent_runs(db: AsyncSession, start: datetime, end: datetime) -> list[dict[str, Any]]:
-    rows = await db.execute(
-        select(ResearchRun, Project.name)
-        .join(Project, Project.id == ResearchRun.project_id)
-        .where(ResearchRun.created_at >= start, ResearchRun.created_at < end)
-        .order_by(ResearchRun.created_at.desc(), ResearchRun.id.asc())
-        .limit(5)
-    )
-    recent: list[dict[str, Any]] = []
-    for run, project_name in rows:
-        duration_ms = None
-        if run.started_at is not None and run.finished_at is not None:
-            duration_ms = max(0, int((run.finished_at - run.started_at).total_seconds() * 1000))
-        recent.append(
-            {
-                "id": str(run.id),
-                "project_id": str(run.project_id),
-                "project_name": project_name,
-                "status": run.status,
-                "topic": run.problem_text,
-                "created_at": _as_utc(run.created_at),
-                "finished_at": _as_utc(run.finished_at),
-                "duration_ms": duration_ms,
-            }
-        )
-    return recent
 
 
 async def _tokens_used(db: AsyncSession, start: datetime, end: datetime) -> int:
@@ -256,23 +160,15 @@ def _unavailable_breakdown(key: str, unit: str = "count") -> dict[str, Any]:
     return {"key": key, "unit": unit, "items": [], "total": None, "available": False}
 
 
-def _as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    if value.utcoffset() is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)
-
-
 def _series_for(section: OverviewSection) -> list[dict[str, Any]]:
     keys = {
-        "overview": [("execution_reliability", "percent"), ("active_runs", "count")],
+        "overview": [],
         "operations": [
             ("service_reliability", "percent"),
             ("request_rate", "req/s"),
             ("queue_depth", "count"),
         ],
-        "projects": [("project_execution_health", "percent"), ("active_runs", "count")],
+        "projects": [],
         "governance": [("decision_gate_quality", "percent")],
     }[section]
     return [_unavailable_series(key, unit) for key, unit in keys]
@@ -332,7 +228,6 @@ async def build_admin_overview(
     metrics: dict[str, Any] = {}
     breakdowns: list[dict[str, Any]] = []
     unavailable_fields: list[dict[str, str]] = []
-    recent_runs: list[dict[str, Any]] = []
     recent_events: list[dict[str, Any]] = []
     governance_events: list[dict[str, Any]] = []
     decision_gates: list[dict[str, Any]] = []
@@ -344,58 +239,6 @@ async def build_admin_overview(
         active_projects = sum(
             count for status, count in project_status_counts.items() if status != "completed"
         )
-        active_runs = int(
-            await db.scalar(
-                select(func.count()).select_from(ResearchRun).where(ResearchRun.status == "running")
-            )
-            or 0
-        )
-        review_queue = int(
-            await db.scalar(
-                select(func.count())
-                .select_from(ResearchRun)
-                .where(ResearchRun.status == "awaiting_review")
-            )
-            or 0
-        )
-        current_runs = await _run_status_counts(db, start, end)
-        previous_runs = await _run_status_counts(db, previous_start, previous_end)
-        current_terminal = await _terminal_status_counts(db, start, end)
-        previous_terminal = await _terminal_status_counts(db, previous_start, previous_end)
-        current_terminal_total = sum(current_terminal.values())
-        previous_terminal_total = sum(previous_terminal.values())
-        current_rate = (
-            current_terminal.get("completed", 0) / current_terminal_total * 100
-            if current_terminal_total
-            else None
-        )
-        previous_rate = (
-            previous_terminal.get("completed", 0) / previous_terminal_total * 100
-            if previous_terminal_total
-            else None
-        )
-        reliability_key = (
-            "project_execution_health" if section == "projects" else "execution_reliability"
-        )
-        run_series = {
-            reliability_key: await run_success_series(
-                db, key=reliability_key, start=start, end=end
-            ),
-            "active_runs": await active_runs_series(db, start=start, end=end),
-        }
-        series = [run_series.get(item["key"], item) for item in series]
-        recent_runs = await _recent_runs(db, start, end)
-        runs_by_project = await _run_project_breakdown(db, start, end)
-        all_statuses = ("queued", "running", "paused", "awaiting_review", *FINISHED_RUN_STATUSES)
-        status_items = [
-            {
-                "id": status,
-                "label": status.replace("_", " ").title(),
-                "value": current_runs.get(status, 0),
-            }
-            for status in all_statuses
-        ]
-
         token_total = await _tokens_used(db, start, end)
         model_items = await _tokens_by_model(db, start, end)
         metrics.update(
@@ -403,27 +246,6 @@ async def build_admin_overview(
                 "active_projects": _count_metric(active_projects, scope="snapshot"),
                 "total_projects": _count_metric(project_total, scope="snapshot"),
                 "archived_projects": _count_metric(archived_projects, scope="snapshot"),
-                "projects_in_review": _count_metric(
-                    project_status_counts.get("needs_review", 0), scope="snapshot"
-                ),
-                "experiment_runs": _count_metric(
-                    sum(current_runs.values()),
-                    scope="window",
-                    previous_value=sum(previous_runs.values()),
-                ),
-                "successful_runs_rate": _rate_metric(
-                    current_rate,
-                    previous_value=previous_rate,
-                    available=current_rate is not None,
-                    desirable_direction="up",
-                ),
-                "active_runs": _count_metric(active_runs, scope="snapshot"),
-                "review_queue": _count_metric(review_queue, scope="snapshot"),
-                "queued_research_runs": _count_metric(
-                    current_runs.get("queued", 0),
-                    scope="window",
-                    previous_value=previous_runs.get("queued", 0),
-                ),
                 "token_usage": {
                     **_count_metric(
                         token_total,
@@ -434,27 +256,8 @@ async def build_admin_overview(
                 },
             }
         )
-        if current_rate is None:
-            _mark_unavailable(
-                unavailable_fields, "metrics.successful_runs_rate", "NO_TERMINAL_RUNS"
-            )
-        if previous_rate is None:
-            _mark_unavailable(
-                unavailable_fields,
-                "metrics.successful_runs_rate.previous_value",
-                "NO_TERMINAL_RUNS",
-            )
         breakdowns.extend(
             [
-                _breakdown("runs_by_status", "count", status_items, sum(current_runs.values())),
-                _breakdown(
-                    "runs_by_project",
-                    "count",
-                    runs_by_project,
-                    sum(item["value"] for item in runs_by_project),
-                ),
-                _unavailable_breakdown("active_runs_by_service"),
-                _unavailable_breakdown("activity_by_service"),
                 _breakdown(
                     "token_usage_by_model",
                     "tokens",
@@ -483,15 +286,7 @@ async def build_admin_overview(
             ):
                 metrics[key] = _unavailable()
                 _mark_unavailable(unavailable_fields, f"metrics.{key}")
-            _mark_unavailable(unavailable_fields, "breakdowns.runs_by_owner")
         else:
-            metrics["runs_by_status_total"] = _count_metric(
-                sum(current_runs.values()),
-                scope="window",
-                previous_value=sum(previous_runs.values()),
-            )
-            _mark_unavailable(unavailable_fields, "breakdowns.activity_by_service")
-            _mark_unavailable(unavailable_fields, "breakdowns.active_runs_by_service")
             _mark_unavailable(unavailable_fields, "recent_events")
     elif section == "operations":
         coverage = await check_capture_coverage(
@@ -688,7 +483,6 @@ async def build_admin_overview(
         "metrics": metrics,
         "series": series,
         "breakdowns": breakdowns,
-        "recent_runs": recent_runs,
         "recent_events": recent_events,
         "governance_events": governance_events,
         "decision_gates": decision_gates,

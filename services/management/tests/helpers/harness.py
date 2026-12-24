@@ -1,5 +1,13 @@
-from collections.abc import AsyncIterator
+import atexit
+import copy
+import shutil
+import sqlite3
+import tempfile
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi.dependencies import models as fastapi_dependency_models
@@ -50,17 +58,38 @@ def clear_fastapi_callable_caches() -> None:
         getattr(fastapi_dependency_models, name).cache_clear()
 
 
+@dataclass
+class Snapshot:
+    """What a setup left behind: its database, stored files, cookies and what it returned."""
+
+    database: bytes
+    files: Path
+    cookies: list
+    value: Any
+
+
+#: the empty schema, and what each setup of this run left, by the setups that led to it
+_SCHEMA: list[bytes] = []
+_SNAPSHOTS: dict[tuple, Snapshot] = {}
+_SNAPSHOT_FILES = Path(tempfile.mkdtemp(prefix="logos-test-snapshots-"))
+atexit.register(shutil.rmtree, _SNAPSHOT_FILES, ignore_errors=True)
+
+
 class Harness:
     def __init__(
         self,
         app: Any,
         factory: async_sessionmaker[AsyncSession],
         settings: Settings,
+        connection: sqlite3.Connection | None = None,
+        overrides: str = "",
     ) -> None:
         self.app = app
+        self._connection = connection
+        self._setups: tuple = (overrides,)
+        self._writes = connection.total_changes if connection else 0
         self.factory = factory
         self.settings = settings
-        self.engines = app.state.engines
         self.emails = FakeEmailSender()
         app.state.email_sender = self.emails
         self.google = FakeGoogleOAuth()
@@ -73,6 +102,41 @@ class Harness:
         self.connectors = FakeConnectorFactory()
         app.state.connector_factory = self.connectors
         self.transport = ASGITransport(app=app, raise_app_exceptions=False)
+
+    async def remembered(
+        self, client: AsyncClient, key: tuple, build: Callable[[], Awaitable[Any]]
+    ) -> Any:
+        """What ``build`` returns, with everything it stored. The first test of the run builds it
+        through the API; the next ones get the same database, files and cookies back.
+
+        Only a test that wrote nothing but remembered setups before gets them: any other write
+        makes the state its own, and ``build`` runs.
+        """
+        if self._connection is None or self._connection.total_changes != self._writes:
+            return await build()
+        setups = (*self._setups, key)
+        files = Path(self.settings.storage_local_root)
+        found = _SNAPSHOTS.get(setups)
+        if found is None:
+            value = await build()
+            kept = _SNAPSHOT_FILES / str(len(_SNAPSHOTS))
+            shutil.copytree(files, kept) if files.exists() else kept.mkdir()
+            _SNAPSHOTS[setups] = Snapshot(
+                self._connection.serialize(), kept, list(client.cookies.jar), copy.deepcopy(value)
+            )
+        else:
+            self._connection.deserialize(found.database)
+            # The sign-in is as fresh as in the test that built it: an action that needs a recent
+            # one is not refused because the run has gone on for longer than the window.
+            now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+            self._connection.execute("UPDATE auth_sessions SET created_at = ?", (now,))
+            self._connection.commit()
+            shutil.copytree(found.files, files, dirs_exist_ok=True)
+            for cookie in found.cookies:
+                client.cookies.jar.set_cookie(cookie)
+            value = copy.deepcopy(found.value)
+        self._setups, self._writes = setups, self._connection.total_changes
+        return value
 
     async def set_platform(self, **values: Any) -> None:
         """Change the saved Platform behaviour settings, as an admin would."""
@@ -88,6 +152,7 @@ class Harness:
 @asynccontextmanager
 async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
     # Behaviour settings live in the database; the rest are environment settings.
+    asked = repr(sorted(overrides.items()))
     platform_values = {
         k: overrides.pop(k) for k in list(overrides) if k in PlatformSettings.model_fields
     }
@@ -126,20 +191,34 @@ async def open_harness(tmp_path, **overrides: Any) -> AsyncIterator[Harness]:
         # Run events wake their streams with Postgres NOTIFY; SQLite has nothing to wake.
         connection.create_function("pg_notify", 2, lambda _channel, _payload: None)
 
-    async with engine.begin() as connection:
-        await connection.run_sync(Base.metadata.create_all)
-        # The migration that adds tenants creates the default one; create_all does not.
-        await connection.execute(
-            Tenant.__table__.insert().values(id=DEFAULT_TENANT_ID, name="default", state="active")
-        )
+    async with engine.connect() as connection:
+        database = (await connection.get_raw_connection()).driver_connection._conn
+    if _SCHEMA:
+        database.deserialize(_SCHEMA[0])
+    else:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+            # The migration that adds tenants creates the default one; create_all does not.
+            await connection.execute(
+                Tenant.__table__.insert().values(
+                    id=DEFAULT_TENANT_ID, name="default", state="active"
+                )
+            )
+        _SCHEMA.append(database.serialize())
     factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
     app = create_app(settings, engine=engine, session_factory=factory)
+    # one shared SQLite connection: a Run's results are kept before its response, not beside the
+    # next request (``workspace.results.keep_later``)
+    app.state.keep_inline = True
     try:
-        harness = Harness(app, factory, settings)
+        harness = Harness(app, factory, settings, database, asked)
         if platform_values:
             await harness.set_platform(**platform_values)
         yield harness
     finally:
+        from management.workspace import results as workspace_results
+
+        await workspace_results.drain()
         await app.state.notification_hub.close()
         await app.state.invite_candidates_hub.close()
         await engine.dispose()

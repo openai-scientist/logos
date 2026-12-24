@@ -1,4 +1,4 @@
-"""Phase 7: whether a clean version is clean, by the four conditions code can check.
+"""Whether a clean version is clean, by the four conditions code can check.
 
 1. ``findings``: every finding of the data version has a treatment: fixed by a step of the
    recipe (the step answers it and the suite run on layer 2 no longer finds it), kept as a
@@ -28,7 +28,7 @@ The coverage card is no condition: every kind of error it does not check is a li
 label says "Clean vN by checks X, K limitations left", K being the unknown findings that touch
 the question (``coverage.columns_in_use``; the others are on the card under ``see_also``) plus the
 kinds of error not checked; or which conditions do not hold. Findings that relate a column to the
-outcome are hypotheses for phase 6, not problems of the data, and are no limitation."""
+outcome are hypotheses for the picture story, not problems of the data, and are no limitation."""
 
 from __future__ import annotations
 
@@ -42,7 +42,7 @@ from logos_dataset.cleaning import Cleaning
 from logos_dataset.cleaning import latest as newest
 from logos_dataset.coverage import INFORMATIONAL, unchecked
 from logos_dataset.decisions import same_code
-from logos_dataset.findings import CLEAR, SKIPPED
+from logos_dataset.findings import SKIPPED
 from logos_dataset.impact import findings_of, frame_change, signature
 from logos_dataset.layers import frame_sha256
 from logos_dataset.rebuild import (
@@ -77,7 +77,7 @@ NAMES = {
 
 
 def _problems(findings: list[Finding]) -> list[Finding]:
-    return [f for f in findings if f.kind not in (CLEAR, SKIPPED, *INFORMATIONAL)]
+    return [f for f in findings if f.kind not in INFORMATIONAL]
 
 
 def _claimed(cleaning: Cleaning, version: CleanVersion) -> set[str]:
@@ -104,6 +104,7 @@ def _treatments(
     still = {signature(f) for f in _problems(found)}
     # a check that could not run on layer 2 is silent, not a proof that a step fixed its finding:
     # skipped on the columns it names, or on every column when it names none
+    layer1 = set(cleaning.frame.columns)
     whole = {f.check for f in found if f.kind == SKIPPED and not f.columns}
     on_columns = {(f.check, c) for f in found if f.kind == SKIPPED for c in f.columns}
 
@@ -123,11 +124,15 @@ def _treatments(
 
     def stepped(f: Finding) -> bool:
         """An approved step of the recipe names the finding and works on its columns: a step
-        that changes nothing is refused when proposed, so it changed them."""
+        that changes nothing is refused when proposed, so it changed them. A finding of the agent
+        is also treated by the column a step made to mark its rows."""
         lineage = {f.id, *f.based_on}
         return any(
             lineage & set(cleaning.step(e["step"]).findings)
-            and set(cleaning.step(e["step"]).columns) & set(f.columns)
+            and (
+                set(cleaning.step(e["step"]).columns) & set(f.columns)
+                or (f.source == "agent" and set(cleaning.step(e["step"]).columns) - layer1)
+            )
             for e in version.recipe
         )
 
@@ -266,6 +271,17 @@ def _changed_text(changes: list[dict[str, Any]]) -> str:
     )
 
 
+def _same_rows(f: Finding, before: list[Finding]) -> bool:
+    """Whether ``f`` counts no more repeated rows than one of ``before``, over its columns and
+    those the steps added."""
+    return any(
+        f.kind == old.kind
+        and set(old.columns) <= set(f.columns)
+        and f.counts.get("n_duplicates", 0) <= old.counts.get("n_duplicates", -1)
+        for old in before
+    )
+
+
 def _rerun(
     cleaning: Cleaning, version: CleanVersion, found: list[Finding], added: set[str]
 ) -> tuple[dict[str, Any], list[Finding]]:
@@ -277,6 +293,12 @@ def _rerun(
         for f in _problems(cleaning.findings())
         if f.source == "rejected" or not _answered(f, claimed)
     }
+    # the rows that repeat, already weighed on layer 1: a column a step added renames none of them
+    repeated = [
+        f
+        for f in _problems(cleaning.findings())
+        if f.check == "exact_duplicates" and signature(f) in known
+    ]
     recorded = [f for f in cleaning.record.items(Finding) if version.id in f.based_on]
     latest = newest(recorded)
     kept = cleaning.kept()
@@ -288,7 +310,7 @@ def _rerun(
     new: list[Finding] = []
     consequences: list[Finding] = []
     for f in _problems(found):
-        if signature(f) in known:
+        if signature(f) in known or (f.check == "exact_duplicates" and _same_rows(f, repeated)):
             continue
         mine = Finding(**{**f.model_dump(exclude={"id", "based_on"}), "based_on": [version.id]})
         if not any(r.id == mine.id or mine.id in r.based_on for r in recorded):

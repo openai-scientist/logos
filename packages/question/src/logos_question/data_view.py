@@ -17,6 +17,7 @@ from typing import Any
 
 from logos_data.facts import FACTS_VERSION
 from logos_data.facts import facts as facts_of
+from logos_data.kinds import NOT_PROBLEMS
 from logos_data.objects import Look, Run
 from logos_data.record import StudyRecord
 from logos_question.objects import Decision
@@ -31,6 +32,9 @@ ROW_ORDER = "row_order"
 #: stage left open and a question of this stage uses.
 TIMING = "timing"
 KNOWN_BEFORE, KNOWN_AFTER = "before", "after"
+#: The stop where the researcher says what recorded values mean or how they were entered, when
+#: they look wrong and the answer turns on them.
+VALUES = "values"
 #: The versions of the data facts this stage reads: a package frozen at version 1 is still read,
 #: its candidates by the key of their kind, its seal with no word on whether it came late.
 READS = (1, FACTS_VERSION)
@@ -408,7 +412,6 @@ class Issue:
 
 
 #: Finding kinds that are suggestions to the data stage, not problems of the data.
-NOT_ISSUES = ("skipped",)
 SUGGESTION = "_candidate"
 
 
@@ -420,7 +423,7 @@ def issues_of(facts: Mapping[str, Any]) -> tuple[tuple[Issue, ...], frozenset[st
     issues = tuple(
         Issue(f["id"], f["kind"], f["check"], tuple(f["columns"]), dict(f["counts"]))
         for f in found
-        if f["kind"] not in NOT_ISSUES and not f["kind"].endswith(SUGGESTION)
+        if f["kind"] not in NOT_PROBLEMS and not f["kind"].endswith(SUGGESTION)
     )
     return issues, skipped
 
@@ -479,10 +482,14 @@ class DataView:
     order_verified: bool = False
     #: What the assistant decided on the row order, and why, when the researcher does not know.
     order_judged: str = ""
+    #: The researcher's answer that the rows are not in time order.
+    order_refused: str = ""
     #: Where the data stage read that the rows are in time order, with the passage it quotes;
     #: empty when it settled no order from a source.
     order_source: str = ""
     constraints: tuple[dict[str, Any], ...] = ()
+    #: What the source says of each column, word for word, as the data stage checked it.
+    quotes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     #: How the data stage drew the part set aside (``facts["seal"]``), None with no seal.
     seal: Mapping[str, Any] | None = None
 
@@ -501,11 +508,15 @@ PILOTS_SHOWN = 4
 PILOT_CHARS = 500
 
 
+#: how a line of a step of the data stage opens
+CLEANED = "already applied to the rows by the data stage"
+
+
 def cleaned(step: Mapping[str, Any]) -> str:
     """A step the data stage already applied to the rows, in one line."""
     params = ", ".join(f"{k} {v}" for k, v in (step.get("params") or {}).items())
     return (
-        f"already applied to the rows by the data stage: {step.get('kind')} on "
+        f"{CLEANED}: {step.get('kind')} on "
         f"{', '.join(step.get('columns') or [])}" + (f" ({params})" if params else "")
     )
 
@@ -523,6 +534,8 @@ def settled(record: StudyRecord, data: DataView) -> list[str]:
         if data.order_verified
         else f"rows in time order, as you decided: {data.order_judged}"
         if data.order_judged
+        else f"the rows are not in time order: {data.order_refused}"
+        if data.order_refused
         else "rows in time order: no source settles it"
     ]
     if data.seal is not None:
@@ -637,6 +650,45 @@ def _order_source(facts: Mapping[str, Any]) -> str:
     return ""
 
 
+def _quotes(facts: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
+    """The passages the data stage quoted for the meaning of each column."""
+    out: dict[str, tuple[str, ...]] = {}
+    for item in facts.get("dictionary") or []:
+        if item.get("sourced") and item.get("quote"):
+            out[item["column"]] = (*out.get(item["column"], ()), str(item["quote"]))
+    return out
+
+
+#: the first word of an answer that says no; the last two are answers stored before the core was
+#: English only: a stored "no" about sensitive data must not turn into a yes
+_REFUSAL_WORDS = frozenset({"no", "not", "none", "không", "khong"})
+#: after "no" or "not", these say the matter is open, not that the answer is no
+_OPEN_WORDS = frozenset(
+    {"sure", "certain", "clear", "known", "documented", "stated", "recorded", "idea", "reason",
+     "doubt", "source", "information"}
+)  # fmt: skip
+
+
+def says_no(choice: str) -> bool:
+    """Whether an answer to a yes-or-no stop says no: "no", "No, it does not". Anything else, "not
+    sure" or an empty answer, counts as yes."""
+    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
+    return bool(words) and words[0] in _REFUSAL_WORDS and not _OPEN_WORDS & set(words[1:2])
+
+
+def left_open(choice: str) -> bool:
+    """Whether an answer to a yes-or-no stop settles nothing: empty, "not sure", "I do not
+    know"."""
+    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
+    return (
+        not words
+        or (words[0] in _REFUSAL_WORDS and bool(_OPEN_WORDS & set(words[1:2])))
+        or words[0] in ("unsure", "unknown")
+        or words[:3] in (["i", "do", "not"], ["i", "am", "not"])
+        or words[:2] in (["i", "don't"], ["i'm", "not"], ["don't", "know"])
+    )
+
+
 def timing_columns(subject: str) -> list[str]:
     """The columns one timing answer is about: columns recorded together are asked once, their
     names separated by commas in the subject."""
@@ -690,13 +742,17 @@ def read(
     domain, by_person = context.get("domain"), bool(context.get("by_person"))
     if given:
         domain, by_person = given[-1].choice, True  # type: ignore[attr-defined]
-    ordered = [d for d in decisions if d.stop == ROW_ORDER]  # type: ignore[attr-defined]
+    ordered = next((d for d in reversed(decisions) if d.stop == ROW_ORDER), None)  # type: ignore[attr-defined]
+    denied = ordered is not None and says_no(ordered.choice)  # type: ignore[attr-defined]
+    said = f"{ordered.choice} ({ordered.reason})" if ordered else ""  # type: ignore[attr-defined]
+    unsettled = ordered is not None and left_open(ordered.choice)  # type: ignore[attr-defined]
     seal = facts.get("seal")
     issues, skipped = issues_of(facts)
     return DataView(
         issues=issues,
-        order_verified=any(d.known for d in ordered),  # type: ignore[attr-defined]
-        order_judged=f"{ordered[-1].choice} ({ordered[-1].reason})" if ordered else "",  # type: ignore[attr-defined]
+        order_verified=bool(ordered and ordered.known and not denied and not unsettled),  # type: ignore[attr-defined]
+        order_judged="" if denied or unsettled else said,
+        order_refused=said if denied and ordered.known else "",  # type: ignore[union-attr]
         order_source=_order_source(facts),
         skipped=skipped,
         version=facts.get("version"),
@@ -723,14 +779,17 @@ def read(
             if column not in known
         ),
         distinct=dict(facts.get("distinct", {})),
+        quotes=_quotes(facts),
         seal=seal,
         rows=None if seal is None else seal["rows"],
         confirmation_rows=None if seal is None else seal["confirmation_rows"],
         late_seal=None if seal is None else seal.get("late"),
         rows_seen=None if seal is None else seal.get("rows_seen"),
         attributes=frozenset(
-            d.subject
-            for d in decisions
-            if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
+            subject
+            for subject, d in {
+                d.subject: d for d in decisions if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
+            }.items()
+            if not says_no(d.choice)  # type: ignore[attr-defined]
         ),
     )

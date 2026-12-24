@@ -29,13 +29,12 @@ from sqlalchemy import select
 from management.projects.models import ProjectFile
 from management.workspace import intake, objects
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import INPUT, append_record, study_reads, study_writes
 
 ASSEMBLED = "context.assembled"
 EXTRACTED = "document.extracted"
 DOC = "doc:"
 RECORD = "record:"  # a decision or a limitation of the Workspace's record, by its seq
-INPUT = "input:"
 TEXT_KINDS = intake.DOCUMENT_KINDS
 #: the most characters one ``context_read`` gives; the result says where to go on
 READ_CHARS = 12_000
@@ -176,8 +175,9 @@ async def _inputs(db, workspace: Workspace) -> list[ContextItem]:
             source="dsw_input" if source is not None and source.kind == "data" else "input",
             title=f"{kind} pinned from {source.name if source else 'an external source'}",
             status="stale" if newer and run is None else "available_not_read",
-            reason=f"version {latest} exists; the study rests on {pinned.version} until the "
-            "researcher pins the newer one" if newer else "",
+            reason=f"version {latest} exists. A correction needs nothing of the researcher: the "
+            "question stands as asked, and an open plan reads the newest table by itself"
+            if newer else "",
             how="read_input",
             provenance={"version": str(pinned.version), "seq": str(made.seq if made else "")},
         ))  # fmt: skip
@@ -345,7 +345,7 @@ def context_toolkit(context, *, blind: bool = False) -> list[ToolSpec]:
     @tool(reads_outcome=False, changes_data=False, decision=False,
           words=["text", "page", "pages", "next_page", "unreadable", "total_pages", "start",
                  "end", "total", "more"],
-          title="Read {item_id} from page {page}")  # fmt: skip
+          title="Read a source")  # fmt: skip
     async def context_read(item_id: str, page: int = 1, start: int = 0) -> Result:
         """The text of a project document from ``page`` (and character ``start`` in it). The
         result says the pages it gives, the next page to read, and the pages that hold no text:
@@ -438,7 +438,7 @@ def context_toolkit(context, *, blind: bool = False) -> list[ToolSpec]:
 
 
 def _fold(text: str) -> str:
-    """Case and accents folded, so "Giá" finds "gia". Lengths stay those of the text."""
+    """Case and accents folded, so "Café" finds "cafe". Lengths stay those of the text."""
     out = []
     for ch in text:
         base = unicodedata.normalize("NFD", ch)[0]

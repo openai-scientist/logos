@@ -16,7 +16,7 @@ from tests.integration.workspace.helpers import records, study, workspace
 async def test_a_write_decided_on_an_older_state_is_refused(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
     app, ws_id = harness.app.state, UUID(ws["id"])
     async with study_reads(app, ws_id) as db:
         row = await db.get(Workspace, ws_id)
@@ -37,7 +37,7 @@ async def test_a_write_decided_on_an_older_state_is_refused(harness: Harness):
 async def test_every_event_of_a_request_names_the_request(harness: Harness):
     async with harness.client() as client:
         s = await study(harness, client)
-        ws = await workspace(client, s, kind="question", name="Câu hỏi")
+        ws = await workspace(client, s, kind="question", name="Questions")
         answer = await client.post(
             f"{s.base}/{ws['id']}/question/decisions",
             json={"stop": "goal", "subject": "study", "choice": "learn"},

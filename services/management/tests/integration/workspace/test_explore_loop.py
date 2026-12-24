@@ -70,29 +70,36 @@ def _answer(code: str) -> dict:
 async def _setup(harness: Harness, client):
     """A data Workspace that published the clinic data, and an Explore Workspace pinning it."""
     s = await study(harness, client)
-    data = await workspace(client, s)
-    base = f"{s.base}/{data['id']}/data"
-    up = await upload_dataset(
-        client, s.session, s.project["id"], content=clinic_csv(), filename="clinic.csv"
-    )
-    assert up.status_code == 201, up.text
-    version_id = await intake_of(client, s, up.json()["data"])
-    await open_data(client, s, data, version_id, outcome="no_show", purpose="explore")
-    checks = await client.post(
-        f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
-    )
-    await _job(harness, client, base, checks)
-    await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
-    await verify(harness, client, s, base)
-    published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
-    assert published.status_code == 201, published.text
-    (handoff,) = [r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"]
-    explore = await workspace(client, s, kind="explore", name="Explore")
-    pinned = await _pin(client, s, explore, handoff.object_id)
+
+    async def build():
+        data = await workspace(client, s)
+        base = f"{s.base}/{data['id']}/data"
+        up = await upload_dataset(
+            client, s.session, s.project["id"], content=clinic_csv(), filename="clinic.csv"
+        )
+        assert up.status_code == 201, up.text
+        version_id = await intake_of(client, s, up.json()["data"])
+        await open_data(client, s, data, version_id, outcome="no_show", purpose="explore")
+        checks = await client.post(
+            f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
+        )
+        await _job(harness, client, base, checks)
+        await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
+        await verify(harness, client, s, base)
+        published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+        assert published.status_code == 201, published.text
+        (handoff,) = [
+            r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"
+        ]
+        explore = await workspace(client, s, kind="explore", name="Explore")
+        pinned = await _pin(client, s, explore, handoff.object_id)
+        return data, explore, pinned, published.json()["data"]
+
+    data, explore, pinned, version = await harness.remembered(client, ("published_explore",), build)
     sandbox = LocalSandbox()
     harness.app.state.workspace_sandbox = lambda: (sandbox, None)
     harness.app.state.settings.explorer_url = EXPLORER
-    return s, data, explore, pinned, published.json()["data"]
+    return s, data, explore, pinned, version
 
 
 async def _publish_without_code(harness: Harness, client, s, data: dict) -> None:

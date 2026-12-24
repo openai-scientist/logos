@@ -17,7 +17,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
-from management.access.run_scope import reviewer_run_scope
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
 from management.audit.secrets import refuse_secrets
@@ -30,9 +29,11 @@ from management.connections.connectors.gate import ConnectionGate
 from management.connections.google_drive_oauth import build_google_drive_oauth
 from management.connections.router.connections import router as connections_router
 from management.connections.router.google import router as connections_google_router
+from management.core import ablation, route_memo
 from management.core.config import Settings, get_settings
 from management.core.errors import APIError
 from management.core.health import router as health_router
+from management.core.heavy import answer_during_work
 from management.core.logging import configure_logging
 from management.core.middleware import RequestProtectionMiddleware
 from management.core.privacy import router as privacy_router
@@ -50,7 +51,7 @@ from management.datasets.personal_columns import router as personal_columns_rout
 from management.datasets.profiling_routes import router as dataset_profile_router
 from management.datasets.progress import ProgressRegistry
 from management.datasets.router import router as datasets_router
-from management.db.session import get_db
+from management.db.session import ask_rested_connections, get_db
 from management.explore.document_classifier import classify as classify_document
 from management.explore.names import router as content_names_router
 from management.explore.paper_profiles import generate as generate_paper_profile
@@ -93,55 +94,29 @@ from management.projects.classification import poll_forever as poll_document_cla
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
-from management.projects.router.comments import router as comments_router
 from management.projects.router.invitations import router as invitations_router
 from management.projects.router.ownership import router as project_ownership_router
 from management.projects.router.project_files import router as project_files_router
 from management.projects.router.projects import router as projects_router
 from management.projects.router.settings import router as project_settings_router
 from management.projects.router.spending import router as project_spending_router
+from management.projects.spent_rows import prune_forever
 from management.research import credits
 from management.research.cost_ledger import record_workspace_usage
-from management.research.engines.registry import build_engine_registry
-from management.research.features import config_features
-from management.research.jobs.dataset_import import router as dataset_import_router
-from management.research.jobs.engine_routes import callback_router as engine_callback_router
-from management.research.jobs.engine_routes import router as engine_jobs_router
-from management.research.jobs.runner_routes import router as runner_jobs_router
 from management.research.ledger_retention import router as ledger_router
-from management.research.pi.client import build_pi_client
-from management.research.pi.service import sweep_forever
 from management.research.project_budget import ensure_within_budget
 from management.research.router.admin_models import router as admin_models_router
 from management.research.router.admin_settings import router as admin_settings_router
 from management.research.router.admin_writing_bank import router as admin_writing_bank_router
 from management.research.router.credits import router as credits_router
-from management.research.router.engine_commands import router as engine_commands_router
-from management.research.router.internal_engines import router as internal_engines_router
-from management.research.router.internal_pi import router as internal_pi_router
 from management.research.router.model_gateway import router as model_gateway_router
-from management.research.router.platform_limits import router as platform_limits_router
-from management.research.router.releases import router as releases_router
-from management.research.router.review_assignments import router as review_assignments_router
-from management.research.router.run_artifacts import router as run_artifacts_router
-from management.research.router.run_case import router as run_case_router
-from management.research.router.run_document import router as run_document_router
-from management.research.router.run_explorations import router as run_explorations_router
-from management.research.router.run_ledger import router as run_ledger_router
-from management.research.router.run_package import router as run_package_router
-from management.research.router.run_pi import router as run_pi_router
-from management.research.router.run_stages import router as run_stages_router
-from management.research.router.runs import router as runs_router
-from management.research.router.system import router as system_router
-from management.research.router.writing_frames import router as writing_frames_router
-from management.research.run_event_stream import RunEventHub
-from management.research.withdrawals import withdrawals_forever
 from management.research.writing_bank.client import build_writing_bank_client
 from management.skills.router import router as skills_router
 from management.skills.service import seed_on_start
 from management.workspace.configuration_routes import (
     admin_router as admin_configuration_router,
 )
+from management.workspace.continuity import recover as recover_turns
 from management.workspace.router import router as workspaces_router
 from management.workspace.sandbox import reap_orphans
 from management.workspace.sandbox import registry as sandbox_registry
@@ -152,7 +127,7 @@ logger = logging.getLogger("management.http")
 # Every failure uses the same envelope; replace FastAPI's default 422 schema with it.
 v1_router = APIRouter(
     responses={422: {"model": ErrorResponse, "description": "Request validation failed"}},
-    dependencies=[Depends(refuse_secrets), Depends(reviewer_run_scope)],
+    dependencies=[Depends(refuse_secrets)],
 )
 v1_router.include_router(health_router)
 v1_router.include_router(privacy_router)
@@ -166,7 +141,6 @@ v1_router.include_router(session_revocation_router)
 v1_router.include_router(audit_router)
 v1_router.include_router(authority_router)
 v1_router.include_router(inbox_router)
-v1_router.include_router(review_assignments_router)
 v1_router.include_router(projects_router)
 v1_router.include_router(project_settings_router)
 v1_router.include_router(project_activity_router)
@@ -185,39 +159,18 @@ v1_router.include_router(platform_inbox_router)
 v1_router.include_router(data_governance_router)
 v1_router.include_router(project_files_router)
 v1_router.include_router(papers_router)
-v1_router.include_router(runs_router)
-v1_router.include_router(run_artifacts_router)
-v1_router.include_router(run_package_router)
-v1_router.include_router(releases_router)
 v1_router.include_router(credits_router)
-v1_router.include_router(platform_limits_router)
-v1_router.include_router(run_stages_router)
-v1_router.include_router(comments_router)
 v1_router.include_router(notifications_router)
 v1_router.include_router(admin_usage_router)
 v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_provider_metrics_router)
 v1_router.include_router(admin_log_monitoring_router)
 v1_router.include_router(outbox_router)
-v1_router.include_router(engine_commands_router)
 v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_writing_bank_router)
-v1_router.include_router(writing_frames_router)
 v1_router.include_router(admin_settings_router)
-v1_router.include_router(internal_engines_router)
-v1_router.include_router(engine_jobs_router)
-v1_router.include_router(engine_callback_router)
-v1_router.include_router(dataset_import_router)
-v1_router.include_router(runner_jobs_router)
-v1_router.include_router(internal_pi_router)
 v1_router.include_router(internal_papers_router)
-v1_router.include_router(run_pi_router)
-v1_router.include_router(run_case_router)
-v1_router.include_router(run_document_router)
-v1_router.include_router(run_explorations_router)
-v1_router.include_router(run_ledger_router)
-v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
 v1_router.include_router(admin_configuration_router)
@@ -257,22 +210,25 @@ def create_app(
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging("DEBUG" if settings.debug else "INFO")
+    ablation.configure(settings)
+    route_memo.install()
+    answer_during_work()
     owned_engine = engine is None
     # hide_parameters keeps bound values (emails, IDs) out of logged database errors.
+    postgres = settings.database_url.startswith("postgresql")
     pool = (
         {"pool_size": settings.database_pool_size, "max_overflow": settings.database_max_overflow}
-        if settings.database_url.startswith("postgresql")
-        else {}
+        if postgres
+        else {"pool_pre_ping": True}
     )
-    app_engine = engine or create_async_engine(
-        settings.database_url, pool_pre_ping=True, hide_parameters=True, **pool
-    )
+    app_engine = engine or create_async_engine(settings.database_url, hide_parameters=True, **pool)
+    if postgres and owned_engine:
+        ask_rested_connections(app_engine)
     app_session_factory = session_factory or async_sessionmaker(
         app_engine, expire_on_commit=False, autoflush=False
     )
     notification_hub = NotificationHub(app_engine)
     invite_candidates_hub = InviteCandidatesHub(app_engine)
-    run_event_hub = RunEventHub(app_engine)
     monitoring_hub = MonitoringHub(app_engine)
     alert_webhook = AlertWebhook(
         settings.alert_webhook_url.get_secret_value() if settings.alert_webhook_url else None
@@ -299,25 +255,18 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        for feature in config_features(settings):
-            if feature.state != "on":
-                logger.warning(
-                    "feature %s is %s: %s Fix: %s",
-                    feature.key,
-                    feature.state,
-                    feature.reason,
-                    feature.fix,
-                )
+        if settings.connection_secret_key is None:
+            logger.warning(
+                "CONNECTION_SECRET_KEY is not set: database and file connections cannot be stored."
+            )
         await ensure_default_admin(app_session_factory, settings)
         await seed_on_start(app_session_factory, app.state)
         await seed_profiles(app_session_factory, app.state.secret_box)
         from management.explore.reports import interrupt_stale
-        from management.workspace.turns import interrupt_stale as interrupt_stale_turns
 
         await interrupt_stale(app_session_factory)
-        # nor is a turn of the studios still running
-        if stopped := await interrupt_stale_turns(app.state):
-            logger.info("ended %s agent turns left by an earlier start", stopped)
+        if lost := await recover_turns(app.state):
+            logger.info("took up %s agent turns an earlier start left running", lost)
         # the sandboxes an earlier start left are held by no turn of this one
         held = sandbox_registry()
         LIVE_SANDBOXES.on_open, LIVE_SANDBOXES.on_close = held.opened, held.closed
@@ -326,8 +275,7 @@ def create_app(
             logger.info("removed %s data sandboxes left by an earlier start", reaped)
         await monitoring_telemetry.start()
         set_sink(monitoring_telemetry.submit_event)
-        sweeper = asyncio.create_task(sweep_forever(app.state))
-        withdrawals = asyncio.create_task(withdrawals_forever(app.state))
+        sweeper = asyncio.create_task(prune_forever(app.state))
         notice_emails = asyncio.create_task(dispatch_forever(app.state))
         audit_checkpoints = asyncio.create_task(checkpoint_forever(app.state))
         paper_poller = asyncio.create_task(poll_papers_forever(app.state))
@@ -353,9 +301,11 @@ def create_app(
             audit_checkpoints.cancel()
             notice_emails.cancel()
             sweeper.cancel()
-            withdrawals.cancel()
             set_sink(None)
             await alert_webhook.drain()
+            from management.workspace import results as workspace_results
+
+            await workspace_results.drain()
             if provider := getattr(app.state, "model_gateway_client", None):
                 await provider[1].aclose()
             try:
@@ -368,15 +318,12 @@ def create_app(
                         await invite_candidates_hub.close()
                     finally:
                         try:
-                            await run_event_hub.close()
+                            await monitoring_hub.close()
                         finally:
-                            try:
-                                await monitoring_hub.close()
-                            finally:
-                                # Do not wait on a server that may never answer.
-                                connector_executor.shutdown(wait=False, cancel_futures=True)
-                                if owned_engine:
-                                    await app_engine.dispose()
+                            # Do not wait on a server that may never answer.
+                            connector_executor.shutdown(wait=False, cancel_futures=True)
+                            if owned_engine:
+                                await app_engine.dispose()
 
     app = FastAPI(
         title=settings.app_name,
@@ -397,8 +344,6 @@ def create_app(
     app.state.queue_paper_file = queue_paper_file
     app.state.generate_paper_profile = generate_paper_profile
     app.state.classify_document = classify_document
-    app.state.engines = build_engine_registry(settings)
-    app.state.pi_client = build_pi_client(settings)
     app.state.writing_bank = build_writing_bank_client(settings)
     app.state.email_sender = build_email_sender(settings)
     app.state.google_oauth = build_google_oauth(settings)
@@ -408,7 +353,6 @@ def create_app(
     app.state.public_download_transport = None
     app.state.notification_hub = notification_hub
     app.state.invite_candidates_hub = invite_candidates_hub
-    app.state.run_event_hub = run_event_hub
     app.state.monitoring_hub = monitoring_hub
     app.state.monitoring_metrics_cache = MetricsSnapshotCache()
     app.state.monitoring_telemetry = monitoring_telemetry
@@ -445,7 +389,6 @@ def create_app(
                 f"{settings.api_prefix}/internal/engines/",
                 f"{settings.api_prefix}/internal/pi/",
                 f"{settings.api_prefix}/internal/papers/",
-                f"{settings.api_prefix}/internal/runner/",
             )
         )
 
@@ -584,6 +527,7 @@ def create_app(
             exc.code,
             exc.message,
             request_id_of(request),
+            details=exc.details or (),
             headers={"Retry-After": str(exc.retry_after)} if exc.retry_after else None,
             reason=exc.reason,
         )

@@ -22,24 +22,18 @@ QuestionType = Literal[
     "forecast",
     "explore",
 ]
-QUESTION_TYPES: tuple[str, ...] = (
-    "describe",
-    "compare_groups",
-    "predict",
-    "compare_methods",
-    "ablation",
-    "cluster",
-    "forecast",
-    "explore",
-)
-#: Questions that compare configurations of models on the same splits (standard v1.1 adds the
+#: Questions that compare configurations of models on the same splits (they include the
 #: ablation: the full pipeline against the pipeline without each of its components).
 MODEL_COMPARISONS = ("compare_methods", "ablation")
 #: The level a design asks for; the data stage has a third, ``analysis``, between them.
 Level = Literal["exploration", "confirmation"]
 DataLevel = Literal["exploration", "analysis", "confirmation"]
 OutcomeKind = Literal["binary", "continuous", "count", "categorical", "none"]
-SetBy = Literal["researcher", "standard", "agent_accepted", "deviation"]
+#: Who set a choice. ``platform``: filled in by code from the input or lowered to what the data
+#: allow, and never decided by a person.
+#: ``agent``: the assistant chose it and nobody was asked; ``agent_accepted``: it proposed the value
+#: and the researcher approved it
+SetBy = Literal["researcher", "standard", "agent", "agent_accepted", "deviation", "platform"]
 Role = Literal["confounder", "mediator", "collider", "unclear"]
 #: What a result may be read as (ICH E9 Revision 1 estimand; Hernán 2019 on the three tasks).
 ClaimKind = Literal["descriptive", "associational", "predictive", "exploratory"]
@@ -97,19 +91,38 @@ class DataLimit(_Strict):
 
 
 class Sealed(_Strict):
-    """The rows the data stage sealed for confirmation, and whether they were opened already."""
+    """The rows the data stage sealed for confirmation. ``spent``: a look at the outcome already
+    read them, by the official opening or with the whole table before the seal.
+    ``fraction``, ``columns`` and ``exploration_rows`` say how the rows were split and how many
+    the exploration part holds (left out when unknown, so a Protocol locked before them keeps
+    its hash)."""
 
     method: str
     rows: int = Field(ge=0)
     spent: bool = False
     id: str | None = Field(default=None, exclude_if=_none)
+    fraction: float | None = Field(default=None, exclude_if=_none)
+    columns: list[str] = Field(default=[], exclude_if=_empty)
+    exploration_rows: int | None = Field(default=None, ge=0, exclude_if=_none)
+
+
+class Unmet(_Strict):
+    """A condition of the data stage's confirmation level that does not hold, and why."""
+
+    name: str
+    why: str
+
+
+SealedState = Literal["unseen", "read_with_every_row", "opened"]
 
 
 class LookFact(_Strict):
-    """A look at the outcome the data stage recorded: which columns, on which part of the rows."""
+    """A look at the outcome the data stage recorded: which columns, on which part of the rows.
+    ``check``: what read them, kept for a look that reached the sealed rows."""
 
     columns: list[str]
     part: Literal["all", "exploration", "sealed"]
+    check: str | None = Field(default=None, exclude_if=_none)
 
 
 class DataFacts(_Strict):
@@ -130,6 +143,8 @@ class DataFacts(_Strict):
     sealed: Sealed | None = None
     looks: list[LookFact] = []
     limitations: list[DataLimit] = Field(default=[], exclude_if=_empty)
+    #: the conditions of the confirmation level the data stage did not meet (handoff readiness)
+    unmet: list[Unmet] = Field(default=[], exclude_if=_empty)
     published: bool
     published_revision: int | None = None
     publication_id: str | None = Field(default=None, exclude_if=_none)
@@ -137,6 +152,34 @@ class DataFacts(_Strict):
 
     def column(self, name: str) -> ColumnFact | None:
         return next((c for c in self.columns if c.name == name), None)
+
+    def sealed_state(self) -> SealedState | None:
+        """Whether the outcome of the sealed rows was read, and how; None with no sealed rows. An
+        opening of the sealed part comes before a look that read the whole table."""
+        if self.sealed is None:
+            return None
+        parts = {x.part for x in self.looks}
+        if "sealed" in parts or (self.sealed.spent and "all" not in parts):
+            return "opened"
+        return "read_with_every_row" if "all" in parts else "unseen"
+
+    def sealed_seen(self) -> str:
+        """Which looks read the sealed rows, in one sentence; empty when none did."""
+        state = self.sealed_state()
+        if state is None or state == "unseen":
+            return ""
+        by = dict.fromkeys(
+            f"{x.check or 'a look'} ({', '.join(x.columns)})"
+            for x in self.looks
+            if x.part != "exploration" and x.columns
+        )
+        how = (
+            "they were already opened"
+            if state == "opened"
+            else "looks that were not kept to the exploration rows read every row"
+        )
+        read = f"; the outcome was read by {', '.join(by)}" if by else ""
+        return f"The sealed rows are no longer unseen: {how}{read}."
 
     def constrained(self, kind: str) -> list[HandedRule]:
         return [c for c in self.constraints if c.kind == kind]
@@ -173,7 +216,7 @@ class FamilyFacts(_Strict):
 
 class QuestionFacts(_Strict):
     """The question or hypothesis the design serves. ``external`` when typed in by hand while the
-    question Workspace has none (labelled "nguồn ngoài, chưa kiểm")."""
+    question Workspace has none (labelled "external source, not checked")."""
 
     object_id: str
     version: int
@@ -201,6 +244,19 @@ class RowFilter(_Strict):
     op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in"]
     value: Any
 
+    def misfit(self) -> str | None:
+        """Why the value does not fit the comparison; asked when a filter is set, not when a
+        stored one is read."""
+        if self.op in ("in", "not_in"):
+            return None if isinstance(self.value, list) else f'"{self.op}" takes a list of values'
+        if self.op in ("==", "!="):
+            return None
+        try:
+            float(self.value)
+        except (TypeError, ValueError):
+            return f'"{self.op}" compares with a number'
+        return None
+
 
 class Groups(_Strict):
     """The two sides of a comparison of groups, each a filter on the rows."""
@@ -225,7 +281,7 @@ class Intercurrent(_Strict):
 
     event: str = Field(min_length=3, max_length=200)
     strategy: IntercurrentStrategy
-    note: str = Field(default="", max_length=400)
+    note: str = Field(default="", max_length=1000)
 
 
 class FeatureSet(_Strict):
@@ -256,18 +312,38 @@ class SubgroupAnswer(_Strict):
     direction: str = Field(default="", max_length=300)
 
 
+class RivalCheck(_Strict):
+    """How the plan tells one rival explanation apart: the main analysis with ``column`` held
+    equal (``adjust_for``), on the rows ``filter`` keeps (``restrict``), with ``column`` as an
+    outcome the exposure cannot change (``negative_control_outcome``), or against ``arm`` of the
+    matrix (``model``). ``rival``: the id or words of a rival the question named; other words add
+    a rival the design thought of."""
+
+    rival: str = Field(min_length=3, max_length=600)
+    kind: Literal["adjust_for", "restrict", "negative_control_outcome", "model"]
+    column: str | None = Field(default=None, exclude_if=_none)
+    filter: RowFilter | None = Field(default=None, exclude_if=_none)
+    arm: str | None = Field(default=None, exclude_if=_none)
+
+
 class OwnMethod(_Strict):
-    """One declared model or in-fold step outside the standard."""
+    """One declared method outside the standard: a model or in-fold step the run function builds,
+    or an ``estimator``, how a comparison of groups or a description gets its number and standard
+    error. ``code`` of an estimator is locked with the plan; ``columns``: what else it reads."""
 
     id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
-    kind: Literal["model", "step"]
+    kind: Literal["model", "step", "estimator"]
     label: str = Field(min_length=1, max_length=120)
     learns: bool
     why: str = Field(min_length=3, max_length=2000)
+    code: str | None = Field(default=None, max_length=12_000, exclude_if=_none)
+    columns: list[str] = Field(default=[], exclude_if=_empty)
+    #: an estimator run beside the main one, as another reasonable way to the same number
+    beside: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class Decisions(_Strict):
-    """The researcher's decisions (step B1). ``sesoi`` is ``None`` with ``sesoi_unknown`` when the
+    """The researcher's decisions. ``sesoi`` is ``None`` with ``sesoi_unknown`` when the
     researcher answered "I don't know"; ``target`` is the precision a description needs, or the
     stability a cluster must reach."""
 
@@ -282,25 +358,33 @@ class Decisions(_Strict):
     features: list[str] = []
     horizon: int | None = Field(default=None, ge=1)
     target: float | None = Field(default=None, gt=0)
-    # step 1: who the result speaks for, and the events that change what the outcome means
-    # (each left out when unset, so decisions saved before them keep their hash)
+    # the estimand step: who the result speaks for, and the events that change what the outcome
+    # means (each left out when unset, so decisions saved before them keep their hash)
     population: str | None = Field(default=None, max_length=400, exclude_if=_none)
     intercurrent: list[Intercurrent] = Field(default=[], exclude_if=_empty)
-    # step 3: what the researcher knew of the data before this plan (secondary data prereg)
+    # the rows step: what the researcher knew of the data before this plan (secondary data prereg)
     known_before: str | None = Field(default=None, max_length=1200, exclude_if=_none)
-    # step 5: where the smallest difference comes from, and the researcher's own forecast
+    #: how the units came to be in their group, as the researcher tells it (a draw for each row,
+    #: a choice of the ward): what decides which doubts about the comparison hold
+    assignment: str | None = Field(default=None, max_length=2000, exclude_if=_none)
+    # the rule step: where the smallest difference comes from, and the researcher's own forecast
     sesoi_basis: SesoiBasis | None = Field(default=None, exclude_if=_none)
     sesoi_source: str | None = Field(default=None, max_length=400, exclude_if=_none)
     forecast: float | None = Field(default=None, ge=0.01, le=0.99, exclude_if=_none)
-    # step 7: the robustness checks the researcher leaves out
+    # the robustness step: the robustness checks the researcher leaves out
     forks_off: list[ForkOff] = Field(default=[], exclude_if=_empty)
     #: a comparison of methods over nested sets of columns, smallest first (one model)
     feature_sets: list[FeatureSet] = Field(default=[], exclude_if=_empty)
+    #: the largest set is also compared with the constant baseline
+    full_against_baseline: bool = Field(default=False, exclude_if=lambda value: not value)
     #: Why values are missing, as the researcher reads it (Sterne et al. 2009), with the reason.
     missing_mechanism: MissingMechanism | None = Field(default=None, exclude_if=_none)
     missing_reason: str | None = Field(default=None, max_length=1200, exclude_if=_none)
     #: Subgroups declared before any result (at most three), each with its reason and direction.
     subgroups: list[SubgroupAnswer] = Field(default=[], max_length=3, exclude_if=_empty)
+
+    #: how the plan tells the rivals apart, each a robustness check beside the main analysis
+    rival_checks: list[RivalCheck] = Field(default=[], exclude_if=_empty)
 
     own_methods: list[OwnMethod] = Field(default=[], exclude_if=_empty)
     own_method_confirmations: dict[str, str] = Field(default={}, exclude_if=_empty)
@@ -336,6 +420,8 @@ class Ceiling(_Strict):
     level: Level
     basis: Literal["sealed_part", "blind_all_rows"] | None
     reasons: list[str]
+    #: what the data leave unknown, which the conclusion states beside its level
+    conditions: list[str] = Field(default=[], exclude_if=_empty)
 
 
 class Config(_Strict):
@@ -358,7 +444,7 @@ class Validation(_Strict):
     time_by: list[str] = []
     sealed: bool = False
     blind: bool = False
-    #: ``subset_first`` (standard v1.1, exploration only): the configurations are screened on a
+    #: ``subset_first`` (exploration only): the configurations are screened on a
     #: subset of the development rows first; every screened-out one still counts.
     screening: str = "none"
     tuning: str
@@ -374,6 +460,8 @@ class Rule(_Strict):
     sesoi: float | None = None
     target: float | None = None
     higher_is_better: bool = True
+    #: a difference between groups of rows: a side is "higher" or "lower", never better
+    groups: bool = Field(default=False, exclude_if=lambda v: not v)
     text: str
     #: How the rule's tests are read with the other primary hypotheses of the family (Holm,
     #: every one must hold, or separate questions): how a result is read, not what the dry run runs.
@@ -409,7 +497,7 @@ class Deviation(_Strict):
 
 
 class ExecutionContract(_Strict):
-    """What Execution must hold to when it runs this design (BR-ED-16 to BR-ED-20).
+    """What Execution must hold to when it runs this design.
 
     The run function the agent writes returns predictions (or cluster labels) only; the platform
     scores them with its own read-only code, so no agent can change how it is scored. Every run
@@ -457,10 +545,10 @@ class ConfigRun(_Strict):
 
 
 class DryRun(_Strict):
-    """Step B5: the run function run on one split of the development rows with the outcome
+    """The dry run: the run function run on one split of the development rows with the outcome
     shuffled (a twin), so no result is seen. ``status``: passed, failed (it did not run),
-    mismatch (it ran but does not do what the Protocol says, EX-ED-24) or leak (the leakage
-    checklist failed, BR-ED-08)."""
+    mismatch (it ran but does not do what the Protocol says) or leak (the leakage
+    checklist failed)."""
 
     plan_hash: str
     run_function_sha256: str
@@ -478,9 +566,15 @@ class DryRun(_Strict):
     environment: dict[str, Any] = {}
     attempt: int = 1
     note: str = ""
-    #: The primary metric of every fold of the twin, by configuration (step 6 reads its noise).
-    #: Left out when empty, so a dry run kept before it keeps its shape.
+    #: The primary metric of every fold of the twin, by configuration (the power step reads its
+    #: noise). Left out when empty, so a dry run kept before it keeps its shape.
     twin_folds: dict[str, Any] = Field(default={}, exclude_if=_empty)
+    #: The standard error of each comparison (``se``) from a rehearsal of the sealed scoring on
+    #: ``rows`` development rows, scaled to ``sealed_rows``. The size of a difference is dropped.
+    rehearsal: dict[str, Any] = Field(default={}, exclude_if=_empty)
+    #: How often the interval of a comparison of groups leaves out the truth where the truth is
+    #: known: made-up labels with no difference, and neighbouring rows made alike.
+    calibration: dict[str, Any] = Field(default={}, exclude_if=_empty)
     #: What ran on what, so the result can be checked rather than believed: the data (Workspace,
     #: clean version and its sha256, part, rows, columns sent, the sha256 of the table the
     #: sandbox got, how the outcome was shuffled), the code (sha256 of the run function, the
@@ -489,7 +583,7 @@ class DryRun(_Strict):
 
 
 class CritiqueItem(_Strict):
-    """One item of the critique (step B6): what was checked, against which source, and how the
+    """One item of the critique: what was checked, against which source, and how the
     researcher handled it. A blocking item (a level 1 rule) is fixed, never accepted as a limit."""
 
     id: str
@@ -498,7 +592,7 @@ class CritiqueItem(_Strict):
     text: str
     verdict: Literal["pass", "fix", "limit"]
     blocking: bool = False
-    resolution: Literal["fixed", "limit"] | None = None
+    resolution: Literal["fixed", "answered", "limit"] | None = None
     reason: str | None = None
 
 
@@ -511,7 +605,7 @@ class Critique(_Strict):
 
 
 class Estimand(_Strict):
-    """Step 1: what is estimated and in whom (ICH E9 Revision 1).
+    """The estimand step: what is estimated and in whom (ICH E9 Revision 1).
     The population, what varies and what
     it is compared with, the outcome, the measure and the population-level summary, the
     intercurrent events and the claim the result may carry."""
@@ -534,7 +628,7 @@ class Estimand(_Strict):
 
 
 class VariableRow(_Strict):
-    """Step 2: one column, how the plan uses it and why (adjustment or leakage)."""
+    """The variables step: one column, how the plan uses it and why (adjustment or leakage)."""
 
     column: str
     use: Literal["outcome", "group", "feature", "adjust", "split_key", "excluded", "unused"]
@@ -545,7 +639,7 @@ class VariableRow(_Strict):
 
 
 class DataStrategy(_Strict):
-    """Step 3: which rows answer the question, how they are split, what was seen before."""
+    """The rows step: which rows answer the question, how they are split, what was seen before."""
 
     rows_total: int
     rows_used: int | None = None
@@ -558,9 +652,9 @@ class DataStrategy(_Strict):
 
 
 class DagCheck(_Strict):
-    """Step 2: the adjustment set read against the hypothesis's causal diagram (Tennant et al.
-    2021): what is wrong with the diagram, why the set does not block every backdoor path, and
-    the instruments it adjusts for."""
+    """The variables step: the adjustment set read against the hypothesis's causal diagram (Tennant
+    et al. 2021): what is wrong with the diagram, why the set does not block every backdoor path,
+    and the instruments it adjusts for."""
 
     exposure: str
     outcome: str
@@ -571,7 +665,7 @@ class DagCheck(_Strict):
 
 
 class Margin(_Strict):
-    """Step 5: one smallest difference considered, and where it comes from."""
+    """The rule step: one smallest difference considered, and where it comes from."""
 
     value: float
     kind: Literal["literature_low", "literature_high", "suggested", "researcher", "detectable"]
@@ -579,7 +673,8 @@ class Margin(_Strict):
 
 
 class IfThen(_Strict):
-    """Step 4: what code does when an analysis cannot run as planned, fixed before any result."""
+    """The analysis step: what code does when an analysis cannot run as planned, fixed before any
+    result."""
 
     id: str
     signal: str
@@ -597,11 +692,13 @@ class PowerPoint(_Strict):
 
 
 class Diagnosis(_Strict):
-    """Step 6: what the design can detect before it runs (MIDA diagnosands): the standard error
-    of the main estimate, the smallest effect it detects with 80% power, the power at the
+    """The power step: what the design can detect before it runs (MIDA diagnosands): the standard
+    error of the main estimate, the smallest effect it detects with 80% power, the power at the
     smallest difference that matters and at margins around it."""
 
-    method: Literal["analytic", "twin_folds", "pending", "not_applicable"]
+    method: Literal[
+        "analytic", "simulated", "sealed_rehearsal", "twin_folds", "pending", "not_applicable"
+    ]
     alpha: float = 0.05
     se: float | None = None
     detectable: float | None = None
@@ -612,8 +709,8 @@ class Diagnosis(_Strict):
     curve: list[PowerPoint] = []
     inputs: dict[str, Any] = {}
     note: str
-    #: A comparison of models: the same curve with the spread of a real signal assumed larger
-    #: (the twin's spread times ``inflation``), so power is read as a band, never one line.
+    #: A comparison of models: the same curve with the noise of the sealed rows assumed larger
+    #: (the rehearsal's times ``inflation``), so power is read as a band, never one line.
     band: list[PowerPoint] = Field(default=[], exclude_if=_empty)
     power_at_sesoi_low: float | None = Field(default=None, exclude_if=_none)
     detectable_high: float | None = Field(default=None, exclude_if=_none)
@@ -621,23 +718,47 @@ class Diagnosis(_Strict):
 
 
 class Fork(_Strict):
-    """Step 7: another reasonable way to analyse, run beside the planned one."""
+    """The robustness step: another reasonable way to analyse, run beside the planned one."""
 
     id: str
     name: str
     change: str
     why: str
-    source: Literal["standard", "limitation", "rival", "data_stage"]
+    source: Literal["standard", "limitation", "rival", "data_stage", "design"]
     kept: bool = True
     reason_off: str | None = None
+    #: a rival's check code can run: ``{"adjust_for": column}`` or ``{"restrict": filter}``
+    check: dict[str, Any] | None = Field(default=None, exclude_if=_none)
 
 
 class Rival(_Strict):
-    """Step 7: a rival explanation and whether this table can tell it apart."""
+    """The robustness step: a rival explanation and whether this table can tell it apart.
+    ``id``: as the question stage named it; ``why_not``: why the plan does not test it, as the
+    design said."""
 
     statement: str
     testable: bool
     how: str
+    id: str | None = Field(default=None, exclude_if=_none)
+    why_not: str | None = Field(default=None, exclude_if=_none)
+
+
+class Received(_Strict):
+    """One thing the question stage asked for and what this plan does with it. ``state``:
+    ``kept``; ``changed`` (the plan answers another question there, for the researcher to accept);
+    ``undecided`` (the plan has not settled it yet); ``limit`` (these data or this plan cannot do
+    it: it goes with the conclusion); ``stated`` (words code cannot compare with the plan: the
+    independent reviewer does). ``plan``: what the plan holds instead, or how it does it."""
+
+    kind: Literal[
+        "outcome", "comparison", "baseline", "size", "rival",
+        "quantity", "supports", "refutes", "undecided", "decision",
+        "claim", "direction", "rows", "answered_when", "population", "contrast", "confounder",
+        "question",
+    ]  # fmt: skip
+    asked: str
+    state: Literal["kept", "changed", "undecided", "limit", "stated"]
+    plan: str | None = None
 
 
 class MissingRow(_Strict):
@@ -654,7 +775,7 @@ class MissingPlan(_Strict):
     largest: float | None = None
     mechanism: MissingMechanism | None = None
     reason: str | None = None
-    primary: Literal["none", "complete_case", "impute_in_fold", "pending"]
+    primary: Literal["none", "complete_case", "fill_covariates", "impute_in_fold", "pending"]
     primary_text: str
     sensitivity: list[str] = []
     limit: str | None = None
@@ -776,9 +897,9 @@ class FamilyPlan(_Strict):
 
 
 class Reading(_Strict):
-    """Step 5: one result the plan can meet and what it will be read as, fixed before any result
-    (the inference criteria of a preregistration): the condition, the conclusion of the rule, what
-    it says of the hypothesis and the sentence the report may write."""
+    """The rule step: one result the plan can meet and what it will be read as, fixed before any
+    result (the inference criteria of a preregistration): the condition, the conclusion of the rule,
+    what it says of the hypothesis and the sentence the report may write."""
 
     id: str
     when: str
@@ -788,8 +909,8 @@ class Reading(_Strict):
 
 
 class FigurePlan(_Strict):
-    """Step 5: a figure the report will show, fixed before any result: what it shows, from which
-    numbers, and which reading it lets a reader check."""
+    """The rule step: a figure the report will show, fixed before any result: what it shows, from
+    which numbers, and which reading it lets a reader check."""
 
     id: str
     key: str
@@ -810,6 +931,9 @@ class Protocol(_Strict):
     decisions: Decisions
     ceiling: Ceiling
     level: Level
+    #: The level asked for before any was chosen, kept beside the one the data allow
+    #: (``ceiling``) and the one the plan has (``level``; who set it is in ``choices``).
+    level_asked: Level | None = Field(default=None, exclude_if=_none)
     features: list[str] = []
     adjust_for: list[str] = []
     roles: dict[str, Role] = {}
@@ -825,7 +949,7 @@ class Protocol(_Strict):
     run_function_sha256: str | None = None
     dry_run: DryRun | None = None
     critique: Critique | None = None
-    # the parts of the nine-step plan (ed-1.2): each step's output
+    # each step's output
     # (left out when empty, so a Protocol locked before them keeps its hash)
     estimand: Estimand | None = Field(default=None, exclude_if=_none)
     variables: list[VariableRow] = Field(default=[], exclude_if=_empty)
@@ -834,6 +958,7 @@ class Protocol(_Strict):
     diagnosis: Diagnosis | None = Field(default=None, exclude_if=_none)
     forks: list[Fork] = Field(default=[], exclude_if=_empty)
     rivals: list[Rival] = Field(default=[], exclude_if=_empty)
+    received: list[Received] = Field(default=[], exclude_if=_empty)
     dag_check: DagCheck | None = Field(default=None, exclude_if=_none)
     margins: list[Margin] = Field(default=[], exclude_if=_empty)
     readings: list[Reading] = Field(default=[], exclude_if=_empty)

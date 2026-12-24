@@ -130,18 +130,6 @@ def _design(doc: dict[str, Any]):
     return parsed, question, data, decisions, proposals
 
 
-def test_the_schema_is_json_schema_with_the_four_parts():
-    found = schema()
-    assert {"data", "hypotheses", "researcher", "constraints"} <= set(found["properties"])
-
-
-def test_a_malformed_input_is_refused_by_the_model():
-    doc = gpa_input()
-    doc["data"]["sha256"] = "not-a-hash"
-    with pytest.raises(ValidationError):
-        DesignInput.model_validate(doc)
-
-
 def test_a_complete_input_has_no_required_gap():
     parsed = DesignInput.model_validate(gpa_input())
     assert required_gaps(parsed, "H1") == []
@@ -155,10 +143,11 @@ def test_missing_parts_are_named_with_their_step_and_method():
     gaps = {g.field: g for g in assess(parsed, "H1")}
     assert gaps["hypotheses.outcome"].level == "required"
     assert (
-        gaps["hypotheses.diagram"].step == "S2" and "Tennant" in gaps["hypotheses.diagram"].method
+        gaps["hypotheses.diagram"].step == "variables"
+        and "Tennant" in gaps["hypotheses.diagram"].method
     )
-    assert gaps["hypotheses.prior_evidence"].step == "S5"
-    assert gaps["hypotheses.rivals"].step == "S7"
+    assert gaps["hypotheses.prior_evidence"].step == "rule"
+    assert gaps["hypotheses.rivals"].step == "robustness"
 
 
 def test_the_input_starts_the_design_with_the_researchers_words_and_suggestions_as_proposals():
@@ -179,7 +168,7 @@ def test_a_valid_adjustment_set_holds_against_the_diagram():
     check = filled.protocol.dag_check
     assert check is not None and check.valid, check
     assert set(check.adjustment) == {"thu_nhap_gd", "nganh"}
-    assert not any(p.code == "EX-ED-30" for p in filled.problems)
+    assert not any(p.code == "ADJUSTMENT_SET_INVALID" for p in filled.problems)
 
 
 def test_an_adjustment_that_leaves_a_backdoor_open_is_reported():
@@ -193,7 +182,7 @@ def test_an_adjustment_that_leaves_a_backdoor_open_is_reported():
     )
     check = filled.protocol.dag_check
     assert check is not None and not check.valid
-    found = [p for p in filled.problems if p.code == "EX-ED-30"]
+    found = [p for p in filled.problems if p.code == "ADJUSTMENT_SET_INVALID"]
     assert found and "nganh" in check.problems[0]
 
 
@@ -204,6 +193,61 @@ def test_a_rival_with_a_check_becomes_a_robustness_fork():
     assert testable.testable and not untestable.testable
     fork = next(f for f in p.forks if f.source == "rival")
     assert "gpa_nam_truoc" in fork.change
+
+
+def test_the_design_gives_a_rival_its_check_and_adds_one_of_its_own():
+    """48 of 48 rivals of the live runs came in words alone and no tool of Design could test one."""
+    _, question, data, decisions, _ = _design(gpa_input())
+    before = fill(question, data, decisions, aggregates=AGG).protocol
+    open_one = next(r for r in before.rivals if not r.testable)
+    checks = [
+        {"rival": r, "kind": "adjust_for", "column": "gpa_nam_truoc"}
+        for r in (open_one.statement, "Stronger students choose fewer hours")
+    ]
+    decided = type(decisions).model_validate({**decisions.model_dump(), "rival_checks": checks})
+    p = fill(question, data, decided, aggregates=AGG).protocol
+    assert len(p.rivals) == len(before.rivals) + 1 and all(r.testable for r in p.rivals)
+    assert sum(f.source == "rival" for f in p.forks) == 3
+    run = [f.check for f in p.forks if f.source == "rival"]
+    assert run == [{"adjust_for": "gpa_nam_truoc"}] * 3
+
+
+def test_two_checks_of_one_rival_are_both_carried_out():
+    """A live design gave one rival six columns, and the plan kept the last without a word."""
+    _, question, data, decisions, _ = _design(gpa_input())
+    before = fill(question, data, decisions, aggregates=AGG).protocol
+    rival = next(r for r in before.rivals if not r.testable).statement
+    rows = {"column": "gpa_nam_truoc", "op": ">", "value": 2}
+    checks = [
+        {"rival": rival, "kind": "adjust_for", "column": "gpa_nam_truoc"},
+        {"rival": rival, "kind": "restrict", "filter": rows},
+    ]
+    decided = type(decisions).model_validate({**decisions.model_dump(), "rival_checks": checks})
+    p = fill(question, data, decided, aggregates=AGG).protocol
+    run = [next(iter(f.check)) for f in p.forks if f.source == "rival"]
+    assert run == ["adjust_for", "adjust_for", "restrict"]  # the first is the question's own
+
+
+def test_a_rival_the_main_analysis_already_adjusts_for_is_not_run_twice():
+    _, question, data, decisions, _ = _design(gpa_input(rivals=[
+        {"statement": "Majors differ", "check": {"kind": "adjust_for", "column": "nganh"}}
+    ]))  # fmt: skip
+    p = fill(question, data, decisions, aggregates=AGG).protocol
+    assert "nganh" in p.adjust_for and p.rivals[0].testable
+    assert "already holds nganh equal" in p.rivals[0].how
+    assert not any(f.source == "rival" for f in p.forks)
+
+
+def test_a_rival_the_plan_dropped_is_told_and_breaks_no_read():
+    from logos_design.critique import promise
+
+    _, question, data, decisions, _ = _design(gpa_input())
+    asked = {**(question.hypothesis.get("asked") or {}), "rivals": ["Majors differ"]}
+    hypothesis = {**question.hypothesis, "asked": asked}
+    question = question.model_copy(update={"hypothesis": hypothesis})
+    p = fill(question, data, decisions, aggregates=AGG).protocol
+    lost = promise(p.model_copy(update={"rivals": []}))
+    assert any("is not in the plan" in x for x in lost)
 
 
 def test_the_margins_considered_carry_their_sources():
@@ -252,7 +296,7 @@ def test_the_time_of_the_outcome_and_repeated_units_are_asked():
     doc["data"].pop("one_row_per_unit")
     gaps = {g.field: g for g in assess(DesignInput.model_validate(doc), "H1")}
     assert gaps["hypotheses.outcome.horizon"].level == "recommended"
-    assert gaps["data.unit_keys"].step == "S3"
+    assert gaps["data.unit_keys"].step == "rows"
 
 
 def _question_target() -> dict[str, Any]:
@@ -324,3 +368,37 @@ def test_a_contrast_of_nested_sets_of_columns_starts_the_design_with_them():
     ]
     plain, _ = prefilled(DesignInput.model_validate(gpa_input()), "H1", ["mean_difference"])
     assert plain.feature_sets == []
+
+
+def test_a_comparison_of_groups_takes_an_estimator_and_keeps_the_platforms_beside_it():
+    from logos_design import check
+    from logos_design.parts import PLATFORM_METHOD
+
+    _, question, data, decisions, _ = _design(gpa_input())
+    code = "def estimate(rows, y, group, adjust_for):\n    return 0.0, 1.0, None\n"
+    written = {"id": "mine", "kind": "estimator", "label": "By week", "learns": False,
+               "why": "Rows of a week are alike", "code": code}  # fmt: skip
+
+    def made(**more):
+        own = [{**written, **more}]
+        off = [{"id": PLATFORM_METHOD, "reason": "Not wanted beside it"}]
+        body = {**decisions.model_dump(), "own_methods": own, "forks_off": off}
+        return fill(question, data, type(decisions).model_validate(body), aggregates=AGG)
+
+    got = made()
+    assert not [p for p in got.problems if p.code == "OWN_METHOD_INVALID"]
+    assert got.protocol.level == fill(question, data, decisions, aggregates=AGG).protocol.level
+    assert check.plan(got.protocol)["own_estimator"]["code"] == code
+    # live: the plan also said to read the conclusion on the platform's own intervals, the review
+    # called it two rules four times, and no tool of the assistant could take it out
+    assert not {"skewed_outcome", "unequal_spread"} & {x.id for x in got.protocol.if_then}
+    assert next(f for f in got.protocol.forks if f.id == PLATFORM_METHOD).kept
+    # as many other ways as the study writes, each a check of its own beside the main one
+    body = {**decisions.model_dump(), "own_methods": [
+        written, *({**written, "id": i, "beside": True} for i in ("matched", "ranks")),
+    ]}  # fmt: skip
+    many = fill(question, data, type(decisions).model_validate(body), aggregates=AGG)
+    assert not [p for p in many.problems if p.code == "OWN_METHOD_INVALID"]
+    assert {"own:matched", "own:ranks"} <= {f.id for f in many.protocol.forks if f.kept}
+    refused = made(code="import os\n" + code).problems
+    assert [p for p in refused if p.code == "OWN_METHOD_INVALID"]

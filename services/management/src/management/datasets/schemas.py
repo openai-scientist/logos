@@ -65,7 +65,8 @@ class DatasetVersionItem(BaseModel):
             "`citation`, `file_url` and `imported_at`. Null for an upload. "
             "For an intake: its `identity_sha256`, `environment`, the `types` inferred for "
             "its columns, how many cells were kept as text (`unreadable_cells`, "
-            "`unreadable_by_column`), the declared missing codes (`coded_missing`), and "
+            "`unreadable_by_column`), how many held a word for a missing value "
+            "(`missing_word_cells`), the declared missing codes (`coded_missing`), and "
             "`reused_from` when another intake of the same bytes was reused. For a published "
             "version: its `identity_sha256`, `environment`, `recipe`, `outcome`, `purpose`, "
             "`workspace_id` and `revision`. Never a cell of data."
@@ -95,26 +96,6 @@ class DatasetVersionItem(BaseModel):
     )
     created_by_user_id: str
     created_at: datetime
-
-
-class DatasetVersionRun(BaseModel):
-    id: str
-    status: str
-    label: str | None = Field(
-        description="The run's research question, as the run states it; may be null."
-    )
-    role: Literal["analysis", "validation"] = Field(
-        description="`validation`: the run used the version as its validation file."
-    )
-    created_at: datetime
-
-
-class DatasetVersionUsage(BaseModel):
-    version_id: str
-    run_count: int = Field(
-        description="Runs that used this version as analysis or validation data."
-    )
-    runs: list[DatasetVersionRun] = Field(description="Newest first, at most 5.")
 
 
 class ApprovalPerson(BaseModel):

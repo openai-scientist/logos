@@ -10,17 +10,20 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
-from logos_execution.contents import review_rounds
+from logos_execution.contents import answers_section, review_rounds
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
+from management.workspace import plain
+from management.workspace.access import open_workspace
 from management.workspace.execution import initiative, service
 from management.workspace.execution.agent import data_readable
+from management.workspace.execution.results import ANSWERS
+from management.workspace.exposure import study_columns
 from management.workspace.models import Workspace
 from management.workspace.record import study_reads
 
@@ -51,6 +54,11 @@ class ConclusionIn(BaseModel):
     text: str = Field(min_length=10, max_length=8000)
 
 
+class RoundTwoIn(BaseModel):
+    member: str = Field(min_length=1, max_length=200)
+    note: str = Field(default="", max_length=2000)
+
+
 class PackageIn(BaseModel):
     title: str = Field(min_length=3, max_length=300)
 
@@ -58,12 +66,7 @@ class PackageIn(BaseModel):
 async def _workspace(
     db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, *, write: bool
 ) -> Workspace:
-    project, _ = await require_project_access(db, principal, project_id, contribute=write)
-    if write:
-        ensure_writable_project(project)
-    row = await db.get(Workspace, workspace_id)
-    if row is None or row.project_id != project_id:
-        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    row = await open_workspace(db, principal, project_id, workspace_id, write=write)
     service.ensure_execution(row)
     await db.commit()
     return row
@@ -71,6 +74,7 @@ async def _workspace(
 
 def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
     f = state.family
+    work = service.work(state) if f is not None else None
     if f is None:
         return {"family": None, "note": "Accept an approved link from Experimental Design."}
 
@@ -129,7 +133,15 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         "seal_warnings": state.seal_warnings(),
         "deviations": [d.model_dump(mode="json") for d in state.deviations],
         "reading": state.reading,
+        # one answer per hypothesis, by code from the reading; empty before it
+        "answers": [
+            {**a, "answer_text": ANSWERS.get(a["answer"], a["answer"])}
+            for a in answers_section(work)
+        ],
+        "rounds": state.rounds,
         "conclusions": state.conclusions,
+        # concluded with the sealed rows closed: exploration, and a package says so first
+        "initial": state.initial,
         # the assistant's drafts wait for the researcher; they are never a conclusion
         "drafts": state.drafts,
         "analyses": [
@@ -153,18 +165,26 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         ],  # fmt: skip
         "requests": state.requests,
         # every independent review; a point's ``taken_up_by`` is empty while it is open
-        "reviews": review_rounds(service.work(state)),
+        "reviews": review_rounds(work),
         "asked": [{k: a.get(k) for k in ("moment", "turn_id", "session_id")} for a in state.asked],
         "package": None
         if state.package is None
-        else {k: state.package[k] for k in ("object_id", "version", "title", "stale", "sha256")},
+        else {k: state.package[k] for k in ("object_id", "version", "title", "stale", "sha256")}
+        | {"unopened": bool(state.package.get("unopened"))},
     }
 
 
 async def _state(request: Request, workspace: Workspace) -> dict[str, Any]:
     async with study_reads(request.app.state, workspace.id) as db:
         state = await service.state_of(db, workspace)
-        return _view(state, await data_readable(db, state))
+        view = _view(state, await data_readable(db, state))
+        columns = await study_columns(db, workspace.project_id)
+    # the sentences of the platform, the assistant and the reviewer; what the researcher wrote stays
+    return view | {
+        k: plain.say(view[k], columns=columns)
+        for k in ("reading", "answers", "drafts", "reviews")
+        if k in view
+    }
 
 
 @router.get("", response_model=ApiResponse[dict[str, Any]])
@@ -250,6 +270,23 @@ async def read_results(
     return ok(found)
 
 
+@router.post("/round-two", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def approve_round_two(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: RoundTwoIn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Approve the draft of a second round for a hypothesis whose answer is still open."""
+    workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
+    found = await service.approve_round_two(
+        request.app.state, workspace, body.member, body.note, user_id=principal.user.id
+    )
+    return ok(found)
+
+
 @router.post("/conclusions", status_code=201, response_model=ApiResponse[dict[str, Any]])
 async def conclude(
     project_id: UUID,
@@ -259,7 +296,9 @@ async def conclude(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The researcher's own conclusion for one hypothesis, after the reading."""
+    """The researcher's own conclusion for one hypothesis, after the reading. While the sealed
+    rows are closed and the development runs are in, it is kept as an initial conclusion:
+    exploration, with what those rows say, and the seal unspent."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     found = await service.conclude(
         request.app.state, workspace, body.member, body.text, user_id=principal.user.id

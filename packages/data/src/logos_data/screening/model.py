@@ -22,20 +22,12 @@ Answer = dict[str, Any]
 Category = Literal["conformance", "completeness", "plausibility"]
 Severity = Literal["major", "minor"]
 
-CONFORMANCE: Category = "conformance"
-COMPLETENESS: Category = "completeness"
-PLAUSIBILITY: Category = "plausibility"
-MAJOR: Severity = "major"
 MINOR: Severity = "minor"
 TOO_FEW_ROWS = "too_few_rows"
-NO_EXPLORATION_ROWS = "no_exploration_rows"  # the split leaves no row for a check to read
 NO_OUTCOME = "no_outcome_named"  # a check that relates columns to an outcome has none to read
 NOT_READ = "not_read"  # a column the check is not given the values of, or cannot read
 CHECK_FAILED = "check_failed"  # the check raised; its message may quote a cell, so it stays here
-NOT_FINITE = "not_finite"  # the number a finding rests on is not a finite number
 DECIMALS = 6
-#: Counts of patterns, levels or units: they say nothing about how few rows share a value.
-NOT_ROWS = frozenset({"n_patterns", "n_levels", "n_sparse", "n_units"})
 
 
 class PositivityPair(BaseModel):

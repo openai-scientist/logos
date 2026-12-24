@@ -17,8 +17,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.authority.service import approved_many
+from management.core.clock import as_utc
 from management.core.errors import APIError
-from management.core.sessions import as_utc
 from management.db.outbox import emit
 from management.research.models import BudgetAccount, BudgetAllocation, CostEntry
 
@@ -147,12 +147,4 @@ def frozen_error() -> APIError:
         "ACCOUNT_FROZEN",
         "This project's budget account is frozen: its spend passed the cap. A Project Manager "
         "can raise the cap and reopen the account.",
-    )
-
-
-def exhausted_error() -> APIError:
-    return APIError(
-        409,
-        "BUDGET_EXCEEDED",
-        "This project has no credits left under its cap. A Project Manager can ask to raise it.",
     )

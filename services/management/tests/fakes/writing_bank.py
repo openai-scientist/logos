@@ -18,7 +18,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "writing_bank"
 BASE_URL = "https://bank.example.com"
 KEY = "test-only-writing-bank-key"
 RELEASE_FIELDS = ("release", "date", "notes", "includesDrafts", "contentHash")
-#: What a Worker deployed without its commit says (logos spec 11, WB-915).
+#: What a Worker deployed without its commit says.
 UNKNOWN_COMMIT = "unknown"
 _JOURNAL = re.compile(r"^/logos/v1/journals/([^/]+)$")
 _CONTEXT = re.compile(r"^/logos/v1/journals/([^/]+)/contexts/([^/]+)$")

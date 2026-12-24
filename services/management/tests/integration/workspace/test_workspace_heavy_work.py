@@ -1,10 +1,8 @@
 """A turn of twenty tool calls does the heavy work of a data version once: its Intake is built
 from the raw file, and its table read, at most once. Counted, not timed, so the result is the
-same on every machine. The time of each tool on a synthetic table of 40 000 rows is printed and
-kept in ``.cache/tool-times.json``; no limit is set on it."""
+same on every machine."""
 
 import json
-from pathlib import Path
 
 from agents.testing import assistant_message, function_call
 from logos_agent import Role
@@ -25,9 +23,7 @@ from tests.integration.workspace.helpers import (
 )
 from tests.integration.workspace.test_workspace_data import _job, table
 
-ROWS = 40_000
 CALLS = 20
-TIMES = Path(__file__).parents[5] / ".cache" / "tool-times.json"
 
 
 def _calls() -> list:
@@ -51,7 +47,7 @@ async def test_a_turn_builds_each_data_version_once(harness: Harness, monkeypatc
         ws = await workspace(client, s)
         base = f"{s.base}/{ws['id']}/data"
         uploaded = await upload_dataset(
-            client, s.session, s.project["id"], content=table(n=ROWS), filename="big.csv"
+            client, s.session, s.project["id"], content=table(), filename="calls.csv"
         )
         version = await intake_of(client, s, uploaded.json()["data"])
         await open_data(client, s, ws, version, outcome="y")
@@ -65,7 +61,7 @@ async def test_a_turn_builds_each_data_version_once(harness: Harness, monkeypatc
                 headers=s.headers,
             ),
         )
-        session = await agent_session(client, s, ws["id"], mode="auto")
+        session = await agent_session(client, s, ws["id"])
 
         built: list[int] = []
         read: list[str] = []
@@ -92,12 +88,5 @@ async def test_a_turn_builds_each_data_version_once(harness: Harness, monkeypatc
 
     assert len(finished) == CALLS
     assert [c for c in finished if c.get("status") != "ran"] == []
-    times: dict[str, list[int]] = {}
-    for call in finished:
-        times.setdefault(call["tool"], []).append(call.get("duration_ms"))
-    TIMES.parent.mkdir(exist_ok=True)
-    TIMES.write_text(json.dumps({"rows": ROWS, "duration_ms": times}, indent=1))
-    print(f"\ntool times on {ROWS} rows (ms): {times}")
-
     assert len(built) <= 1, f"the Intake was built {len(built)} times"
     assert len(read) == len(set(read)), f"a version's table was read {len(read)} times"

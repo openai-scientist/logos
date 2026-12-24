@@ -1,0 +1,26 @@
+table = "rt_iot2022"
+file = "flows.csv"
+about = "A description of a large table with very unequal groups: twelve kinds of traffic, from 28 rows to 94,659."
+confirmation = "none: the person asks for a description, not for a comparison"
+brief = """
+I keep the network of a building full of small devices. Each row is one connection our sensor
+recorded, and column Attack_type says what it was: ordinary traffic of a device, or a kind of attack.
+Column flow_duration is how long it lasted, in seconds.
+I need one table for my manager: for each kind in Attack_type, how many connections there were, what
+share of all connections that is, and the middle value of how long they lasted. I do not ask why, I
+expect nothing, and I compare no kinds with each other. Nothing is confirmed, so no rows need to be
+kept aside for confirmation, and there is no difference to judge.
+"""
+
+[outcome]
+column = "Attack_type"
+kind = "real"
+positive = "DOS_SYN_Hping"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "none"
+fraction = 0.0
+columns = []
+
+[question]
+no_smallest = "nothing is compared: the person asks for counts, shares and a median in each group"

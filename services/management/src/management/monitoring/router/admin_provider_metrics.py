@@ -7,6 +7,7 @@ from sqlalchemy import DateTime, func, select, type_coerce
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import require_platform_admin
+from management.core.clock import as_utc
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal
 from management.db.session import get_db
@@ -45,10 +46,6 @@ class ProviderMetrics(BaseModel):
 
 def _breakdown(counts: Counter[str]) -> list[RequestBreakdown]:
     return [RequestBreakdown(label=label, requests=count) for label, count in counts.most_common()]
-
-
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 @router.get(
@@ -111,7 +108,7 @@ async def get_provider_metrics(
             .order_by(minute)
         )
     ).all()
-    latest_day = days[-1] if days and _utc(days[-1][0]) == today else None
+    latest_day = days[-1] if days and as_utc(days[-1][0]) == today else None
     by_provider: Counter[str] = Counter()
     by_model: Counter[str] = Counter()
     if latest_day is not None:
@@ -127,17 +124,19 @@ async def get_provider_metrics(
 
     return ok(
         ProviderMetrics(
-            observed_from=_utc(days[0][4]) if days else None,
+            observed_from=as_utc(days[0][4]) if days else None,
             through=through,
             requests_today=latest_day[1] if latest_day is not None else None,
             average_latency_ms=latest_day[3] if latest_day is not None else None,
             failure_rate=1 - latest_day[2] / latest_day[1] if latest_day is not None else None,
             reliability=[
-                ReliabilityBucket(start=_utc(bucket), requests=count, successful_requests=successes)
+                ReliabilityBucket(
+                    start=as_utc(bucket), requests=count, successful_requests=successes
+                )
                 for bucket, count, successes, _, _ in days
             ],
             recent_requests=[
-                RequestBucket(start=_utc(bucket), requests=count) for bucket, count in minutes
+                RequestBucket(start=as_utc(bucket), requests=count) for bucket, count in minutes
             ],
             by_provider=_breakdown(by_provider),
             by_model=_breakdown(by_model),

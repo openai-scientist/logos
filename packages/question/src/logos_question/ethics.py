@@ -1,5 +1,5 @@
-"""The ethics checklist of the stage: five questions, shown at phase 0 when the study touches
-sensitive data or a vulnerable group (or nobody knows), looked at again at phase 8.
+"""The ethics checklist of the stage: five questions, shown with the purpose when the study touches
+sensitive data or a vulnerable group (or nobody knows), looked at again at the handoff.
 
 Ethics depends on context, so the stage warns, asks for the reason, lowers the claim and puts the
 answers in the handoff; the researcher and the lecturer decide. Code adds what it can see:

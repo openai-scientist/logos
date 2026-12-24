@@ -23,7 +23,6 @@ from uuid import UUID
 import httpx
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_contract.language import DEFAULT_LANGUAGE, code_language_rule
 from logos_dataset.answer import answer_chart, read_answer
 from logos_dataset.rebuild import table_bytes, table_from_bytes
 from logos_dataset.seal import NotSealed, PartGate, SealBroken
@@ -34,7 +33,6 @@ from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
-from management.projects.settings_service import effective_section
 from management.workspace import objects
 from management.workspace.data.lifecycle import HANDOFF
 from management.workspace.data.tables import ParentUnreadable, cached_parent
@@ -73,11 +71,6 @@ UNTRACED = "all_untraced"
 def ensure_explore(workspace: Workspace) -> None:
     if workspace.kind != KIND:
         raise APIError(409, "WRONG_WORKSPACE_KIND", "This route is for an explore Workspace")
-
-
-async def language_of(db: AsyncSession, project_id: UUID) -> str:
-    general = await effective_section(db, project_id, "general")
-    return str(general.get("language") or DEFAULT_LANGUAGE)
 
 
 async def handoff_input(db: AsyncSession, workspace: Workspace, input_id: UUID | None):
@@ -286,7 +279,7 @@ async def ask(
 
     ensure_explore(workspace)
     settings = app_state.settings
-    if not settings.explorer_url or not settings.model_gateway_enabled:
+    if not settings.explorer_url:
         raise APIError(503, "EXPLORER_OFF", "Exploration is not available on this server.")
     values = (await effective(db, workspace.project_id, workspace.id)).values
     try:
@@ -303,7 +296,6 @@ async def ask(
     version, table = await version_table(db, app_state, workspace, handed)
     table, frame, part = await readable(db, app_state, workspace, version, contract, table)
     units = rules.units(contract)
-    language = await language_of(db, workspace.project_id)
     parent = None if parent_cell_id is None else await _parent(db, workspace, parent_cell_id)
 
     workspace_id = workspace.id
@@ -315,7 +307,6 @@ async def ask(
         "parent_cell_id": parent_cell_id,
         "input_id": str(item.id),
         "dataset_version_id": str(version.id),
-        "language": language,
         "rows_read": len(frame),
         **part,
     }
@@ -337,7 +328,7 @@ async def ask(
         "lease": token,
         "model": model,
         "coding_rules": rules.coding_rules(contract, missing_values or (), keep_values or ()),
-        "language_instruction": code_language_rule(language),
+        "language_instruction": rules.NAMES,
     }
     if parent is not None and parent.get("dialog"):
         request["dialog"] = parent["dialog"]
@@ -434,7 +425,6 @@ def cell_of(row: StudyRecord) -> dict[str, Any]:
 async def presented(db: AsyncSession, workspace: Workspace, rows: list[StudyRecord]) -> list[dict]:
     """The cells with their words, the open data issues that reach each, and the findings its
     version was published with on a column its code reads."""
-    language = await language_of(db, workspace.project_id)
     sent = await issues.open_issues(db, workspace)
     cells = [cell_of(row) for row in rows]
     found = await issues.version_findings(
@@ -446,7 +436,7 @@ async def presented(db: AsyncSession, workspace: Workspace, rows: list[StudyReco
         cell["findings_here"] = issues.findings_reaching(
             cell, found.get(str(cell.get("dataset_version_id")), [])
         )
-        out.append(catalog.present(cell, language))
+        out.append(catalog.present(cell))
     return out
 
 

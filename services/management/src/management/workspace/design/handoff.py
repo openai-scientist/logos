@@ -14,9 +14,9 @@ from typing import Any
 from logos_contract.artifacts import ExperimentIndex, IndexedExperiment
 from logos_contract.artifacts.experiment_design import AnalysisFamily, RowFilter, Transform
 from logos_contract.erp import DESIGN, PROTOCOL, ErpSection
+from logos_data.masks import number_text
 from logos_design.model import Protocol
 from logos_design.standard import standard_of
-from logos_tables.masks import number_text
 
 HYPOTHESIS = "H1"
 
@@ -163,6 +163,7 @@ def _hypothesis(protocol: Protocol, program: IndexedExperiment) -> dict[str, Any
         "forecast": d.forecast,
         "prior_knowledge": d.known_before,
         "rivals": [r.model_dump(mode="json") for r in protocol.rivals],
+        "received": [r.model_dump(mode="json") for r in protocol.received],
         "readings": [r.model_dump(mode="json") for r in protocol.readings],
         "figure_plan": [f.model_dump(mode="json") for f in protocol.figures],
         "table_plan": [t.model_dump(mode="json") for t in protocol.tables],

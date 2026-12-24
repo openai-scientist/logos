@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from logos_agent.evidence import Entry
+from logos_data.kinds import words
 from logos_data.objects import (
     CleanVersion,
     ColumnMeaning,
@@ -79,7 +80,7 @@ def objects(record: WorkspaceRecord) -> dict[str, Any]:
         part = None if f.part == "all" else f"Reads only the {f.part} part of the data."
         entries.append(Entry(
             id=f.id,
-            claim=f"{f.check} ({f.kind}) on " + (", ".join(f.columns) or "the whole table"),
+            claim=f"{words(f.kind)}: " + (", ".join(f.columns) or "the whole table"),
             type="calculation" if f.statistics else "fact",
             source={"kind": f.source, "check": f.check, "based_on": list(f.based_on)},
             method=f"{f.check}@{f.check_version}" + (f" {f.params}" if f.params else ""),

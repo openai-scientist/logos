@@ -227,6 +227,15 @@ async def test_reference_endpoints_reject_foreign_and_stale_before_provider(harn
         ).json()["data"]
         assert history["reference_provenance"][0]["locator"] == {"type": "row", "row": 2}
         assert history["provenance"]["used_sources"] is None
+        if mode == "ask":  # a follow-up keeps the references its parent read
+            dropped = await client.post(
+                path,
+                json={"question": "Another", "scope": "data", "parent_step_id": item["id"]},
+                headers=s.headers,
+            )
+            assert dropped.status_code == 409, dropped.text
+            assert dropped.json()["error"]["code"] == "SOURCE_CHANGED"
+            assert len([url for url, _ in invoked if url == "/explore"]) == 1
         if mode == "analyze":
             replay = await client.post(path, json=body, headers=s.headers)
             assert replay.status_code == 202 and replay.json()["data"]["id"] == item["id"]

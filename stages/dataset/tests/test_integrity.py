@@ -92,6 +92,9 @@ def test_a_mean_fill_never_enters_the_recipe_and_is_handed_on_as_a_binding_fold(
     with pytest.raises(CleaningError, match="in_fold"):
         cleaning.approve(fill.id, "binh", "approve it anyway")
     assert cleaning.head().recipe == []
+    # a step that waits for the folds is no fault of the clean version
+    (steps,) = [c for c in verify(cleaning, cleaning.head()).conditions if c["name"] == "steps"]
+    assert steps["holds"] and "learning" not in steps
 
 
 def test_verify_fails_a_learning_step_in_the_recipe_even_when_a_person_approved_it(tmp_path):
@@ -418,11 +421,6 @@ def test_to_missing_needs_a_reason_and_keeps_the_codes_in_a_flag_column(tmp_path
         cleaning.propose(
             "to_missing", ["pdays"], {"values": [999], "reason": "because"}, reason="r", by="ana"
         )
-    with pytest.raises(StepRefused, match="one code per step"):
-        cleaning.propose(
-            "to_missing", ["pdays"], {"values": [999, 998], "reason": "not_applicable"},
-            reason="r", by="ana",
-        )  # fmt: skip
     step = cleaning.propose(
         "to_missing", ["pdays"], {"values": [999], "reason": "not_applicable"},
         reason="999 is no number of days", by="ana",

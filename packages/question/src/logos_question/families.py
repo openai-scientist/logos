@@ -72,10 +72,6 @@ CEILING: dict[str, str] = {
     "other": "explore",
 }
 
-#: The families a dataset of unknown domain still allows: nobody knows what its columns mean, so
-#: only their structure can be described.
-WITHOUT_DOMAIN: frozenset[str] = frozenset({"describe", "explore", "structure"})
-
 
 def weaker(a: str, b: str) -> str:
     """The weaker of two claims."""

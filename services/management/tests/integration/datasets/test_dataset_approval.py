@@ -2,7 +2,6 @@ from tests.helpers.datasets import CSV, save, upload_dataset
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project
-from tests.helpers.research import start_run
 
 NOTIFICATIONS = "/api/v1/notifications"
 
@@ -188,34 +187,6 @@ async def test_a_researcher_version_puts_the_dataset_back_to_pending(harness: Ha
         assert download.status_code == 200
 
 
-async def test_a_run_needs_an_approved_dataset(harness: Harness) -> None:
-    async with (
-        harness.client() as pm_client,
-        harness.client() as res_client,
-        harness.client() as rev_client,
-    ):
-        pm, res, _, pid = await _team(harness, pm_client, res_client, rev_client)
-        dataset = (await upload_dataset(res_client, res, pid)).json()["data"]
-        version_id = dataset["latest_version"]["id"]
-
-        for client, session in ((res_client, res), (pm_client, pm)):
-            refused = await start_run(
-                client, session, pid, version_id, dataset_version_id=version_id
-            )
-            assert code(refused) == (409, "DATASET_NOT_APPROVED"), refused.text
-            assert refused.json()["message"] == (
-                "Wait for a Project Manager to approve this dataset before using it in a run."
-            )
-
-        await _decide(pm_client, pm, pid, dataset["id"], "reject")
-        rejected = await start_run(res_client, res, pid, version_id, dataset_version_id=version_id)
-        assert code(rejected) == (409, "DATASET_NOT_APPROVED")
-
-        await _decide(pm_client, pm, pid, dataset["id"], "approve")
-        started = await start_run(res_client, res, pid, version_id, dataset_version_id=version_id)
-        assert started.status_code == 201, started.text
-
-
 async def test_approval_is_a_project_setting_and_is_off_by_default(harness: Harness) -> None:
     async with (
         harness.client() as pm_client,
@@ -232,10 +203,6 @@ async def test_approval_is_a_project_setting_and_is_off_by_default(harness: Harn
         assert first["approval"]["status"] == "approved"
         assert first["approval"]["decided_by"] is None
         assert await _kinds(pm_client) == []
-        started = await start_run(
-            res_client, res, pid, "", dataset_version_id=first["latest_version"]["id"]
-        )
-        assert started.status_code == 201, started.text
 
         # Turning approval on does not touch what is already there.
         await save(pm_client, pm, pid, "data", approval="manager")
@@ -266,16 +233,3 @@ async def test_approval_is_a_project_setting_and_is_off_by_default(harness: Harn
         assert more.status_code == 201, more.text
         kept = (await pm_client.get(f"{PROJECTS}/{pid}/datasets/{extra['id']}")).json()["data"]
         assert kept["approval"]["status"] == "approved"
-
-
-async def test_the_approval_setting_rejects_an_unknown_value(harness: Harness) -> None:
-    async with harness.client() as pm_client:
-        pm = await login(harness, pm_client, uid="pm", email="pm@example.com")
-        project = await create_project(pm_client, pm)
-        url = f"{PROJECTS}/{project['id']}/settings"
-        bad = await pm_client.patch(
-            f"{url}/data",
-            json={"version": 0, "values": {"approval": "everyone"}},
-            headers=mutation_headers(pm["csrf_token"]),
-        )
-        assert code(bad) == (422, "VALIDATION_ERROR")

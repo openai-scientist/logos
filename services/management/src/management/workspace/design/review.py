@@ -10,7 +10,7 @@ checks, the researcher decides.
 3. Code fills the plan again with each proposal applied and says which blocking problems it
    would add or remove.
 
-Each proposal is a ``design.suggested`` event the researcher uses or not (BR-ED-15); the whole
+Each proposal is a ``design.suggested`` event the researcher uses or not; the whole
 review is one ``design.step_review`` record. Both runs are traced in the design Workspace's
 record, so the side panel shows who is working and on what. Without a model nothing runs; with
 the skeptic on the methodologist's model the review says it is not independent."""
@@ -22,9 +22,8 @@ import re
 from typing import Any
 from uuid import UUID
 
-from logos_agent import CellDisclosure, Mode, Refused, Result, Role, Runtime, tool
+from logos_agent import CellDisclosure, Refused, Result, Role, Runtime, tool
 from logos_design import Decisions, DesignError
-from logos_design.explain import nine
 from logos_design.model import Protocol
 from logos_design.standard import standard_of
 from pydantic import ValidationError
@@ -34,6 +33,7 @@ from management.workspace.configuration import model_of
 from management.workspace.design import guidance, service
 from management.workspace.model_errors import ended, run_or_busy
 from management.workspace.models import Workspace
+from management.workspace.record import CAUSATION, caused_by
 from management.workspace.turns import (
     StudyRecordPort,
     WorkspaceContext,
@@ -43,13 +43,13 @@ from management.workspace.turns import (
 KIND = "design.step_review"
 #: The decisions each step's methodologist may propose a value for.
 STEP_FIELDS: dict[str, tuple[str, ...]] = {
-    "S1": ("level", "population", "intercurrent", "outcome", "primary_metric", "groups"),
-    "S2": ("variables", "features"),
-    "S3": ("missing_mechanism",),
-    "S4": ("arms", "feature_sets"),
-    "S5": ("sesoi_basis",),
-    "S6": (),
-    "S7": ("subgroups",),
+    "estimand": ("level", "population", "intercurrent", "outcome", "primary_metric", "groups"),
+    "variables": ("variables", "features"),
+    "rows": ("missing_mechanism",),
+    "analysis": ("arms", "feature_sets"),
+    "rule": ("sesoi_basis",),
+    "power": (),
+    "robustness": ("subgroups",),
 }
 #: The whole plan at once (the Improve stage of the screen): every decision an agent may propose.
 STEP_FIELDS["plan"] = tuple(
@@ -57,19 +57,20 @@ STEP_FIELDS["plan"] = tuple(
 )
 #: The part of the plan each step reads.
 STEP_PARTS: dict[str, tuple[str, ...]] = {
-    "S1": ("estimand", "ceiling", "level"),
-    "S2": ("variables", "roles", "adjust_for", "features", "balance"),
-    "S3": ("strategy", "validation", "ceiling", "missing"),
-    "S4": ("matrix", "analysis", "if_then", "validation"),
-    "S5": ("analysis", "precision", "readings"),
-    "S6": ("diagnosis", "precision", "analysis", "sample_size"),
-    "S7": ("forks", "rivals", "analysis", "e_value", "subgroups"),
+    "estimand": ("estimand", "ceiling", "level"),
+    "variables": ("variables", "roles", "adjust_for", "features", "balance"),
+    "rows": ("strategy", "validation", "ceiling", "missing"),
+    "analysis": ("matrix", "analysis", "if_then", "validation"),
+    "rule": ("analysis", "precision", "readings"),
+    "power": ("diagnosis", "precision", "analysis", "sample_size"),
+    "robustness": ("forks", "rivals", "analysis", "e_value", "subgroups"),
 }
 STEP_PARTS["plan"] = tuple(dict.fromkeys(p for parts in list(STEP_PARTS.values()) for p in parts))
 _NUMBER = re.compile(r"(?<![\w.])-?\d+(?:[.,]\d+)?")
 
 
-def _numbers(text: str) -> set[str]:
+def numbers(text: str) -> set[str]:
+    """The numbers a text states, each in one form."""
     return {n.replace(",", ".").rstrip("0").rstrip(".") or "0" for n in _NUMBER.findall(text)}
 
 
@@ -105,7 +106,7 @@ def _instructions(step: str, teach: dict[str, Any], fields: tuple[str, ...]) -> 
     propose = (
         "For each decision of this step that should change, call step_propose once: field (one "
         f"of {', '.join(fields)}), value_json (the value as JSON, in the shape the decisions "
-        "already use), reason (plain English, two sentences at most) and source (the method or "
+        "already use), reason (two sentences at most) and source (the method or "
         "paper that grounds it, or 'the data facts'). "
         if fields
         else "This step has no decision you may propose. "
@@ -188,17 +189,19 @@ def _finished(outcome, who: str) -> None:
         )
 
 
-def check_step(protocol: Protocol, step: str) -> None:
+def check_step(step: str) -> None:
     """Refuse a step the agents do not review."""
-    if not nine(standard_of(protocol)) or step not in STEP_FIELDS:
-        raise APIError(409, "NO_STEP_REVIEW", "The agents review steps 1 to 7 of a nine-step plan")
+    if step not in STEP_FIELDS:
+        raise APIError(
+            409, "NO_STEP_REVIEW", "The agents review the steps from the estimand to robustness"
+        )
 
 
 async def review_step(
     app_state, workspace: Workspace, design, protocol: Protocol, step: str, user_id: UUID
 ) -> dict[str, Any]:
     """Run the step's methodologist then its skeptic; returns the review to record."""
-    check_step(protocol, step)
+    check_step(step)
     s = standard_of(protocol)
     teach = (
         s.step(step)
@@ -222,8 +225,10 @@ async def review_step(
         )
     # the design's id opens the text, so the screen finds this design's agents among the turns
     text = f"[design {design.object_id}]\n" + step_text(protocol, step)
-    known = _numbers(step_text(protocol, step))
+    known = numbers(step_text(protocol, step))
     proposals: list[dict[str, Any]] = []
+    #: the call that made each proposal (its ``tool.started`` record), in the same order
+    causes: list[UUID | None] = []
     notes: list[str] = []
     challenges: list[dict[str, Any]] = []
 
@@ -244,7 +249,7 @@ async def review_step(
         changes_data=False,
         decision=False,
         words=["proposed"],
-        title="Propose {field}",
+        title="Suggest one part of the plan",
     )
     async def step_propose(field: str, value_json: str, reason: str, source: str) -> Result:
         """Propose a value for one decision of this step: field, the value as JSON, why, and the
@@ -258,7 +263,8 @@ async def review_step(
         check = _checked(design, field, value)
         if not check["valid"]:
             raise Refused(f"not a valid {field}: {check['message']}")
-        unsourced = sorted(_numbers(reason) - known)
+        unsourced = sorted(numbers(reason) - known)
+        causes.append(CAUSATION.get())
         proposals.append(
             {
                 "field": field,
@@ -271,7 +277,8 @@ async def review_step(
         )
         return Result({"proposed": {"n": len(proposals), "checks": check}})
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, words=["noted"], title="Note")
+    @tool(reads_outcome=False, changes_data=False, decision=False, words=["noted"],
+          title="Take a note")  # fmt: skip
     async def step_note(text: str) -> Result:
         """Note a risk, a missing piece or a check the researcher should make in this step."""
         notes.append(text.strip()[:1200])
@@ -281,14 +288,14 @@ async def review_step(
     method_guidance = await guidance.for_review(
         method_context, workspace, "methodologist", _instructions(step, teach, fields)
     )
+    method_port = StudyRecordPort(method_context)
     methodologist = Runtime(
         model=stage,
         tools=[step_propose, step_note],
         instructions=method_guidance.instructions,
-        record=StudyRecordPort(method_context),
+        record=method_port,
         budget=budget_of(method_context),
         disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.ASSISTANT,
         name=f"design-methodologist-{step}",
         model_settings=stage_settings,
@@ -298,6 +305,7 @@ async def review_step(
         "methodologist",
     )
     review_skills = {"methodologist": method_guidance.skills}
+    finished = method_port.finished
 
     independent = review is not None and _name(review) != _name(stage)
     if review is not None:
@@ -311,20 +319,20 @@ async def review_step(
                 indent=1,
             )
         )
-        known_too = _numbers(read)
+        known_too = numbers(read)
 
         @tool(
             reads_outcome=False,
             changes_data=False,
             decision=False,
             words=["challenged"],
-            title="Challenge {target}",
+            title="Question one part of the plan",
         )
         async def step_challenge(target: str, text: str, severity: str) -> Result:
             """Challenge one proposal (target: its field) or the step's output (target: 'step')."""
             if severity not in ("major", "minor"):
                 raise Refused("severity is 'major' or 'minor'")
-            unsourced = sorted(_numbers(text) - known_too)
+            unsourced = sorted(numbers(text) - known_too)
             challenges.append(
                 {
                     "target": target.strip()[:60] or "step",
@@ -337,22 +345,24 @@ async def review_step(
 
         skeptic_context = context(Role.CRITIC, review)
         skeptic_guidance = await guidance.for_review(skeptic_context, workspace, "skeptic", SKEPTIC)
+        skeptic_port = StudyRecordPort(skeptic_context)
         skeptic = Runtime(
             model=review,
             tools=[step_challenge],
             instructions=skeptic_guidance.instructions,
-            record=StudyRecordPort(skeptic_context),
+            record=skeptic_port,
             budget=budget_of(skeptic_context),
             disclosure=CellDisclosure(),
-            mode=Mode.TOGETHER,
             role=Role.CRITIC,
             blind=True,
             name=f"design-skeptic-{step}",
             model_settings=review_settings,
         )
-        _finished(
-            await run_or_busy(skeptic, review, read, turn_id=skeptic_guidance.turn_id), "skeptic"
-        )
+        # the skeptic reads what the methodologist's turn made: that turn asked for it
+        with caused_by(finished):
+            ran = await run_or_busy(skeptic, review, read, turn_id=skeptic_guidance.turn_id)
+        _finished(ran, "skeptic")
+        finished = skeptic_port.finished or finished
         review_skills["skeptic"] = skeptic_guidance.skills
 
     return {
@@ -367,4 +377,6 @@ async def review_step(
         "independent": independent,
         "skills": review_skills,
         "plan_hash": service.dry_check.content_hash(protocol),
+        "causes": causes,
+        "finished": finished,
     }

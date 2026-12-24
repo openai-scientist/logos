@@ -7,12 +7,12 @@ from pydantic import SecretStr
 from sqlalchemy import select
 
 from management.audit.models import AuditEvent
-from management.core.errors import APIError
+from management.configuration.agent_models import opened
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.infra.secret_box import SecretBox
-from management.research.model_profiles import load_models
 from management.research.models import CredentialVersion
 from tests.helpers.identity import login, mutation_headers
+from tests.helpers.projects import code
 
 MODELS = "/api/v1/admin/models"
 
@@ -28,6 +28,7 @@ async def admin_session(harness, client):
 def model_payload(model="draft", key="model-secret"):
     return dict(
         provider="openai_compatible",
+        base_url="https://p.example/v1",
         model=model,
         api_key=key,
     )
@@ -43,7 +44,6 @@ async def test_non_admin_forbidden(harness):
 async def test_embedding_providers_keep_their_own_keys(harness):
     from management.papers.client import embedding_preference, provider_key
     from management.papers.models import PaperIndex
-    from management.research.model_profiles import load_integrations
 
     tested = []
 
@@ -113,7 +113,7 @@ async def test_embedding_providers_keep_their_own_keys(harness):
         info = (await client.get(url)).json()["data"]
         assert (info["provider"], info["model"]) == ("openai", "text-embedding-3-small")
         assert {p["id"] for p in info["providers"] if p["key_configured"]} == {"openai"}
-        # The embedding-only key stays out of the integrations and the research runs.
+        # The embedding-only key stays out of the integrations.
         assert (await client.get("/api/v1/admin/integrations")).json()["data"] == []
         hidden = await client.put(
             "/api/v1/admin/integrations/embedding_openai", json={"value": "x"}, headers=headers
@@ -126,7 +126,6 @@ async def test_embedding_providers_keep_their_own_keys(harness):
         async with harness.factory() as db:
             assert (await embedding_preference(db))[1] == 1
             assert await provider_key(db, box, "openai") == "sk-key"
-            assert set(await load_integrations(db, box)) == {"huggingface"}
 
         for token in ({}, {"X-Papers-Token": "wrong"}):
             assert (await client.get(internal, headers=token)).status_code == 401
@@ -162,8 +161,7 @@ async def test_put_and_get_hides_key_and_secret_not_in_audit(harness):
     async with harness.factory() as db:
         sealed = list((await db.scalars(select(CredentialVersion))).all())
         assert sealed and all("model-secret" not in row.ciphertext for row in sealed)
-        models = await load_models(db, harness.app.state.secret_box)
-        assert models.stage.api_key.get_secret_value() == "model-secret"
+        assert (await opened(db, harness.app.state.secret_box, "stage"))[1] == "model-secret"
         audit = list((await db.scalars(select(AuditEvent))).all())
         assert "model-secret" not in json.dumps([a.details for a in audit])
 
@@ -173,12 +171,11 @@ async def test_key_sealed_under_another_secret_key_names_the_model(harness):
         session = await admin_session(harness, client)
         headers = mutation_headers(session["csrf_token"])
         await client.put(MODELS + "/stage", json=model_payload(), headers=headers)
-        await client.put(MODELS + "/review", json=model_payload("review"), headers=headers)
+        other = harness.app.state.secret_box = SecretBox(Fernet.generate_key().decode())
+        tested = await client.post(MODELS + "/stage/test", headers=headers)
+    assert code(tested) == (409, "MODEL_KEY_UNREADABLE")
     async with harness.factory() as db:
-        with pytest.raises(APIError) as caught:
-            await load_models(db, SecretBox(Fernet.generate_key().decode()))
-    assert caught.value.status_code == 409
-    assert caught.value.code == "MODEL_KEY_UNREADABLE"
+        assert await opened(db, other, "stage") is None
 
 
 @pytest.fixture
@@ -229,23 +226,20 @@ async def test_a_new_key_supersedes_the_old_and_a_revoked_key_starts_nothing(har
         history = (await client.get(MODELS + "/stage/credentials")).json()["data"]
         assert [(v["version"], v["state"]) for v in history] == [(2, "active"), (1, "superseded")]
         async with harness.factory() as db:
-            models = await load_models(db, harness.app.state.secret_box)
-            assert models.stage.api_key.get_secret_value() == "model-secret-2"
+            assert (await opened(db, harness.app.state.secret_box, "stage"))[1] == "model-secret-2"
 
         revoked = await client.post(MODELS + "/stage/credentials/revoke", headers=headers)
         assert revoked.json()["data"]["state"] == "revoked"
         assert "model-secret" not in revoked.text
         assert (await client.get(MODELS)).json()["data"]["stage"]["has_api_key"] is False
+        tested = await client.post(MODELS + "/stage/test", headers=headers)
+        assert code(tested) == (409, "CREDENTIAL_UNAVAILABLE")
+        assert tested.json()["error"]["reason"] == "CREDENTIAL_REVOKED"
     async with harness.factory() as db:
-        with pytest.raises(APIError) as refused:
-            await load_models(db, harness.app.state.secret_box)
-        assert (refused.value.code, refused.value.reason) == (
-            "CREDENTIAL_UNAVAILABLE",
-            "M09.CREDENTIAL_REVOKED",
-        )
+        assert await opened(db, harness.app.state.secret_box, "stage") is None
 
 
-async def test_the_explore_role_is_set_tested_and_read_apart_from_the_research_models(
+async def test_the_explore_role_is_set_tested_and_read_apart_from_the_agents_models(
     harness, provider
 ):
     async with harness.client() as client:
@@ -255,7 +249,7 @@ async def test_the_explore_role_is_set_tested_and_read_apart_from_the_research_m
         assert before["explore"] is None and before["stage"] is None
         put = await client.put(
             MODELS + "/explore",
-            json={**model_payload("draft", "explore-secret"), "base_url": "https://p.example/v1"},
+            json=model_payload("draft", "explore-secret"),
             headers=headers,
         )
         assert put.status_code == 200, put.text
@@ -269,11 +263,6 @@ async def test_the_explore_role_is_set_tested_and_read_apart_from_the_research_m
         assert seen[-1].headers["authorization"] == "Bearer explore-secret"
         history = (await client.get(MODELS + "/explore/credentials")).json()["data"]
         assert [(v["version"], v["state"]) for v in history] == [(1, "active")]
-    async with harness.factory() as db:
-        # research runs still need stage and review; explore is not one of them
-        with pytest.raises(APIError) as caught:
-            await load_models(db, harness.app.state.secret_box)
-    assert caught.value.code == "MODELS_NOT_CONFIGURED"
 
 
 async def test_a_new_embedding_model_queues_documents_indexed_with_another(harness):

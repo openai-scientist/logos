@@ -29,7 +29,7 @@ def test_a_tool_cannot_take_the_runtimes_own_why():
     import pytest
     from agents.testing import ScriptedModel
 
-    from logos_agent import CellDisclosure, MemoryRecord, Mode, Result, Runtime, tool
+    from logos_agent import CellDisclosure, MemoryRecord, Result, Runtime, tool
 
     @tool(reads_outcome=False, changes_data=False, decision=False)
     async def score(on: str, why: str) -> Result:
@@ -38,4 +38,4 @@ def test_a_tool_cannot_take_the_runtimes_own_why():
 
     with pytest.raises(ValueError, match="'why' is the runtime's"):
         Runtime(model=ScriptedModel([]), tools=[score], instructions="x", record=MemoryRecord(),
-                disclosure=CellDisclosure(), mode=Mode.TOGETHER)  # fmt: skip
+                disclosure=CellDisclosure())  # fmt: skip

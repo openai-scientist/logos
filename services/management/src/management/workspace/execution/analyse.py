@@ -34,6 +34,7 @@ in the record; the package never holds it."""
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from pathlib import Path
@@ -42,16 +43,22 @@ from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
 from logos_design import check
+from logos_design.runfn import NO_PREPROCESSING
 from logos_execution.forks import variants
+from logos_execution.independent import compare, platform_numbers, reported_numbers
 from logos_execution.plan import run_plan
+from logos_execution.results import GUESS
 
 from management.core.errors import APIError
+from management.workspace import plain
 from management.workspace.data.jobs import min_cell_of
 from management.workspace.execution import service
 from management.workspace.exposure import OPEN, STRICT, scope_of
 from management.workspace.models import Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 from management.workspace.sandbox import disclosure
+
+logger = logging.getLogger("management.workspace.execution")
 
 MAX_ITEMS = 50
 MAX_TABLES, MAX_ROWS, MAX_COLUMNS, CELL_CHARS = 8, 100, 12, 80
@@ -60,12 +67,61 @@ MAX_TABLES, MAX_ROWS, MAX_COLUMNS, CELL_CHARS = 8, 100, 12, 80
 SEALED_LOOKS = 5
 OUTPUT_CHARS = 6000
 NO_RESULT = "the code saved no result: it only looked"
+NO_SANDBOX = "no sandbox is available: start Docker with the data stage's image"
 #: What runs the assistant's code: the names it finds ready, so it writes the analysis only.
+#: the start of a line the prelude writes to stderr each time the code reads the runs' results
+RESULTS_READ = "logos:results_read "
+
 PRELUDE = """
+import io
 import json
+import os
+import sys
 import numpy as np
 import pandas as pd
 import runfn
+
+# the runs' results reach the code only through folds(): their predictions and the harness that
+# makes them again are held here, off the disk, and each read is marked as it happens, on the
+# stderr this process started with
+_marks = sys.stderr
+
+
+def _results_read(what):
+    _marks.write(chr(10) + RESULTS_READ + json.dumps(what) + chr(10))
+    _marks.flush()
+
+
+# the locked model fitted by the code itself, through runfn.build: marked as it happens. Not a
+# read of the runs' results, but it may give their own numbers again: a finding for the person
+_build = runfn.build
+
+
+def _locked_build(*args, **kwargs):
+    _results_read({"fitted": str(args[0] if args else kwargs.get("config_id"))})
+    return _build(*args, **kwargs)
+
+
+runfn.build = _locked_build
+
+
+def _stderr_file():
+    try:
+        found = os.fstat(_marks.fileno())
+        return [found.st_dev, found.st_ino]
+    except (OSError, ValueError):
+        return None
+
+
+# what the prelude checks when the code ends: its marks still go where they went at the start
+_kept = (_results_read, _marks, _locked_build, _stderr_file())
+
+
+_held = {}
+for _name in [n for n in os.listdir(".") if n.startswith("pred_") or n == "harness.py"]:
+    with open(_name, "rb") as _handle:
+        _held[_name] = _handle.read()
+    os.remove(_name)
 
 plan = json.load(open("plan.json"))
 table = pd.read_parquet("table.parquet")
@@ -93,7 +149,7 @@ def predictions(config, seed=None, without=()):
     target = y.iloc[:n][seen]
     if plan.get("kind") == "binary":
         target = target.astype(int)
-    model = runfn.build(config, plan["seed_base"] if seed is None else seed)
+    model = _build(config, plan["seed_base"] if seed is None else seed)
     model.fit(x.iloc[:n][seen], target)
     rest = x.iloc[n:]
     p = model.predict_proba(rest)[:, 1] if hasattr(model, "predict_proba") else model.predict(rest)
@@ -107,16 +163,18 @@ def folds(config):
     known = [c["id"] for c in plan.get("configs") or []]
     if config not in known:
         raise ValueError(f"no configuration {config}: one of {known}")
-    import os
-    if config not in _folds and os.path.exists(f"pred_{config}.parquet"):
-        _folds[config] = pd.read_parquet(f"pred_{config}.parquet")
+    _results_read({"folds": config})
+    if config not in _folds and f"pred_{config}.parquet" in _held:
+        _folds[config] = pd.read_parquet(io.BytesIO(_held[f"pred_{config}.parquet"]))
     if config not in _folds:
         import shutil
         import subprocess
         import sys
         os.makedirs("run", exist_ok=True)
-        for name in ("harness.py", "runfn.py", "table.parquet"):
+        for name in ("runfn.py", "table.parquet"):
             shutil.copy(name, os.path.join("run", name))
+        with open(os.path.join("run", "harness.py"), "wb") as handle:
+            handle.write(_held["harness.py"])
         # this configuration alone: the splits and seeds do not depend on the others
         only = {**plan, "configs": [c for c in plan["configs"] if c["id"] == config]}
         with open(os.path.join("run", "plan.json"), "w") as handle:
@@ -127,8 +185,10 @@ def folds(config):
             raise RuntimeError("the platform's harness stopped: " + done.stderr[-400:])
         path = os.path.join("run", f"pred_{config}.parquet")
         if not os.path.exists(path):
+            shutil.rmtree("run", ignore_errors=True)
             raise RuntimeError(f"the run made no prediction with {config}")
         _folds[config] = pd.read_parquet(path)
+        shutil.rmtree("run", ignore_errors=True)  # what the harness wrote stays off the disk
     got = _folds[config]
     at = table.index[got["row"].to_numpy()]
     truth = None if y is None else y.loc[at].to_numpy()
@@ -201,8 +261,15 @@ def save(items=(), notes="", tables=()):
 names = {"np": np, "pd": pd, "json": json, "plan": plan, "table": table, "y": y, "runfn": runfn,
          "predictions": predictions, "folds": folds, "units": units, "interval": interval,
          "save": save, "__name__": "__main__"}
-exec(compile(open("analysis.py", encoding="utf-8").read(), "analysis.py", "exec"), names)
-"""
+try:
+    exec(compile(open("analysis.py", encoding="utf-8").read(), "analysis.py", "exec"), names)
+finally:
+    # the end of the code, marked with whether the prelude's marks were left as they were: a
+    # code that ends the process or takes the stderr leaves no such mark
+    _intact = (globals().get("_results_read") is _kept[0] and globals().get("_marks") is _kept[1]
+               and runfn.build is _kept[2] and _stderr_file() == _kept[3])
+    _kept[0]({"prelude": "finished", "intact": bool(_intact)})
+""".replace("RESULTS_READ", repr(RESULTS_READ))
 TIMEOUT_SECONDS = 600
 #: the exit code of a process the kernel killed (128 + SIGKILL)
 KILLED = 137
@@ -277,8 +344,15 @@ def _checked(
         raise ValueError("result.json must hold {'items': [...], 'notes': '...'}")
     items = raw["items"]
     tables = _tables(raw.get("tables") or [], min_cell, words)
-    if len(items) > MAX_ITEMS or not (items or tables):
-        raise ValueError(f"save at least one item or table, and at most {MAX_ITEMS} items")
+    said = str(raw.get("notes") or "")[:2000]
+    notes = said if said in code else ""
+    if said and not (items or tables or notes):
+        raise ValueError(
+            "the notes hold values the code filled in, and notes are fixed words of the code: "
+            "save each number as an item (label, n, estimate)"
+        )
+    if len(items) > MAX_ITEMS or not (items or tables or notes):
+        raise ValueError(f"save an item, a table or notes, and at most {MAX_ITEMS} items")
     out = []
     for item in items:
         if not isinstance(item, dict):
@@ -309,8 +383,7 @@ def _checked(
         if "low" in numbers and not numbers["low"] < numbers["high"]:
             raise ValueError("low and high are a computed interval: leave both out without one")
         out.append({"label": label, "n": n, **numbers})
-    notes = str(raw.get("notes") or "")[:2000]
-    found = {"items": out, "notes": notes if notes in code else ""}
+    found = {"items": out, "notes": notes}
     if drawn := _drawn(raw.get("intervals")):
         found["intervals"] = drawn
     return {**found, "tables": tables} if tables else found
@@ -335,8 +408,10 @@ async def _run_once(
     min_cell: int,
     scope: str = STRICT,
     columns: list[str] | None = None,
-) -> tuple[Any, Any]:
-    """What the code wrote to result.json, or in words why there is none; and what it printed."""
+) -> tuple[Any, Any, list[Any], int | None]:
+    """What the code wrote to result.json, or in words why there is none; what it printed; what
+    of the runs' results it read (the prelude's marks, taken out of what it printed); and the
+    code's exit code (None: it did not run)."""
     from agents.sandbox import Manifest
     from agents.sandbox.entries import File
 
@@ -344,7 +419,7 @@ async def _run_once(
 
     found = client_and_options(app_state)
     if found is None:
-        return "no sandbox is available: start Docker with the data stage's image", None
+        return NO_SANDBOX, None, [], None
     client, options = found
     session = await client.create(
         manifest=Manifest(entries={k: File(content=v) for k, v in files.items()}), options=options
@@ -352,32 +427,11 @@ async def _run_once(
     try:
         async with session:
             done = await session.exec("python3 prelude.py", timeout=TIMEOUT_SECONDS)
+            stderr, read = marks(done.stderr.decode("utf-8", "replace"))
             printed = _printed(
-                done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace"),
-                scope, columns or [], min_cell,
+                done.stdout.decode("utf-8", "replace"), stderr, scope, columns or [], min_cell,
             )  # fmt: skip
-            if done.exit_code == KILLED:
-                return "the code was killed: it ran out of the sandbox's memory", printed
-            if done.exit_code != 0:
-                # the last line names the error; its message may quote data, so only its type
-                # and the line of analysis.py it was raised on
-                lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
-                name = (lines[-1] if lines else "").split(":", 1)[0].strip()
-                name = name.rsplit(".", 1)[-1]
-                at = [
-                    x.split("line ", 1)[1].split(",", 1)[0]
-                    for x in lines
-                    if x.strip().startswith("File ") and 'analysis.py", line ' in x
-                ]
-                where = f" at line {at[-1]}" if at and at[-1].isdigit() else ""
-                name = name if name.isidentifier() else "error"
-                return f"the code stopped ({name}{where})", printed
-            try:
-                return json.loads((await session.read(Path("result.json"))).read()), printed
-            except ValueError:
-                return "the result.json the code wrote is not JSON", printed
-            except Exception:  # noqa: BLE001 - no file: said, not raised
-                return NO_RESULT, printed
+            return (await _outcome(session, done, stderr)), printed, read, done.exit_code
     finally:
         try:
             await client.delete(session)
@@ -385,18 +439,231 @@ async def _run_once(
             pass
 
 
+def _is_read(mark: Any) -> bool:
+    return isinstance(mark, dict) and "folds" in mark
+
+
+def watch(runs: list[list[Any]], *, ran: bool = True) -> dict[str, Any]:
+    """What the prelude saw beside the reads of the runs' results, over the runs of one analysis:
+    the configurations whose locked model the code fitted itself (``runfn.build``), whether the
+    prelude reached the end of the code with its marks as they were, and the findings this
+    makes. A code that fits the locked model may give the runs' own numbers again; a prelude
+    that did not finish, or whose marks were changed, may have missed a read. Each is said, for
+    the person to judge: none refuses the analysis."""
+    fitted = sorted({str(m["fitted"]) for one in runs for m in one
+                     if isinstance(m, dict) and "fitted" in m})  # fmt: skip
+    ends = [[m for m in one if isinstance(m, dict) and m.get("prelude") == "finished"]
+            for one in runs]  # fmt: skip
+    finished = all(ends) if ran and runs else None
+    intact = None if not finished else all(m.get("intact") is True for e in ends for m in e)
+    findings = []
+    broken = [m["unreadable"] for one in runs for m in one
+              if isinstance(m, dict) and "unreadable" in m]  # fmt: skip
+    if broken:
+        findings.append(
+            f"{len(broken)} mark(s) of the prelude could not be read (the code wrote into or "
+            f"beside them: {broken[0]!r}): what it marked read may be incomplete"
+        )  # fmt: skip
+    if fitted:
+        findings.append(
+            f"the code fitted the locked model itself (runfn.build: {', '.join(fitted)}), not "
+            "through folds(): it may give the runs' own numbers again, so it may have seen a "
+            "result the record does not mark as seen; whether it did is for the person to judge"
+        )  # fmt: skip
+    if finished is False:
+        findings.append(
+            "the prelude did not reach the end of the code (the code ended the process, or was "
+            "stopped, or took the stderr its marks go to): what it marked read may be incomplete"
+        )  # fmt: skip
+    elif intact is False:
+        findings.append(
+            "the code changed the prelude's marks (its marking function, its stderr or "
+            "runfn.build): what it marked read may be incomplete"
+        )  # fmt: skip
+    return {"locked_model_fitted": fitted,
+            "prelude": None if finished is None else {"finished": finished, "intact": intact},
+            "findings": findings}  # fmt: skip
+
+
+def marks(stderr: str) -> tuple[str, list[Any]]:
+    """What the code printed to stderr, and what of the runs' results the prelude marked read."""
+    # the prelude starts each mark on a line of its own, whatever the code printed before it
+    mark = re.compile(r"\n" + re.escape(RESULTS_READ) + r"(.*)\r?\n")
+    return mark.sub("", stderr), [_mark(x) for x in mark.findall(stderr)]
+
+
+def _mark(text: str) -> Any:
+    """One mark of the prelude; one that does not read (the code wrote in the middle of it, or
+    wrote a line of its own that looks like one) is kept as unreadable, a finding of ``watch``."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):  # a line nested too deep is no mark either
+        return {"unreadable": text[:200]}
+
+
+async def _outcome(session, done, stderr: str) -> Any:
+    """What the code left: its result.json, or in words why there is none."""
+    if done.exit_code == KILLED:
+        return "the code was killed: it ran out of the sandbox's memory"
+    if done.exit_code != 0:
+        # the last line names the error; its message may quote data, so only its type
+        # and the line of analysis.py it was raised on
+        lines = stderr.strip().splitlines()
+        name = (lines[-1] if lines else "").split(":", 1)[0].strip()
+        name = name.rsplit(".", 1)[-1]
+        at = [
+            x.split("line ", 1)[1].split(",", 1)[0]
+            for x in lines
+            if x.strip().startswith("File ") and 'analysis.py", line ' in x
+        ]
+        where = f" at line {at[-1]}" if at and at[-1].isdigit() else ""
+        name = name if name.isidentifier() else "error"
+        return f"the code stopped ({name}{where})"
+    try:
+        return json.loads((await session.read(Path("result.json"))).read())
+    except ValueError:
+        return "the result.json the code wrote is not JSON"
+    except Exception:  # noqa: BLE001 - no file: said, not raised
+        return NO_RESULT
+
+
 def sealed_looks_left(state: service.State, design: str) -> int:
     """How many more times the sealed rows may be looked at beside the plan: a look is an
-    analysis no locked fork asked for that showed something, saved or printed."""
-    seen = [
+    analysis that showed something, saved or printed, also when its code then stopped. The first
+    one of each locked fork is the plan's own."""
+    shown = [
         a
         for a in state.analyses
         if a["design"] == design
         and a["part"] == "sealed"
-        and not a.get("fork")
-        and (a.get("result") or a.get("failure") == NO_RESULT)
+        and (a.get("result") or a.get("output") or a.get("failure") == NO_RESULT)
     ]
-    return max(0, SEALED_LOOKS - len(seen))
+    planned = {a["fork"] for a in shown if a.get("fork")}
+    return max(0, SEALED_LOOKS - (len(shown) - len(planned)))
+
+
+def reads_the_runs(code: str) -> bool:
+    """Whether the code names ``folds(config)``: a check before it runs, so the record says so
+    even when the code fails before the call. What it reads at run time is the prelude's marks
+    (``RESULTS_READ``): ``folds`` under any name, through getattr or the namespace, is marked
+    when called, and the runs' predictions and harness are held off the disk, so there is no file
+    of theirs to open. Beside the reads (``watch``): a fit of the locked model through
+    ``runfn.build`` is marked as it happens, and the prelude marks the end of the code with
+    whether its marks were left as they were (its marking function, its stderr, ``runfn.build``);
+    a missing or changed end is a finding. What no mark can catch, code that fits the same model
+    without ``runfn.build`` (from ``plan.json``) or that deceives the prelude (it runs in the same
+    process, so it can silence a mark and write its end as if nothing happened), the platform's
+    own check catches from outside (``independent_check``) when the analysis reports the runs'
+    numbers."""
+    return re.search(r"\bfolds\s*\(", code) is not None
+
+
+#: why the check waits: the numbers it compares with are the frozen run's
+PENDING = (
+    "the locked run of these rows has frozen no result yet: the platform compares when it does"
+)
+
+
+def independent_check(analysis: dict[str, Any], frozen: dict[str, Any] | None) -> dict[str, Any]:
+    """The platform's own check of what an analysis reported, made outside its process: its
+    numbers set beside the locked plan's own scoring of the same rows, the frozen run's
+    (``logos_execution.independent``). It reuses the run, so it fits nothing again: what it
+    costs is a comparison of numbers, a few milliseconds, 0.03 s for the largest report (9,600
+    table cells against 1,000 numbers of the run), off the event loop. ``status``: ``found`` (the
+    analysis reported the runs' numbers, past chance), ``not_found``, ``pending`` (no frozen run
+    yet: compared when it lands) or ``not_run`` (``why`` says why). ``unmarked``: found though
+    the prelude marked no read of the runs' results, so the record counts the analysis as
+    having seen them. The numbers of record stay the frozen run's (``of_record``), never the
+    analysis's."""
+    marked = bool(analysis.get("results_read"))
+    if frozen is None or "result" not in frozen:
+        return {"status": "pending", "why": PENDING, "marked": marked, "unmarked": False}
+    of_record = {
+        "record_seq": frozen.get("seq"),
+        "result_sha256": frozen.get("result_sha256"),
+        "plan_sha256": frozen.get("plan_sha256"),
+        "scored_by": "the platform's harness and scorer, in a sandbox the analysis never ran in",
+    }
+    base = {"marked": marked, "unmarked": False, "of_record": of_record}
+    if (frozen.get("data") or {}).get("table_sha256") != (analysis.get("data") or {}).get(
+        "table_sha256"
+    ):
+        why = "the frozen run read other rows than the analysis: nothing to compare"
+        return {**base, "status": "not_run", "why": why}
+    reported = reported_numbers(analysis.get("result"), analysis.get("output"))
+    if not reported:
+        return {**base, "status": "not_run", "why": "the analysis reported no number to compare"}
+    # the configurations that learn nothing score from the outcome alone: never compared
+    skip = {GUESS} | {
+        c["id"] for c in (frozen.get("plan") or {}).get("configs") or []
+        if c.get("model") in NO_PREPROCESSING
+    }  # fmt: skip
+    folds = (frozen.get("shown") or {}).get("folds") or {}
+    found = compare(reported, platform_numbers(frozen["result"], folds, skip))
+    return {**base, **found, "status": "found" if found["found"] else "not_found",
+            "unmarked": bool(found["found"] and not marked)}  # fmt: skip
+
+
+def check_finding(check: dict[str, Any]) -> list[str]:
+    """What the check says for the person, when the analysis gave the runs' numbers unmarked."""
+    if not check.get("unmarked"):
+        return []
+    first = check["matches"][0]
+    return [
+        f"the analysis reported {check['matched']} number(s) the locked runs scored too (e.g. "
+        f"{first['reported']} = {first['value']:.6g}, the runs' {first['platform']}), more than "
+        f"chance gives (p = {check['p_value']:.2g}), though no read of the runs' results was "
+        "marked: the platform counts it as having seen them. The numbers of record are the "
+        f"frozen run's (record #{check['of_record']['record_seq']})"
+    ]
+
+
+async def check_pending(
+    app_state, workspace_id: UUID, design: str | None = None, part: str | None = None
+) -> int:
+    """Compare the analyses (of ``design`` on ``part``, or every one) that waited for their
+    frozen run, once it is there: called by the run as it ends (in its background task), by an
+    analysis right after it is recorded, and before the family is read or packaged, so none is
+    left pending. The comparison runs before the lock; each result is written under it, only for
+    an analysis still pending then, so two callers never write it twice. How many it wrote."""
+    async with study_reads(app_state, workspace_id) as db:
+        workspace = await db.get(Workspace, workspace_id)
+        state = await service.state_of(db, workspace)
+    if state.family is None:
+        return 0
+    todo = [
+        (a, state.done[(a["design"], a["part"])])
+        for a in state.analyses
+        if _pending(a) and (design is None or (a["design"], a["part"]) == (design, part))
+        and "result" in state.done.get((a["design"], a["part"]), {})
+    ]  # fmt: skip
+    checks = {a["seq"]: await run_in_threadpool(independent_check, a, frozen) for a, frozen in todo}
+    if not checks:
+        return 0
+    written = 0
+    async with study_writes(app_state, workspace_id) as db:
+        held = await db.get(Workspace, workspace_id, with_for_update=True, populate_existing=True)
+        now = await service.state_of(db, held)
+        still = {a["seq"]: a for a in now.analyses if _pending(a)}
+        for seq, check in checks.items():
+            if seq not in still:
+                continue
+            a = still[seq]
+            await append_record(
+                db, workspace_id, kind=service.CHECKED, actor_kind="platform",
+                actor_user_id=None, actor_label="execution",
+                payload={"family": now.family.ref, "design": a["design"], "part": a["part"],
+                         "analysis": seq, "independent_check": check,
+                         "findings": check_finding(check),
+                         "summary": "The platform checked an analysis against the "
+                         f"frozen run: {check['status']}."},
+            )  # fmt: skip
+            written += 1
+    return written
+
+
+def _pending(analysis: dict[str, Any]) -> bool:
+    return (analysis.get("independent_check") or {}).get("status") == "pending"
 
 
 async def analyse(
@@ -441,7 +708,11 @@ async def analyse(
             "go on with the development rows",
         )  # fmt: skip
     if answers and answers not in state.points():
-        raise APIError(404, "NOT_FOUND", f"No point {answers} in a review of this work")
+        named = ", ".join(state.points()) or "none yet"
+        raise APIError(
+            404, "NOT_FOUND",
+            f"No point {answers} in a review of this work: name one point, of {named}",
+        )  # fmt: skip
     protocol = f.protocols[design]
     member = f.member(design)
     if fork and fork not in {x.id for x in protocol.forks if x.kept}:
@@ -451,8 +722,14 @@ async def analyse(
         raise APIError(409, "FORK_IS_THE_MAIN", f"{fork} is not run: {variant.why}")
     if variant is not None and variant.kind != "agent":
         raise APIError(
-            409, "FORK_IS_CODES", f"the platform carries out {fork} itself: read it in the reading"
+            409, "FORK_IS_CODES", f"the platform carries out {fork} itself: read its result with "
+            "execution_overview (forks) once it ran, or leave fork empty to explore beside it"
         )  # fmt: skip
+    precheck = reads_the_runs(code)
+    if precheck:
+        # the out-of-fold predictions of the runs are their result: reading them is seeing it
+        await service.results_seen(app_state, workspace.id, state, "execution_analyse",
+                                   Actor("agent", user_id, actor_label))  # fmt: skip
     whole, development = await service._rows(
         app_state, protocol, UUID(member["data_workspace_id"]), Actor("user", user_id, "execution")
     )
@@ -460,10 +737,21 @@ async def analyse(
         service._table, protocol, part, whole, development
     )
     plan = run_plan(protocol, part, train_rows=train_rows)  # type: ignore[arg-type]
+    # the run's predictions and the check against it are held by the run's own table; the
+    # assistant looks at these rows with every column the plan could have read beside it
+    beside = [
+        c.name
+        for c in protocol.data.columns
+        if not (c.forbidden or c.measured_after_outcome) and c.name in whole.columns
+    ]
+    seen, _, wide = await run_in_threadpool(
+        service._table, protocol, part, whole, development, beside
+    )
+    read = {**read, "columns": wide["columns"]}
     files = {
         "prelude.py": PRELUDE.encode("utf-8"),
         "analysis.py": code.encode("utf-8"),
-        "table.parquet": table,
+        "table.parquet": seen,
         "plan.json": json.dumps(plan).encode("utf-8"),
         "runfn.py": member["run_source"].encode("utf-8"),
         "harness.py": check.sandbox_files()["harness.py"],
@@ -476,21 +764,39 @@ async def analyse(
         scope = STRICT if source is None else await scope_of(db, source)
         min_cell = await min_cell_of(app_state, db, UUID(member["data_workspace_id"]))
     columns = [str(c) for c in read.get("columns") or []]
-    first, printed = await _run_once(app_state, files, min_cell, scope, columns)
-    second = (await _run_once(app_state, files, min_cell))[0] if isinstance(first, dict) else None
+    first, printed, marked, exit_code = await _run_once(app_state, files, min_cell, scope, columns)
+    runs_marked = [marked]
+    second = None
+    if isinstance(first, dict):
+        second, _, again, _ = await _run_once(app_state, files, min_cell)
+        runs_marked.append(again)
+    read_runs = []
+    for one in runs_marked:
+        read_runs += [x for x in one if _is_read(x) and x not in read_runs]
+    watched = watch(runs_marked, ran=not (isinstance(first, str) and first.startswith(NO_SANDBOX)))
+    if read_runs and not precheck:
+        # read at run time, whatever the code calls it: recorded before the analysis, so the
+        # analysis itself counts as after the results were seen
+        await service.results_seen(app_state, workspace.id, state, "execution_analyse",
+                                   Actor("agent", user_id, actor_label))  # fmt: skip
     words = None
     if scope != OPEN:
         # a single digit numbers a group; a longer number could be a value
         words = frozenset(re.findall(r"\w+", " ".join([code, *columns, *"0123456789"])))
     failure = None
     result = None
+    # how the analysis stopped, when it did: the code broke or saved nothing (``error``), or a
+    # rule of the platform held its result back (``refusal``)
+    stopped_by = None
     if isinstance(first, str):
         failure = first
+        stopped_by = "unavailable" if first.startswith(NO_SANDBOX) else "error"
     else:
         try:
             result = _checked(first, min_cell, code=code, words=words)
         except ValueError as error:
             failure = str(error)
+            stopped_by = "refusal"
     reproduced = None
     if result is not None:
         try:
@@ -499,6 +805,19 @@ async def analyse(
             )
         except ValueError:
             reproduced = False
+    # the platform's own check, outside the code's process: did the analysis report the runs'
+    # numbers? Against the frozen run of these rows, read again now that the code has run
+    async with study_reads(app_state, workspace.id) as db:
+        now = await service.state_of(db, workspace)
+    platform = await run_in_threadpool(
+        independent_check,
+        {"result": result, "output": printed, "data": read, "results_read": read_runs},
+        now.done.get((design, part)),
+    )
+    if platform["unmarked"] and not (read_runs or precheck):
+        await service.results_seen(app_state, workspace.id, state, "execution_check",
+                                   Actor("platform", None, "execution"))  # fmt: skip
+    watched["findings"] = [*watched["findings"], *check_finding(platform)]
     body = {
         "family": f.ref,
         "design": design,
@@ -509,22 +828,37 @@ async def analyse(
         "purpose": purpose.strip()[:600],
         "code": code,
         "code_sha256": check.sha256(code),
-        "table_sha256": check.sha256(table),
+        "table_sha256": check.sha256(seen),
         "plan_sha256": check.sha256(json.dumps(plan, sort_keys=True)),
         "data": read,
         "result": result,
         "failure": failure,
+        "exit_code": exit_code,
+        "stopped_by": stopped_by,
         # what the code could read, by name: so a failed analysis can be written again
         "columns": columns,
         "output": printed,
+        # what of the runs' results the code read, as the prelude marked it at run time
+        "results_read": read_runs,
+        # what else the prelude saw at run time: the locked model fitted by the code itself, and
+        # whether its marks were left as they were; each a finding, never a refusal
+        **watched,
+        # the platform's own check of the numbers reported, against the frozen run
+        "independent_check": platform,
         "plan_keys": sorted(plan),
         "reproduced": reproduced,
         "level": "exploration",
-        "summary": f"An analysis of {member['member']} on the {part} rows: {purpose[:80]}",
+        "summary": f"An analysis on {plain.PART[part]}: {purpose[:80]}",
     }
     async with study_writes(app_state, workspace.id) as db:
         row = await append_record(
             db, workspace.id, kind=service.ANALYSIS, payload=body, actor_kind="agent",
             actor_user_id=user_id, actor_label=actor_label,
         )  # fmt: skip
+    if platform["status"] == "pending":
+        # the run may have frozen while this was written: the run's own check came too early
+        try:
+            await check_pending(app_state, workspace.id, design, part)
+        except Exception:  # noqa: BLE001 - left pending: the reading and the package check again
+            logger.warning("execution check after analysis %s failed", row.seq, exc_info=True)
     return {**body, "seq": row.seq}

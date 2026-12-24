@@ -1,7 +1,7 @@
 [project]
 name = "management"
 version = "0.1.0"
-description = "Platform API for identity, projects, research inputs, runs, and access control."
+description = "Platform API for identity, projects, data, Workspaces and access control."
 requires-python = ">=3.12"
 dependencies = [
     "alembic>=1.13,<2",
@@ -12,31 +12,24 @@ dependencies = [
     "fastapi>=0.115,<1",
     "google-cloud-bigquery>=3.30,<4",
     "httpx>=0.27,<1",
-    "jsonschema>=4.23,<5",
     # The agent core: a Workspace's agent turns and their integrity rules.
     "logos-agent",
     "logos-analysis",
-    "logos-connectors",
     "logos-contract",
     # The shared data core, and the Dataset Workspace's core on it: checks, seal, cleaning steps,
     # versions, verify, exploration, mining and handoff.
     "logos-data",
     "logos-dataset",
     "logos-question",
-    # The experiment design core: the Protocol, the ED standard and its fill.
+    # The experiment design core: the Protocol, the design standard and its fill.
     "logos-design",
     # The Execution core: runs a locked family as planned, reads it by its rules, packs it.
     "logos-execution",
-    # The same split and table reading as the pipeline, so an exploration reads only its rows.
-    "logos-tables",
-    # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
-    "logos-recompute",
     # The data agent's sandbox: SandboxAgent on Docker (the SDK's docker extra).
     "openai-agents[docker]==0.27.0",
     # Search and metadata of public datasets for the data agent (OpenML, UCI).
     "openml==0.15.1",
     "ucimlrepo==0.0.7",
-    # The client only: the lab-notebook mirror of a run (the server runs in its own image).
     "openpyxl>=3.1,<4",
     "pydantic>=2.6,<3",
     "pydantic-settings>=2.5,<3",
@@ -49,21 +42,17 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0,<3",
     "tzdata>=2025.1; sys_platform == 'win32'",
     "uvicorn[standard]>=0.30,<1",
-    "vl-convert-python>=1.6,<2",
 ]
 
 [tool.uv.sources]
 logos-agent = { workspace = true }
 logos-analysis = { workspace = true }
 logos-contract = { workspace = true }
-logos-connectors = { workspace = true }
 logos-data = { workspace = true }
 logos-dataset = { workspace = true }
 logos-question = { workspace = true }
 logos-design = { workspace = true }
 logos-execution = { workspace = true }
-logos-tables = { workspace = true }
-logos-recompute = { workspace = true }
 
 [build-system]
 requires = ["uv_build>=0.11.8,<0.12.0"]
@@ -77,6 +66,7 @@ module-root = "src"
 dev = [
     "aiosqlite>=0.20,<1",
     "import-linter>=2.1,<3",
+    "jsonschema>=4.23,<5",
     "moto[s3]>=5.1,<6",
     "pytest>=8,<9",
     "pytest-asyncio>=0.24,<2",
@@ -89,10 +79,8 @@ testpaths = ["tests"]
 markers = [
     "unit: no app, no database, no network",
     "integration: the app on SQLite, or fake and real servers",
-    "e2e: flows across features over HTTP or real servers",
     "slow: more than a few seconds each; run before a merge, not on every edit",
     "db: needs a database server (PLATFORM_POSTGRES_TEST_URL, PLATFORM_MYSQL_TEST_URL)",
-    "live: needs an external service or account, skipped unless its environment variable is set",
     "second_loop: the asyncio run of a test that runs on both event loops; quick lanes skip it",
 ]
 
@@ -116,10 +104,12 @@ root_package = "management"
 name = "Feature layering"
 type = "layers"
 layers = [
-    "management.research | management.monitoring | management.workspace",
+    # The model gateway admits the Workspaces' leases.
+    "management.research | management.monitoring",
+    "management.workspace",
     # The Skill Registry: the Workspaces' agents read it.
     "management.skills",
-    "management.datasets | management.runners | management.papers",
+    "management.datasets | management.papers",
     "management.connections",
     "management.projects",
     "management.authority",
@@ -132,9 +122,7 @@ layers = [
 ]
 ignore_imports = [
     "management.** -> management.*.models",
-    "management.** -> management.research.jobs.models",
     "management.** -> management.research.release.models",
-    "management.db.models_registry -> management.research.jobs.models",
 ]
 
 # No module imports a router of another feature, or of its own. `management.main` mounts the
@@ -156,7 +144,6 @@ source_modules = [
     "management.papers",
     "management.projects",
     "management.research",
-    "management.runners",
     "management.skills",
     "management.workspace",
 ]

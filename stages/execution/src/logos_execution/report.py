@@ -72,19 +72,30 @@ def carried(protocol: Protocol) -> list[str]:
         ]
     d = protocol.diagnosis
     if d is not None and d.adequate is False:
-        power = "" if d.power_at_sesoi is None else f" (power at the margin {d.power_at_sesoi:.0%})"
+        power = ""
+        if d.power_at_sesoi is not None:
+            margin = f"{d.power_at_sesoi:.0%}"
+            if d.power_at_sesoi_low is not None:
+                margin = f"{d.power_at_sesoi_low:.0%}–{margin}"
+            power = f" (estimated power at the margin {margin})"
         out.append(
-            f"Before the run, the diagnosis found the design too weak for its margin{power}: "
-            "a confirmation from it rests on few rows. That figure comes from the widest spread "
-            "over folds whose outcome was shuffled, before any result; the power in section 3 "
-            "comes from the spread each estimate showed after the run. They answer different "
-            "questions: the second does not withdraw the first."
+            f"Before the run, the design diagnosis found limited power for the planned effect"
+            f"{power}. {d.note}".rstrip()
         )
     size = protocol.sample_size
     if size is not None and not size.enough:
         out.append(f"Before the run, the sample-size criteria were not met: {size.text}")
     return out
 
+
+#: The five answers (``answer.py``), in the report's words.
+ANSWERS = {
+    "yes": "Yes, what it predicted holds",
+    "more_unclear_size": "On the side it predicted; whether by the size that matters is unclear",
+    "no": "No, the data rule out what it predicted",
+    "inconclusive": "Not settled: the interval still holds both",
+    "not_answerable": "No result answers it",
+}
 
 #: The question each test of a rule answers, in the report's words.
 TESTS = {
@@ -93,6 +104,57 @@ TESTS = {
     "beyond_margin": "beyond the margin",
     "within_margin": "within the margin",
 }
+
+
+def _against(key: str, estimate: float, forks: list[ForkReading]) -> str | None:
+    """The locked analyses beside a result that conclude otherwise, with the furthest number: a
+    reader who stops at the first number must meet it there."""
+    beside = [f for f in forks if f"{f.design}/{f.part}/{f.key}" == key and f.holds is not None]
+    other = [f for f in beside if not f.holds and f.decision is not None]
+    if not other:
+        return None
+    furthest = max(other, key=lambda f: abs(f.decision.estimate - estimate))
+    low, high = furthest.decision.interval
+    return (
+        f"**Do not read this number alone.** {len(other)} of the {len(beside)} analyses planned "
+        f"beside it conclude otherwise; the furthest ({furthest.name}) gives "
+        f"{_number(furthest.decision.estimate)}, 95% interval {_number(low)} to {_number(high)}."
+    )
+
+
+def _answer(a: dict, p: Protocol, forks: list[ForkReading]) -> list[str]:
+    """What a reader came for, first: the claim, its answer, the numbers it rests on and how far to
+    trust it."""
+    claim = (p.question.hypothesis or {}).get("statement") or p.question.text
+    rows = {"sealed": "rows nobody had looked at", "development": "the development rows"}
+    size = a["size_that_matters"]
+    found = [r for r in a["results"] if "estimate" in r]
+    answer = ANSWERS[a["answer"]]
+    if a["answer"] == "no" and size and found and all(
+        max(abs(r["low"]), abs(r["high"])) < size for r in found
+    ):  # fmt: skip
+        # "ruled out" beside an interval above zero reads as a contradiction
+        answer = "No: the difference, if there is one, is smaller than the size that matters"
+    out = [f"**{claim}**", "", f"**{answer}.** Level: {a['level'] or 'none'}."]
+    for r in a["results"]:
+        if "estimate" not in r:
+            continue
+        line = (
+            f"Evidence ({r['key']}): {_number(r['estimate'])}, 95% interval {_number(r['low'])} "
+            f"to {_number(r['high'])}, on {rows.get(a['part'], a['part'])}"
+        )
+        if size:
+            line += f"; the size that matters is {_number(size)}"
+        out += ["", line + "."]
+        if r.get("leans"):
+            leans = "no" if r["leans"] == "no" else "yes"
+            out[-1] += f" The estimate alone leans to {leans}: a lead to go by, not a conclusion."
+        if against := _against(r["key"], r["estimate"], forks):
+            out += ["", against]
+    if a["causes"]:
+        out += ["", "Open because: "
+                + "; ".join(c["code"].replace("_", " ") for c in a["causes"]) + "."]  # fmt: skip
+    return [*out, "", f"_{a['member']}_", ""]
 
 
 def _tests(r: Reading) -> str:
@@ -155,7 +217,7 @@ def _fork_row(f: ForkReading) -> list[str]:
             f"P(worse) {p['worse']:.1%}, P(equivalent) {p['equivalent']:.1%}, "
             f"P(better) {p['better']:.1%}"
         )
-        return [f.member, f.name, f.part, f.item or "", said, f.main or "—", "—"]
+        return [f.member, f.name, f.part, f.item or "", said, f.main_text or f.main or "—", "—"]
     if f.decision is not None:
         d = f.decision
         low, high = d.interval
@@ -163,7 +225,7 @@ def _fork_row(f: ForkReading) -> list[str]:
         holds = "—" if f.holds is None else ("yes" if f.holds else "**no**")
         if f.why:
             holds = f.why
-        return [f.member, f.name, f.part, result, d.text, f.main or "—", holds]
+        return [f.member, f.name, f.part, result, d.text, f.main_text or f.main or "—", holds]
     return [f.member, f.name, f.part, f.why or "", "—", "—", "—"]
 
 
@@ -181,6 +243,8 @@ def render(
     analyses: Iterable[dict] = (),
     arms: Iterable[tuple[str, str, Arm]] = (),
     reporting: Iterable[dict] = (),
+    run_coverage: list[dict] | None = None,
+    answers: Iterable[dict] = (),
 ) -> str:
     """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
     ``conclusions``: the researcher's own conclusion by hypothesis id."""
@@ -194,6 +258,9 @@ def render(
             + ". The results below read the versions named by their hashes.",
             "",
         ]
+    forks = list(forks)
+    for a in answers:
+        out += _answer(a, protocols[a["design"]], forks)
     out += ["## 1. What each stage handed on", ""]
     out.append(
         _table(
@@ -242,6 +309,36 @@ def render(
             "",
         ]
     out += ["## 3. Results, read by the rules", ""]
+    if run_coverage:
+        statuses = {
+            "finished": "Finished",
+            "failed": "Failed",
+            "running": "Running",
+            "interrupted": "Interrupted",
+            "not_run": "Pending",
+        }
+        out += [
+            "### Runs and data coverage",
+            "",
+            "Counts for each part are before any analysis-specific exclusions. "
+            "A dash marks a count missing from the run record.",
+            "",
+            _table(
+                [
+                    "Hypothesis", "Part", "Status", "Rows in this part", "Whole data version",
+                    "Results",
+                ],
+                (
+                    [
+                        row["member"], row["part"], statuses[row["status"]],
+                        *["—" if row[key] is None else f"{row[key]:,}"
+                          for key in ("scope_rows", "version_rows", "result_items")],
+                    ]
+                    for row in run_coverage
+                ),
+            ),
+            "",
+        ]  # fmt: skip
 
     out.append(
         _table(
@@ -332,18 +429,14 @@ def render(
     sensed = [r for r in readings if r.sensitivity is not None]
     if sensed:
         out += [
-            "What each design could have seen if the true difference were the smallest that "
-            "matters (Gelman & Carlin 2014), from the spread of its own estimate and before any "
-            "adjustment: the power to tell a difference of the margin from zero, how often a "
-            "significant estimate would have the wrong sign, and how much it would overstate the "
-            "difference. All three suppose the truth is the margin itself: they do not say that an "
-            "estimate many standard errors beyond it is inflated. A low power and "
-            "a large exaggeration say a significant estimate of this "
-            "design overstates the effect. It is read after the run; the diagnosis before it, on "
-            "folds with the outcome shuffled, is in the protocol. Where a margin says 'a loss "
-            "only', no gain of that size could exist, so its power says nothing of a gain. "
-            "A result over too few independent units to confirm has no row: its spread is "
-            "itself too uncertain to read a power from.",
+            "Sensitivity after the run (Gelman & Carlin 2014) uses the uncertainty of each "
+            "estimate at the unadjusted test threshold. It assumes the true difference equals "
+            "the smallest effect that matters. The table gives the chance of detecting it, "
+            "and among significant estimates, the chance of a wrong sign and the expected "
+            "exaggeration. These quantities describe repeated studies under that assumed effect. "
+            "A margin marked 'a loss only' applies to decreases. Results with too few independent "
+            "units for this calculation are omitted. The planning diagnosis uses the assumptions "
+            "recorded in the locked plan.",
             "",
             _table(
                 ["Hypothesis", "Result", "Rows", "Margin", "Power", "Wrong sign", "Exaggeration"],
@@ -518,6 +611,10 @@ def render(
             for r in last
         ]
         out.append("")
+        given = list(dict.fromkeys(x for r in last for x in r.conditions))
+        if given:
+            out += ["These conclusions hold under these conditions:", ""]
+            out += [*(f"- {x}" for x in given), ""]
     if conclusions:
         for member, text in conclusions.items():
             out += [f"**{member}** (the researcher's own words): {text}", ""]
@@ -556,7 +653,12 @@ def render(
         "used; `plans/` what each run was told to do; `splits.json` which rows of the data "
         "version each run read, so `python rerun.py <clean table>` runs the main runs again and "
         "compares each model's score, each difference by fold and each bootstrap interval; it "
-        "does not run `forks/` (the other analyses' results) or `analyses/` again; "
+        "does not run `forks/` (the other analyses' results) or `analyses/` again. Two numbers "
+        "agree when they differ by at most an absolute plus a relative part of the number: "
+        "1e-5 plus 1e-5 of the value for a score or a difference of scores, 1e-5 plus 1e-4 of "
+        "the value for an interval's width; a random forest moves by about 1e-6 in a fold "
+        "between two runs of one seed, and a number below 1 that moves by 0.0001 is reported as "
+        "different (`TOLERANCE` in `rerun.py` says why); "
         "`seal.json` is the one opening of the sealed rows, with its reason.",
         "",
         "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "

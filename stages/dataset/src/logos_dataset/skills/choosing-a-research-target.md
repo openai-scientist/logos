@@ -28,7 +28,7 @@ researcher find the aim; never make them name an outcome to go on.
 
 - Read the documents first: a target named there ("the output variable", "y", "result",
   "status at the end") is the first candidate, quoted.
-- Ask in plain words, on a card with options: the candidate columns the documents or the
+- Ask on a card with options: the candidate columns the documents or the
   researcher's words point to, "no outcome yet, I want to explore", and Other. Never ask for a
   statistical classification.
 - Never choose the outcome by which column the others relate to most strongly: that picks the

@@ -6,7 +6,7 @@ name, not a screen:
 1. Receive: the family Experimental Design handed on, checked before anything runs: every
    Protocol still has its lock hash, the data version is the one they were locked on.
 2. Run: every design on its development rows, every split; the code checked against the
-   Protocol on the real run as on the dry run (BR-ED-17), the leakage checklist read again.
+   Protocol on the real run as on the dry run, the leakage checklist read again.
 3. Confirm: the sealed rows opened once for the whole family, each design that confirms scored
    on them once (the preregistration of secondary data: Van den Akker et al. 2021). A family with
    nothing to confirm skips it, with why.
@@ -33,7 +33,7 @@ from logos_data.phase_plan import (
     Roles,
     Row,
     check,
-    na,
+    not_applicable,
     passed,
     unknown,
 )
@@ -169,7 +169,7 @@ PLAN = PhasePlan(
                 Exit(
                     "opened_once",
                     "confirmation",
-                    "the sealed rows were not opened before",
+                    "the sealed rows are opened once, for this family",
                     "A seal opened before cannot confirm: the results are leads.",
                     integrity=True,
                 ),
@@ -177,7 +177,8 @@ PLAN = PhasePlan(
                     "confirmed",
                     "confirmation",
                     "every design that confirms was scored on the sealed rows",
-                    "Open the seal, then run the confirmation.",
+                    "The researcher opens the sealed rows; the platform then runs the "
+                    "confirmation itself.",
                     minimum=True,
                 ),
             ),  # fmt: skip
@@ -314,14 +315,16 @@ def _rows(p: Progress) -> dict[str, Row]:
                     if not p.seal_opened
                     else check(
                         not p.seal_opened_before,
-                        "opened once, for this family",
+                        "the researcher has opened them, once, for this family",
                         "the sealed rows had been opened before",
                     )
                 ),
                 "confirmed": check(
                     not missing_seal and p.seal_opened,
                     "every design confirmed",
-                    f"not confirmed yet: {', '.join(missing_seal)}",
+                    ("the sealed rows are open and the platform runs the confirmation; "
+                     if p.seal_opened else "the sealed rows are still closed; ")
+                    + f"not confirmed yet: {', '.join(missing_seal)}",
                 ),
             },  # fmt: skip
             started=p.seal_opened,
@@ -329,8 +332,8 @@ def _rows(p: Progress) -> dict[str, Row]:
     else:
         confirm = Row(
             criteria={
-                "opened_once": na("nothing to confirm"),
-                "confirmed": na("nothing to confirm"),
+                "opened_once": not_applicable("nothing to confirm"),
+                "confirmed": not_applicable("nothing to confirm"),
             },  # fmt: skip
             applicable=False,
             why_not="No design of the family confirms on sealed rows: every result is read at "

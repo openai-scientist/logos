@@ -76,6 +76,7 @@ async def test_activity_is_filtered_by_person_and_action_and_exported_as_csv(
         assert "'=HYPERLINK(1)" in {row[6] for row in rows[1:]}
 
         # Reading and exporting share one rule: the Reviewer has neither.
+        assert code(await reviewer_client.get(url)) == (403, "ROLE_REQUIRED")
         assert code(await reviewer_client.get(f"{url}/export")) == (403, "ROLE_REQUIRED")
         assert code(await reviewer_client.get(f"{url}/actions")) == (403, "ROLE_REQUIRED")
         bad = await manager_client.get(f"{url}/export", params={"from": "2026-01-01T00:00:00"})

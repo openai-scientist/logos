@@ -24,8 +24,8 @@ from tests.integration.db.test_postgres_invariants import postgres_harness  # no
 from tests.integration.workspace.helpers import (
     add_step,
     agent_session,
-    at_phase,
     approve_step,
+    at_phase,
     intake_of,
     phases_url,
     records,
@@ -82,8 +82,15 @@ class PerWorkspace(ScriptedModel):
             new = [a for a in asked if a not in self.approved]
             if new:
                 self.approved.add(new[-1])
-                model.enqueue([function_call("data_approve_feature", {"feature_id": new[-1]},
-                                             call_id=f"approve-{new[-1]}")])
+                model.enqueue(
+                    [
+                        function_call(
+                            "data_approve_feature",
+                            {"feature_id": new[-1]},
+                            call_id=f"approve-{new[-1]}",
+                        )
+                    ]
+                )
             model.enqueue([assistant_message("done")])
         async for event in model.stream_response(system_instructions, input, *args, **kwargs):
             yield event
@@ -146,7 +153,7 @@ async def _job(client, base: str, what: str, **body):
 
 async def _turn(harness, client, s, ws: dict, name: str) -> None:
     s.router.script(name)
-    session = await agent_session(client, s, ws["id"], mode="auto")
+    session = await agent_session(client, s, ws["id"])
     started = await client.post(
         f"{s.base}/{ws['id']}/sessions/{session['id']}/turns",
         json={"text": f"work of {name}"},
@@ -158,8 +165,11 @@ async def _turn(harness, client, s, ws: dict, name: str) -> None:
     async with asyncio.timeout(120):
         while True:
             rows = await records(harness, ws["id"])
-            ended = [r.payload for r in rows
-                     if r.kind == "turn.finished" and r.payload.get("turn_id") == turn_id]  # fmt: skip
+            ended = [
+                r.payload
+                for r in rows
+                if r.kind == "turn.finished" and r.payload.get("turn_id") == turn_id
+            ]
             if ended and ended[-1]["status"] == "waiting_approval":
                 # a proposed feature waits for the researcher in every mode: approve it as the
                 # screen does, and the turn goes on

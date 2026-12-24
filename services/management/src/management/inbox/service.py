@@ -1,9 +1,9 @@
-"""One list of what is waiting for the signed-in user, outside the research runs.
+"""One list of what is waiting for the signed-in user.
 
 Each kind of item has a provider: a function that returns that user's open items of the kind.
-The Platform registers one (project invitations). The run service adds its
-own with `register_inbox_provider`, for example a stage that needs a decision, and the list, its
-count and the page that shows it pick it up without any other change here.
+The Platform registers one (project invitations). Another kind is added with
+`register_inbox_provider`, and the list, its count and the page that shows it pick it up
+without any other change here.
 """
 
 from collections.abc import Awaitable, Callable
@@ -16,6 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
+from management.core.clock import as_utc
 from management.identity.models import User
 from management.projects.models import Project, ProjectMembership
 
@@ -45,10 +46,6 @@ def register_inbox_provider(kind: str, provider: Provider) -> None:
     _PROVIDERS[kind] = provider
 
 
-def inbox_kinds() -> list[str]:
-    return list(_PROVIDERS)
-
-
 async def collect_inbox(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
     """Every open item of every kind, newest first. A provider that fails is skipped, so one
     broken kind does not empty the inbox."""
@@ -60,10 +57,6 @@ async def collect_inbox(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
             continue
     items.sort(key=lambda item: (item.created_at, item.id), reverse=True)
     return items
-
-
-def _aware(moment: datetime) -> datetime:
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 async def _invitations(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
@@ -83,7 +76,7 @@ async def _invitations(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
             InboxItem(
                 kind="project_invitation",
                 id=str(membership.id),
-                created_at=_aware(membership.invite_sent_at or membership.created_at),
+                created_at=as_utc(membership.invite_sent_at or membership.created_at),
                 project_id=str(membership.project_id),
                 project_name=project_name,
                 title=f"Invitation to {project_name}",
@@ -93,7 +86,7 @@ async def _invitations(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
                     "role": membership.role_code,
                     "invited_by": who,
                     "expires_at": expires.isoformat() if expires else None,
-                    "expired": bool(expires and _aware(expires) <= now),
+                    "expired": bool(expires and as_utc(expires) <= now),
                 },
             )
         )

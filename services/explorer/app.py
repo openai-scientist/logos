@@ -278,7 +278,7 @@ def insight(req: InsightRequest) -> dict[str, Any]:
 
 DETAIL_SYSTEM = (
     "Return a JSON object with language, result, method, why, meaning and caveats. "
-    "Use the question's language. Result, why and meaning are Markdown; caveats is a list "
+    "Write in English. Result, why and meaning are Markdown; caveats is a list "
     "of strings. Method is a list of objects with title, detail, formula (string or null), "
     "and code_lines (two line numbers or null). Explain filters, grouping, aggregation and "
     "derived formulas from the code and concepts. Use only numbers present in result rows, "
@@ -462,7 +462,7 @@ def _frame(table: list[dict[str, Any]] | str) -> pd.DataFrame:
 EXPLAIN_SYSTEM = (
     "You explain the result of a data question to a non-technical reader. You are given the "
     "question, the refined goal, the result's columns and its first rows (not the source data). "
-    "Answer in Markdown, in the same language as the question, in this shape: ONE lead sentence "
+    "Answer in Markdown, in English, in this shape: ONE lead sentence "
     "(at most 25 words) that states the main finding, then, only when they add something, at "
     "most 4 short bullets, each on its own line starting with '- ', with the facts that support "
     "it. Never list every row: pick the few that matter (the top, the bottom, a notable gap). "
@@ -474,7 +474,8 @@ EXPLAIN_SYSTEM = (
 
 
 def _passes_through(source: pd.DataFrame, row_count: int, columns: list[str]) -> bool:
-    """The answer is the source table shown again (as many rows, no new column): nothing to explain."""
+    """The answer is the source table shown again (as many rows, no new column): nothing to
+    explain."""
     return (
         row_count > 0
         and row_count == len(source)

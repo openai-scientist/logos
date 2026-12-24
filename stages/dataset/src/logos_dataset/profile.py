@@ -40,6 +40,7 @@ from logos_data.harmonise import numbers_of
 from logos_data.masks import NUMERIC_SHARE, coded_cells, date_format
 from logos_data.objects import Column, Finding, Method
 from logos_data.params import Params, screening_args, screening_table
+from logos_data.row_groups import row_groups
 from logos_data.screening import structure
 from logos_data.unit_icc import intraclass
 from logos_dataset.findings import from_found, make, skipped
@@ -306,14 +307,14 @@ def repeated_configuration(view: View, p: Params, based_on: list[str]) -> list[F
     if len(measured) < 2 or view.raw.empty:
         return []
     codes = _codes(view.typed[measured])
-    distinct_rows = len(np.unique(codes, axis=0))
+    distinct_rows = len(row_groups(codes)[0])
     params = {"repeated_share": p.repeated_share}
     found: list[Finding] = []
     for j, column in enumerate(measured):
         if view.roles[column] not in ("discrete", "categorical", "binary"):
             continue
         rest = np.delete(codes, j, axis=1)
-        _, inverse, sizes = np.unique(rest, axis=0, return_inverse=True, return_counts=True)
+        _, _, sizes = row_groups(rest)
         configurations = len(sizes)
         if configurations >= p.repeated_share * distinct_rows:
             continue
@@ -347,6 +348,12 @@ def _drift(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     return from_found("drift", structure.drift(table), params=params, based_on=based_on)
 
 
+def _fractional(cells: pd.Series) -> bool:
+    """Whether every cell is a number and some have a fraction."""
+    numbers = pd.to_numeric(cells, errors="coerce")
+    return bool(numbers.notna().all() and (numbers % 1 != 0).any())
+
+
 def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
     """Key candidates: columns filled and different on every row, except numbers with a fraction,
     which a measure on a continuous scale is on almost every row and a key never is. Unit
@@ -355,9 +362,8 @@ def _keys_and_units(view: View, based_on: list[str]) -> list[Finding]:
     found: list[Finding] = []
     for name in view.features:
         report = keys.key_report(view.typed, name)
-        numbers = pd.to_numeric(view.typed[name], errors="coerce")
-        fractional = bool(numbers.notna().all() and (numbers % 1 != 0).any())
-        if report["unique"] and report["missing"] == 0 and len(view.raw) > 1 and not fractional:
+        whole = report["unique"] and report["missing"] == 0 and len(view.raw) > 1
+        if whole and not _fractional(view.typed[name]):
             found.append(
                 make(
                     "key_candidates",

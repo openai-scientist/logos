@@ -40,24 +40,23 @@ def test_missing_values_are_counted_and_the_mechanism_is_asked_above_five_percen
     found = _gpa({"missing": {"gpa_cuoi_nam": 0.02, "thu_nhap_gd": 0.12, "nganh": 0.0}})
     m = found.protocol.missing
     assert m is not None and m.largest == 0.12 and m.rows[0].column == "thu_nhap_gd"
-    assert m.primary == "complete_case"  # what the registered method runs
-    assert m.sensitivity and m.limit  # filled values run beside it; the limit is stated
+    assert m.primary == "fill_covariates"  # what the registered method runs
+    assert m.sensitivity and m.limit  # the whole rows run beside it; the limit is stated
     assert any(r.id == "missing_limit" for r in found.protocol.readings)
 
 
 def test_a_few_missing_values_still_say_which_rows_the_result_speaks_for():
-    """Live run v5 (critic): under five percent missing the plan still names its assumption."""
+    """Under five percent missing the plan still names its assumption."""
     found = _gpa({"missing": {"gpa_cuoi_nam": 0.02}})
     m = found.protocol.missing
     assert m is not None and m.primary == "complete_case" and not m.sensitivity
     assert m.limit and "2.0%" in m.limit and "unrelated to the outcome" in m.limit
-    assert "EX-ED-33" not in _codes(found)
 
 
 def test_completely_at_random_needs_no_limit_and_missing_not_at_random_adds_a_tipping_point():
     shares = {"missing": {"thu_nhap_gd": 0.12}}
     mcar = _gpa(shares, missing_mechanism="mcar", missing_reason="A form page was lost at random")
-    assert "EX-ED-33" not in _codes(mcar) and mcar.protocol.missing.limit is None
+    assert mcar.protocol.missing.limit is None
     mnar = _gpa(shares, missing_mechanism="mnar", missing_reason="Low earners skip the question")
     assert any("tipping" in x for x in mnar.protocol.missing.sensitivity)
     assert mnar.protocol.missing.limit
@@ -85,7 +84,7 @@ def test_a_strong_imbalance_on_an_adjusted_column_is_shown_and_qualifies_the_rea
     found = _gpa({"balance": {"thu_nhap_gd": {"smd": 0.31, "a": "4.1 (SD 1)", "b": "3.8 (SD 1)"}}})
     b = found.protocol.balance
     assert b is not None and b.verdict == "severe" and b.rows[0].smd == 0.31
-    assert _codes(found)["EX-ED-34"] is False  # a warning: the adjustment still runs
+    assert _codes(found)["GROUPS_UNBALANCED"] is False  # a warning: the adjustment still runs
     assert any(r.id == "balance_severe" for r in found.protocol.readings)
     small = _gpa({"balance": {"thu_nhap_gd": {"smd": 0.05}, "nganh": {"smd": -0.08}}})
     assert small.protocol.balance.verdict == "balanced"
@@ -147,21 +146,25 @@ def test_more_parameters_need_more_rows_and_too_few_rows_are_named():
 # --- the power band -------------------------------------------------------------------------------
 
 
-def test_the_power_of_a_comparison_of_models_is_a_band():
-    diffs = {"C2": [0.01, -0.02, 0.03, 0.0, -0.01, 0.02]}
-    one = diagnose.from_twin(
-        diffs, folds=5, repeats=5, sesoi=0.02, alpha=0.05, target=0.8, margins=[1.0],
-        comparisons=1, multiplicity="holm",
-    )  # fmt: skip
-    band = diagnose.from_twin(
-        diffs, folds=5, repeats=5, sesoi=0.02, alpha=0.05, target=0.8, margins=[1.0],
-        comparisons=1, multiplicity="holm", inflation=1.5,
-    )  # fmt: skip
-    assert one is not None and band is not None and not one.band
+def test_the_power_of_a_confirmation_is_a_band_read_from_its_rehearsal():
+    common = {"sesoi": 0.02, "alpha": 0.05, "target": 0.8, "margins": [1.0], "comparisons": 2}
+    noise = {"se": {"C2-C1": 0.004, "C3-C2": 0.006}, "rows": 100, "sealed_rows": 200}
+    one = diagnose.from_rehearsal(noise, **common, multiplicity="holm")
+    band = diagnose.from_rehearsal(
+        {**noise, "ordered": True}, **common, multiplicity="holm", inflation=2.0
+    )
+    assert one.se == 0.006 and one.inputs["noisiest"] == "C3-C2" and not one.band
     assert band.power_at_sesoi_low < band.power_at_sesoi == one.power_at_sesoi
     assert [p.margin for p in band.band] == [p.margin for p in band.curve]
-    assert band.adequate == (band.power_at_sesoi_low >= 0.8)
-    assert band.detectable_high > band.detectable
+    assert one.adequate is True and band.adequate is False
+    assert "later in time" in band.note
+    assert diagnose.from_rehearsal({}, **common, multiplicity="holm") is None
+
+
+def test_a_comparison_read_on_the_development_rows_claims_no_power():
+    found = diagnose.from_twin({"C2": [0.01, -0.02, 0.03]}, alpha=0.05)
+    assert found.method == "twin_folds" and "not estimated" in found.note
+    assert found.se is found.power_at_sesoi is found.adequate is None and not found.curve
 
 
 # --- subgroups and tables -------------------------------------------------------------------------
@@ -169,7 +172,7 @@ def test_the_power_of_a_comparison_of_models_is_a_band():
 
 def test_a_subgroup_measured_after_time_zero_is_refused():
     late = _gpa(subgroups=[{"column": "gio_tu_hoc", "reason": "Study hours change the effect"}])
-    assert "EX-ED-36" in _codes(late)
+    assert "SUBGROUP_INVALID" in _codes(late)
 
 
 def test_a_declared_subgroup_is_a_secondary_analysis_with_its_figure_and_table():
@@ -183,7 +186,7 @@ def test_a_declared_subgroup_is_a_secondary_analysis_with_its_figure_and_table()
         ]
     )
     p = found.protocol
-    assert "EX-ED-36" not in _codes(found)
+    assert "SUBGROUP_INVALID" not in _codes(found)
     g = p.subgroups
     assert g is not None and g.subgroups[0].column == "nganh" and len(g.subgroups[0].credible) == 3
     assert any(r.id == "subgroups" for r in p.readings)
@@ -219,7 +222,7 @@ def test_the_estimator_names_the_method_execution_runs():
 
 
 def test_a_crude_threshold_comparison_is_named_as_crude():
-    """Live run v5: with no covariate the plan names the crude difference, not a standardization,
+    """With no covariate the plan names the crude difference, not a standardization,
     and shows every column known before the outcome in both groups."""
     p = _gpa(variables=[]).protocol
     assert not p.adjust_for
@@ -231,7 +234,7 @@ def test_a_crude_threshold_comparison_is_named_as_crude():
 
 
 def test_the_analytic_diagnosis_shows_the_counts_it_came_from():
-    """Live run v5: the power of a comparison is redone from its group sizes and spread."""
+    """The power of a comparison is redone from its group sizes and spread."""
     p = _gpa().protocol
     assert p.diagnosis is not None and p.diagnosis.method == "analytic"
     assert p.diagnosis.inputs["n_a"] == 120 and p.diagnosis.inputs["n_b"] == 300

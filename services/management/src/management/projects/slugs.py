@@ -28,8 +28,8 @@ def _cut(slug: str, limit: int) -> str:
 
 
 def slugify(name: str) -> str:
-    """Lower case, no accents (đ is d), every other run of characters one "-"."""
-    text = unicodedata.normalize("NFKD", name.replace("đ", "d").replace("Đ", "D"))
+    """Lower case, no accents (d with a stroke is d), every other run of characters one "-"."""
+    text = unicodedata.normalize("NFKD", name.replace("\u0111", "d").replace("\u0110", "D"))
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
     slug = _cut(re.sub(r"[^a-z0-9]+", "-", text).strip("-"), SLUG_MAX) or FALLBACK
     # an address that reads as a UUID would be taken for a project id

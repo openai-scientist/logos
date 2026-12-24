@@ -1,17 +1,12 @@
 """A Workspace calls its model through the model gateway with a lease, never the key: every call
 checks the lease, the Workspace and the data it pins, and its tokens are counted on the lease."""
 
-import importlib.util
 import json
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
-import sqlalchemy as sa
-from alembic.migration import MigrationContext
-from alembic.operations import Operations
 from sqlalchemy import delete, select, update
 
 from management.configuration.agent_models import seed_profiles
@@ -33,7 +28,6 @@ from tests.helpers.identity import login, mutation_headers
 from tests.integration.workspace.helpers import study, workspace
 
 GATEWAY = "/api/v1/model-gateway"
-MIGRATION = Path(__file__).parents[3] / "alembic/versions/20261209_0131_workspace_model_leases.py"
 
 
 @pytest.fixture
@@ -70,7 +64,7 @@ async def pinned_workspace(harness: Harness, client, s) -> tuple[dict, str]:
     assert up.status_code == 201, up.text
     dataset_id = up.json()["data"]["id"]
     version_id = up.json()["data"]["latest_version"]["id"]
-    source = await workspace(client, s, name="Dữ liệu")
+    source = await workspace(client, s, name="Data")
     async with study_writes(harness.app.state) as db:
         row = await objects.create_object(
             db,
@@ -82,7 +76,7 @@ async def pinned_workspace(harness: Harness, client, s) -> tuple[dict, str]:
             actor_user_id=None,
         )
         handoff = row.object_id
-    reader = await workspace(client, s, kind="question", name="Câu hỏi")
+    reader = await workspace(client, s, kind="question", name="Questions")
     pinned = await client.post(
         f"{s.base}/{reader['id']}/inputs",
         json={"object_id": handoff, "version": 1},
@@ -124,7 +118,7 @@ async def test_a_workspace_calls_its_model_through_the_gateway_and_its_tokens_ar
             select(ModelLease).where(ModelLease.workspace_id == UUID(reader["id"]))
         )
         assert (row.calls, row.input_tokens, row.output_tokens) == (2, 14, 6)
-        assert row.research_run_id is None and row.role == "explore"
+        assert row.role == "explore"
         assert token not in row.token_sha256
         assert await workspace_usage(db, UUID(reader["id"])) == {
             "calls": 2,
@@ -232,7 +226,7 @@ async def test_a_workspace_lease_goes_with_its_workspace_or_without_its_model(ha
     async with harness.client() as client:
         s = await study(harness, client)
         async with harness.factory() as db:
-            ws = Workspace(project_id=UUID(s.project["id"]), kind="question", name="Tạm")
+            ws = Workspace(project_id=UUID(s.project["id"]), kind="question", name="Temporary")
             db.add(ws)
             await db.flush()
             token = await lease_for_workspace(db, harness.settings, ws)
@@ -249,85 +243,3 @@ async def test_a_workspace_lease_goes_with_its_workspace_or_without_its_model(ha
                 await db.scalar(select(ModelLease).where(ModelLease.workspace_id == ws.id)) is None
             )
         assert (await call(client, token)).status_code == 401
-
-
-async def test_a_lease_serves_exactly_one_owner(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s)
-    for owner in ({"stage_run_id": uuid4(), "workspace_id": UUID(ws["id"])}, {}):
-        async with harness.factory() as db:
-            db.add(
-                ModelLease(
-                    token_sha256=uuid4().hex,
-                    research_run_id=uuid4(),
-                    project_id=UUID(s.project["id"]),
-                    role="explore",
-                    expires_at=datetime.now(UTC) + timedelta(hours=1),
-                    **owner,
-                )
-            )
-            with pytest.raises(sa.exc.IntegrityError, match="ck_model_leases_owner"):
-                await db.commit()
-
-
-def _migration():
-    spec = importlib.util.spec_from_file_location("workspace_model_leases_migration", MIGRATION)
-    migration = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(migration)
-    return migration
-
-
-def _lease(connection, id_, *, stage=None, consultation=None, workspace=None, run="r"):
-    connection.execute(
-        sa.text(
-            "INSERT INTO model_leases (id, stage_run_id, consultation_id, workspace_id, "
-            "research_run_id) VALUES (:id, :stage, :consultation, :workspace, :run)"
-        ),
-        {"id": id_, "stage": stage, "consultation": consultation, "workspace": workspace,
-         "run": run},
-    )  # fmt: skip
-
-
-def test_the_migration_adds_workspace_leases_and_takes_them_away_again():
-    migration = _migration()
-    engine = sa.create_engine("sqlite://")
-    with engine.begin() as connection:
-        connection.execute(sa.text("CREATE TABLE workspaces (id TEXT PRIMARY KEY)"))
-        connection.execute(
-            sa.text(
-                "CREATE TABLE model_leases (id TEXT PRIMARY KEY, stage_run_id TEXT, "
-                "consultation_id TEXT, research_run_id TEXT NOT NULL, CONSTRAINT "
-                "ck_model_leases_owner CHECK ((stage_run_id IS NULL) <> (consultation_id IS NULL)))"
-            )
-        )
-        connection.execute(sa.text("INSERT INTO workspaces (id) VALUES ('w')"))
-        with Operations.context(MigrationContext.configure(connection)):
-            migration.upgrade()
-        _lease(connection, "stage", stage="s")
-        _lease(connection, "workspace", workspace="w", run=None)
-    for wrong in (
-        {"stage": "s", "workspace": "w"},
-        {},
-        {"stage": "s", "run": None},
-    ):
-        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
-            _lease(connection, "wrong", **wrong)
-    with engine.begin() as connection:
-        with Operations.context(MigrationContext.configure(connection)):
-            migration.downgrade()
-        rows = connection.execute(sa.text("SELECT id FROM model_leases")).scalars().all()
-        assert rows == ["stage"]
-        columns = [c["name"] for c in sa.inspect(connection).get_columns("model_leases")]
-        assert "workspace_id" not in columns
-    for wrong in ({"stage": "s", "consultation": "c"}, {"stage": "s", "run": None}):
-        with pytest.raises(sa.exc.IntegrityError), engine.begin() as connection:
-            connection.execute(
-                sa.text(
-                    "INSERT INTO model_leases (id, stage_run_id, consultation_id, "
-                    "research_run_id) VALUES ('x', :stage, :consultation, :run)"
-                ),
-                {"stage": wrong.get("stage"), "consultation": wrong.get("consultation"),
-                 "run": wrong.get("run", "r")},
-            )  # fmt: skip
-    engine.dispose()

@@ -1,0 +1,45 @@
+table = "obesity_levels"
+file = "survey.csv"
+shuffled = true       # the source sorts its rows by the outcome
+limitations = ["the weight class is computed from height and weight, so the outcome is drawn without them: in this table they go with it only through the other columns, unlike the real table.", "the two overweight classes and the three obesity classes are written as one class each."]
+about = "An outcome of four classes computed from height and weight, which stand in the table: a study that adjusts for them answers another question. A randomly assigned column with an effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I run a health programme in three cities. Each row is one person who answered our survey about what they
+eat and how they move; column NObeyesdad is the weight class computed from their height and weight. We
+keep the document's seven classes as four: Insufficient_Weight, Normal_Weight, Overweight and Obesity.
+The rows are in no order.
+Half a year before the survey a draw decided whether a person received our cooking course or a leaflet,
+noted in the column {planted}. I want to know whether the course changes the share of people in the class
+Obesity. A difference under 5 percentage points in that
+share would not pay for the course.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "NObeyesdad"
+kind = "classes"
+classes = { Insufficient_Weight = ["Insufficient_Weight"], Normal_Weight = ["Normal_Weight"], Overweight = ["Overweight_Level_I", "Overweight_Level_II"], Obesity = ["Obesity_Type_I", "Obesity_Type_II", "Obesity_Type_III"] }
+raised = "Obesity"
+drop_from_model = ["Height", "Weight"]
+
+[planted]
+names = ["programme", "support", "given"]
+levels = ["leaflet", "course"]
+effect = 1.8           # the leaflet leaves more people in an obesity class
+says = "what the person received half a year before the survey, drawn at random (categorical: leaflet, course)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.05
+unit = "share of people in an obesity class (0.05 = 5 percentage points)"
+direction = "better"
+
+[expect]
+answer = "yes"
+at_least = 0.8

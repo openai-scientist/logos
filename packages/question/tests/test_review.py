@@ -416,6 +416,12 @@ def test_literature_progress_survives_a_partial_batch_and_a_missing_full_text():
     assert updated["protocol_id"] == changed.id
     assert updated["revisit"] == ["p1"]
     assert {d["protocol_id"] for d in updated["history"]} == {protocol.id}
+    # one reason for several papers: each paper keeps its own decision, a bad id its own refusal
+    shared = screening.batch(
+        record, round_name="title", items=[{**choices[0], "also": ["p2", "missing"]}], by=AGENT
+    )
+    assert [d["paper_id"] for d in shared["decisions"]] == ["p1", "p2"]
+    assert [r["paper_id"] for r in shared["refused"]] == ["missing"]
 
 
 def test_every_paper_found_keeps_a_status_on_the_record():
@@ -623,3 +629,18 @@ def test_each_open_question_shows_its_kept_studies_and_those_none_takes_in():
     by, untaken = synthesis.papers_of_questions(record, asked)
     assert by == {"question-a": [taken.id], "question-b": []}
     assert untaken == [left.id]
+
+
+def test_the_papers_closest_to_the_questions_are_read_whole_first():
+    from types import SimpleNamespace
+
+    from logos_question.literature.screening import closeness
+
+    papers = [
+        SimpleNamespace(id="far", title="Price elasticity of grain", abstract="Markets."),
+        SimpleNamespace(id="near", title="Product videos and the sale price", abstract="Online."),
+        SimpleNamespace(id="none", title="Coral reefs", abstract=""),
+    ]
+    near = closeness(papers, ["Does a product video raise the sale price?"])
+    assert near["near"] > near["far"] > near["none"] == 0
+    assert set(closeness(papers, []).values()) == {0}

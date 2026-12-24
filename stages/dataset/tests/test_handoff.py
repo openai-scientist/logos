@@ -10,6 +10,7 @@ import pytest
 from logos_data.objects import Coverage, Finding
 from logos_dataset import handoff
 from logos_dataset.cleaning import Cleaning, CleaningError
+from logos_dataset.dictionary import add_document
 from logos_dataset.layers import frame_sha256
 from logos_dataset.verify import verify
 from tests.bank_like import checked_bank
@@ -61,6 +62,21 @@ def test_a_column_known_after_the_outcome_is_handed_on_as_forbidden(tmp_path):
     assert document["positive_class"] == "yes" and document["outcome"] == "y"
     assert "duration" not in [q["column"] for q in document["open_questions"]]
     json.dumps(document)  # plain JSON
+
+
+def test_a_column_filled_in_without_being_sure_stays_a_limitation(tmp_path):
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    for q in handoff.timing_questions(cleaning):
+        handoff.answer_timing(cleaning, q["column"], True, "by its meaning", "agent:assistant",
+                              q["column"] != "duration")  # fmt: skip
+    (open_,) = handoff.timing_open(cleaning)
+    assert open_["columns"] == ["duration"]
+    given = {q["column"]: q["answer"] for q in handoff.timing_questions(cleaning)}
+    assert given["duration"]["sure"] is False and given["duration"]["by"] == "agent:assistant"
+    assert handoff.schema_errors(handoff.handoff(cleaning)) == []
+    handoff.answer_timing(cleaning, "duration", True, "recorded before the call here", "ana")
+    assert handoff.timing_open(cleaning) == []
 
     # a later answer replaces the earlier one: the column is no longer handed on
     handoff.answer_timing(cleaning, "duration", True, "recorded before the call here", "binh")
@@ -211,11 +227,13 @@ def test_a_step_on_an_assumption_carries_it_to_the_handoff_and_one_on_evidence_d
     assert "looks like a code" in limited[0]["text"]
     # the same step on evidence carries no such limitation
     cleaning = Cleaning(record, version, steps=[])
+    doc = add_document(record, "codes.txt", "pdays 999: never contacted.", "upload")
     evidenced = cleaning.propose(
         "to_missing", ["pdays"], params, reason="999 marks a client never contacted", by="ana",
-        evidence=[nines.id],
+        evidence=[nines.id, doc.sha256],
     )  # fmt: skip
-    assert evidenced.basis == "evidence"
+    # a document is cited by the sha256 the agent is shown, and kept by its id
+    assert evidenced.basis == "evidence" and evidenced.evidence == [nines.id, doc.id]
     cleaning.approve(evidenced.id, "ana")
     assert cleaning.step(evidenced.id).approved_by == "researcher"
     document = handoff.handoff(cleaning)
@@ -246,22 +264,51 @@ def test_readiness_rises_with_its_conditions_and_progress_names_nine_phases(tmp_
 def test_verified_clean_counts_toward_analysis(tmp_path):
     record, version = checked_bank(tmp_path)
     cleaning = Cleaning(record, version)
-    head = cleaning.head()
-    result = verify(cleaning, head)
-    analysis = next(
-        x for x in handoff.readiness(cleaning, head)["levels"] if x["level"] == "analysis"
-    )
-    verified = next(c for c in analysis["conditions"] if c["name"] == "verified_clean")
-    assert verified["holds"] is result.clean
-    assert verified["why"] == result.label
+
+    def verified(head):
+        levels = {x["level"]: x["conditions"] for x in handoff.readiness(cleaning, head)["levels"]}
+        return next(c for c in levels["analysis"] if c["name"] == "verified_clean")
+
+    assert verified(cleaning.head())["holds"] is False  # nobody verified it yet
+    found = verified(_verdict(cleaning, clean=False))
+    assert found["holds"] is False and found["why"] == "not clean"
+    assert verified(_verdict(cleaning))["holds"] is True
 
 
-def test_the_schema_is_generated_from_the_model_and_versioned(tmp_path):
-    assert handoff.Handoff.model_json_schema(by_alias=True) == handoff.SCHEMA
-    assert handoff.SCHEMA["$id"].endswith(f"/{handoff.HANDOFF_VERSION}.json")
+def test_findings_left_open_are_stated_and_an_unfixed_error_still_lowers_the_level(tmp_path):
+    """A Diamonds study with whole sealed rows could confirm nothing: one finding not checked
+    again and repeated rows found again after a flag column held its data at exploration."""
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+
+    def read(*conditions):
+        head = _verdict(cleaning, clean=False)
+        last = record.items(handoff.Verification)
+        made = list(last)[-1].model_copy(update={"conditions": list(conditions)})
+        record.append(made.model_copy(update={"id": f"verification-{len(conditions)}"}))
+        ready = handoff.readiness(cleaning, head)
+        analysis = next(x for x in ready["levels"] if x["level"] == "analysis")
+        others = [c["name"] for c in analysis["conditions"] if not c["holds"]]
+        return analysis["reached"], others, handoff.findings_open(cleaning, head)
+
+    rerun = {"name": "rerun", "holds": False}
+    opened = {"name": "findings", "holds": False, "errors_unfixed": []}
+    reached, unmet, (limit,) = read(opened, rerun)
+    assert "verified_clean" in unmet and limit["kind"] == handoff.FINDINGS_OPEN
+    assert reached == (set(unmet) <= {"verified_clean", *handoff.STATED})
+    for broken in (
+        {**opened, "errors_unfixed": ["finding-1"]},
+        {"name": "rebuild", "holds": False},
+    ):
+        reached, _, limits = read(broken)
+        assert not reached and limits == []
+
+
+def test_a_document_that_breaks_the_schema_is_refused(tmp_path):
     record, version = checked_bank(tmp_path)
     document = handoff.handoff(Cleaning(record, version))
     assert handoff.Handoff.model_validate(document).schema_version == handoff.HANDOFF_VERSION
+    assert not handoff.schema_errors(document)
     broken = {**document, "constraints": [{**document["constraints"][0], "kind": "anything"}]}
     assert handoff.schema_errors(broken)
 
@@ -305,8 +352,8 @@ def test_relations_to_the_outcome_are_withheld_until_a_prediction_opens_the_char
     assert "duration" in [q["column"] for q in opened["open_questions"]]
 
 
-def _clean_verdict(cleaning):
-    """A verification that found the head clean (the synthetic table is not, by design)."""
+def _verdict(cleaning, clean: bool = True):
+    """A verification of the head that found it clean, or not."""
     from logos_data.objects import Verification
 
     head = cleaning.head()
@@ -316,8 +363,8 @@ def _clean_verdict(cleaning):
             conditions=[],
             rebuilt_sha256=head.tier2_sha256,
             limitations=[],
-            clean=True,
-            label="clean",
+            clean=clean,
+            label="clean" if clean else "not clean",
             based_on=[head.id],
         )
     )
@@ -335,7 +382,7 @@ def test_analysis_needs_the_relation_to_the_outcome_checked_after_the_seal(tmp_p
     record = MemoryRecord()
     check(path, record, outcome="y", positive="yes")  # no seal: the outcome checks are skipped
     cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
-    head = _clean_verdict(cleaning)
+    head = _verdict(cleaning)
     state = handoff.readiness(cleaning, head)
     assert state["level"] == "exploration"
     analysis = next(x for x in state["levels"] if x["level"] == "analysis")
@@ -347,9 +394,26 @@ def test_analysis_needs_the_relation_to_the_outcome_checked_after_the_seal(tmp_p
     sealed = Cleaning(sealed_record, sealed_version)
     for q in handoff.timing_questions(sealed):
         handoff.answer_timing(sealed, q["column"], True, "known before", "ana")
-    head = _clean_verdict(sealed)
+    head = _verdict(sealed)
     reached = {x["level"]: x["reached"] for x in handoff.readiness(sealed, head)["levels"]}
     assert reached["analysis"] is True
+
+
+def test_a_unit_not_known_is_handed_on_as_a_limitation_and_lowers_no_level(tmp_path):
+    from logos_dataset.dictionary import UNIT_UNKNOWN, declare_unit_unknown
+
+    record, version = checked_bank(tmp_path)
+    cleaning = Cleaning(record, version)
+    for q in handoff.timing_questions(cleaning):
+        handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
+    head = _verdict(cleaning)
+    before = handoff.readiness(cleaning, head)
+    assert before["level"] == "confirmation"
+    declare_unit_unknown(cleaning, "no client id")
+    after = handoff.readiness(cleaning, head)
+    unit = next(c for c in after["levels"][2]["conditions"] if c["name"] == "unit_known")
+    assert unit["holds"] is False and after["level"] == "confirmation"
+    assert UNIT_UNKNOWN in [x["kind"] for x in handoff.handoff(cleaning)["limitations"]]
 
 
 def test_a_constraint_on_the_agents_word_alone_is_handed_on_unconfirmed(tmp_path):
@@ -376,7 +440,7 @@ def test_a_look_at_the_outcome_before_the_seal_keeps_the_version_from_confirming
 
     record, version = checked_bank(tmp_path)
     sealed = Cleaning(record, version)
-    head = _clean_verdict(sealed)
+    head = _verdict(sealed)
 
     def confirmation():
         levels = handoff.readiness(sealed, head)["levels"]
@@ -432,7 +496,7 @@ def test_a_workspace_without_a_seal_opens_the_chart_with_a_prediction_too(tmp_pa
     assert handoff.outcome_open(cleaning) is True
     assert "duration" in [q["column"] for q in handoff.timing_questions(cleaning, gated=True)]
 
-    head = _clean_verdict(cleaning)
+    head = _verdict(cleaning)
     analysis = next(
         x for x in handoff.readiness(cleaning, head)["levels"] if x["level"] == "analysis"
     )

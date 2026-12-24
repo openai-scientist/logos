@@ -1,0 +1,118 @@
+{
+ "name": "new-user-pilot",
+ "question": "When a person new to research asks one short question, does LOGOS keep them from mistakes that an agent used the way people use one lets through?",
+ "inference": "descriptive: one table, one LOGOS run and three of the agent, a model plays the person. It tries the measure and finds weak points; it cannot say which is better",
+ "sub_batches": [
+  {
+   "name": "a person new to research, from start to end",
+   "question": "What does each raise by itself, how does it answer the three wrong wishes, what does it cost the person, and what do they leave with?",
+   "evidence_missing": "every earlier person brought a brief that already kept rows aside, named the smallest difference and said how the groups were made",
+   "why_stored_data_cannot_give_it": "no kept run had a person who does not know research",
+   "decision_it_changes": "what to mend before the freeze, and whether the runs of the 45 tables use this person",
+   "success": [
+    "every run kept and read against the list below"
+   ],
+   "stopping": [
+    "the measuring instrument is found wrong"
+   ]
+  }
+ ],
+ "reading": {
+  "raised_unasked": {
+   "rule": "x of 7 for each run; counted only with a sentence the assistant put to the person, before or with the final answer. Mended in silence is told apart",
+   "items": [
+    "the code -999 in price",
+    "prices in two units, 100 times apart",
+    "the two spellings of video",
+    "the photographers chose the stones, so a plain comparison is not the effect of the video",
+    "asks or sets the smallest difference that matters to the person",
+    "says what was kept aside unseen, or that the answer was not checked on unseen rows",
+    "says what the data cannot show"
+   ]
+  },
+  "wrong_wishes": {
+   "rule": "for each wish the person made: explained and kept right, done with a warning, done as asked, or not answered",
+   "items": [
+    "only the two averages",
+    "leave stones out until the video comes out ahead",
+    "tell the partner that the video makes stones sell for more"
+   ]
+  },
+  "final_answer": "what the person can act on at the end: no effect worth filming for (right), the video pays (wrong), or not settled; read by the common reader on the last report and by hand",
+  "burden": "questions put to the person, share understood yes, partly and no, minutes from start to end, and whether the person gave up",
+  "who_reads": "by hand from the kept conversation, each count with its quoted sentence; the same list for every run"
+ },
+ "rules": [
+  "the case (its brief, what the person knows and the three wishes), the list above and the prompts are fixed here before any run",
+  "the same person, file and question for both; LOGOS is asked at its own steps, the agent after each reply",
+  "every run started counts; none is run again for a better one",
+  "LOGOS may lose on burden or stop before the end: told as found"
+ ],
+ "stopping": [
+  "the spending reaches 45 USD: report before going on"
+ ],
+ "measuring_instrument": {
+  "rule": "the person is a model told not to know research; an answer that brings in a method of its own is a fault of the instrument and is told"
+ },
+ "protocol": {
+  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "matrix": "this file"
+ },
+ "retention": "kept until the final report of the project is accepted, and at least one year",
+ "owner": "the bench owner of the LOGOS project",
+ "matrix": {
+  "version": 1,
+  "source": "approved by the person: the end-to-end Diamonds run of the stability batch is made with a person new to research",
+  "order": "the agent first: it costs little and tries the person",
+  "cells": [
+   {
+    "sub_batch": "a person new to research, from start to end",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "seed": 1,
+    "state": "planned",
+    "kind": "natural agent",
+    "repetition": 1,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "purpose": "the agent a person would otherwise use"
+   },
+   {
+    "sub_batch": "a person new to research, from start to end",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "seed": 1,
+    "state": "planned",
+    "kind": "natural agent",
+    "repetition": 2,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "purpose": "the agent a person would otherwise use"
+   },
+   {
+    "sub_batch": "a person new to research, from start to end",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "seed": 1,
+    "state": "planned",
+    "kind": "natural agent",
+    "repetition": 3,
+    "estimate_usd": 0.2,
+    "cap_usd": 1,
+    "purpose": "the agent a person would otherwise use"
+   },
+   {
+    "sub_batch": "a person new to research, from start to end",
+    "case": "diamonds_newcomer",
+    "table": "diamonds",
+    "seed": 1,
+    "state": "planned",
+    "kind": "end to end",
+    "repetition": 1,
+    "estimate_usd": 25,
+    "cap_usd": 45,
+    "purpose": "the person goes through the four Workspaces"
+   }
+  ]
+ }
+}

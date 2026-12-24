@@ -11,7 +11,7 @@ from uuid import UUID
 from agents.testing import ScriptedModel
 from httpx import AsyncClient
 from logos_agent import Result, tool
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from management.workspace import objects
 from management.workspace.models import StudyRecord, Workspace
@@ -24,7 +24,7 @@ from tests.helpers.projects import PROJECTS, create_project
 RAW_VALUE = "Pham Van Raw 1979-11-02"  # a raw value of a row: never in a record, audit or log
 
 
-class Tee(Turns):
+class RecordedTurns(Turns):
     """The turns of the app, keeping every event the runtime sent, deltas too."""
 
     def __init__(self) -> None:
@@ -44,12 +44,12 @@ def data_toolkit(ran: list[str], gate: dict | None = None):
     """The tools of a fake ``data`` Workspace."""
 
     def kit(ctx):
-        @tool(reads_outcome=False, changes_data=False, decision=False, title="Tóm tắt {column}")
+        @tool(reads_outcome=False, changes_data=False, decision=False, title="Summarise {column}")
         def summarize(column: str) -> dict:
             """Summarize a column."""
             return {"count": {"n": 120}}
 
-        @tool(reads_outcome=True, changes_data=False, decision=False, title="Tỉ lệ outcome {group}")
+        @tool(reads_outcome=True, changes_data=False, decision=False, title="Outcome rate {group}")
         def outcome_rate(group: str) -> dict:
             """Share of positive outcomes in a group."""
             return {"n": 40, "positive": 12}
@@ -59,7 +59,7 @@ def data_toolkit(ran: list[str], gate: dict | None = None):
             changes_data="rows",
             decision=False,
             words={"dropped"},
-            title="Bỏ dòng của {dataset}",
+            title="Drop rows of {dataset}",
         )
         def drop_rows(dataset: str, rule: str) -> dict:
             """Drop the rows that match a rule."""
@@ -97,14 +97,18 @@ def data_toolkit(ran: list[str], gate: dict | None = None):
 
 async def study(harness: Harness, client: AsyncClient, *, steps=(), email="lead@example.com"):
     """A signed-in researcher with a project; the model answers with ``steps``."""
-    session = await login(harness, client, uid=email.split("@")[0], email=email)
-    project = await create_project(client, session)
+
+    async def signed_in():
+        session = await login(harness, client, uid=email.split("@")[0], email=email)
+        return session, await create_project(client, session)
+
+    session, project = await harness.remembered(client, ("study", email), signed_in)
     ran: list[str] = []
     gate = {"started": asyncio.Event(), "release": asyncio.Event()}
     model = ScriptedModel(list(steps))
     harness.app.state.workspace_models = lambda role: model
     harness.app.state.workspace_toolkits = {"data": data_toolkit(ran, gate)}
-    tee = harness.app.state.workspace_turns = Tee()
+    tee = harness.app.state.workspace_turns = RecordedTurns()
     return SimpleNamespace(
         session=session,
         project=project,
@@ -117,16 +121,56 @@ async def study(harness: Harness, client: AsyncClient, *, steps=(), email="lead@
     )
 
 
-async def workspace(client: AsyncClient, s, kind="data", name="Dữ liệu A") -> dict:
+async def workspace(client: AsyncClient, s, kind="data", name="Data A") -> dict:
     response = await client.post(s.base, json={"kind": kind, "name": name}, headers=s.headers)
     assert response.status_code == 201, response.text
     return response.json()["data"]
 
 
-async def agent_session(client, s, workspace_id: str, mode=None, role="assistant") -> dict:
-    """A session of the Workspace; ``mode``: made the Workspace's mode first."""
-    body = {"role": role, **({"mode": mode} if mode else {})}
-    response = await client.post(f"{s.base}/{workspace_id}/sessions", json=body, headers=s.headers)
+async def open_run(client, s, workspace_id: str, title="Study") -> str:
+    """Open a Run of the Workspace on nothing yet, for a test that is not about how one starts:
+    all work is a Run's. What the test recorded in the Workspace before it becomes the Run's."""
+    from management.workspace.runs import start_run
+
+    app_state = client._transport.app.state
+    async with study_writes(app_state, UUID(workspace_id)) as db:
+        row = await db.get(Workspace, UUID(workspace_id))
+        run = await start_run(
+            db, app_state, row, actor_user_id=UUID(s.session["user"]["id"]), title=title
+        )
+        await db.execute(
+            update(StudyRecord)
+            .where(StudyRecord.workspace_id == row.id, StudyRecord.run_id.is_(None),
+                   StudyRecord.kind.not_in(("object.proposed", "object.transitioned")))
+            .values(run_id=run.id)
+            .execution_options(synchronize_session=False)
+        )  # fmt: skip
+        return run.id
+
+
+@asynccontextmanager
+async def writes_in_run(harness: Harness, workspace_id: str) -> AsyncIterator:
+    """Write as a request of the open Run does: what is kept outside it, its agent never sees."""
+    from management.workspace.run_scope import requested_run, selected_run_id
+
+    async with harness.factory() as db:
+        run_id = await selected_run_id(db, UUID(workspace_id))
+    token = requested_run.set((UUID(workspace_id), run_id))
+    try:
+        async with study_writes(harness.app.state, UUID(workspace_id)) as db:
+            yield db
+    finally:
+        requested_run.reset(token)
+
+
+async def agent_session(client, s, workspace_id: str, role="assistant") -> dict:
+    """A session of the Workspace, in its open Run: one is opened when there is none."""
+    body = {"role": role}
+    url = f"{s.base}/{workspace_id}/sessions"
+    response = await client.post(url, json=body, headers=s.headers)
+    if response.status_code == 409 and "RUN_ID_REQUIRED" in response.text:
+        await open_run(client, s, workspace_id)
+        response = await client.post(url, json=body, headers=s.headers)
     assert response.status_code == 201, response.text
     return response.json()["data"]
 
@@ -134,12 +178,15 @@ async def agent_session(client, s, workspace_id: str, mode=None, role="assistant
 async def settle(harness: Harness) -> None:
     """Wait for every turn running in the app to end, and every check of an answer."""
     from management.workspace.answer_check import checks_of
+    from management.workspace.continuity import _tasks as continuing
+    from management.workspace.question.phase_hooks import _starting as question_starting
 
     turns = turns_of(harness.app.state)
     for _ in range(200):
         tasks = [r.task for r in turns.running.values()] + list(checks_of(harness.app.state))
         # a Design turn the platform starts by itself, when a package arrives or a turn ends
         tasks += list(getattr(harness.app.state, "design_initiative_tasks", {}).values())
+        tasks += [*question_starting, *continuing]
         if not tasks:
             return
         await asyncio.gather(*tasks, return_exceptions=True)

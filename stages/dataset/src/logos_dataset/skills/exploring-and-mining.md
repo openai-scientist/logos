@@ -42,8 +42,25 @@ never results: each pattern is labelled exploratory with the runs and looks it t
 
 The sandbox has a memory and CPU budget: on a large table, run on a sample first and say so.
 
-Do not run every method on every table. Choose from the question and the columns; one method
-that answers the question beats four that might.
+## Look wide first, then deep
+
+Start from several directions that could each surprise you, and compute them in one script: they
+do not wait for each other, and a run takes seconds where a turn of yours takes longer. Which ones
+is yours to judge from this table and what the documents say of how it was made. For instance:
+
+- what carries the outcome, straight against flexible, and which columns act together;
+- whether a relation turns around or changes size between groups, sizes, places or periods;
+- what moves along the order of the file, or jumps at one point of it;
+- kinds of rows nobody named, and rows that fit no kind;
+- which columns tell the same story, and which one breaks from it;
+- what the missing and the odd values go with: how the record was made is a finding too;
+- the spread and the extremes, where the average hides them;
+- what the field would expect here and these rows do not show.
+
+Print one line for each: its size with an interval, on how many rows. Most say little: name them as
+looked at and leave them. Go deep on what is large, unexpected or bears on the purpose, with the
+method that fits it, the menu's or your own, and try to break it. The width costs one thing: every
+comparison counts, so correct over all you tried, not over those you kept.
 
 ## Choosing the null for data_check_pattern
 
@@ -84,8 +101,8 @@ Record what the model shows as a pattern of its own, on the columns that carry t
 others, with the run and what each adds: the next stage starts from it, so a column left out here is
 a question no one asks, and a column that adds about nothing, listed here, is a false lead: say in
 the description that it adds nothing. Then hand on the differences that matter for the question,
-each with its own test. Three leads that hold say more than the top line of a screen, and more than
-ten untested.
+each with its own test. Leads of different kinds that held against a test say more than the top line
+of a screen, and more than one lead told several ways.
 
 ## Trying to break a pattern about the outcome
 

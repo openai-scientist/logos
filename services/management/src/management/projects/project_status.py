@@ -6,7 +6,6 @@ from sqlalchemy.orm import aliased
 
 from management.datasets.models import Dataset, DatasetVersion
 from management.projects.models import Project
-from management.research.models import ResearchRun, active_run_filter
 from management.workspace.models import StudyRecord, Workspace
 
 #: The Workspaces whose Runs are the project's research; Explore is one member's own reading.
@@ -38,14 +37,9 @@ async def _stage_run_open(db: AsyncSession, project_id: UUID) -> bool:
 
 
 async def derive_project_status(db: AsyncSession, project: Project) -> str:
-    """Research progress as the project's datasets and runs show it."""
+    """Research progress as the project's datasets show it."""
     await db.flush()
-    active = await db.scalar(
-        select(ResearchRun.status).where(ResearchRun.project_id == project.id, active_run_filter())
-    )
-    if active == "awaiting_review":
-        return "needs_review"
-    if active is not None or await _stage_run_open(db, project.id):
+    if await _stage_run_open(db, project.id):
         return "researching"
     has_data = await db.scalar(
         select(DatasetVersion.id)
@@ -57,7 +51,7 @@ async def derive_project_status(db: AsyncSession, project: Project) -> str:
 
 
 async def refresh_project_status(db: AsyncSession, project: Project) -> None:
-    """Recompute the status after a dataset or run change.
+    """Recompute the status after a dataset change.
 
     ``completed`` is set by a Project Manager and stays until they reopen the project.
     """

@@ -5,13 +5,17 @@ import pytest
 from logos_data.record import MemoryRecord
 from logos_question import design_input
 from logos_question.handoff import HandoffRefused, publish
+from logos_question.objects import Sesoi, TestPlan
 
 from .test_handoff import _hypothesis, _question, _ready, _theory_citation
 
 
-@pytest.mark.parametrize(("family", "outcome_role"), [("effect", "outcome"), ("associate", "y")])
+@pytest.mark.parametrize(
+    ("family", "outcome_role", "predicted", "direction"),
+    [("effect", "outcome", "< 0", "decrease"), ("associate", "y", "< size", "below_size")],
+)
 def test_builds_the_ed_input_using_approved_statements_and_explicit_design_fields(
-    family, outcome_role
+    family, outcome_role, predicted, direction
 ):
     record = MemoryRecord()
     _theory_citation(record)
@@ -20,7 +24,7 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
     )
     original = record.append(
         _hypothesis(question, "Work lowers GPA.").model_copy(
-            update={"columns": {outcome_role: ["gpa"]}, "prediction": "< 0"}
+            update={"columns": {outcome_role: ["gpa"]}, "prediction": predicted}
         )
     )
     record.append(_hypothesis(question, "Weak students work more.", rival=True))
@@ -49,7 +53,7 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
         "question_type": "explore",
         "claim": "exploratory",
         "population": {"text": "Undergraduate students"},
-        "direction": "decrease",
+        "direction": direction,
         "contrast": {"kind": "none", "text": "No group contrast"},
         "prediction": "Lower GPA with more work",
         "origin": {"kind": "theory"},
@@ -65,11 +69,28 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
     assert output["data"]["one_row_per_unit"] is True
     assert output["hypotheses"][0]["statement"] == original.statement
     assert output["hypotheses"][0]["falsification"] == original.refuted_if
+    # every other explanation goes with it, and a check given for one is kept
+    (rival,) = output["hypotheses"][0]["rivals"]
+    assert rival["statement"].startswith("Weak students work more.")
+    checked = {**rival, "check": {"kind": "adjust_for", "column": "gpa"}}
+    again = design_input.build(
+        snapshot, {**fields, "hypotheses": [{**spec, "rivals": [checked]}]}, at=now
+    )
+    assert again["hypotheses"][0]["rivals"] == [checked]
     with pytest.raises(design_input.InputRefused, match="approved hypothesis"):
         design_input.build(snapshot, {**fields, "hypotheses": [{**spec, "id": "new"}]}, at=now)
-    with pytest.raises(design_input.InputRefused, match="direction"):
-        invalid = {**fields, "hypotheses": [{**spec, "direction": "bad"}]}
+    with pytest.raises(design_input.InputRefused, match="claim"):
+        invalid = {**fields, "hypotheses": [{**spec, "claim": "confirmatory"}]}
         design_input.build(snapshot, invalid, at=now)
+    # each refusal says how to clear it: the id to use, and the shapes the schema wants
+    with pytest.raises(design_input.InputRefused, match=spec["id"]):
+        design_input.build(snapshot, {**fields, "hypotheses": []}, at=now)
+    with pytest.raises(design_input.InputRefused, match=f'"id".*{spec["id"]}'):
+        design_input.build(snapshot, {**fields, "hypotheses": [{}]}, at=now)
+    with pytest.raises(design_input.InputRefused) as shapeless:
+        design_input.build(snapshot, {**fields, "data": {"dictionary": {}}}, at=now)
+    assert '{"column": "<column name>"}' in str(shapeless.value)
+    assert "platform fills" in str(shapeless.value)
 
 
 def test_a_handoff_without_a_hypothesis_is_never_a_design_input():
@@ -78,3 +99,189 @@ def test_a_handoff_without_a_hypothesis_is_never_a_design_input():
                             chosen_by="person:dat"))  # fmt: skip
     with pytest.raises(HandoffRefused, match="no hypothesis is handed"):
         publish(record, by="person:dat")
+
+
+def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
+    """Whatever comparison the design fields name, the approved one is handed on."""
+    record = MemoryRecord()
+    _theory_citation(record)
+    question = record.append(_question("Who says yes?", "predict", main=True, chosen_by="person:d"))
+    test = {
+        **dict.fromkeys(("quantity", "unit", "rows", "supports", "refutes", "undecided"), "stated"),
+        "direction": "> 0",
+        "against": [{"id": "calendar", "label": "Calendar only", "columns": ["month"]}],
+    }
+    size = {"value": 0.03, "metric": "average precision", "source": "The team acts on 3 points"}
+    original = record.append(
+        _hypothesis(question, "The full model does better.", form="performance").model_copy(
+            update={
+                "columns": {"target": ["y"], "predictors": ["month", "age"]},
+                "test": TestPlan.model_validate(test),
+                "sesoi": Sesoi.model_validate(size),
+            }
+        )
+    )
+    _ready(record)
+    spec = {
+        "id": original.id,
+        "question_type": "predict",
+        "claim": "exploratory",
+        "population": {"text": "Contacts"},
+        "direction": "increase",
+        "contrast": {"kind": "models", "arms": ["model:svm"], "text": "Something else"},
+        "origin": {"kind": "theory"},
+    }
+    fields = {
+        "data": {
+            "workspace_id": "data-1",
+            "clean_version_id": "clean-1",
+            "sha256": "a" * 64,
+            "rows": 400,
+            "source": "Public data",
+            "unit": "one contact",
+            "one_row_per_unit": True,
+            "dictionary": [
+                {
+                    "name": "y",
+                    "meaning": "Said yes",
+                    "kind": "binary",
+                    "role": "outcome",
+                    "measured": "at_outcome",
+                }
+            ],
+        },
+        "hypotheses": [spec],
+        "researcher": {"prior_knowledge": "The column list."},
+    }
+    snapshot = publish(record, by="person:d")
+    (made,) = design_input.build(snapshot, fields, at=datetime(2026, 12, 20, tzinfo=UTC))[
+        "hypotheses"
+    ]
+    assert made["contrast"]["kind"] == "feature_sets"
+    assert [s["columns"] for s in made["contrast"]["sets"]] == [["month"], ["month", "age"]]
+    assert made["sesoi_suggestion"]["value"] == 0.03
+    assert made["test"] == dict.fromkeys(("quantity", "supports", "undecided"), "stated")
+    # the size the question set is kept as asked even when the input suggests another
+    own = {**spec, "sesoi_suggestion": {"value": 0.06, "basis": "practical", "source": "Agent."}}
+    (filled,) = design_input.build(
+        snapshot, {**fields, "hypotheses": [own]}, at=datetime(2026, 12, 20, tzinfo=UTC)
+    )["hypotheses"]
+    assert filled["sesoi_suggestion"]["value"] == 0.06 and filled["asked"]["sesoi"] == 0.03
+
+
+def test_a_set_to_beat_must_lie_inside_the_predictors():
+    from logos_question.proposals import _nested
+
+    _nested({"against": [{"id": "a", "label": "A", "columns": ["month"]}]}, ["month", "age"])
+    with pytest.raises(ValueError, match="must hold every column"):
+        _nested({"against": [{"id": "a", "label": "A", "columns": ["euribor"]}]}, ["month", "age"])
+
+
+def test_what_the_question_handed_on_reaches_the_design_as_asked():
+    """real-12: Question said '> 0' and when it counts as answered; Design kept 'none' and no
+    criterion. Code copies the question's own values, and fills what the design fields leave out."""
+    record = MemoryRecord()
+    _theory_citation(record)
+    question = record.append(
+        _question("Who says yes?", "predict", main=True, chosen_by="person:d").model_copy(
+            update={"population": "Contacts of the campaign", "done_when": "AP gain estimated",
+                    "rivals": ["The calendar alone explains it"]}
+        )
+    )  # fmt: skip
+    test = {
+        **dict.fromkeys(("quantity", "unit", "rows", "supports", "refutes", "undecided"), "stated"),
+        "direction": "> 0",
+    }
+    original = record.append(
+        _hypothesis(question, "The full model does better.", form="performance").model_copy(
+            update={"columns": {"target": ["y"], "predictors": ["month", "age"]},
+                    "test": TestPlan.model_validate(test)}
+        )
+    )  # fmt: skip
+    _ready(record)
+    spec = {
+        "id": original.id,
+        "question_type": "predict",
+        "claim": "predictive",
+        "contrast": {"kind": "none", "text": "The model against the baseline"},
+        "prediction": "The model does better",
+        "origin": {"kind": "theory"},
+    }
+    data = {
+        "workspace_id": "data-1", "clean_version_id": "clean-1", "sha256": "a" * 64, "rows": 400,
+        "source": "Public data", "unit": "one contact", "one_row_per_unit": True,
+        "dictionary": [{"name": "y", "meaning": "Said yes", "kind": "binary", "role": "outcome",
+                        "measured": "at_outcome"}],
+    }  # fmt: skip
+    fields = {"data": data, "hypotheses": [spec], "researcher": {"prior_knowledge": "Columns."}}
+    snapshot = publish(record, by="person:d")
+    (made,) = design_input.build(snapshot, fields, at=datetime(2026, 12, 20, tzinfo=UTC))[
+        "hypotheses"
+    ]
+    asked = made["asked"]
+    assert asked["claim_kind"] == "predict" and asked["level"] == "confirmatory"
+    assert asked["direction"] == "> 0" and asked["outcome"] == "y"
+    assert asked["population"] == "Contacts of the campaign"
+    assert asked["answered_when"] == "AP gain estimated" and asked["contrast"] == "stated"
+    assert "The calendar alone explains it" in asked["rivals"]
+    assert asked["confirm_on"]
+    # what the design fields leave out is filled from the question; what they say stays theirs
+    assert made["direction"] == "increase"
+    assert made["population"] == {"text": "Contacts of the campaign"}
+    assert made["answered_when"] == "AP gain estimated"
+    # a direction written differently (the newcomer's run of 24 December: "differ" for an approved
+    # "< size") left a plan nobody could fix: the approved one stands
+    flipped = {**fields, "hypotheses": [{**spec, "direction": "differ"}]}
+    (kept,) = design_input.build(snapshot, flipped, at=datetime(2026, 12, 20, tzinfo=UTC))[
+        "hypotheses"
+    ]
+    assert kept["direction"] == "increase" and kept["asked"]["direction"] == "> 0"
+
+
+def test_a_rival_that_is_no_set_of_columns_reaches_the_design_as_an_item():
+    """Another model or another cause goes on as an item with where it was named, not as words."""
+    record = MemoryRecord()
+    _theory_citation(record)
+    question = record.append(
+        _question("What affects GPA?", "effect", main=True, chosen_by="person:dat").model_copy(
+            update={"rivals": ["A random forest does as well"], "threats": ["Selection"]}
+        )
+    )
+    record.append(_hypothesis(question, "Work lowers GPA."))
+    rival = record.append(_hypothesis(question, "Weak students work more.", rival=True))
+    _ready(record)
+    snapshot = publish(record, by="person:dat")
+    from logos_question.handoff import read_snapshot
+
+    main = next(h for h in read_snapshot(snapshot)["hypotheses"] if not h["rival"])
+    found = design_input._rivals(read_snapshot(snapshot), main["id"], None)
+    assert {(x["id"], x["source"]) for x in found} == {
+        (rival.id, "hypothesis"),
+        ("question-1", "question"),
+        ("threat-1", "threat"),
+    }
+    assert next(x for x in found if x["source"] == "hypothesis")["prediction"] == "An inverted U"
+    answered = [{"statement": "Selection", "why_not": "No column records how students enrolled."}]
+    again = design_input._rivals(read_snapshot(snapshot), main["id"], answered)
+    assert again[0] == {"id": "threat-1", "source": "threat", **answered[0]}
+
+
+def test_the_columns_a_comparison_is_adjusted_for_reach_the_plan():
+    """b5b2 approved a difference adjusted for nine columns and its plan compared crude means."""
+    hypothesis = {"columns": {"exposure": ["media"], "outcome": ["price"],
+                              "covariates": ["carat", "cut", "rating"]}}  # fmt: skip
+    columns = design_input._adjusted(hypothesis, {})
+    assert columns == ["carat", "cut", "rating"]
+    fields = {"data": {"dictionary": [
+        {"name": "carat", "measured": "before_time_zero"},
+        {"name": "cut", "measured": "before_time_zero"},
+        {"name": "rating", "measured": "after_time_zero"},
+    ]}}  # fmt: skip
+    model = {"mediators": ["cut"]}
+    design_input._adjust(model, columns, fields)
+    # what comes after the exposure, by the person's word or the dictionary's, is not held equal
+    assert [c["name"] for c in model["confounders"]] == ["carat"]
+    asked = design_input.asked_of(
+        {"question": {}, "hypotheses": []}, {"id": "h", "look": "before", **hypothesis}
+    )
+    assert asked["confounders"] == ["carat", "cut", "rating"]

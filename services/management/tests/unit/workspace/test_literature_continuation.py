@@ -3,7 +3,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from logos_agent import Mode, Role
+from logos_agent import Role
 
 from management.workspace import turns
 
@@ -27,7 +27,6 @@ async def test_continuation_requires_current_productive_ungated_turn(monkeypatch
     workspace_id, session_id = uuid4(), uuid4()
     runtime = SimpleNamespace(
         role=Role.ASSISTANT,
-        mode=Mode.TOGETHER,
         model_name="test",
         outcome=SimpleNamespace(status="done", state=None, pending=[]),
     )
@@ -95,8 +94,5 @@ async def test_continuation_requires_current_productive_ungated_turn(monkeypatch
     runtime.outcome.state = "approval"
     assert not await check()
     runtime.outcome.state = None
-    runtime.mode = Mode.GUIDED
-    assert not await check()
-    runtime.mode = Mode.TOGETHER
     session.run_id = "another-run"
     assert not await check()

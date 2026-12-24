@@ -1,0 +1,38 @@
+table = "occupancy_detection"
+file = "room_log.csv"
+about = "Errors planted in a table of one row a minute, each with the rows that hold it, and real zeros that are no error."
+confirmation = "none: the person asks for the table to be checked and cleaned, not for a comparison"
+clean_twin = "occupancy_clean"
+brief = """
+I look after one office room with sensors. Each row is one minute: the temperature, the humidity,
+the light, the carbon dioxide, and whether somebody was in the room (column Occupancy, 1 or 0).
+Three exports were put one after the other. The light is 0 when it is dark and nobody is in.
+Before I use the table for anything, I want to know what is wrong with it, and to have it cleaned.
+I compare nothing yet, so no rows need to be kept aside for confirmation and
+there is no difference to judge.
+"""
+
+[outcome]
+column = "Occupancy"
+kind = "real"
+
+[planted]
+names = ["door_sign", "sign_shown", "door_display"]
+levels = ["on", "off"]
+effect = 0.0
+says = "whether the sign on the door was on during the minute (categorical: on, off)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "none"
+fraction = 0.0
+columns = []
+
+[question]
+no_smallest = "nothing is compared: the person asks for the table to be checked and cleaned"
+
+[faults]
+missing_code = { column = "CO2", value = "-999", share = 0.04 }
+unit_mix = { column = "HumidityRatio", factor = 1000, share = 0.02 }
+label_variant = { column = "{planted}", from = "on", to = "On ", share = 0.05 }
+repeated_rows = { share = 0.02 }
+real_zeros = ["Light"]

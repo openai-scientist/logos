@@ -5,7 +5,7 @@ def test_snapshot_hash_covers_content_dependencies_and_conditions():
     first = seal_product(
         ProductDraft(
             product_schema="test/1",
-            result={"outcome": "produced", "content": {"question": "đọc lại"}},
+            result={"outcome": "produced", "content": {"question": "read again"}},
             inputs=[{"object_id": "dataset", "version": 2}],
             constraints=[{"type": "group_split", "columns": ["person"]}],
         ),

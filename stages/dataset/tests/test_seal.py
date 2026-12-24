@@ -1,4 +1,4 @@
-"""The seal (S2 at the data core): the outcome is refused before a seal decision; after it, only
+"""The seal (at the data core): the outcome is refused before a seal decision; after it, only
 the exploration rows the seal fixed are read, and every read is a recorded look."""
 
 import numpy as np

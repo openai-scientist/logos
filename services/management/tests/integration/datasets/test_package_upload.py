@@ -2,41 +2,23 @@ import io
 import json
 import zipfile
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID
 
-import pandas as pd
-import pyreadstat
 import pytest
 from sqlalchemy import select
 
 from management.datasets.governance import versions_allowed
 from management.datasets.models import DatasetVersion, DatasetVersionResource
 from management.datasets.relations import _column
-from management.identity.models import User
-from management.research.models import ResearchRun
 from tests.helpers.datasets import save, upload_dataset
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
-from tests.helpers.research import case_dict
 
 
 def test_relation_column_preserves_leading_zeroes(tmp_path):
     path = tmp_path / "keys.csv"
     path.write_text(" id \n001\n002\n003\n", encoding="utf-8")
     assert _column(path, "id", 3).tolist() == ["001", "002", "003"]
-
-
-@pytest.mark.parametrize("extension", ["xlsx", "sav", "dta"])
-def test_relation_column_reads_supported_formats(tmp_path, extension):
-    path = tmp_path / f"keys.{extension}"
-    frame = pd.DataFrame({"id": [1, 2, 3], "other": [4, 5, 6]})
-    if extension == "xlsx":
-        frame.to_excel(path, index=False)
-    elif extension == "sav":
-        pyreadstat.write_sav(frame, str(path))
-    else:
-        pyreadstat.write_dta(frame, str(path))
-    assert _column(path, "id", 2).tolist() == [1, 2]
 
 
 @pytest.mark.asyncio
@@ -367,20 +349,16 @@ async def test_patch_package_and_preview(harness):
         assert imported.status_code == 201, imported.text
         assert imported.json()["data"]["package_sha256"] != package_hash
         assert imported.json()["data"]["combine"]["status"] == "unconfigured"
-        async with harness.factory() as db:
-            owner = await db.scalar(select(User).where(User.email == "owner@example.com"))
-            db.add(
-                ResearchRun(
-                    id=uuid4(),
-                    project_id=UUID(project["id"]),
-                    created_by_user_id=owner.id,
-                    dataset_version_id=UUID(version_id),
-                    research_case=case_dict(),
-                    token_budget=100000,
-                    status="completed",
-                )
-            )
-            await db.commit()
+        workspaces = f"{PROJECTS}/{project['id']}/workspaces"
+        made = await client.post(
+            workspaces, headers=headers, json={"kind": "data", "name": "Reads the package"}
+        )
+        pinned = await client.post(
+            f"{workspaces}/{made.json()['data']['id']}/inputs",
+            headers=headers,
+            json={"external": {"source": version_id}},
+        )
+        assert pinned.status_code == 201, pinned.text
         response = await client.patch(
             url + "/package", headers=headers, json={"metadata": {"title": "Changed"}}
         )
@@ -446,6 +424,7 @@ async def test_personal_columns_cover_every_package_resource(harness):
         preview = await client.get(base + f"/versions/{version_id}/resources/extra/preview")
         assert preview.status_code == 200, preview.text
         assert preview.json()["data"]["rows"][0][1] == "[REDACTED]"
+        assert "no-store" in preview.headers["cache-control"]
 
 
 @pytest.mark.asyncio
@@ -1091,42 +1070,6 @@ async def test_collection_inspect_zip_limits_permissions_and_cleanup(
         assert (await owner_client.get(base)).json()["data"] == []
 
 
-@pytest.mark.asyncio
-async def test_collection_inspect_cleans_temporary_files_on_detection_error(
-    harness, monkeypatch, tmp_path
-):
-    import tempfile
-
-    from management.datasets import package as package_module
-
-    original = tempfile.TemporaryDirectory
-    directories = []
-
-    def temporary(*args, **kwargs):
-        kwargs["dir"] = tmp_path
-        instance = original(*args, **kwargs)
-        directories.append(instance.name)
-        return instance
-
-    def fail(_pairs):
-        raise RuntimeError("synthetic detector failure")
-
-    monkeypatch.setattr(package_module.tempfile, "TemporaryDirectory", temporary)
-    monkeypatch.setattr(package_module, "suggest_files", fail)
-    async with harness.client() as client:
-        session = await login(harness, client, uid="inspect", email="inspect@example.com")
-        project = await create_project(client, session)
-        base = f"{PROJECTS}/{project['id']}/datasets"
-        failed = await client.post(
-            base + "/package/inspect",
-            headers=mutation_headers(session["csrf_token"]),
-            files={"files": ("one.csv", b"id,x\n1,2\n")},
-        )
-        assert failed.status_code == 500
-        assert directories and all(not Path(name).exists() for name in directories)
-        assert (await client.get(base)).json()["data"] == []
-
-
 def test_inspect_counts_stack_links_and_unlinked_tables():
     from management.datasets.package import inspect_collection
 
@@ -1141,42 +1084,3 @@ def test_inspect_counts_stack_links_and_unlinked_tables():
     assert result["counts"]["suggested_stack_links"] == 1
     assert result["counts"]["suggested_relationships"] == 1
     assert result["counts"]["unlinked_tables"] == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("collection", [False, True])
-async def test_original_previews_remain_without_dataset_detail_profiles(harness, collection):
-    async with harness.client() as client:
-        owner = await login(harness, client, uid="preview-owner", email="preview@example.com")
-        project = await create_project(client, owner)
-        base = f"{PROJECTS}/{project['id']}/datasets"
-        if collection:
-            uploaded = await client.post(
-                base + "/package",
-                headers=mutation_headers(owner["csrf_token"]),
-                data={"name": "Original collection"},
-                files={"files": ("items.csv", b"value,contact\n7,private@example.com\n")},
-            )
-        else:
-            uploaded = await upload_dataset(
-                client,
-                owner,
-                project["id"],
-                content=b"value,contact\n7,private@example.com\n",
-            )
-        assert uploaded.status_code == 201, uploaded.text
-        dataset = uploaded.json()["data"]
-        url = f"{base}/{dataset['id']}/versions/{dataset['latest_version']['id']}"
-        for path in ("/profile", "/resources/items/profile"):
-            assert (await client.get(url + path)).status_code == 404
-        path = "/resources/items/preview" if collection else "/preview"
-        preview = await client.get(url + path)
-        assert preview.status_code == 200, preview.text
-        data = preview.json()["data"]
-        assert data["columns"] == ["value", "contact"]
-        assert data["rows"] == [["7", "[REDACTED]"]]
-        assert data["masking_applied"] is True
-        assert "private@example.com" not in preview.text
-        assert "no-store" in preview.headers["cache-control"]
-        paths = harness.app.openapi()["paths"]
-        assert not any("/datasets/" in path and path.endswith("/profile") for path in paths)

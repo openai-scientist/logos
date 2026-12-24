@@ -1,10 +1,13 @@
-"""The other analyses a design locked beside its main one (step 7 of the standard), carried out.
+"""The other analyses a design locked beside its main one (the robustness step of the standard),
+carried out.
 
 Code carries out the forks the standard makes part of the contract, the same way every time:
 
 - ``run``: the main analysis run again through the same harness and scorer with seeds never
-  used before (``unseen_seeds_recheck``, ``other_seeds``: BR-ED-20), or with the library
-  defaults the platform generates (``no_tuning``);
+  used before (``unseen_seeds_recheck``, ``other_seeds``), or with the library
+  defaults the platform generates (``no_tuning``), or with the one change that tells a rival
+  explanation apart (a column more held equal, or only the rows where the rival cannot act), or
+  by another estimator the design wrote (``own:<id>``);
 - ``computed``: read from the frozen evidence of the main run, with no run
   (``bayesian_correlated_t``: Benavoli et al. 2017, on the same folds);
 - ``none``: the plan's test gives it nothing to read (the Bayesian correlated t where the
@@ -12,7 +15,7 @@ Code carries out the forks the standard makes part of the contract, the same way
 - ``same``: the main analysis already is this one (``no_tuning`` when nothing is tuned,
   ``robust_standard_errors``, ``missing_handling_alternatives`` when nothing is missing).
 
-Every other fork (a data limit, a rival's check, another way to handle missing values...) is
+Every other fork (a data limit, a control outcome, another way to handle missing values...) is
 ``agent``: the assistant writes its code and runs it in the sandbox, and the result is recorded
 with its code and hashes, as an analysis beside the locked one.
 
@@ -23,24 +26,31 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from logos_design import own
 from logos_design.model import Protocol
+from logos_design.parts import PLATFORM_METHOD, UNADJUSTED
+from logos_design.reading import predicts
+from logos_design.rules import text_of
 from logos_design.runfn import source, tuned
 from pydantic import BaseModel, ConfigDict
 from scipy import stats
 
-from logos_execution.decide import Claimed, Decision, decide
+from logos_execution.decide import Claimed, Decision, answer_of, decide
 from logos_execution.results import Result
+
+#: beside a comparison that fills missing values: the same on the rows that miss none
+ROWS_WHOLE = "missing_handling_alternatives"
 
 Kind = Literal["run", "computed", "same", "none", "agent"]
 #: added to every seed of a recheck: far from the seeds development used (seed_base + repeat)
 SEED_SHIFT = 100_000
 
 
-class _M(BaseModel):
+class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class Variant(_M):
+class Variant(_Frozen):
     id: str
     name: str
     change: str
@@ -49,11 +59,23 @@ class Variant(_M):
     why: str | None = None
     #: for a ``run`` of a data limit: the predictors the run leaves out
     drop: tuple[str, ...] = ()
+    #: for a ``run`` that tells a rival apart: a column more to hold equal, or a filter on the rows
+    adjust: str | None = None
+    restrict: dict[str, Any] | None = None
+
+    @property
+    def reads(self) -> list[str]:
+        """The columns this run reads beside those of the main one."""
+        return [c for c in (self.adjust, (self.restrict or {}).get("column")) if c]
 
 
 def _complete(protocol: Protocol) -> bool:
     found = protocol.missing
     return found is not None and bool(found.rows) and not any(r.share for r in found.rows)
+
+
+def _filled(protocol: Protocol) -> bool:
+    return protocol.missing is not None and protocol.missing.primary == "fill_covariates"
 
 
 def variants(protocol: Protocol) -> list[Variant]:
@@ -72,6 +94,13 @@ def variants(protocol: Protocol) -> list[Variant]:
         if drop and len(drop) < len(protocol.features):
             # the main run without the predictors the limit is on: code runs it as planned
             out.append(Variant(**base, kind="run", drop=drop))
+        elif f.id in (UNADJUSTED, PLATFORM_METHOD) or f.id.startswith(own.PREFIX):
+            out.append(Variant(**base, kind="run"))
+        elif f.check and protocol.question_type == "compare_groups":
+            out.append(Variant(
+                **base, kind="run", adjust=f.check.get("adjust_for"),
+                restrict=f.check.get("restrict"),
+            ))  # fmt: skip
         elif f.id in ("unseen_seeds_recheck", "other_seeds"):
             out.append(Variant(**base, kind="run"))
         elif f.id == "bayesian_correlated_t":
@@ -85,14 +114,18 @@ def variants(protocol: Protocol) -> list[Variant]:
         elif f.id == "robust_standard_errors" and not (
             protocol.adjust_for and protocol.data.outcome_kind == "binary"
         ):
-            own = protocol.estimator.interval if protocol.estimator else "unequal spreads allowed"
+            est = protocol.estimator
+            stated = est.interval if est else "unequal spreads allowed"
             why = (
-                f"The main interval already does not rely on equal spread ({own}): it is this one."
+                "The main interval already does not rely on equal spread "
+                f"({stated}): it is this one."
             )
             out.append(Variant(**base, kind="same", why=why))
-        elif f.id == "missing_handling_alternatives" and _complete(protocol):
+        elif f.id == ROWS_WHOLE and _complete(protocol):
             why = "No value the plan reads was missing when it was locked: nothing to treat."
             out.append(Variant(**base, kind="same", why=why))
+        elif f.id == ROWS_WHOLE and _filled(protocol):
+            out.append(Variant(**base, kind="run"))
         else:
             why = "Not a check of the standard's contract: the assistant carries it out."
             out.append(Variant(**base, kind="agent", why=why))
@@ -111,6 +144,27 @@ def plan_of(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[
             if c.get("columns") else c
             for c in plan.get("configs") or []
         ]  # fmt: skip
+    if variant.id == UNADJUSTED:
+        # the study's own estimator is written for the columns it holds equal: with none of them
+        # the comparison is the platform's plain one
+        out["adjust_for"] = []
+        out.pop("own_estimator", None)
+    if variant.id == PLATFORM_METHOD:
+        out.pop("own_estimator", None)
+    if variant.id.startswith(own.PREFIX):
+        other = next(
+            m for m in own.beside(protocol.decisions) if own.PREFIX + m.id == variant.id
+        )
+        out["own_estimator"] = own.sent(other)
+    if variant.id == ROWS_WHOLE:
+        out.pop("fill_covariates", None)
+    if variant.adjust:
+        out["adjust_for"] = [*plan["adjust_for"], variant.adjust]
+    if variant.restrict:
+        out["groups"] = {
+            **plan["groups"],
+            **{side: [*plan["groups"][side], variant.restrict] for side in ("a", "b")},
+        }
     if variant.id in ("unseen_seeds_recheck", "other_seeds"):
         out["seed_base"] = int(plan["seed_base"]) + SEED_SHIFT
         if plan.get("paired"):
@@ -169,7 +223,15 @@ def _own_methods_from(text: str, main: str) -> str:
     return "".join([*lines[:at], *(i + "\n" for i in imports if i), *lines[at:]])
 
 
-class ForkReading(_M):
+#: why a fork that ran checks nothing: its change gave the same models to the last digit
+SAME_MODELS = "Nothing checked: the change gives the same models on these rows."
+
+
+#: a check on fewer rows that settles nothing and leaves the main result possible
+TOO_FEW = "The rows left are too few to tell; nothing in them goes against the main result."
+
+
+class ForkReading(_Frozen):
     design: str
     member: str
     part: str
@@ -181,6 +243,8 @@ class ForkReading(_M):
     decision: Decision | None = None
     #: the conclusion of the main analysis for the same result
     main: str | None = None
+    #: that conclusion in words, as the rule of the plan says it
+    main_text: str | None = None
     #: whether the fork reaches the main conclusion (None: nothing to compare)
     holds: bool | None = None
     #: for the Bayesian correlated t: the posterior probabilities
@@ -249,19 +313,48 @@ def read_forks(
             within={}, family=None, level="exploration", alpha=alpha,
         )  # fmt: skip
         first = {i.key: i.evidence.estimate for i in main.items}
+        # a claim on the size that matters is not the rule's conclusion: both are read as answers
+        on_size = predicts(protocol.question, rule).startswith("short")
+        answered = {d.key: answer_of(d, protocol) for d in decide(
+            [Claimed(key=i.key, design=design, member=member, rule=rule, evidence=i.evidence)
+             for i in main.items if i.evidence.tested],
+            within={}, family=None, level="exploration", alpha=alpha,
+        )} if on_size else {}  # fmt: skip
         for item, decision in zip(tested, decisions, strict=True):
             was = main_conclusions.get(item.key)
+            if v.id == UNADJUSTED:
+                # another number on purpose: a difference from it is what adjusting did, no doubt
+                # on the main result
+                out.append(ForkReading(
+                    **base, key=item.key, item=item.label, decision=decision, main=was,
+                    why=v.change,
+                ))  # fmt: skip
+                continue
             if v.kind == "run" and item.evidence.estimate == first.get(item.key):
                 # the same models to the last digit: agreeing with itself is no check
                 out.append(ForkReading(
                     **base, key=item.key, item=item.label, decision=decision, main=was,
-                    why="Nothing checked: the change gives the same models on these rows.",
+                    why=SAME_MODELS,
+                ))  # fmt: skip
+                continue
+            low, high = decision.interval
+            if (
+                v.restrict
+                and decision.conclusion == "inconclusive" != was
+                and low <= first.get(item.key, high + 1) <= high
+            ):
+                out.append(ForkReading(
+                    **base, key=item.key, item=item.label, decision=decision, main=was, why=TOO_FEW,
                 ))  # fmt: skip
                 continue
             out.append(ForkReading(
                 **base, key=item.key, item=item.label, decision=decision, main=was,
-                holds=None if was is None else decision.conclusion == was,
+                holds=None if was is None
+                else answer_of(decision, protocol) == answered.get(item.key) if on_size
+                else decision.conclusion == was,
             ))  # fmt: skip
         if got.not_computed:
             out.append(ForkReading(**base, why="; ".join(got.not_computed)))
-    return out
+    return [
+        f.model_copy(update={"main_text": text_of(rule, f.main)}) if f.main else f for f in out
+    ]

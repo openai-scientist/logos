@@ -1,4 +1,4 @@
-"""The events of a turn as the researcher sees them: their order, the rules that fire, the modes,
+"""The events of a turn as the researcher sees them: their order, the rules that fire,
 the approvals, cancelling, and that the record rebuilds what was sent. The model is scripted."""
 
 from __future__ import annotations
@@ -15,8 +15,6 @@ from agents.usage import Usage
 from logos_agent import (
     CellDisclosure,
     MemoryRecord,
-    Mode,
-    PredictionRequired,
     Refused,
     Result,
     Role,
@@ -24,7 +22,6 @@ from logos_agent import (
     tool,
 )
 
-ALL_MODES = [Mode.GUIDED, Mode.TOGETHER, Mode.AUTO]
 RAW_VALUE = "Le Thi Raw 1987-03-04"  # a raw value of a row: never in an event, record or log
 DELTA = "message.delta"
 
@@ -33,14 +30,13 @@ def usage(i: int, o: int) -> Usage:
     return Usage(requests=1, input_tokens=i, output_tokens=o, total_tokens=i + o)
 
 
-def make(model, tools, *, record=None, mode=Mode.TOGETHER, **kw) -> Runtime:
+def make(model, tools, *, record=None, **kw) -> Runtime:
     return Runtime(
         model=model,
         tools=tools,
         instructions="You are a research assistant.",
         record=record if record is not None else MemoryRecord(),
         disclosure=CellDisclosure(),
-        mode=mode,
         **kw,
     )
 
@@ -58,7 +54,7 @@ def types(events: list[dict]) -> list[str]:
     return out
 
 
-@tool(reads_outcome=False, changes_data=False, decision=False, title="Đếm số dòng của {group}")
+@tool(reads_outcome=False, changes_data=False, decision=False, title="Count the rows of {group}")
 def count_rows(group: str) -> Result:
     """Count the rows of a group."""
     return Result({"count": {"n": 50}}, refs=[{"kind": "dataset", "id": "d1", "version": 2}])
@@ -92,7 +88,7 @@ async def test_a_turn_with_a_tool_streams_its_events_in_order_and_the_record_reb
     assert {(e["role"], e["model"], e["v"]) for e in events} == {("critic", "ScriptedModel", 1)}
     assert all(e["summary"] for e in events)
     started, finished = events[1], events[2]
-    assert started["summary"] == "Started: Đếm số dòng của a."
+    assert started["summary"] == "Started: Count the rows of a."
     assert (started["arguments"], finished["status"]) == ({"group": "a"}, "ran")
     assert finished["refs"] == [{"kind": "dataset", "id": "d1", "version": 2}]
     # the call's own time, not the time since the clock began
@@ -126,33 +122,13 @@ async def test_deltas_are_gathered_for_at_most_the_window():
     assert deltas == ["abcd", "efgh"]
 
 
-@pytest.mark.parametrize("mode", ALL_MODES)
-async def test_an_outcome_read_runs_before_any_seal_and_is_recorded_as_a_look(mode):
-    @tool(reads_outcome=True, changes_data=False, decision=False)
-    def outcome_rate(group: str) -> dict:
-        """Share of positive outcomes."""
-        return {"n": 40, "positive": 12}
-
-    model = ScriptedModel(
-        [
-            [function_call("outcome_rate", {"group": "a"}, call_id="early")],
-            [assistant_message("done")],
-        ]
-    )
-    rt = make(model, [outcome_rate], mode=mode)
-
-    events = await collect(rt.stream("look"))
-    assert types(events)[1:4] == ["tool.started", "rule.look_recorded", "tool.finished"]
-    assert events[3]["status"] == "ran"
-
-
 def change_tool(tier, ran: list, *, target=None):
     @tool(
         reads_outcome=False,
         changes_data=tier,
         decision=False,
         words={"changed"},
-        title="Sửa {dataset}",
+        title="Mend {dataset}",
         target=target,
     )
     def change(dataset: str, evidence: list[str]) -> dict:
@@ -173,32 +149,22 @@ def call_change(evidence: list[str]):
 
 
 @pytest.mark.parametrize(
-    ("mode", "tier", "asks"),
+    ("tier", "asks"),
     [
-        (Mode.GUIDED, "format", True),
-        (Mode.GUIDED, "value", True),
-        (Mode.GUIDED, "rows", True),
-        (Mode.GUIDED, "outcome", True),
-        (Mode.TOGETHER, "format", False),
-        (Mode.TOGETHER, "value", True),
-        (Mode.TOGETHER, "rows", True),
-        (Mode.TOGETHER, "outcome", True),
-        (Mode.AUTO, "format", False),
-        (Mode.AUTO, "value", False),  # with evidence the Study Record confirms
-        (Mode.AUTO, "rows", True),
-        (Mode.AUTO, "outcome", True),
+        ("format", False),
+        ("value", False),  # with evidence the Study Record confirms
+        ("rows", True),
+        ("outcome", True),
     ],
 )
-async def test_the_mode_decides_which_tiers_of_change_wait(mode, tier, asks):
+async def test_the_tier_of_a_change_decides_whether_it_waits(tier, asks):
     record = MemoryRecord()
     record.put_object("d1", "dataset_version", 2)
     record.put_object(
         "f1", "finding", 1, based_on=[{"kind": "dataset_version", "id": "d1", "version": 2}]
     )
     ran: list[str] = []
-    rt = make(
-        call_change(["f1"]), [change_tool(tier, ran, target="dataset")], record=record, mode=mode
-    )
+    rt = make(call_change(["f1"]), [change_tool(tier, ran, target="dataset")], record=record)
 
     events = await collect(rt.stream("fix the values"))
 
@@ -217,7 +183,7 @@ async def test_the_mode_decides_which_tiers_of_change_wait(mode, tier, asks):
 @pytest.mark.parametrize(
     "case", ["empty", "unknown_id", "not_a_finding", "other_version", "other_object"]
 )
-async def test_auto_asks_for_a_value_change_whose_evidence_does_not_hold(case):
+async def test_a_value_change_whose_evidence_does_not_hold_waits(case):
     record = MemoryRecord()
     record.put_object("d1", "dataset_version", 2)
     record.put_object("d9", "dataset_version", 1)
@@ -232,7 +198,6 @@ async def test_auto_asks_for_a_value_change_whose_evidence_does_not_hold(case):
         call_change(evidence),
         [change_tool("value", ran, target="dataset")],
         record=record,
-        mode=Mode.AUTO,
     )
 
     events = await collect(rt.stream("fix the values"))
@@ -240,55 +205,6 @@ async def test_auto_asks_for_a_value_change_whose_evidence_does_not_hold(case):
     assert ran == []
     assert events[-1]["status"] == "waiting_approval"
     assert "evidence" not in record.of_type("approval.requested")[0]
-
-
-@pytest.mark.parametrize("decision", ["approve", "reject"])
-async def test_an_approval_resumes_the_same_turn_and_a_rejection_runs_nothing(decision):
-    ran: list[str] = []
-    model = call_change([])
-    record = MemoryRecord()
-    rt = make(model, [change_tool("rows", ran)], record=record)
-
-    first = await collect(rt.stream("drop the bad rows"))
-    assert types(first)[-3:] == ["approval.requested", "usage", "turn.finished"]
-    assert first[-1]["status"] == "waiting_approval"
-    state = rt.outcome.state
-
-    # as after a restart; the nudge for a fast approval is tested on its own
-    again = make(model, [change_tool("rows", ran)], record=record, fast_approval_seconds=0)
-    later = await collect(again.resume_stream(state, **{decision: ["c1"]}))
-
-    assert {e["turn_id"] for e in first + later} == {first[0]["turn_id"]}
-    assert later[0]["type"] == "approval.decided"
-    assert later[0]["decision"] == ("approved" if decision == "approve" else "rejected")
-    if decision == "approve":
-        assert ran == ["d1"]
-        assert types(later)[1:3] == ["tool.started", "tool.finished"]
-    else:
-        assert ran == []
-        assert "tool.started" not in types(later)
-    assert later[-1]["status"] == "done"
-    assert record.entries == [e for e in first + later if e["type"] != DELTA]
-
-
-async def test_guided_asks_for_a_prediction_before_an_approval_and_records_it():
-    ran: list[str] = []
-    model = call_change([])
-    record = MemoryRecord()
-    rt = make(model, [change_tool("format", ran)], record=record, mode=Mode.GUIDED)
-    await collect(rt.stream("tidy the formats"))
-    (asked,) = record.of_type("approval.requested")
-    assert asked["question"] == "What do you expect to happen?"
-    assert asked["summary"].endswith("What do you expect to happen?")
-
-    with pytest.raises(PredictionRequired):
-        await collect(rt.resume_stream(rt.outcome.state, approve=["c1"]))
-    assert ran == [] and record.of_type("approval.decided") == []
-
-    await collect(rt.resume_stream(rt.outcome.state, approve=["c1"], predictions={"c1": "3 ô đổi"}))
-    (decided,) = record.of_type("approval.decided")
-    assert decided["prediction"] == "3 ô đổi"
-    assert ran == ["d1"]
 
 
 @pytest.mark.parametrize(("seconds", "nudged"), [(1.0, True), (10.0, False)])
@@ -309,8 +225,7 @@ async def test_a_fast_approval_is_nudged(seconds, nudged):
         assert nudges[0]["role"] == "assistant" and nudges[0]["model"] == "ScriptedModel"
 
 
-@pytest.mark.parametrize("mode", ALL_MODES)
-async def test_raw_rows_are_withheld_from_events_record_and_log(mode, caplog):
+async def test_raw_rows_are_withheld_from_events_record_and_log(caplog):
     @tool(reads_outcome=False, changes_data=False, decision=False, words={"rows", "name"})
     def peek(column: str) -> dict:
         """Peek at a column."""
@@ -322,7 +237,7 @@ async def test_raw_rows_are_withheld_from_events_record_and_log(mode, caplog):
     )
     record = MemoryRecord()
     with caplog.at_level(logging.DEBUG):
-        events = await collect(make(model, [peek], record=record, mode=mode).stream("peek"))
+        events = await collect(make(model, [peek], record=record).stream("peek"))
 
     assert types(events)[1:4] == ["tool.started", "rule.withheld", "tool.finished"]
     assert events[3]["status"] == "withheld"

@@ -1,0 +1,41 @@
+table = "seoul_bike"
+file = "rentals.csv"
+about = "A count outcome on hourly rows in time order; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file: the latest hours, from 19 September to 30 November 2018"
+limitations = ["the counts are drawn from a model of the real ones, so an hour with no service (Functioning Day = No) can show rentals in this table, unlike the real table, where every such hour has 0."]
+brief = """
+I run the public bike system of one city. Each row is one hour at our system: the number of
+bikes rented in that hour (column Rented Bike Count), with the weather and the day. The rows are
+in time order, hour after hour, from December 2017 to November 2018, and hours next to each
+other are alike.
+For every hour the rental kiosks drew at random whether to show a poster on their screen or a
+plain screen, noted in the column {planted}. I want to know whether the poster brings more
+rentals than the plain screen. A difference under 50 bikes per hour in the mean count would not
+be worth the poster.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the latest hours, from 19 September to 30 November 2018) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Rented Bike Count"
+kind = "continuous"
+count = true          # whole bikes, never negative: drawn as a count around its mean
+
+[planted]
+names = ["kiosk_screen", "screen_message", "kiosk_display"]
+levels = ["poster", "plain"]
+effect = 0.0
+says = "what the rental kiosks showed during the hour, drawn at random for each hour (categorical: poster, plain)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 50.0
+unit = "mean count of bikes rented per hour (bikes per hour)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

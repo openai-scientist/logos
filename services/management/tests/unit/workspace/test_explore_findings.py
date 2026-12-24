@@ -39,13 +39,11 @@ def test_a_finding_on_a_column_the_code_dropped_or_blanked_does_not_reach_it():
     assert findings_reaching(_cell(effects=[dropped]), [RARE]) == []
 
 
-def test_each_finding_reads_in_the_project_language_with_its_measure_and_readings():
+def test_each_finding_reads_with_its_measure_and_readings():
     cell = {**_cell(), "findings_here": findings_reaching(_cell(), [FLOOR, RARE])}
-    english = catalog.present(cell, "en")["findings_here"]
-    vietnamese = catalog.present(cell, "vi")["findings_here"]
+    english = catalog.present(cell)["findings_here"]
     assert "floor ceiling in minutes_waited (floor_share = 0.25)" in english[0]["text"]
     assert "a real rare level / a typing or coding error" in english[1]["text"]
-    assert "minutes_waited" in vietnamese[0]["text"] and vietnamese[0]["text"] != english[0]["text"]
 
 
 def test_a_code_the_data_workspace_found_says_its_rows_and_how_to_ask_again(monkeypatch):
@@ -67,7 +65,7 @@ def test_a_code_the_data_workspace_found_says_its_rows_and_how_to_ask_again(monk
         "readings": ["a code", "a real value"],
     }  # fmt: skip
     cell = {**_cell(), "findings_here": findings_reaching(_cell(), [item])}
-    (shown,) = catalog.present(cell, "en")["findings_here"]
+    (shown,) = catalog.present(cell)["findings_here"]
     assert "end code in minutes_waited (-1) on 2109 rows" in shown["text"]
     assert (
         issues._ask_again(

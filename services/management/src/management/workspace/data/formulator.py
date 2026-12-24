@@ -271,7 +271,7 @@ async def ask(
         "part": read.part,
         "rows_read": read.rows,
         "with_outcome": read.with_outcome,
-        "label": "khám phá" if read.with_outcome else None,
+        "label": "exploratory" if read.with_outcome else None,
     }
     if answer is None or answer.get("status") != "ok":
         if (answer or {}).get("code") == "EXPLORER_BUSY":

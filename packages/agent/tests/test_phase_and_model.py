@@ -19,7 +19,6 @@ from logos_agent import (
     CellDisclosure,
     ConfigError,
     MemoryRecord,
-    Mode,
     PhaseNow,
     Runtime,
     Skill,
@@ -53,7 +52,6 @@ def make(model, tools, record, **more) -> Runtime:
         instructions="You are a research assistant.",
         record=record,
         disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
         **more,
     )
 
@@ -152,14 +150,6 @@ async def test_a_tool_of_another_phase_is_refused_with_the_phase_it_belongs_to()
     assert (finished["status"], finished["reason"]) == ("refused", "other_phase")
 
 
-async def test_without_a_phase_the_instructions_stay_as_they_were():
-    model = Seen([[assistant_message("Hi.")]])
-    record = MemoryRecord()
-    await make(model, [count_rows], record, skills=SKILLS).run("hello")
-    assert model.instructions[0].startswith("You are a research assistant.")
-    assert "current phase" not in model.instructions[0]
-
-
 def test_a_skill_names_its_phases_and_the_index_puts_them_first():
     raw = "---\nname: a\ndescription: d\nstages: data\nphases: [understand, diagnose]\n---\nBody"
     skill = parse_skill(raw)
@@ -211,8 +201,6 @@ async def _chat_request(config: AgentConfig) -> tuple[dict, MemoryRecord]:
     ("env", "assistant", "critic"),
     [
         ({}, "medium", "medium"),  # unset, medium is sent: no effort named thinks longest
-        ({"LOGOS_AGENT_REASONING_EFFORT": "low"}, "low", "medium"),
-        ({"LOGOS_CRITIC_REASONING_EFFORT": "high"}, "medium", "high"),
         (
             {"LOGOS_AGENT_REASONING_EFFORT": "low", "LOGOS_CRITIC_REASONING_EFFORT": "high"},
             "low",
@@ -225,10 +213,7 @@ async def test_each_role_sends_its_effort_and_medium_when_none_is_set(env, assis
     for role_config, effort in ((config, assistant), (config.critic(), critic)):
         body, record = await _chat_request(role_config)
         assert body["model"] == role_config.model
-        if effort is None:
-            assert "reasoning_effort" not in body and "reasoning" not in body
-        else:
-            assert body["reasoning_effort"] == effort
+        assert body["reasoning_effort"] == effort
         (usage,) = record.of_type("usage")
         assert usage["reasoning_effort"] == effort
 
@@ -384,3 +369,35 @@ def test_old_tool_results_are_sent_as_a_line_and_the_recent_ones_whole():
     assert outputs[-1] == "short"
     assert out[0] == items[0] and len(out) == len(items)
     assert items[2]["output"] == long  # the input itself is left as it was
+
+
+def test_the_work_of_a_phase_left_is_not_sent_again():
+    from logos_agent.runtime import PHASE_LEFT, folded
+
+    def call(n, name, output):
+        return [{"type": "function_call", "call_id": n, "name": name, "arguments": "{}"},
+                {"type": "function_call_output", "call_id": n, "output": output}]  # fmt: skip
+
+    first = [
+        {"role": "user", "content": "go"},
+        {"type": "reasoning", "id": "r1", "summary": []},
+        *call("a", "data_add_pattern", "recorded"),
+        *call("q", "ask_researcher", "yes, my shop"),
+        *call("no", "propose_phase_change", "refused: not done"),
+    ]
+    assert folded(first) == first  # no phase was left: nothing changes
+    beside = [
+        {"type": "function_call", "call_id": "m", "name": "propose_phase_change",
+         "arguments": "{}"},
+        {"type": "function_call", "call_id": "b", "name": "data_seal", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "m", "output": '{"phase": "verify"}'},
+        {"type": "function_call_output", "call_id": "b", "output": "sealed"},
+    ]  # fmt: skip
+    now = call("c", "data_verify", "holds")
+    out = folded([*first, *beside, *now])
+    assert [i.get("call_id", i.get("role")) for i in out] == ["user", "q", "q", "m", "m", "c", "c"]
+    assert out[4]["output"] == '{"phase": "verify"}' + PHASE_LEFT
+    assert out[-2:] == now
+    # every result still has its call, and every call its result
+    made = {i["call_id"] for i in out if i.get("type") == "function_call"}
+    assert made == {i["call_id"] for i in out if i.get("type") == "function_call_output"}

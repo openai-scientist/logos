@@ -12,11 +12,10 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
-from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
+from management.workspace.access import open_workspace
 from management.workspace.explore import claims, issues, replay, service
 from management.workspace.models import Workspace
 from management.workspace.record import study_writes
@@ -64,12 +63,7 @@ class IssueReport(BaseModel):
 async def _explore_workspace(
     db: AsyncSession, principal: Principal, project_id: UUID, workspace_id: UUID, *, write: bool
 ) -> Workspace:
-    project, _ = await require_project_access(db, principal, project_id, contribute=write)
-    if write:
-        ensure_writable_project(project)
-    row = await db.get(Workspace, workspace_id)
-    if row is None or row.project_id != project_id:
-        raise APIError(404, "NOT_FOUND", "Workspace was not found")
+    row = await open_workspace(db, principal, project_id, workspace_id, write=write)
     service.ensure_explore(row)
     return row
 

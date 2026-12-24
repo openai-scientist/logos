@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.datasets.intake import IntakeBroken, load_intake
+from management.datasets.intake import INTAKE_TABLE, IntakeBroken, load_intake
 from management.datasets.models import Dataset, DatasetVersion
 from management.datasets.package import _read_frame, package_resources, resource_bytes
 from management.infra.file_store import FileStore
@@ -182,6 +182,8 @@ async def cached_parent(app_state, db: AsyncSession, version: DatasetVersion | N
     digest = version.package_sha256 if version.layout == "package" else version.output_sha256
     key = f"{version.id}:{digest}"
     table = cache.get(key)
+    if table is None and version.kind == "intake":
+        table = cache.facts.get(INTAKE_TABLE, version.output_sha256)
     if table is None:
         table = await parent_table(db, app_state.file_store, version)
         cache.put(key, table)

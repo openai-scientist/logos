@@ -1,12 +1,13 @@
 """What would show a hypothesis wrong, computed by code from its prediction, its columns and the
 smallest effect of interest; no model writes it.
 
-The smallest effect of interest comes first from the decision the answer serves (phase 0: the
+The smallest effect of interest comes first from the decision the answer serves (the
 least change that would make someone act differently), then from a published effect; a published
 effect is what others found, not the least that matters, and is often inflated, so it is never
-the default. Without one the zone stops at zero and the text names the margin the design stage
-sets. Only a causal claim names an effect; any other names the association, so the words claim no
-more than the ceiling."""
+the default. It never moves the zone that refutes a direction, which stops at zero: the text says
+apart which results are in the predicted direction but too small to act on. Without one the text
+names the margin the design stage sets. Only a causal claim names an effect; any other names the
+association, so the words claim no more than the ceiling."""
 
 from __future__ import annotations
 
@@ -27,8 +28,16 @@ def pair(family: str, columns: dict[str, list[str]]) -> tuple[list[str], list[st
     """The two sides of the pair, or None when the family has none or a side is empty."""
     if family not in PAIRS:
         return None
-    left, right = (columns.get(role, []) for role in PAIRS[family])
-    return (left, right) if left and right else None
+    # the same two sides under another family's names read as well: a group is an exposure
+    for one, other in (PAIRS[family], *PAIRS.values()):
+        if (left := columns.get(one)) and (right := columns.get(other)):
+            return left, right
+    # and one side under each family's name ("group" and "outcome") is still one pair
+    lefts, rights = (
+        [columns[names[side]] for names in PAIRS.values() if columns.get(names[side])]
+        for side in (0, 1)
+    )
+    return (lefts[0], rights[0]) if len(lefts) == len(rights) == 1 else None
 
 
 def falsification(
@@ -47,36 +56,33 @@ def falsification(
         else f"the association of {', '.join(left)} with {', '.join(right)}"
     )
     value = (sesoi or {}).get("value")
-    if value is None:
-        text = {
-            "> 0": f"is zero or below zero, or smaller than {_MARGIN}",
-            "< 0": f"is zero or above zero, or smaller in size than {_MARGIN}",
-            "!= 0": f"is zero, or smaller in size than {_MARGIN}",
-            "≈ 0": f"is larger in size than {_MARGIN}",
-        }[prediction]
-        zone: list[float | None] = {
-            "> 0": [None, 0.0],
-            "< 0": [0.0, None],
-            "!= 0": [0.0, 0.0],
-            "≈ 0": [None, None],
-        }[prediction]
-        return {"text": f"The claim is wrong if {effect} {text}.", "zone": zone, "unit": _AT_DESIGN}
-    metric = str(sesoi["metric"])  # type: ignore[index]
-    text = {
-        "> 0": f"is at or below {value}",
-        "< 0": f"is at or above {-value}",
-        "!= 0": f"lies between {-value} and {value}",
-        "≈ 0": f"lies outside {-value} and {value}",
+    metric = _AT_DESIGN if value is None else str(sesoi["metric"])  # type: ignore[index]
+    least = _MARGIN if value is None else f"{value} ({metric})"
+    if prediction == "≈ 0":
+        out: dict[str, Any] = {
+            "text": f"The claim is wrong if {effect} is larger in size than {least}.",
+            "zone": [None, None],
+            "unit": metric,
+        }
+        return out if value is None else {**out, "within": [-value, value]}
+    if prediction in ("< size", "> -size"):
+        up = prediction == "< size"
+        limit = None if value is None else (value if up else -value)
+        return {
+            "text": f"The claim is wrong if {effect} is at least {least} on the "
+            f"{'positive' if up else 'negative'} side.",
+            "zone": [limit, None] if up else [None, limit],
+            "unit": metric,
+        }
+    wrong, held, zone = {
+        "> 0": ("zero or below zero", "above zero but not above", [None, 0.0]),
+        "< 0": ("zero or above zero", "below zero but not larger in size than", [0.0, None]),
+        "!= 0": ("zero", "other than zero but not larger in size than", [0.0, 0.0]),
     }[prediction]
-    zone = {
-        "> 0": [None, value],
-        "< 0": [-value, None],
-        "!= 0": [-value, value],
-        "≈ 0": [None, None],
-    }[prediction]
-    out: dict[str, Any] = {
-        "text": f"The claim is wrong if {effect} {text} ({metric}).",
+    # two results, never one: a small rise does not refute "it rises", it is too small to act on
+    return {
+        "text": f"The claim is wrong if {effect} is {wrong}. If it is {held} {least}, the claim "
+        "holds but the difference is too small to change the decision.",
         "zone": zone,
         "unit": metric,
     }
-    return {**out, "within": [-value, value]} if prediction == "≈ 0" else out

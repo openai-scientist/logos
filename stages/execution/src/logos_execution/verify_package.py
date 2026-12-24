@@ -1,7 +1,7 @@
 """Check a LOGOS research package without LOGOS: ``python verify.py [folder]``.
 
 Every package carries this file as ``verify.py``. It imports the standard library and SciPy
-only, shares no code with the platform, and checks three things from the package's own files:
+only, shares no code with the platform, and checks five things from the package's own files:
 
 1. every file listed in ``SHA256SUMS`` has its hash;
 2. each tested reading in ``readings.json`` has the p-values its frozen evidence gives
@@ -9,11 +9,15 @@ only, shares no code with the platform, and checks three things from the package
    comparison rule (Lakens, Scheel & Isager 2018) on the two-sided scale;
 3. the p-values adjusted within each set the reading names (Holm 1979, Benjamini & Hochberg
    1995 or Bonferroni) and the conclusion they give, the first condition of the rule whose
-   test passes.
+   test passes;
+4. every result in ``results/`` is named by a reading: one left out of ``readings.json`` is
+   found, whether or not the results were adjusted together;
+5. each cleaning step written as code (``contents.json``, ``data.cleaning``) carries the text its
+   ``code_sha256`` names, so the listed cleaning runs again from the package alone.
 
 It prints one line per check and exits 0 only when every one holds. What it cannot recheck (a
-reading with no test, such as a description read from its interval) is listed as such, never
-counted as a match."""
+reading with no test, such as a description read from its interval; a locked plan with no result
+in the package) is listed as such, never counted as a match."""
 
 from __future__ import annotations
 
@@ -102,6 +106,11 @@ def _close(a: dict[str, float], b: dict[str, float]) -> bool:
     return a.keys() == b.keys() and all(abs(a[k] - b[k]) <= TOLERANCE for k in a)
 
 
+def _item(reading: dict) -> str:
+    """The result a reading is about, by its key in the results file of its design and part."""
+    return reading["key"][len(reading["design"]) + len(reading["part"]) + 2 :]
+
+
 def check(root: Path) -> tuple[list[str], bool]:
     lines: list[str] = []
     ok = True
@@ -131,10 +140,20 @@ def check(root: Path) -> tuple[list[str], bool]:
         result = json.loads(
             (root / "results" / f"{r['design']}-{r['part']}.json").read_text("utf-8")
         )
-        item_key = r["key"][len(r["design"]) + len(r["part"]) + 2 :]
-        item = next(i for i in result["items"] if i["key"] == item_key)
+        item = next(i for i in result["items"] if i["key"] == _item(r))
         raw[r["key"]] = tests_of(protocol["analysis"]["rule"], item["evidence"])
         say(_close(raw[r["key"]], decision["p"]), f"{r['key']}: p-values from the evidence")
+
+    # every analysis run is read: a result nobody reads was left out of the denominator
+    read = {f"{r['design']}-{r['part']}/{_item(r)}" for r in readings}
+    results = sorted((root / "results").glob("*.json"))
+    for path in results:
+        for item in json.loads(path.read_text("utf-8"))["items"]:
+            name = f"{path.stem}/{item['key']}"
+            say(name in read, f"results/{name}: named by a reading")
+    for path in sorted((root / "protocols").glob("*.json")):
+        if not any(x.stem.rpartition("-")[0] == path.stem for x in results):
+            say(None, f"protocols/{path.name}: a locked plan with no result in the package")
 
     for key, p in raw.items():
         decision = recorded[key]["decision"]
@@ -153,6 +172,19 @@ def check(root: Path) -> tuple[list[str], bool]:
             f"{key}: adjusted by {method} with {len(group) - 1} other(s)")  # fmt: skip
         found = conclusion_of(mine, decision["alpha"])
         say(found == decision["conclusion"], f"{key}: conclusion {found}")
+
+    listed = root / "contents.json"
+    data = (json.loads(listed.read_text("utf-8")).get("data") or {}) if listed.exists() else {}
+    for step in data.get("cleaning") or []:
+        params = step.get("params") or {}
+        if "code_sha256" not in params:
+            continue
+        name = f"cleaning step {step.get('step')} (code)"
+        if params.get("code") is None:
+            say(None, f"{name}: its text is not in the package; the clean table cannot be rebuilt")
+            continue
+        found = hashlib.sha256(str(params["code"]).encode("utf-8")).hexdigest()
+        say(found == params["code_sha256"], f"{name}: the text has its code_sha256")
     return lines, ok
 
 

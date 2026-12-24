@@ -26,9 +26,10 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Literal
 
-from logos_design.model import Rule
-from logos_design.rules import TEXTS, Conclusion, apply
-from pydantic import BaseModel, ConfigDict
+from logos_design.model import Protocol, Rule, _none
+from logos_design.reading import predicts
+from logos_design.rules import Conclusion, apply, text_of
+from pydantic import BaseModel, ConfigDict, Field
 
 from logos_execution.evidence import Evidence
 
@@ -43,11 +44,11 @@ ORDER: tuple[tuple[str, Conclusion], ...] = (
 )
 
 
-class _M(BaseModel):
+class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-class Claimed(_M):
+class Claimed(_Frozen):
     """One result to read: ``key`` names it (the design and the comparison), ``design`` the
     design it belongs to, ``member`` the hypothesis; ``primary`` and ``tested``: whether it is a
     primary hypothesis the family tests (not an exploratory claim)."""
@@ -61,7 +62,7 @@ class Claimed(_M):
     tested: bool = True
 
 
-class Decision(_M):
+class Decision(_Frozen):
     key: str
     conclusion: Conclusion | None
     text: str
@@ -74,7 +75,60 @@ class Decision(_M):
     adjusted_by: Adjustment = "none"
     #: the other results adjusted with this one
     read_with: list[str] = []
+    #: read with others, the interval widened for all of them (Bonferroni): what a claim on the
+    #: size that matters is read on, since the tests above are of zero and of both sides
+    interval_together: tuple[float, float] | None = Field(default=None, exclude_if=_none)
     why_not_tested: str | None = None
+
+
+Kind = Literal["yes", "more_unclear_size", "no", "inconclusive", "not_answerable"]
+
+
+def _beyond_worse(d: Decision, rule: Rule) -> bool:
+    """Whether the whole interval lies beyond the size that matters on the worse side."""
+    if rule.sesoi is None:
+        return False
+    low, high = d.interval
+    return (high if rule.higher_is_better else -low) < -rule.sesoi
+
+
+def answer_of(d: Decision | None, p: Protocol) -> Kind:
+    """One decision against what its hypothesis predicted."""
+    if d is None or d.conclusion is None:
+        return "not_answerable"
+    said, rule = d.conclusion, p.analysis.rule
+    if said in ("precise_enough", "stable"):
+        return "yes"
+    if said == "not_stable":
+        return "no"
+    if said in ("not_precise_enough", "screen_only"):
+        return "inconclusive"
+    side = predicts(p.question, rule)
+    if side.startswith("short"):
+        # "less than the size that matters" is read on that size, not on zero: +4 [-46; 54]
+        # against 250 holds, and [-300; 100] too, which the rule calls inconclusive
+        if rule.sesoi is None:
+            return "not_answerable"  # no size was given to be short of
+        low, high = d.interval_together or d.interval
+        if (p.question.hypothesis or {}).get("direction") == "above_minus_size":
+            low, high = -high, -low
+        return "yes" if high < rule.sesoi else "no" if low > rule.sesoi else "inconclusive"
+    if said == "inconclusive":
+        return "inconclusive"
+    if side == "none":
+        if said == "equivalent":
+            return "yes"
+        beyond = said == "better_meaningful" or _beyond_worse(d, rule)
+        return "no" if beyond else "inconclusive"
+    if said == "equivalent":
+        return "no"
+    if said == "worse":
+        if side == "better":
+            return "no"
+        return "yes" if _beyond_worse(d, rule) else "more_unclear_size"
+    if side == "worse":
+        return "no"
+    return "yes" if said == "better_meaningful" else "more_unclear_size"
 
 
 def behind(rule: Rule, evidence: Evidence) -> dict[str, float]:
@@ -168,7 +222,7 @@ def decide(
             decisions[t.key] = Decision(
                 key=t.key,
                 conclusion=conclusion,
-                text=TEXTS[conclusion],
+                text=text_of(t.rule, conclusion),
                 interval=t.evidence.interval(1 - alpha),
                 estimate=t.evidence.estimate,
                 p=raw[t.key],
@@ -178,6 +232,8 @@ def decide(
                 read_with=(
                     sorted(x.key for x in group if x.key != t.key) if method != "none" else []
                 ),
+                interval_together=None if method == "none"
+                else t.evidence.interval(1 - alpha / len(group)),
             )
     for t in tests:
         if t.key in decisions:
@@ -187,13 +243,15 @@ def decide(
             # the mean stability over the resamples is read against the threshold (Hennig 2007)
             conclusion = apply(t.rule, t.evidence.estimate, t.evidence.estimate)
             decisions[t.key] = Decision(
-                key=t.key, conclusion=conclusion, text=TEXTS[conclusion], interval=(low, high),
+                key=t.key, conclusion=conclusion, text=text_of(t.rule, conclusion),
+                interval=(low, high),
                 estimate=t.evidence.estimate, alpha=alpha,
             )  # fmt: skip
             continue
         conclusion = apply(t.rule, low, high)
         decisions[t.key] = Decision(
-            key=t.key, conclusion=conclusion, text=TEXTS[conclusion], interval=(low, high),
+            key=t.key, conclusion=conclusion, text=text_of(t.rule, conclusion),
+            interval=(low, high),
             estimate=t.evidence.estimate, alpha=alpha,
         )  # fmt: skip
     return [decisions[t.key] for t in tests]

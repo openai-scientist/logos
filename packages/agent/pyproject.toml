@@ -39,6 +39,3 @@ addopts = "-ra"
 pythonpath = ["."]
 xfail_strict = true
 asyncio_mode = "auto"
-markers = [
-    "live: calls the real model through 9Router; spends quota, runs in no tier",
-]

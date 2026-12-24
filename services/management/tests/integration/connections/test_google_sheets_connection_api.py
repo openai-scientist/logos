@@ -25,7 +25,7 @@ from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, create_project
 
 NEW_REFRESH_TOKEN = "second-refresh-token-never-shown-either"
-TAB = {"type": "table", "schema": TITLE, "name": "Answers"}
+ANSWERS_TAB = {"type": "table", "schema": TITLE, "name": "Answers"}
 
 
 @pytest.mark.asyncio
@@ -54,7 +54,7 @@ async def test_a_revoked_connection_is_reauthorized_by_the_same_google_account(
         harness.google_drive.revoked.add(REFRESH_TOKEN)
         tested = await client.post(f"{url}/test", headers=headers)
         assert tested.json()["data"]["last_error_code"] == "access_revoked"
-        shown = await preview(client, session, url, TAB)
+        shown = await preview(client, session, url, ANSWERS_TAB)
         assert failure(shown) == (422, "CONNECTION_FAILED", "access_revoked")
 
         # Another Google account, even one that can open the spreadsheet, is not accepted.
@@ -97,7 +97,7 @@ async def test_a_revoked_connection_is_reauthorized_by_the_same_google_account(
 
         spent = await reauthorize(client, session, url, fresh)
         assert failure(spent) == (422, "GOOGLE_GRANT_INVALID", None)
-        shown = await preview(client, session, url, TAB)
+        shown = await preview(client, session, url, ANSWERS_TAB)
         assert shown.status_code == 200, shown.text
         assert harness.google_drive.refreshed[-1] == NEW_REFRESH_TOKEN
 

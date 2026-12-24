@@ -1,0 +1,26 @@
+table = "student_dropout"
+file = "students.csv"
+about = "A question that needs no hypothesis: the person wants a share told for each group, and compares nothing."
+confirmation = "none: the person asks for a description, not for a comparison"
+brief = """
+I run the student office of a polytechnic. Each row is one student: the course they entered, their
+background, their first two semesters, and in column Target how it ended when the course should
+have been over: Dropout, Enrolled or Graduate.
+For the yearly report I need one table: for each course, how many students it had and what share of
+them dropped out, with how sure that share is. I do not ask why, I expect nothing, and I compare no
+courses with each other. Nothing is confirmed, so no rows need to be kept aside for confirmation,
+and there is no difference to judge.
+"""
+
+[outcome]
+column = "Target"
+kind = "real"
+positive = "Dropout"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "none"
+fraction = 0.0
+columns = []
+
+[question]
+no_smallest = "nothing is compared: the person asks for a share in each course"

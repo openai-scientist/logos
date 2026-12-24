@@ -1,4 +1,4 @@
-"""The dry run of a design (step B5), as a job of the design Workspace.
+"""The dry run of a design, as a job of the design Workspace.
 
 1. On the data host, under the data Workspace's lock for a moment: the clean version the design
    pinned, its development rows (the exploration part, or every row with no seal; never the sealed
@@ -6,7 +6,7 @@
    that the code runs and what it builds, not what it finds. Nothing is appended to the data
    Workspace's record: no outcome relation is read, so it is not a look.
 2. In the sandbox (the data stage's image, network off), one session: the platform's harness, the
-   run function, then the platform's scorer in a second process (BR-ED-16).
+   run function, then the platform's scorer in a second process.
 3. The core reads what came back (``logos_design.check.report``) and the job writes
    ``design.dry_run`` to the design Workspace's record.
 
@@ -29,10 +29,11 @@ import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_design import check
-from logos_design.model import DryRun, Finding, Protocol
+from logos_design.model import DryRun, Protocol
 from logos_design.standard import load, standard_of
 
 from management.core.errors import APIError
+from management.workspace import plain
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.tables import ParentUnreadable
@@ -163,7 +164,7 @@ async def _sandbox_once(
                     lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
                     name = (lines[-1] if lines else "").split(":", 1)[0].strip()
                     name = name if name.isidentifier() else "error"
-                    return f"the platform's {script} stopped ({name})"
+                    return f"the platform's {script} stopped ({name}, exit code {done.exit_code})"
             facts = json.loads((await session.read(Path("facts.json"))).read())
             scores = json.loads((await session.read(Path("scores.json"))).read())
             for name in list(kept or {}):
@@ -176,7 +177,8 @@ async def _sandbox_once(
                 if done.exit_code != 0:
                     lines = done.stderr.decode("utf-8", "replace").strip().splitlines()
                     name = (lines[-1] if lines else "").split(":", 1)[0].strip()
-                    more[script] = f"{script} stopped ({name if name.isidentifier() else 'error'})"
+                    name = name if name.isidentifier() else "error"
+                    more[script] = f"{script} stopped ({name}, exit code {done.exit_code})"
                     continue
                 more[script] = json.loads((await session.read(Path(written))).read())
             return facts, scores
@@ -187,66 +189,32 @@ async def _sandbox_once(
             pass
 
 
-#: Why Execution could not compute a program, in words (``NotComputedError`` reasons).
-_NOT_COMPUTED = {
-    "levels": "the exposure does not have exactly two levels",
-    "missing_variable": "a column the program reads is not in the data",
-    "separation": "the outcome is perfectly separated by the model",
-    "unsupported": "the program asks for something the registry does not compute",
-    "error": "the model failed to fit",
-}
+def _rehearsed(app_state) -> dict[str, Any]:
+    """What each way of answering gave in a rehearsal, by ``rehearsal_keys``: kept while the
+    service runs, and made again after a restart."""
+    found = getattr(app_state, "design_rehearsed", None)
+    if found is None:
+        found = app_state.design_rehearsed = {}
+    return found
 
 
-def program_check(table: pd.DataFrame, protocol: Protocol, design_id: str) -> dict[str, Any] | None:
-    """Run the program the plan hands on to Execution (``handoff.experiment``) through
-    Execution's own registry, on the twin (the outcome shuffled, so no result can be seen):
-    whether it computes, and on how many rows. The estimate is never kept. None for a plan whose
-    analysis Execution runs from the run function, not a registered program."""
-    from logos_analysis.frame import prepare_part, row_variables
-    from logos_analysis.program import run_program
-    from logos_analysis.registry import Analysis, NotComputedError
-    from logos_tables.masks import number_text
-
-    from management.workspace.design.handoff import experiment
-
-    program = experiment(protocol, design_id)
-    if program.family is None:
-        return None
-    keep = list(dict.fromkeys(row_variables(program)))
-    try:
-        frame, _ = prepare_part(
-            table.astype(object).where(table.notna(), None),
-            population=program.population,
-            drop_rows=program.drop_rows,
-            declared_missing={},
-            missing_rules=program.missing_codes,
-            steps=program.transforms,
-            complete_on=keep,
-            keep=keep,
-        )
-        if protocol.data.outcome_kind == "binary" and program.outcome:
-            event_column = program.outcome[0]
-            values = frame[event_column]
-            if pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values):
-                frame[event_column] = values.map(number_text)
-        ran = run_program(Analysis(row=program, frame=frame, levels={}, seed=1))
-    except NotComputedError as error:
-        return {"ok": False, "reason": _NOT_COMPUTED.get(error.reason, error.reason), "rows": 0}
-    result = ran.result
-    if isinstance(result, NotComputedError):
-        return {
-            "ok": False,
-            "reason": _NOT_COMPUTED.get(result.reason, result.reason),
-            "rows": len(frame),
-        }
-    if isinstance(result, str):
-        return {"ok": False, "reason": _NOT_COMPUTED.get(result, result), "rows": len(frame)}
+def rehearsal_keys(plan: dict[str, Any], table: bytes, harness: bytes) -> dict[str, str]:
+    """The name of each way written for the study with the hash of all its rehearsal reads: its
+    code, the rest of the plan, the rows and the harness. A change of any of them is another
+    rehearsal."""
+    others = plan.get("beside") or []
+    ways = {f"own:{way['id']}": way for way in others}
+    if plan.get("own_estimator"):
+        ways["own"] = plan["own_estimator"]
+    rest = {k: v for k, v in plan.items() if k not in ("beside", "own_estimator")}
+    rows = check.sha256(table) + check.sha256(harness)
     return {
-        "ok": True,
-        "family": str(program.family),
-        "metric": result.metric,
-        "rows": int(result.n_used),
-    }
+        name: check.sha256(json.dumps(
+            [way, rest, rows, 0 if name == "own" else max(4, len(others))],
+            sort_keys=True, default=str,
+        ).encode("utf-8"))
+        for name, way in ways.items()
+    }  # fmt: skip
 
 
 async def dry_run(
@@ -282,10 +250,19 @@ async def dry_run(
             attempt=attempt,
             failure=f"The pinned data cannot be read for the dry run ({type(error).__name__}).",
         )
+    # the rehearsal makes neighbouring rows alike only where the rows have an order
+    rules = protocol.data.constraints
+    ordered = any(r.kind in ("time_index", "keep_row_order") for r in rules)
+    plan = {**check.plan(protocol, s), "ordered": ordered}
+    ways = rehearsal_keys(plan, table, sent["harness.py"])
+    kept = _rehearsed(app_state)
+    known = {name: kept[key] for name, key in ways.items() if key in kept}
+    if known:
+        plan["rehearsed"] = known
     files = {
         **sent,
         "runfn.py": run_source.encode("utf-8"),
-        "plan.json": json.dumps(check.plan(protocol, s)).encode("utf-8"),
+        "plan.json": json.dumps(plan).encode("utf-8"),
         "table.parquet": table,
     }
     data = {
@@ -320,6 +297,14 @@ async def dry_run(
             protocol, None, None, run_source=run_source, sent=sent, attempt=attempt, failure=failure
         )
     facts, scores = got
+    calibration = (facts.get("estimate") or {}).get("calibration") or {}
+    for name, key in ways.items():
+        found = calibration.get(name) or {}
+        # one the time cut short is made again: it depends on how busy the machine was
+        if found and "error" not in found and all(
+            case.get("missed") is not None for case in found.values() if isinstance(case, dict)
+        ):  # fmt: skip
+            kept[key] = found
     found = check.report(
         protocol, facts, scores, run_source=run_source, sent=sent, attempt=attempt, standard=s
     )
@@ -331,38 +316,103 @@ async def dry_run(
             "hashes_checked": (scores or {}).get("hashes", {}),
         }
     }
-    # the program Execution will run, run once on the twin through Execution's own registry
-    if design_id is not None:
+    # a registered comparison of groups has its precision from the groups' counts and spread: the
+    # rehearsal is for models scored on the sealed rows, and has nothing to say of it
+    registered = protocol.question_type in ("describe", "compare_groups")
+    if found.status == "passed" and protocol.validation.sealed and not registered:
         try:
-            checked = program_check(pd.read_parquet(io.BytesIO(table)), protocol, design_id)
-        except Exception as error:  # noqa: BLE001 - a failure here is a finding, not a crash
-            checked = {"ok": False, "reason": type(error).__name__, "rows": 0}
-        if checked is not None:
-            update["provenance"]["program"] = checked
-            if step is not None:
-                await step(
-                    "program",
-                    (
-                        f"Ran the program Execution will run, on the twin: it computes "
-                        f"({checked['metric'].replace('_', ' ')}) on {checked['rows']} rows."
-                    )
-                    if checked["ok"]
-                    else f"The program Execution will run does not compute: {checked['reason']}.",
-                    checked,
-                )
-            if not checked["ok"]:
-                update["status"] = "mismatch"
-                update["problems"] = [
-                    *found.problems,
-                    Finding(
-                        code="EX-ED-38",
-                        field="dry_run",
-                        message="Execution could not compute the program this plan hands on "
-                        f"({checked['reason']}): change the groups, the outcome or the "
-                        "adjustment so it computes.",
-                    ),
-                ]
+            noise = await rehearse(app_state, data_workspace_id, protocol, run_source, actor)
+        except Exception as error:  # noqa: BLE001 - the plan still runs; only its power is unknown
+            logger.warning("design rehearsal failed: %s", type(error).__name__)
+            noise = {}
+        update["rehearsal"] = noise
+        if step is not None:
+            await step(
+                "rehearsal",
+                f"Rehearsed the confirmation on {noise['rows']} development rows: only the noise "
+                "of each comparison is kept, never its size."
+                if noise
+                else "The rehearsal of the confirmation gave no noise: power is not known.",
+                noise,
+            )
     return found.model_copy(update=update)
+
+
+#: The bootstrap draws of the rehearsal: enough for a standard error.
+REHEARSAL_DRAWS = 400
+
+
+def rehearsal_table(
+    exploration: pd.DataFrame, protocol: Protocol
+) -> tuple[bytes, int, dict[str, Any]]:
+    """The development rows with their real outcome, the ones to score last: as many as are
+    sealed, at most a quarter. The latest rows when the seal keeps the latest, else a random
+    draw. With the table, how many rows come before them."""
+    sealed = protocol.data.sealed
+    assert sealed is not None
+    table = exploration[check.columns(protocol)]
+    ordered = "order" in sealed.method or "time" in sealed.method
+    if not ordered:
+        seed = int(standard_of(protocol).execution["twin_seed"])
+        table = table.iloc[np.random.default_rng(seed).permutation(len(table))]
+    held = min(sealed.rows, len(table) // 4)
+    buffer = io.BytesIO()
+    table.reset_index(drop=True).to_parquet(buffer)
+    facts = {"rows": held, "sealed_rows": sealed.rows, "ordered": ordered}
+    return buffer.getvalue(), len(table) - held, facts
+
+
+def noise_of(scores: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
+    """The standard error of each comparison, scaled to the sealed rows. The estimates and the
+    draws stop here: whoever plans the study learns how noisy the comparison is, not its result."""
+    scale = (facts["rows"] / facts["sealed_rows"]) ** 0.5
+    # A widened interval moves only its tails, so the draws' spread alone understates the
+    # noise the sealed test will meet: the spread of a random ordering is its floor.
+    se = {
+        f"{p['compared']}-{p['reference']}": round(
+            max(float(np.std(p["draws"], ddof=1)), float(p.get("guess_spread") or 0.0)) * scale, 8
+        )
+        for p in scores.get("paired") or []
+        if p and len(p["draws"]) > 1
+    }
+    return {"se": se, **facts} if se else {}
+
+
+async def rehearse(
+    app_state, data_workspace_id: UUID, protocol: Protocol, run_source: str, actor: Actor
+) -> dict[str, Any]:
+    """The sealed scoring once, inside the development rows, for its noise alone. Empty when it
+    did not run: the design then says its power is not known."""
+    from logos_execution.plan import run_plan
+
+    if protocol.data.publication_id is not None:
+        async with study_reads(app_state, data_workspace_id) as db:
+            _, exploration = await input_facts.publication_rows(app_state, db, protocol.data)
+    else:
+
+        def read(record):
+            work = data_service.cleaning(record)
+            version = work.clean_version(protocol.data.clean_version_id)
+            return work.exploration(work.tier2(version))
+
+        exploration = await jobs_of(app_state).run(app_state, data_workspace_id, read, actor)
+    table, before, facts = await run_in_threadpool(rehearsal_table, exploration, protocol)
+    s = standard_of(protocol)
+    plan = run_plan(protocol, "sealed", train_rows=before, standard=s)
+    if not plan.get("paired") or facts["rows"] < 1:
+        return {}
+    plan["paired"]["draws"] = REHEARSAL_DRAWS
+    got = await _sandbox(
+        app_state,
+        {
+            **check.sandbox_files(),
+            "runfn.py": run_source.encode("utf-8"),
+            "plan.json": json.dumps(plan).encode("utf-8"),
+            "table.parquet": table,
+        },
+        int(s.execution["timeout_seconds"]),
+    )
+    return {} if isinstance(got, str) else noise_of(got[1], facts)
 
 
 @dataclass
@@ -428,7 +478,7 @@ class DesignJobs:
                     object_kind="design.protocol",
                     object_id=design_id,
                     payload={
-                        "summary": f"Dry run: {result.status}.",
+                        "summary": f"Rehearsal on made-up results: {plain.name(result.status)}.",
                         "job_id": job_id,
                         "dry_run": result.model_dump(mode="json"),
                     },
@@ -439,17 +489,7 @@ class DesignJobs:
             # assistant started, it waits for itself (design_dry_run_wait)
             fixing = getattr(app_state, "design_auto_fix", True)
             if fixing and actor.kind == "user" and result.status != "passed" and result.rows > 0:
-                from management.workspace import ready
-
-                if await ready.guided(app_state, design_workspace_id):
-                    await ready.hold(
-                        app_state, design_workspace_id, f"design.fix_dry_run:{design_id}",
-                        f"ask the assistant to repair the dry run of {design_id}.",
-                    )  # fmt: skip
-                else:
-                    await start_dry_run_fix(
-                        app_state, design_workspace_id, actor.user_id, design_id
-                    )
+                await start_dry_run_fix(app_state, design_workspace_id, actor.user_id, design_id)
 
         task = asyncio.create_task(job())
         self.tasks[job_id] = task
@@ -475,13 +515,13 @@ def running(design) -> bool:
     sandbox's time limit (a job lost with the process does not hold the design for ever)."""
     if not design.started:
         return False
-    limit = timedelta(seconds=int(load().execution["timeout_seconds"]) * 2 + 120)
+    limit = timedelta(seconds=int(load().execution["timeout_seconds"]) * 4 + 120)
     now = datetime.now(UTC)
     return any(now - at < limit for at in design.started.values())
 
 
 def failures(design, protocol: Protocol) -> list[dict[str, Any]]:
-    """The dry runs of this plan that ran and did not pass (BR-ED-19: the budget of fixes)."""
+    """The dry runs of this plan that ran and did not pass (the budget of fixes)."""
     from management.workspace.design.service import dry_runs_for
 
     plan_hash = check.plan_hash(protocol, protocol.run_function_sha256 or "")
@@ -498,8 +538,8 @@ class Blocked(Exception):
 
 async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dict[str, Any]:
     """Start the dry run of a draft the caller may change: refused while the decisions block
-    (``Blocked``), while one runs, after a pass on the same plan and past the budget of fixes
-    (EX-ED-12). Writes ``design.dry_run_started`` in ``writes``'s transaction."""
+    (``Blocked``), while one runs, after a pass on the same plan and past the budget of fixes.
+    Writes ``design.dry_run_started`` in ``writes``'s transaction."""
     from management.core.errors import APIError
     from management.workspace.design.service import run_source
 
@@ -515,13 +555,16 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
         and p.field not in ("dry_run", "critique", "statement")
         and not p.field.startswith("code:")
         and not p.field.startswith("critic:")
-        and p.code not in ("EX-ED-12", "EX-ED-24", "EX-ED-14")
+        and p.code not in ("DRY_RUN_FAILED", "RUN_FUNCTION_MISMATCH", "CRITIQUE_BLOCKING")
     ]
     if first:
         raise Blocked(first)
     if running(design):
         raise APIError(
-            409, "DRY_RUN_RUNNING", "A dry run of this design is running", reason="BR-ED-19"
+            409,
+            "DRY_RUN_RUNNING",
+            "A dry run of this design is running",
+            reason="RETRY_LIMIT_REACHED",
         )
     failed = failures(design, protocol)
     allowed = 1 + int(standard_of(protocol).budgets["dry_run_fixes"])
@@ -531,7 +574,7 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
             "DRY_RUN_BUDGET",
             f"The dry run failed {len(failed)} times on this version: it stops here. Turn the "
             "failing configuration off, change the design, or ask the Project Manager",
-            reason="EX-ED-12",
+            reason="DRY_RUN_FAILED",
         )
     job_id = design_jobs(app_state).start(
         app_state,
@@ -547,7 +590,7 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
         writes,
         workspace.id,
         kind=STARTED,
-        payload={"summary": "Dry run started.", "job_id": job_id},
+        payload={"summary": "The rehearsal on made-up results started.", "job_id": job_id},
         actor_kind=actor.kind,
         actor_user_id=actor.user_id,
         actor_label=actor.label,

@@ -27,7 +27,6 @@ from management.projects.models import Project, ProjectMembership
 from management.projects.removal import delete_project_rows
 from management.projects.schemas.projects import ProjectItem, ProjectOwnershipTransfer
 from management.projects.service import _manage_project, _project_item
-from management.research.models import ResearchRun, active_run_filter
 
 logger = logging.getLogger("management.projects")
 
@@ -118,10 +117,9 @@ async def transfer_project_ownership(
     response_model=ApiResponse[None],
     summary="Delete a project for good",
     description=(
-        "Deletes the project with its datasets, files, connections and research runs; "
-        "members lose access. The engines and the AI PI delete their own copies of each run "
-        "soon after, and keep trying while one cannot be reached. It cannot be undone. "
-        "Owner only, and no run may be active."
+        "Deletes the project with its datasets, files, connections and Workspaces; "
+        "members lose access. It cannot be undone. Owner only, and refused while the "
+        "project is under a legal hold."
     ),
     responses=OWNER_ERRORS,
 )
@@ -134,17 +132,6 @@ async def delete_project(
 ) -> ApiResponse[None]:
     project, _ = await _owned_project(db, principal, project_id)
     await ensure_no_legal_hold(db, project_id)
-    active = await db.scalar(
-        select(ResearchRun.id)
-        .where(ResearchRun.project_id == project_id, active_run_filter())
-        .limit(1)
-    )
-    if active is not None:
-        raise APIError(
-            409,
-            "PROJECT_HAS_ACTIVE_RUNS",
-            "A research run is still going. Stop it before deleting the project.",
-        )
     member_ids = list(
         await db.scalars(
             select(ProjectMembership.user_id).where(ProjectMembership.project_id == project_id)

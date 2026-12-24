@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
-from logos_agent import Mode, OpenDisclosure, Refused, Result, Role, Runtime, tool
+from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, tool
 from logos_question import challenge as core
 from logos_question import data_view
 from logos_question.objects import Challenge, ChallengeCheck, ChallengePoint, CheckVerdict, Score
@@ -114,12 +114,13 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             "hypotheses, first"
         )  # fmt: skip
     made = core.latest(record, stage)
-    if (
+    done = (
         made is not None
         and made.state == "done"
         and not is_provider_error(made.text)
-        and sorted(made.on) == sorted(on)
-    ):
+        and not core.unscored(record, made)
+    )
+    if done and sorted(made.on) == sorted(on):
         return made.model_dump(mode="json")
     if why:
         return await _save(
@@ -146,9 +147,10 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a point")
     async def challenge_point(on: str, text: str, evidence: list[str], change: str = "") -> Result:
-        """One point on an id of the work (a question, a hypothesis, a candidate, a lead), in
-        plain words, citing the ids of the record it rests on (``evidence``) and what
-        the work should change (``change``)."""
+        """One point on an id of the work (a question, a hypothesis, a candidate, a lead),
+        citing the ids of the record it rests on (``evidence``) and what the work should change
+        (``change``). The researcher reads ``text`` and ``change`` on the card where they
+        choose: what it means for their answer first, then the number behind it."""
         if not text.strip():
             raise Refused("say what the point is")
         cited = [e.strip() for e in evidence if e.strip()]
@@ -172,8 +174,8 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         reason: str,
     ) -> Result:
         """Score one open question, current candidate or hypothesis (``on``, its id) 1 to 10 on
-        each criterion, citing the ids read (``evidence``) and the reason, in plain words a
-        researcher can check."""
+        each criterion, citing the ids read (``evidence``) and the reason, which
+        the researcher reads on the same card."""
         try:
             made = Score(
                 on=on,
@@ -217,7 +219,6 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
         ),
         record=StudyRecordPort(context),
         disclosure=OpenDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="challenger",
         model_settings=reviewer.settings,
@@ -314,7 +315,7 @@ async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, A
         index: int, resolved: bool, reason: str, evidence: list[str]
     ) -> Result:
         """Whether point ``index`` is resolved by its answer and the work as it now stands,
-        ``reason`` in plain words a researcher can check, citing the ids read (``evidence``)."""
+        ``reason`` in words the researcher can check, citing the ids read (``evidence``)."""
         if not reason.strip():
             raise Refused("say why the point is or is not resolved")
         cited = [e.strip() for e in evidence if e.strip()]
@@ -338,7 +339,6 @@ async def recheck(app_state, workspace: Workspace, user_id: UUID) -> dict[str, A
         instructions=RECHECK_INSTRUCTIONS,
         record=StudyRecordPort(context),
         disclosure=OpenDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         name="rechecker",
         model_settings=reviewer.settings,

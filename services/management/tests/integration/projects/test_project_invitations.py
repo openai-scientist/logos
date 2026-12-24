@@ -342,7 +342,7 @@ async def test_an_invitation_from_someone_who_lost_the_right_to_invite_is_void(
 
         refused = await accept_invitation(guest, invited, invitation["id"])
         assert code(refused) == (409, "INVALID_STATE")
-        assert refused.json()["error"]["reason"] == "M02.INVITER_NOT_AUTHORISED"
+        assert refused.json()["error"]["reason"] == "INVITER_NOT_AUTHORISED"
         assert code(await guest.get(f"{PROJECTS}/{project['id']}")) == (404, "NOT_FOUND")
     async with harness.factory() as db:
         row = await db.get(ProjectMembership, UUID(invitation["id"]))

@@ -65,7 +65,7 @@ def test_with_a_data_version_it_is_in_the_intake_and_each_phase_has_goal_and_exi
     assert {c["key"]: c["state"] for c in survey["exit"]}["checks_ran"] == "pass"
 
 
-def test_a_move_forward_goes_to_the_next_phase_once_its_minimum_holds(bank):
+def test_a_move_forward_goes_to_the_next_phase_and_says_what_it_leaves_open(bank):
     cleaning = _fresh(bank)
     with pytest.raises(ValueError, match="in order: Intake goes on to Understand next"):
         change(cleaning, "diagnose")
@@ -76,11 +76,9 @@ def test_a_move_forward_goes_to_the_next_phase_once_its_minimum_holds(bank):
     assert done.phase == "intake" and done.text == "Read the table and the seal."
     assert done.counts == {"sealed": True} and limits == []
     assert _current(progress(cleaning))["key"] == "understand"
-    # no column has a meaning yet: the minimum of understanding is open, with each state and why
-    with pytest.raises(ValueError, match="its minimum is open") as refused:
-        change(cleaning, "survey")
-    assert "10 columns have no meaning yet" in str(refused.value)
-    assert "(pass:" not in str(refused.value) and "(na:" not in str(refused.value)
+    # no column has a meaning yet: the move holds nobody back and says so, with each state's why
+    left = change(cleaning, "survey")
+    assert left["ready"] is False and "10 columns have no meaning yet" in str(left["carried"])
 
 
 def test_a_condition_past_the_minimum_left_open_becomes_a_limitation(bank):
@@ -101,6 +99,12 @@ def test_a_condition_past_the_minimum_left_open_becomes_a_limitation(bank):
     assert limit.kind == handoff.PHASE_EXIT
     assert limit.text.endswith("(not met when the study moved to Survey)")
     assert limit.id in {x.id for x in cleaning.limitations()}
+
+
+def test_an_unchecked_pattern_is_carried_and_never_holds_the_study():
+    explore = next(p for p in phases.PLAN.phases if p.key == "explore")
+    assert not [e.key for e in explore.exits if e.minimum]
+    assert "patterns_checked" in {e.key for e in explore.exits}
 
 
 def test_going_back_needs_a_reason_and_records_it(bank):
@@ -130,11 +134,13 @@ def test_a_change_needs_a_known_other_phase_and_a_summary(bank):
 def test_every_seed_skill_names_the_phases_it_serves():
     from logos_agent import parse_skill
 
-    from logos_dataset.findings import SKILLS
+    from logos_dataset.findings import READINGS, SKILLS
 
     keys = {k for k, _ in handoff.PHASES}
     seeds = {p.stem: parse_skill(p.read_text(encoding="utf-8")) for p in SKILLS.glob("*.md")}
     assert seeds and all(s.phases and set(s.phases) <= keys for s in seeds.values())
+    # every finding with several readings points to a Skill that exists
+    assert READINGS and {skill for _, skill in READINGS.values()} <= seeds.keys()
     assert seeds["dataset-context"].phases == ("understand",)
     assert set(seeds["leakage-and-timing"].phases) == {"understand", "diagnose", "treat", "explore"}
     assert set(seeds["codes-and-zeros"].phases) == {"survey", "diagnose"}
@@ -173,8 +179,7 @@ def test_data_with_no_outcome_goes_through_understanding_and_exploration_unforce
 
 def test_a_unit_nobody_can_establish_settles_the_understanding_as_a_limitation(bank):
     """When the sources do not say what one row is, and the researcher does not know, the
-    understanding is not stuck: the unit is settled as not known, carried to the handoff, and
-    the version cannot confirm."""
+    understanding is not stuck: the unit is settled as not known and carried to the handoff."""
     from logos_dataset.dictionary import UNIT_UNKNOWN, declare_unit_unknown
 
     cleaning = _fresh(bank)

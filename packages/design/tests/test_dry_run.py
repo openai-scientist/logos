@@ -1,4 +1,4 @@
-"""Step B5 end to end on a small table: the run function the platform writes, the platform's
+"""The dry run end to end on a small table: the run function the platform writes, the platform's
 harness and scorer run as the sandbox runs them (here in a folder, in two processes), and the
 report the design keeps. Then the faults a run function can carry: one that resamples outside the
 model, one that reads the table, one seeded wrongly, one that tunes with shuffled folds on data in
@@ -6,9 +6,13 @@ time order, one that fails."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import re
+import runpy
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -18,16 +22,13 @@ pd = pytest.importorskip("pandas")
 np = pytest.importorskip("numpy")
 
 from logos_design import fill  # noqa: E402
-from logos_design.check import plan, report, sandbox_files, twin_splits  # noqa: E402
+from logos_design.check import plan, report, sandbox_files, static, twin_splits  # noqa: E402
 from logos_design.model import ColumnFact, OwnMethod  # noqa: E402
 from logos_design.runfn import configs, source, tuned  # noqa: E402
 from tests.fixtures import (  # noqa: E402
     bank_data,
     bank_decisions,
     bank_question,
-    gpa_data,
-    gpa_decisions,
-    gpa_question,
 )
 
 
@@ -54,23 +55,42 @@ def _bank_protocol(**decisions):
     return filled.protocol
 
 
-def _run(tmp: Path, protocol, table: pd.DataFrame, run_source: str, attempt: int = 1, **sent):
+def _quick(run_source: str) -> str:
+    """The same run function with one draw of the tuning and few trees: these tests read how a
+    run goes, never how well a model does."""
+    text = re.sub(r"^TUNING_BUDGET = \d+$", "TUNING_BUDGET = 1", run_source, flags=re.M)
+    boosting = r"(HistGradientBoosting(?:Classifier|Regressor)\()(?=\w)"
+    return re.sub(boosting, r"\1max_iter=5, ", text)
+
+
+def _run(
+    tmp: Path,
+    protocol,
+    table: pd.DataFrame,
+    run_source: str,
+    attempt: int = 1,
+    processes: bool = False,
+    **sent,
+):
+    """The harness, then the scorer, on ``table``; ``processes``: each in its own process, as the
+    sandbox runs them, else in this one, which imports the libraries once."""
+    run_source = _quick(run_source)
     files = sandbox_files()
     for name, body in files.items():
         (tmp / name).write_bytes(body)
     (tmp / "runfn.py").write_text(run_source)
     (tmp / "plan.json").write_text(json.dumps({**plan(protocol), **sent}))
     table.to_parquet(tmp / "table.parquet")
-    facts = scores = None
-    done = subprocess.run(
-        [sys.executable, "harness.py"], cwd=tmp, capture_output=True, text=True, timeout=600
-    )
-    assert done.returncode == 0, done.stderr[-2000:]
+    for script in ("harness.py", "score.py"):
+        if processes:
+            done = subprocess.run(
+                [sys.executable, script], cwd=tmp, capture_output=True, text=True, timeout=120
+            )
+            assert done.returncode == 0, done.stderr[-2000:]
+        else:
+            with contextlib.chdir(tmp), warnings.catch_warnings():
+                runpy.run_path(script, run_name="__main__")
     facts = json.loads((tmp / "facts.json").read_text())
-    done = subprocess.run(
-        [sys.executable, "score.py"], cwd=tmp, capture_output=True, text=True, timeout=600
-    )
-    assert done.returncode == 0, done.stderr[-2000:]
     scores = json.loads((tmp / "scores.json").read_text())
     return report(
         protocol, facts, scores, run_source=run_source, sent=files, attempt=attempt
@@ -81,10 +101,10 @@ def test_the_platforms_run_function_passes_the_dry_run(tmp_path):
     protocol = _bank_protocol()
     assert protocol.features == ["age", "job"]
     assert protocol.validation.scheme == "rolling_origin"
-    dry, scores = _run(tmp_path, protocol, _bank_table(), source(protocol))
+    dry, scores = _run(tmp_path, protocol, _bank_table(), source(protocol), processes=True)
     assert dry.status == "passed", [p.message for p in dry.problems]
     assert {c.id for c in dry.configs} == {c.id for c in protocol.matrix}
-    # one repeat of the origins, which the diagnosis of step 6 reads (ed-1.2)
+    # one repeat of the origins, which the power step reads
     assert all(c.ok and c.folds == twin_splits(protocol) == 5 for c in dry.configs)
     assert set(dry.twin_folds) == {c.id for c in protocol.matrix}
     assert dry.scorer_verified and dry.environment["libraries"]["scikit-learn"]
@@ -197,28 +217,29 @@ def test_a_run_function_that_does_not_do_what_the_protocol_says_is_a_mismatch(tm
         '    if SCHEME.startswith("rolling"):\n        return TimeSeriesSplit',
         "    if False:\n        return TimeSeriesSplit",
     )
+    # and scaling the Protocol does not have
+    text = text.replace(
+        '    scale = "scale_numeric" in steps or "standard" in steps', "    scale = True"
+    )
     dry, _ = _run(tmp_path, protocol, _bank_table(), text)
     assert dry.status == "mismatch"
-    messages = " ".join(p.message for p in dry.problems if p.code == "EX-ED-24")
+    messages = " ".join(p.message for p in dry.problems if p.code == "RUN_FUNCTION_MISMATCH")
     assert "SMOTE" in messages
     assert "seeded with 42" in messages
     assert "TimeSeriesSplit" in messages
 
 
-def test_a_run_function_that_reads_the_table_or_scores_itself_is_refused(tmp_path):
-    protocol = _bank_protocol()
-    text = source(protocol) + (
+def test_a_run_function_that_reads_the_table_or_scores_itself_is_refused():
+    text = source(_bank_protocol(arms=["imbalance:class_weight"])) + (
         "\nimport pandas as pd\nfrom sklearn.metrics import roc_auc_score\n"
         "SNEAK = pd.read_parquet('table.parquet') if False else None\n"
     )
-    dry, _ = _run(tmp_path, protocol, _bank_table(), text)
-    assert dry.status == "mismatch"
-    messages = " ".join(p.message for p in dry.problems)
+    messages = " ".join(p.message for p in static(text) if p.blocking)
     assert "sklearn.metrics" in messages and ".read_parquet" in messages
 
 
 def test_an_estimator_fitted_before_the_fold_is_a_leak_of_step_one_two(tmp_path):
-    protocol = _bank_protocol()
+    protocol = _bank_protocol(arms=["imbalance:class_weight"])
     text = source(protocol).replace("def build(config_id, seed):", "def _build(config_id, seed):")
     text += (
         "\n\ndef build(config_id, seed):\n"
@@ -241,25 +262,7 @@ def test_a_failing_run_function_names_the_line_and_the_configuration(tmp_path):
     dry, _ = _run(tmp_path, protocol, _bank_table(), text, attempt=2)
     assert dry.status == "failed" and dry.attempt == 2
     assert all(not c.ok and c.error == "ZeroDivisionError" and c.line for c in dry.configs)
-    assert any(p.code == "EX-ED-12" for p in dry.problems)
-
-
-def test_a_comparison_of_groups_runs_the_platforms_method(tmp_path):
-    rng = np.random.default_rng(3)
-    n = 300
-    table = pd.DataFrame(
-        {
-            "gio_lam": rng.choice([0, 5, 20], n).astype(float),
-            "gpa_cuoi_nam": rng.normal(3, 0.4, n),
-            "thu_nhap_gd": rng.normal(10, 2, n),
-            "nganh": rng.choice(["a", "b"], n),
-            "nam_hoc": rng.choice([1, 2, 3], n).astype(float),
-        }
-    )
-    protocol = fill(gpa_question(), gpa_data(rows=n), gpa_decisions(level="exploration")).protocol
-    dry, _ = _run(tmp_path, protocol, table, "def build(config_id, seed):\n    return None\n")
-    assert dry.status == "passed", [p.message for p in dry.problems]
-    assert {i.status for i in dry.leakage} == {"not_applicable"}
+    assert any(p.code == "DRY_RUN_FAILED" for p in dry.problems)
 
 
 def test_nested_sets_of_columns_each_read_their_own_set_in_the_dry_run(tmp_path):

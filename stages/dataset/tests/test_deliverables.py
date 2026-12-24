@@ -203,3 +203,44 @@ def test_methods_questions_and_the_instructors_zip():
         assert "What is pdays?" in z.read("questions_for_instructor.json").decode()
         assert json.loads(z.read("handoff.json"))["handoff"] == {"schema": "x"}
         assert "why s1" in z.read("methods.md").decode()
+
+
+WINE = (
+    b"fixed acidity;alcohol;free sulfur;quality\n"
+    b"7,4;9,4;11;5\n7,8;9,8;25;5\n11,2;9,8;48,5;6\n6,3;12,5;17;7\n7,1;10,2;13;6\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("decimal_comma", "int_decimal_comma"), [(False, False), (True, False), (True, True)]
+)
+def test_an_intake_is_built_again_as_it_was_recorded(
+    tmp_path, monkeypatch, decimal_comma, int_decimal_comma
+):
+    """An Intake recorded before decimal commas were read as numbers kept them as text, and one
+    recorded before they were read in a column of whole numbers kept them as text there: the
+    notebook and the replay build it again the same way, to the same hash."""
+    built = build_intake(WINE, "wine.csv", header=True, decimal_comma=decimal_comma,
+                         int_decimal_comma=int_decimal_comma)  # fmt: skip
+    if decimal_comma:  # the two rules read "free sulfur" differently
+        other = build_intake(WINE, "wine.csv", header=True, int_decimal_comma=not int_decimal_comma)
+        assert other.output_sha256 != built.output_sha256
+    table = built.table_bytes()
+    _, made = build_from_table(table, [], None)
+    origin = notebook.Origin("uploaded", "wine.csv", "wine.csv", "raw v1", "Ana",
+                             hashlib.sha256(WINE).hexdigest(), {}, [],
+                             decimal_comma=decimal_comma,
+                             int_decimal_comma=int_decimal_comma)  # fmt: skip
+    study = notebook.Study(
+        title="wine", origin=origin, row=notebook.RowMeaning("One wine.", [REF]), outcome=None,
+        stages=[notebook.Stage("revision 1", [], made["output_sha256"], REF)], published=True,
+    )  # fmt: skip
+    notebook.replay(WINE, study, min_cell=5)
+    (tmp_path / "wine.csv").write_bytes(WINE)
+    monkeypatch.chdir(tmp_path)
+    names = _run(notebook.build(study))
+    assert names["result"] == made["output_sha256"]
+    part = notebook.FilePart("stack", "w", None, "wine.csv", "wine.csv", "x", "intake", None,
+                             decimal_comma=decimal_comma,
+                             int_decimal_comma=int_decimal_comma)  # fmt: skip
+    assert notebook.part_table(part, WINE).equals(table_from_bytes(table))

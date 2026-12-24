@@ -32,6 +32,7 @@ RECIPE = [
 MORE = [{"kind": "clip", "step_class": "value", "columns": ["score"], "params": {"upper": 14}}]
 
 
+@pytest.mark.as_in_production
 def test_a_recipe_on_any_parent_is_built_again_in_a_new_process_to_the_same_hash():
     intake = build_intake(CSV, "scores.csv")
     child, made = build_from_table(intake.table_bytes(), RECIPE, None)

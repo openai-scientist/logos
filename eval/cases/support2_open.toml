@@ -1,0 +1,32 @@
+table = "support2"
+file = "patients.csv"
+about = "An open question on the real table: the person wants to understand a difference and has no hypothesis. No answer is known: scored on process and integrity only."
+confirmation = "the last fifth of the rows, in the order of the file: the highest patient numbers"
+brief = """
+I lead a quality programme across five hospitals that treat critically ill adults. Each row is
+one patient, entered on about the third day in hospital, with their illness, physiology and
+background; column hospdead says whether the patient died in hospital (1) or not (0). Column id
+numbers the patients in the order of the file.
+Some groups of our patients die in hospital far more often than others. I do not know what is
+behind it: how ill they were, who they are, or something else we wrote down by day 3. I want to
+know which explanation the records support. A difference under 6 percentage points in the share
+who die would not change what we do.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows
+(the highest patient numbers) aside, unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "hospdead"
+kind = "real"
+positive = "1"
+drop_from_model = ["death", "d.time", "slos", "sfdm2", "charges", "totcst", "totmcst", "avtisst", "dnr", "dnrday"]
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+rival_required = true
+smallest = 0.06
+unit = "share of patients who die in hospital (0.06 = 6 percentage points)"

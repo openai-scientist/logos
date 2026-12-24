@@ -1,4 +1,4 @@
-"""A project's budget account in credits: balance, held, charged, allocations, reopening."""
+"""A project's budget account in credits: balance, charged, allocations, reopening."""
 
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -12,11 +12,11 @@ from management.access.service import lock_project_scope, require_project_access
 from management.audit.service import record_audit
 from management.authority.models import ApprovalRequest
 from management.authority.service import approved_many, digest_of, request_approval
+from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import (
     Principal,
-    as_utc,
     require_active_csrf,
     require_active_principal,
 )
@@ -25,7 +25,6 @@ from management.db.session import get_db
 from management.research import credits
 from management.research.models import BudgetAllocation
 from management.research.platform_settings import load_platform_settings, rate_card_version
-from management.research.project_budget import open_hold_tokens
 
 router = APIRouter(prefix="/projects/{project_id}/budget-account", tags=["credits"])
 
@@ -58,9 +57,8 @@ class AccountOut(BaseModel):
     state: str = Field(description="open, frozen or closed.")
     cap: int | None = Field(description="Sum of the allocations in force; null means no cap.")
     charged: int
-    held: int
-    available: int | None = Field(description="Cap minus charged and held, never below 0.")
-    over_cap: int = Field(description="What charged and held exceed the cap by, else 0.")
+    available: int | None = Field(description="Cap minus charged, never below 0.")
+    over_cap: int = Field(description="What charged exceeds the cap by, else 0.")
     rate_card_version: int
     credits_per_million_tokens: int
     allocations: list[AllocationItem]
@@ -83,8 +81,6 @@ async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
     rate = platform.credits_per_million_tokens
     cap = await credits.cap(db, project_id)
     charged = await credits.charged(db, project_id)
-    held = credits.credits_for(await open_hold_tokens(db, project_id), rate)
-    spent = charged + held
     rows = list(
         await db.scalars(
             select(BudgetAllocation)
@@ -107,9 +103,8 @@ async def _account_out(db: AsyncSession, project_id: UUID) -> AccountOut:
         state=account.state,
         cap=cap,
         charged=charged,
-        held=held,
-        available=None if cap is None else max(cap - spent, 0),
-        over_cap=0 if cap is None else max(spent - cap, 0),
+        available=None if cap is None else max(cap - charged, 0),
+        over_cap=0 if cap is None else max(charged - cap, 0),
         rate_card_version=await rate_card_version(db),
         credits_per_million_tokens=rate,
         allocations=[
@@ -168,15 +163,13 @@ async def allocate(
     if body.amount < 0:
         cap = await credits.cap(db, project_id)
         if cap is None:
-            raise APIError(
-                409, "INVALID_STATE", "The project has no cap to lower", reason="M10.NO_CAP"
-            )
+            raise APIError(409, "INVALID_STATE", "The project has no cap to lower", reason="NO_CAP")
         if cap + body.amount < 0:
             raise APIError(
                 422,
                 "VALIDATION_FAILED",
                 f"The cap is {cap} credits: it can be lowered by at most that",
-                reason="M10.CAP_BELOW_ZERO",
+                reason="CAP_BELOW_ZERO",
             )
     row_id, approval_id = uuid4(), None
     if body.amount > 0:
@@ -226,7 +219,7 @@ async def allocate(
 @router.post(
     "/reopen",
     response_model=ApiResponse[AccountOut],
-    summary="Reopen a frozen account once charged and held credits are within the cap",
+    summary="Reopen a frozen account once charged credits are within the cap",
 )
 async def reopen(
     project_id: UUID,

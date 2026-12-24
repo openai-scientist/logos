@@ -1,6 +1,6 @@
-"""What can be wrong with a design, by the codes of the ED specification.
+"""What can be wrong with a design, each with its code.
 
-A ``Problem`` names one rule or exception (``BR-ED-xx`` / ``EX-ED-xx``), the field it is about and
+A ``Problem`` names one rule (``SEALED_ROWS_SPENT``), the field it is about and
 a sentence for the researcher. A blocking problem stops the submission; the others are warnings
 the researcher resolves or keeps as a limitation. ``DesignError`` is raised where a call cannot go
 on at all (an input that may not be pinned, a schema the core cannot read)."""

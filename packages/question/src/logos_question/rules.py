@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from logos_data.reads import quoted
 from logos_question.data_view import DataView
 from logos_question.families import (
     CEILING,
@@ -26,8 +27,6 @@ MEANING_CHANGE = "meaning_change"
 QUESTION_WITHDRAWN = "question_withdrawn"
 #: The stop that keeps why another open question was not the one chosen.
 NOT_CHOSEN = "not_chosen"
-#: The role the data stage gives a column that says which rows belong to one unit.
-UNIT_ROLE = "unit"
 #: The fields whose change changes what a question asks.
 MEANING = ("text", "family", "targets", "population", "unit")
 
@@ -49,15 +48,26 @@ def ceiling(
             claim = "causal"
         else:
             why.append(
-                "causal needs a quoted random assignment or a causal diagram a person reviewed"
+                "causal needs a random assignment quoted from the data's documents"
             )
     if data is None or data.version is None:
         claim = _lower(claim, "explore", why, "no data version: nothing has been checked yet")
     elif not data.domain_known:
-        claim = _lower(claim, "explore", why, "the domain is not known: confirm it first")
+        # a limit of how far the answer carries, not of what these rows show: it lowers nothing
+        why.append("the domain is not known: say how far beyond these rows the answer goes")
     if readiness == "exploration":
         claim = _lower(claim, "explore", why, "the data is ready for exploration only")
     return claim, why
+
+
+def randomised(question: Question, data: DataView | None) -> bool:
+    """Whether the question quotes, word for word, what the source says of its exposure being
+    assigned at random (``assigned``)."""
+    return data is not None and any(
+        quoted(question.assigned, passage)
+        for column in question.targets.get("exposure", [])
+        for passage in data.quotes.get(column, ())
+    )
 
 
 def _lower(claim: str, to: str, why: list[str], reason: str) -> str:
@@ -94,7 +104,7 @@ def ceiling_problems(question: Question, data: DataView | None) -> list[str]:
         and (marked := sorted(data.attributes & exposure))
     ):
         problems.append(f"{marked} is an attribute nobody can change: no causal claim on it")
-    expected, _ = ceiling(question.family, data)
+    expected, _ = ceiling(question.family, data, randomised=randomised(question, data))
     if question.ceiling != weaker(question.ceiling, expected):
         problems.append(f"the ceiling {question.ceiling} is above {expected}")
     return problems
@@ -136,30 +146,67 @@ def against_pilot(hypothesis: Hypothesis) -> list[str]:
             "no row of this study can test it: it is a request for data, and tells nothing apart "
             "here"
         )
+    direction = direction_of(hypothesis)
+    if direction in ("< size", "> -size") and hypothesis.sesoi is not None:
+        size = abs(hypothesis.sesoi.value)
+        way = f"below {size:g}" if direction == "< size" else f"above -{size:g}"
+        said.append(
+            f"it is read on one side only: a result anywhere {way} supports it; for a claim of "
+            f"both sides, between -{size:g} and {size:g}, the direction is ≈ 0"
+        )
     found = test.expected
     if found is None:
         return said
     span = f"{found.run} puts the quantity at {found.estimate:g} ({found.low:g} to {found.high:g})"
-    direction = direction_of(hypothesis)
-    if (direction == "> 0" and found.high < 0) or (direction == "< 0" and found.low > 0):
+    against = (direction == "> 0" and found.high < 0) or (direction == "< 0" and found.low > 0)
+    if against:
         said.append(f"{span}: the other direction than it predicts")
     if hypothesis.sesoi is None:
         return said
-    size = hypothesis.sesoi.value
-    if -size < found.low and found.high < size:
+    size = abs(hypothesis.sesoi.value)
+    low, high = found.low, found.high
+    beyond = (low >= size if direction == "> 0" else high <= -size if direction == "< 0"
+              else low >= size or high <= -size)  # fmt: skip
+    short = (high < size if direction == "> 0" else low > -size if direction == "< 0"
+             else False)  # fmt: skip
+    if direction in ("< size", "> -size"):
+        near, far = (high, low) if direction == "< size" else (-low, -high)
+        so = ("so the rows so far go with it" if near < size
+              else "so the rows so far go against it" if far >= size
+              else "which that interval holds, so the rows so far settle neither")  # fmt: skip
+        said.append(f"{span}: it predicts short of the {size:g} that matters, {so}")
+        return said
+    if -size < low and high < size:
         if hypothesis.form != "equivalence":
             said.append(
                 f"{span}, all of it smaller than the {size:g} that matters: the answer these rows "
                 "support is that the difference is too small to matter (form equivalence)"
             )
-    elif found.low < size and found.high > -size:
+    elif hypothesis.form == "equivalence":
+        if beyond or not (low < size and high > -size):
+            said.append(f"{span}: a difference as large as the {size:g} that matters")
+        else:
+            said.append(
+                f"{span}: that interval holds both differences that matter ({size:g}) and ones "
+                "that do not, so the rows so far settle neither"
+            )
+    elif short and not against:
+        said.append(
+            f"{span}: none of it reaches the {size:g} that matters in the direction it predicts, "
+            "so the rows so far go against it"
+        )
+    elif beyond:
+        way = " in the direction it predicts" if direction in ("> 0", "< 0") else ""
+        said.append(
+            f"{span}: all of it beyond the {size:g} that matters{way}, so the rows so far go "
+            "with it"
+        )
+    elif low < size and high > -size and not against:
         said.append(
             f"{span}: that interval holds both differences that matter ({size:g}) and ones that "
             "do not, so the rows so far settle neither"
         )
-    elif hypothesis.form == "equivalence":
-        said.append(f"{span}: a difference as large as the {size:g} that matters")
-    if hypothesis.form == "equivalence" and found.high - found.low >= 2 * size:
+    if hypothesis.form == "equivalence" and high - low >= 2 * size:
         said.append(
             f"an interval {found.high - found.low:g} wide cannot lie inside ±{size:g}: at this "
             "precision no result confirms the equivalence"
@@ -193,14 +240,3 @@ def corrected(decisions: list[Decision]) -> set[str]:
 def withdrawn(decisions: list[Decision]) -> set[str]:
     """The questions taken back: kept on the record, out of the open set."""
     return {d.subject for d in decisions if d.stop == QUESTION_WITHDRAWN}
-
-
-def change_problems(old: Question, new: Question, decisions: list[Decision]) -> list[str]:
-    """A chosen question changed in what it asks needs a person's decision on the old one."""
-    if old.chosen_by is None or old.id not in new.based_on:
-        return []
-    changed = [f for f in MEANING if getattr(old, f) != getattr(new, f)]
-    approved = any(d.stop == MEANING_CHANGE and d.subject == old.id and d.known for d in decisions)
-    if changed and not approved:
-        return [f"the chosen question changed {changed}: a person approves it first"]
-    return []

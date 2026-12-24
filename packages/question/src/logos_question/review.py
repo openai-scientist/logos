@@ -1,4 +1,4 @@
-"""The literature review of the stage (phase 2), on the record and counted by code.
+"""The literature review of the stage, on the record and counted by code.
 
 - **Protocol first**: the criteria are written before any study is screened, so the screening
   follows them instead of the other way round; changing them later keeps the old version and
@@ -316,6 +316,11 @@ def found(record: StudyRecord) -> dict[str, FoundPaper]:
 
 def full_texts(record: StudyRecord) -> dict[str, FullText]:
     """The full text read of each found paper, by its id (the latest reading)."""
+    return {t.paper: t for t in record.items(FullText) if not t.ahead}  # type: ignore[attr-defined,misc]
+
+
+def fetched_texts(record: StudyRecord) -> dict[str, FullText]:
+    """Every full text held, those fetched ahead and not opened yet among them."""
     return {t.paper: t for t in record.items(FullText)}  # type: ignore[attr-defined,misc]
 
 

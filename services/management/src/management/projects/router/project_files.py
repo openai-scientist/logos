@@ -37,7 +37,6 @@ from management.projects import classification
 from management.projects.indexable import index_supported
 from management.projects.legal_holds import ensure_no_legal_hold
 from management.projects.models import DocumentClassification, ProjectFile
-from management.research.models import ResearchRun
 
 logger = logging.getLogger("management.project_files")
 
@@ -626,10 +625,7 @@ async def inline_project_file(
     "/{file_id}",
     response_model=ApiResponse[None],
     summary="Delete a project file",
-    description=(
-        "Removes the file for everyone. Project Manager or Researcher only. Answers 409 "
-        "FILE_IN_USE when a research run names it as documentation."
-    ),
+    description=("Removes the file for everyone. Project Manager or Researcher only."),
     responses=FILE_ERRORS,
 )
 async def delete_project_file(
@@ -649,15 +645,6 @@ async def delete_project_file(
         select(PaperEvidence.id).where(PaperEvidence.project_file_id == file_id).limit(1)
     ):
         raise APIError(409, "PAPER_HAS_EVIDENCE", "This file has confirmed paper evidence")
-    named = await db.scalars(
-        select(ResearchRun.documentation_file_ids).where(ResearchRun.project_id == project_id)
-    )
-    if any(str(file_id) in ids for ids in named):
-        raise APIError(
-            409,
-            "FILE_IN_USE",
-            f"{row.original_filename} is the documentation of a research run and can't be deleted",
-        )
     storage_key = row.storage_key
     paper_row = await db.scalar(
         select(PaperIndex).where(PaperIndex.project_file_id == file_id).with_for_update()

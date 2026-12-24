@@ -1,6 +1,6 @@
-# Reference values for the tables families of the runner registry.
+# Reference values for the tables families of the registry.
 #
-# Run from services/runner:
+# Run from packages/analysis:
 #   Rscript tests/fixtures/tables_reference.R
 # then record the hash of this file in the JSON (R has no sha256 in base):
 #   uv run python -c "import hashlib, json, pathlib as p; f = p.Path('tests/fixtures/tables_reference.json'); d = json.loads(f.read_text()); d['provenance']['generator_sha256'] = hashlib.sha256(p.Path('tests/fixtures/tables_reference.R').read_bytes()).hexdigest(); f.write_text(json.dumps(d, indent=1) + '\n')"

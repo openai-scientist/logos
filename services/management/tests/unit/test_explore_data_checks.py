@@ -19,9 +19,7 @@ def codes(result):
     return {item["code"]: item["status"] for item in result.checks}
 
 
-@pytest.mark.parametrize(
-    "question", ["What is the average profit?", "Lợi nhuận trung bình là bao nhiêu?"]
-)
+@pytest.mark.parametrize("question", ["What is the average profit?"])
 def test_missing_metric_and_explicit_definition(question):
     data = [table("sales", value_usd=[10, 40])]
     blocked = preflight(question, data)
@@ -166,11 +164,8 @@ def test_ratio_and_unsupported_group_checks():
     ("question", "column", "values", "correct", "wrong"),
     [
         ("What is the average value_usd?", "value_usd", [10, 20, 30], 20, 10),
-        ("Trung bình amount là bao nhiêu?", "amount", [10, 20, 30], 20, 10),
         ("What is the sum of amount?", "amount", [10, 20, 30], 60, 30),
-        ("Tổng amount là bao nhiêu?", "amount", [10, 20, 30], 60, 30),
         ("How many rows?", "amount", [10, 20, 30], 3, 2),
-        ("Có bao nhiêu dòng?", "amount", [10, 20, 30], 3, 2),
     ],
 )
 def test_natural_question_checks_correct_and_wrong_output(question, column, values, correct, wrong):
@@ -203,7 +198,7 @@ def test_natural_question_checks_correct_and_wrong_output(question, column, valu
 
 @pytest.mark.parametrize(
     "question",
-    ["What is average revenue?", "Doanh thu trung bình là bao nhiêu?", "What is total cost?"],
+    ["What is average revenue?", "What is total cost?"],
 )
 def test_other_missing_metrics_are_blocked(question):
     assert preflight(question, [table("sales", value=[1, 2])], None).status == "blocked"
@@ -276,7 +271,6 @@ def test_ambiguous_output_and_unknown_question_are_unverified():
     "question",
     [
         "Compare mean value_usd for each file separately.",
-        "So sánh trung bình value_usd của từng bảng riêng.",
     ],
 )
 @pytest.mark.parametrize("reverse", [False, True])
@@ -307,9 +301,7 @@ def test_comparison_requires_every_source_and_checks_labeled_pair(question, reve
     assert codes(verify(question, sources, duplicate, checked.constraints))["output"] == "blocked"
 
 
-@pytest.mark.parametrize(
-    "question", ["Mean value_usd for sales_a.", "Trung bình value_usd của sales_a?"]
-)
+@pytest.mark.parametrize("question", ["Mean value_usd for sales_a."])
 def test_targeted_single_source_ignores_distractor(question):
     a = table("a", value_usd=[10, 40])
     a.metadata["dataset_name"] = "sales_a"
@@ -335,7 +327,6 @@ def test_targeted_single_source_ignores_distractor(question):
     "question",
     [
         "Count rows in the raw inner join on id.",
-        "Đếm dòng sau khi nối inner theo id.",
     ],
 )
 @pytest.mark.parametrize("reverse", [False, True])
@@ -376,8 +367,6 @@ def test_explicit_raw_inner_join_count_allows_multiplicity(question, reverse):
     [
         "Compare mean value_usd by file",
         "Compare average value_usd per dataset",
-        "So sánh trung bình value_usd theo từng bộ dữ liệu",
-        "So sánh trung bình value_usd theo bảng",
     ],
 )
 @pytest.mark.parametrize("reverse", [False, True])
@@ -400,12 +389,12 @@ def test_explicit_comparison_phrases_require_complete_correct_source_values(ques
 
 def test_single_source_group_by_file_remains_column_grouping():
     data = [table("a", file=["a", "a", "b"], value_usd=[10, 20, 40])]
-    for question in ("Compare mean value_usd by file", "So sánh trung bình value_usd theo file"):
-        checked = preflight(question, data, None)
-        assert checked.constraints["group_by"] == ["file"]
-        assert checked.constraints.get("source_mode") != "compare"
-        result = DataResult(pd.DataFrame({"file": ["a", "b"], "mean": [15, 40]}), ["a"])
-        assert codes(verify(question, data, result, checked.constraints))["output"] == "pass"
+    question = "Compare mean value_usd by file"
+    checked = preflight(question, data, None)
+    assert checked.constraints["group_by"] == ["file"]
+    assert checked.constraints.get("source_mode") != "compare"
+    result = DataResult(pd.DataFrame({"file": ["a", "b"], "mean": [15, 40]}), ["a"])
+    assert codes(verify(question, data, result, checked.constraints))["output"] == "pass"
 
 
 def test_unrelated_and_filtered_comparison_is_not_silently_interpreted():

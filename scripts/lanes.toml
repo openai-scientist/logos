@@ -24,7 +24,6 @@ ignore = [
     "docs/**",
     "deploy/**",           # compose files; the images job builds the Dockerfiles
     "**/Dockerfile",
-    "stages/writing/docker/**",  # the TeX warm-up of the writing image; the images job builds it
     "**/.dockerignore",
     "**/.env.example",
     "LICENSE",
@@ -34,20 +33,21 @@ ignore = [
     "**/Taskfile.yml",     # the root one is shared (above); project ones only name commands
     "services/explorer/**",  # outside the uv workspace; its smoke script is its check
     "services/papers/**",    # standalone uv project; task test:papers runs its checks
+    "services/management/contract/openapi/**",  # exported from the code; no test reads it
     "plans/**",            # local, gitignored working notes
     "**/.test_durations",  # stored test times that pytest-split reads to balance CI shards
 ]
 
 # Files that tests read at run time: the graph cannot see them. path glob -> lanes ("project:dir").
 [data_deps]
-"services/management/contract/**" = ["management:tests/unit/research/contracts"]
-"eval/s1/**" = ["logos-eval:tests"]  # the frozen answer key
-"eval/fixtures/so2025/**" = ["logos-contract:tests", "logos-analysis:tests", "logos-hypothesis:tests/flow"]
-"stages/hypothesis/tests/fixtures/live/**" = ["logos-hypothesis:tests/unit"]
-"packages/analysis/tests/fixtures/separation_level_*" = ["logos-recompute:tests"]
-"packages/recompute/tests/shared_tables/**" = ["logos-recompute:tests"]  # the tables both computations read
-"services/runner/sandbox/harness.py" = ["logos-runner:tests"]  # a test loads the harness by path
-"packages/exec/src/logos_exec/kernel.py" = ["logos-exec:tests"]  # the kernel runs by path, never imported
+"eval/cases/**" = ["logos-eval:tests"]
+"eval/*.json" = ["logos-eval:tests"]
+"eval/*.jsonl" = ["logos-eval:tests"]
+"eval/batches/**" = ["logos-eval:tests"]
+"eval/data_bench/**" = ["logos-eval:tests"]
+"eval/plain_agent/**" = ["logos-eval:tests"]
+"eval/question_bench/**" = ["logos-eval:tests"]
+"eval/tables/**" = ["logos-eval:tests"]
 
 # One entry per workspace project. `roots` are composition roots (they import every feature):
 # the graph does not walk through them, and the tests that reach code only through them are
@@ -58,14 +58,10 @@ ignore = [
 dir = "services/management"
 roots = ["management.main"]
 shared = ["alembic/**", "alembic.ini", "docker/**", "scripts/**", "pyproject.toml", "tests/__init__.py"]
-code = ["scripts"]           # tests import scripts.export_contract and scripts.smoke_pipeline
 http_prefix = "/api/v1"      # tests call routes under it: a test that names a path of
                              # src/management/<area> runs when that area changes
 shards = 4                   # CI splits a run of all its tests across four jobs (pytest-split),
                              # balanced by the times in <dir>/.test_durations when it exists
-
-[projects.logos-oversight]
-dir = "services/oversight"
 
 [projects.logos-dataset]
 dir = "stages/dataset"
@@ -73,24 +69,11 @@ dir = "stages/dataset"
 [projects.logos-execution]
 dir = "stages/execution"
 
-[projects.logos-hypothesis]
-dir = "stages/hypothesis"
-
-[projects.logos-writing]
-dir = "stages/writing"
-shards = 3
-
 [projects.logos-contract]
 dir = "packages/contract"
 
-[projects.logos-engine]
-dir = "packages/engine"
-
 [projects.logos-eval]
 dir = "eval"
-
-[projects.logos-tables]
-dir = "packages/tables"
 
 [projects.logos-data]
 dir = "packages/data"
@@ -101,26 +84,11 @@ dir = "packages/question"
 [projects.logos-design]
 dir = "packages/design"
 
-[projects.logos-runner]
-dir = "services/runner"
-
-[projects.logos-discovery]
-dir = "packages/discovery"
-
-[projects.logos-connectors]
-dir = "packages/connectors"
-
 [projects.logos-analysis]
 dir = "packages/analysis"
 
-[projects.logos-recompute]
-dir = "packages/recompute"
-
 [projects.logos-agent]
 dir = "packages/agent"
-
-[projects.logos-exec]
-dir = "packages/exec"
 
 # The lane tool's own tests; they run in the workspace root environment (no package).
 [projects.tooling]

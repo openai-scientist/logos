@@ -1,8 +1,8 @@
-"""The platform's scorer (BR-ED-16): the only code that turns predictions into metrics.
+"""The platform's scorer: the only code that turns predictions into metrics.
 
 It runs in its own process after the harness, reads the true values the harness wrote before
 it loaded the run function (truth.parquet) and the predictions, and writes scores.json: each
-configuration's metrics, fold by fold, and the fingerprint of the environment (BR-ED-18) with the
+configuration's metrics, fold by fold, and the fingerprint of the environment with the
 hashes of the files the run used. The run function never runs in this process, so it cannot
 change how it is scored.
 Run from the run's folder:  python3 score.py
@@ -53,11 +53,41 @@ def _logit(p):
     return np.log(p / (1 - p))
 
 
+def average_precision(y, p):
+    """Average precision as scikit-learn reads it, but with tied scores read in every order they
+    could come in, on average (McSherry & Najork 2008). Read as one threshold, a constant model
+    scores the share of positives, while a model that ranks at random scores more on few rows
+    (precision is noisy at the top): two models that know nothing would differ. Read on average
+    over the orders, both expect the same, and untied scores read as before."""
+    from sklearn import metrics as m
+
+    y, p = np.asarray(y, dtype=float), np.asarray(p, dtype=float)
+    if np.isnan(y).any() or np.isnan(p).any():
+        raise ValueError("average precision of a missing value")  # as scikit-learn does
+    total = y.sum()
+    if not len(y) or total == 0:
+        return m.average_precision_score(y, p)
+    order = np.argsort(-p, kind="stable")
+    ranked, hits = p[order], y[order]
+    starts = np.r_[0, np.flatnonzero(ranked[1:] != ranked[:-1]) + 1]
+    sizes = np.diff(np.r_[starts, len(ranked)])
+    positives = np.add.reduceat(hits, starts)
+    group = np.repeat(np.arange(len(starts)), sizes)
+    at = np.arange(len(ranked)) - starts[group] + 1  # the place within its tied group
+    n, k = sizes[group], positives[group]
+    # given a positive at place j of a group of n with k positives, the positives before it in
+    # the group are hypergeometric, (j - 1)(k - 1)/(n - 1) on average
+    share = np.where(n > 1, (k - 1) / np.maximum(n - 1, 1), 0.0)
+    above = (np.cumsum(positives) - positives)[group]
+    precision = (above + 1 + (at - 1) * share) / (starts[group] + at)
+    return float((k / n * precision).sum() / total)
+
+
 def metric(name, y, p, other=None):
     from sklearn import metrics as m
 
     if name == "average_precision":
-        return m.average_precision_score(y, p)
+        return average_precision(y, p)
     if name == "roc_auc":
         return m.roc_auc_score(y, p)
     if name == "brier":
@@ -159,7 +189,7 @@ def paired(pair, truth):
                 draws.append(diff(np.concatenate([members[i] for i in chosen])))
             except ValueError:
                 continue
-    return {
+    found = {
         "compared": compared,
         "reference": reference,
         "metric": name,
@@ -169,6 +199,46 @@ def paired(pair, truth):
         "draws": draws,
         "seed": int(spec["seed"]),
     }
+    if name == "average_precision" and len(draws) and y.sum() > 0:
+        found.update(guess_floor(estimate, draws, y, rng, ranks=len(np.unique(pb)) > 1))
+    return found
+
+
+def guess_floor(estimate, draws, y, rng, ranks=False, guesses=200, z=1.959963984540054):
+    """Average precision on few positives: a draw of the rows never puts a positive at the top
+    when none was there, so the bootstrap is narrow exactly when a model was unlucky, and the
+    interval missed 0 in 36 of 400 studies of two models that know nothing (the bench's
+    calibration, 200 sealed rows). Each side of the interval is made at least as wide as the
+    spread two models that know nothing show on these outcomes (``guesses`` random orders: one
+    against a constant reference, the difference of two when the reference ranks too, ``ranks``),
+    by moving the tail of the draws beyond that side's end out to it; the rule is the plan's,
+    fixed before any row is read, and only widens. Returns what was done, for the result to
+    say."""
+
+    def guess():
+        return average_precision(y, rng.random(len(y)))
+
+    spread = float(np.std([guess() - (guess() if ranks else 0.0) for _ in range(guesses)]))
+    floor = z * spread
+    out = np.asarray(draws, dtype=float)
+    ordered = np.sort(out)
+    # the ends of the percentile interval, as Execution reads them
+    low = ordered[int(np.floor(0.025 * len(ordered)))]
+    high = ordered[min(len(ordered) - 1, int(np.ceil(0.975 * len(ordered))) - 1)]
+    below, above = out <= low, out >= high
+    if all_equal := low == high:  # no spread at all: each half goes to its side
+        below, above = np.arange(len(out)) < len(out) / 2, np.arange(len(out)) >= len(out) / 2
+    widened = False
+    if low > estimate - floor or all_equal:  # the draws at and below the low end move to it
+        out[below] += (estimate - floor) - low
+        widened = True
+    if high < estimate + floor or all_equal:
+        out[above] += (estimate + floor) - high
+        widened = True
+    found = {"guess_spread": spread, "widened": widened}
+    if widened:
+        found["draws"] = [float(d) for d in out]
+    return found
 
 
 def main():

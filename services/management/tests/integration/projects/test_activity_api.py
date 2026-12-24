@@ -89,14 +89,3 @@ async def test_manager_researcher_and_admin_read_a_safe_feed_and_others_cannot(
         assert archived.status_code == 200, archived.text
         after = (await manager_client.get(url)).json()["data"]
         assert after[0]["action"] == "project.archived"
-
-
-@pytest.mark.asyncio
-async def test_reviewer_cannot_read_the_feed(harness: Harness) -> None:
-    async with harness.client() as manager_client, harness.client() as reviewer_client:
-        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
-        await login(harness, reviewer_client, uid="reviewer", email="reviewer@example.com")
-        project = await create_project(manager_client, manager)
-        await add_member(manager_client, manager, project["id"], "reviewer@example.com", "reviewer")
-        url = f"{PROJECTS}/{project['id']}/activity"
-        assert code(await reviewer_client.get(url)) == (403, "ROLE_REQUIRED")

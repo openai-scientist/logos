@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.workspace import plain
 from management.workspace.models import StudyRecord, Workspace, WorkspaceInput
 from management.workspace.record import append_record
 
@@ -48,13 +49,17 @@ STATUS_TEXT = {
 #: to make a new one.
 FROZEN = ("critic.blind_analysis",)
 FROZEN_TEXT = "A committed blind analysis is never changed; run the critique again for a new one"
-REQUEST_KINDS = ("xin_du_lieu", "doi_pham_vi", "sai_lech_thiet_ke", "data_issue")
 REQUEST_NAMES = {
     "data_issue": "data issue",
+    "data_request": "data request",
+    "scope_change": "scope change",
+    "design_deviation": "design deviation",
+    # the kinds of requests recorded before the core was English only
     "xin_du_lieu": "data request",
     "doi_pham_vi": "scope change",
     "sai_lech_thiet_ke": "design deviation",
 }
+REQUEST_KINDS = tuple(REQUEST_NAMES)
 
 # The impact of a request is the target stage's to tell: (target kind, request kind) → a
 # function of (target workspace, request payload) that returns the preview.
@@ -173,7 +178,8 @@ async def create_object(
         set(labels) | set(await _inherited_labels(db, workspace.project_id, based_on))
     )
     payload: dict[str, Any] = {
-        "summary": summary or f"Created {object_kind} version {version} ({STATUS_TEXT[status]}).",
+        "summary": summary
+        or f"New {plain.name(object_kind)}, version {version} ({STATUS_TEXT[status]}).",
         "data": dict(data),
     }
     if product is not None:
@@ -240,7 +246,7 @@ async def transition(
         row.workspace_id,
         kind=f"object.{to}",
         payload={
-            "summary": f"{row.object_kind} version {version}: {STATUS_TEXT[to]}.",
+            "summary": f"{plain.capital(plain.name(row.object_kind))}: {STATUS_TEXT[to]}.",
             **(payload or {}),
         },
         actor_kind=actor_kind,
@@ -293,8 +299,8 @@ async def _became_official(
             kind="input.stale",
             payload={
                 "summary": (
-                    f"Input is stale: {newer.object_kind} has version {version}, this Workspace "
-                    f"still uses version {item.version}. Nothing reruns by itself."
+                    f"There is a newer {plain.name(newer.object_kind)} than the one this Workspace "
+                    "uses. Nothing reruns by itself."
                 ),
                 "input_id": str(item.id),
                 "by": new_ref,
@@ -345,8 +351,8 @@ async def _mark_stale(
                     kind="object.stale",
                     payload={
                         "summary": (
-                            f"{row.object_kind} version {row.version} is stale: it rests on "
-                            "a version that has a newer one. Nothing reruns by itself."
+                            f"{plain.capital(plain.name(row.object_kind))} is out of date: what it "
+                            "rests on has a newer version. Nothing reruns by itself."
                         ),
                         "by": cause,
                     },
@@ -408,7 +414,7 @@ async def pin_input(
         workspace.id,
         kind="input.pinned",
         payload={
-            "summary": f"Pinned input: {object_kind} version {version}.",
+            "summary": f"This Workspace now uses: {plain.name(object_kind)}, version {version}.",
             "input_id": str(item.id),
             "source_workspace_id": None if source is None else str(source),
         },
@@ -498,10 +504,12 @@ async def create_request(
     based_on: Iterable[Mapping[str, Any]],
     actor_user_id: UUID,
     extra: Mapping[str, Any] | None = None,
+    by_agent: str | None = None,
 ) -> StudyRecord:
     """A request back up the chain: proposed in the target's stream with the target's preview of
     its impact, and noted in the source's stream. ``extra``: what else the request carries (the
-    evidence of a data issue)."""
+    evidence of a data issue). ``by_agent``: the label of the assistant that asks by itself."""
+    who = {"actor_kind": "agent" if by_agent else "user", "actor_label": by_agent}
     if source.project_id != target.project_id or source.id == target.id:
         raise APIError(422, "INVALID_TARGET", "A request goes to another Workspace of the Study")
     body = {**(extra or {}), "message": message, "from_workspace_id": str(source.id)}
@@ -521,7 +529,7 @@ async def create_request(
         object_kind=kind,
         data={**body, "preview": preview},
         status="proposed",
-        actor_kind="user",
+        **who,
         actor_user_id=actor_user_id,
         based_on=based_on,
         refs=[ref("workspace", str(source.id), None)],
@@ -532,7 +540,7 @@ async def create_request(
         source.id,
         kind="request.sent",
         payload={"summary": f"Sent a request ({REQUEST_NAMES[kind]}) to Workspace {target.name}."},
-        actor_kind="user",
+        **who,
         actor_user_id=actor_user_id,
         refs=[ref(kind, made.object_id, 1), ref("workspace", str(target.id), None)],
     )

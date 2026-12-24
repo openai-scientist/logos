@@ -138,7 +138,7 @@ def cached(value, sha, refresh):
     )
 
 
-async def suggest_dataset(state, db, dataset, version, refresh=False, *, commit=True):
+async def suggest_dataset(state, db, dataset, version, refresh=False):
     dataset_id = dataset.id
     # Schema only: no data file is opened, so masked cells and held-out rows cannot leave.
     if not cached(version.name_suggestion, version.sha256, refresh):
@@ -162,11 +162,9 @@ async def suggest_dataset(state, db, dataset, version, refresh=False, *, commit=
         version.name_suggestion = await generate(
             state, db, version.id, version.sha256, "schema_only_no_rows", sources
         )
-        if commit:
-            await db.commit()
 
 
-async def suggest_paper(state, db, row, file, project_id, refresh=False, *, commit=True):
+async def suggest_paper(state, db, row, file, project_id, refresh=False):
     if not cached(row.name_suggestion, row.sha256, refresh):
         try:
             async with client.client_for(state) as http:
@@ -197,8 +195,6 @@ async def suggest_paper(state, db, row, file, project_id, refresh=False, *, comm
                 "prompt_version": PROMPT_VERSION,
                 "generated_at": datetime.now(UTC).isoformat(),
             }
-        if commit:
-            await db.commit()
 
 
 @router.post(
@@ -239,7 +235,7 @@ async def dataset_name(
             "Name suggestions are unavailable for sealed data or declared outcomes",
         )
     previous = version.name_suggestion
-    await suggest_dataset(request.app.state, db, dataset, version, refresh, commit=False)
+    await suggest_dataset(request.app.state, db, dataset, version, refresh)
     result = version.name_suggestion
     version.name_suggestion = previous
     await db.refresh(principal.user)
@@ -296,7 +292,7 @@ async def paper_name(
         raise APIError(409, "NAME_SOURCE_NOT_READY", "Wait until the paper is searchable")
     previous = row.name_suggestion
     expected_sha = row.sha256
-    await suggest_paper(request.app.state, db, row, file, project_id, refresh, commit=False)
+    await suggest_paper(request.app.state, db, row, file, project_id, refresh)
     result = row.name_suggestion
     row.name_suggestion = previous
     await db.refresh(principal.user)
@@ -471,9 +467,9 @@ async def _process_name(state, model, row_id, kind):
             reason, source, project_id = await current_eligibility(db, row, kind)
             if reason is None:
                 if kind == "dataset":
-                    await suggest_dataset(state, db, source, row, commit=False)
+                    await suggest_dataset(state, db, source, row)
                 else:
-                    await suggest_paper(state, db, row, source, project_id, commit=False)
+                    await suggest_paper(state, db, row, source, project_id)
                 result = row.name_suggestion
                 # Prevent the provisional suggestion from flushing while the policy is re-read.
                 row.name_suggestion = {"status": "running", "lease": token}

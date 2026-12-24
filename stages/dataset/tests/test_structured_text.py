@@ -2,8 +2,6 @@
 checks it on every distinct cell, and the conversion is an approved step that keeps the original
 column, flags what it cannot read and turns no cell into a missing value in silence."""
 
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 import pytest
@@ -209,14 +207,6 @@ def test_candidates_are_found_and_the_card_lists_structured_text(work):
     assert "structured_text" in CATALOGUE
     entry = next(e for e in work.coverage().entries if e["kind"] == "structured_text")
     assert entry["state"] == "checked"
-
-
-def test_no_model_ban_remains_in_the_packages():
-    root = Path(__file__).resolve().parents[3]
-    ban = "a model may not " + "give one"  # split, so this file does not say it either
-    found = [p for d in ("packages", "stages") for p in (root / d).rglob("*.py")
-             if ".venv" not in p.parts and ban in p.read_text("utf-8")]  # fmt: skip
-    assert found == []
 
 
 def test_map_once_reads_each_value_as_series_map_does():

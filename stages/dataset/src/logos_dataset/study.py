@@ -210,7 +210,9 @@ def _checked(
     gate = SealGate(ingested.frame, seal, record, allow_unsealed=allow_unsealed)
     findings = suite.run(prof, version, gate, positive=positive, p=p)
     _append_new(record, findings)
-    constraints = _constraints(outcome, positive, seal, [version.id])
+    # one already declared stands: sealing later does not say it again
+    said = _positive(record, version.id) is not None
+    constraints = _constraints(outcome, None if said else positive, seal, [version.id])
     _append_new(record, constraints)
     return Checked(prof, seal, findings, constraints, record.count(Look) - looks_before)
 
@@ -232,7 +234,7 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     prof = profile(cleaning.ingested, cleaning.protected, cleaning.p, roles_of(record, version.id))
     _append_new(record, prof.columns)
     gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=allow_unsealed)
-    positive = _positive(record, version.id)
+    positive = cleaning.positive_raw()  # the suite reads the table as uploaded
     findings = suite.run(prof, version, gate, positive=positive, p=cleaning.p)
     _append_new(record, findings)
     if cleaning.seal is not None:

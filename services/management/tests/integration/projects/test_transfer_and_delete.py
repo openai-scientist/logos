@@ -2,19 +2,16 @@ from pathlib import Path
 from uuid import UUID
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 
 from management.audit.models import AuditEvent
 from management.datasets.models import Dataset
 from management.identity.bootstrap_admin import bootstrap_admin
 from management.projects.models import Notification, Project, ProjectMembership
-from management.research.models import (
-    ResearchRun,
-)
+from tests.helpers.datasets import ready_project
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, code, create_project, invite_member
-from tests.helpers.research import ready_project, start_run
 
 
 @pytest.mark.asyncio
@@ -121,7 +118,7 @@ async def test_deleting_a_project_removes_its_data_and_files(harness: Harness) -
     async with harness.client() as owner_client, harness.client() as member_client:
         owner = await login(harness, owner_client, uid="owner", email="owner@example.com")
         member = await login(harness, member_client, uid="member", email="member@example.com")
-        project, version = await ready_project(owner_client, owner)
+        project, _ = await ready_project(owner_client, owner)
         project_id = UUID(project["id"])
         url = f"{PROJECTS}/{project['id']}"
         await add_member(owner_client, owner, project["id"], "member@example.com", "researcher")
@@ -129,8 +126,6 @@ async def test_deleting_a_project_removes_its_data_and_files(harness: Harness) -
         stored = [path for path in storage.rglob("*") if path.is_file()]
         assert stored
 
-        started = await start_run(owner_client, owner, project["id"], version["id"])
-        assert started.status_code == 201, started.text
         delete_headers = mutation_headers(owner["csrf_token"])
         assert code(
             await member_client.delete(url, headers=mutation_headers(member["csrf_token"]))
@@ -138,17 +133,6 @@ async def test_deleting_a_project_removes_its_data_and_files(harness: Harness) -
             403,
             "ROLE_REQUIRED",
         )
-        assert code(await owner_client.delete(url, headers=delete_headers)) == (
-            409,
-            "PROJECT_HAS_ACTIVE_RUNS",
-        )
-        async with harness.factory() as db:
-            await db.execute(
-                update(ResearchRun)
-                .where(ResearchRun.project_id == project_id)
-                .values(status="failed", pipeline_key=None)
-            )
-            await db.commit()
 
         deleted = await owner_client.delete(url, headers=delete_headers)
         assert deleted.status_code == 200, deleted.text
@@ -162,7 +146,6 @@ async def test_deleting_a_project_removes_its_data_and_files(harness: Harness) -
                 (Project, Project.id),
                 (ProjectMembership, ProjectMembership.project_id),
                 (Dataset, Dataset.project_id),
-                (ResearchRun, ResearchRun.project_id),
                 (Notification, Notification.project_id),
             ):
                 left = await db.scalar(

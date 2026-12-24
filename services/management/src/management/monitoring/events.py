@@ -12,6 +12,7 @@ from sqlalchemy import delete, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from management.core.clock import as_utc
 from management.core.telemetry import build_event
 from management.monitoring.models import (
     MonitoringCaptureGap,
@@ -53,12 +54,6 @@ def _event_level(status_code: int) -> str:
     return "info"
 
 
-def _as_utc(value: datetime | None) -> datetime | None:
-    if value is None:
-        return None
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
-
-
 class MonitoringTelemetry:
     """Best-effort redacted request telemetry with bounded queue and durable gap tracking."""
 
@@ -71,6 +66,7 @@ class MonitoringTelemetry:
         max_event_bytes: int = 4096,
         queue_size: int = 1000,
         batch_size: int = 100,
+        gather_seconds: float = 0.5,
         heartbeat_seconds: int = 15,
         stale_seconds: int = 45,
         alert_evaluator: Callable[[], Awaitable[None]] | None = None,
@@ -82,6 +78,7 @@ class MonitoringTelemetry:
         self._retention_days = retention_days
         self._max_event_bytes = max_event_bytes
         self._batch_size = batch_size
+        self._gather_seconds = gather_seconds
         self._heartbeat_seconds = heartbeat_seconds
         self._stale_seconds = stale_seconds
         self._alert_evaluator = alert_evaluator
@@ -237,6 +234,10 @@ class MonitoringTelemetry:
             try:
                 first = await asyncio.wait_for(self._queue.get(), timeout=0.25)
                 batch.append(first)
+                if not self._stopping.is_set():
+                    # events that come together are written together: one write for each request
+                    # cost more than most answers
+                    await asyncio.sleep(self._gather_seconds)
             except TimeoutError:
                 pass
             while len(batch) < self._batch_size:
@@ -333,7 +334,7 @@ class MonitoringTelemetry:
                     ]
                     if prior_workers and not active:
                         last_seen = max(
-                            (_as_utc(worker.stopped_at) or _as_utc(worker.heartbeat_at) or now)
+                            (as_utc(worker.stopped_at) or as_utc(worker.heartbeat_at) or now)
                             for worker in prior_workers
                         )
                         if last_seen < now:
@@ -421,7 +422,7 @@ class MonitoringTelemetry:
             ).all()
         )
         for worker in stale:
-            started = _as_utc(worker.heartbeat_at) or now
+            started = as_utc(worker.heartbeat_at) or now
             if started < now:
                 db.add(
                     MonitoringCaptureGap(

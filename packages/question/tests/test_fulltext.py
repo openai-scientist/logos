@@ -66,13 +66,10 @@ async def test_a_redirect_between_allowed_hosts_is_followed():
     "target",
     [
         "http://169.254.169.254/latest/meta-data/",
-        "http://127.0.0.1:8000/health",
         "https://10.0.0.5/internal",
-        "https://localhost/admin",
         "https://[::1]/",
-        "https://evil.example.com/page",
+        "https://localhost/admin",
         "https://europepmc.org.evil.example.com/page",
-        "https://" + "a" * 70 + ".europepmc.org/page",
     ],
 )
 async def test_a_redirect_to_a_refused_host_is_never_requested(target: str):

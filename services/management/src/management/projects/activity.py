@@ -30,29 +30,11 @@ from management.projects.schemas.activity import (
     ActivityResource,
 )
 from management.projects.settings_service import PRIVATE_FIELDS
-from management.research.models import ResearchRun
 from management.workspace.models import StudyRecord, Workspace
 
 # Detail keys that may name a resource that no longer exists. Nothing else from `details`
 # is ever shown: other keys can hold old values, emails, hosts or file hashes.
 LABEL_KEYS = ("name", "title", "filename", "topic")
-
-RUN_STATUS_ACTIONS = {
-    "completed": ("run.completed", "completed a research run"),
-    "failed": ("run.failed", "research run failed"),
-    "stopped": ("run.stopped", "stopped a research run"),
-    "awaiting_review": ("run.awaiting_review", "research run is waiting for review"),
-}
-
-DECISION_SUMMARIES = {
-    "answer_gate": "answered a question in a research run",
-    "approve": "approved a research run step",
-    "comment": "commented on a research run step",
-    "accept": "accepted a research run stage",
-    "send_back": "sent a research run back to an earlier stage",
-    "rerun": "ran a research run stage again",
-    "stop": "stopped a research run",
-}
 
 Describe = Callable[[dict[str, Any]], tuple[str, str]]
 
@@ -69,40 +51,7 @@ def _fixed(action: str, summary: str) -> Describe:
     return lambda _details: (action, summary)
 
 
-def _run_status(details: dict[str, Any]) -> tuple[str, str]:
-    return RUN_STATUS_ACTIONS.get(
-        details.get("after"), ("run.status_changed", "changed a research run's status")
-    )
-
-
-def _decision(details: dict[str, Any]) -> tuple[str, str]:
-    decision = details.get("decision")
-    return (
-        f"run.decision.{decision}" if decision in DECISION_SUMMARIES else "run.decision",
-        DECISION_SUMMARIES.get(decision, "recorded a decision on a research run"),
-    )
-
-
 ACTIONS: dict[str, Entry] = {
-    # research
-    "run.created": Entry("research", "run", _fixed("run.created", "started a research run")),
-    "run.status_changed": Entry("research", "run", _run_status),
-    "run.paused": Entry("research", "run", _fixed("run.paused", "paused a research run")),
-    "run.resumed": Entry("research", "run", _fixed("run.resumed", "resumed a research run")),
-    "run.abandoned": Entry("research", "run", _fixed("run.abandoned", "abandoned a research run")),
-    "run.gate_answered": Entry(
-        "research", "run", _fixed("run.gate_answered", "answered a question in a research run")
-    ),
-    "run.decision_recorded": Entry("research", "run", _decision),
-    "frame_review.submitted": Entry(
-        "research", "run_from_details", _fixed("review.submitted", "submitted a review")
-    ),
-    "comment.created": Entry(
-        "research", "run_from_details", _fixed("comment.created", "commented on a research run")
-    ),
-    "comment.deleted": Entry(
-        "research", "run_from_details", _fixed("comment.deleted", "deleted a comment")
-    ),
     # data
     "dataset.created": Entry("data", "dataset", _fixed("dataset.created", "added a dataset")),
     "dataset.version_added": Entry(
@@ -304,14 +253,10 @@ def _target(row: AuditEvent, entry: Entry) -> tuple[str, UUID | None]:
     """The resource type shown to the client and the id to look up."""
     details = row.details or {}
     match entry.resource:
-        case "run_from_details":
-            return "research_run", _uuid(details.get("run_id"))
         case "dataset_from_details":
             return "dataset", _uuid(details.get("dataset_id"))
         case "member":
             return "user", _uuid(details.get("user_id"))
-        case "run":
-            return "research_run", _uuid(row.resource_id)
         case "project":
             return "project", _uuid(row.resource_id)
         case other:
@@ -339,7 +284,6 @@ def _changes(row: AuditEvent) -> list[ActivityChange]:
 
 
 LABEL_QUERIES = {
-    "research_run": (ResearchRun, ResearchRun.research_case["problem", "text"].as_string()),
     "dataset": (Dataset, Dataset.name),
     "data_connection": (DataConnection, DataConnection.name),
     "project_file": (ProjectFile, ProjectFile.original_filename),

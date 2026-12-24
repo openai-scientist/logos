@@ -1,9 +1,9 @@
-"""Submitting, locking and comparing designs (BR-ED-11, BR-ED-12, BR-ED-13).
+"""Submitting, locking and comparing designs.
 
-A design may be submitted when nothing blocks it: its decisions are complete, no precision
-warning is left at confirmation, no critique item blocks it, and the researcher's statement names
-the primary metric and the smallest difference (or says there is none). Locking hashes the whole
-Protocol: the hash is what Execution pins, and a locked design never changes."""
+A design may be submitted when nothing blocks it: its decisions are complete, no critique item
+blocks it, and the researcher's statement names the primary metric and the smallest difference (or
+says there is none). Too little precision is a limit it carries, not a block. Locking hashes the
+whole Protocol: the hash is what Execution pins, and a locked design never changes."""
 
 from __future__ import annotations
 
@@ -27,9 +27,10 @@ def statement_problems(protocol: Protocol) -> list[Problem]:
         return []
     return [
         Problem(
-            code="BR-ED-11",
+            code="SUBMISSION_NOT_READY",
             field="statement",
-            message="Write when you will conclude what: 'I will conclude … if …'.",
+            message="The plan does not say yet what it will conclude from which number: ask the "
+            "assistant to draft it, then change what you do not mean.",
         )
     ]
 
@@ -37,13 +38,13 @@ def statement_problems(protocol: Protocol) -> list[Problem]:
 def submit_problems(
     protocol: Protocol, problems: list[Problem], critique: list[dict[str, Any]] | None = None
 ) -> list[Problem]:
-    """Everything that stops this design from being submitted (BR-ED-11, EX-ED-14)."""
+    """Everything that stops this design from being submitted."""
     stops = blocking(problems) + statement_problems(protocol)
     for item in critique or []:
         if item.get("blocking") and item.get("resolution") is None:
             stops.append(
                 Problem(
-                    code="EX-ED-14",
+                    code="CRITIQUE_BLOCKING",
                     field="critique",
                     message=f"The critique found a blocking problem: {item.get('text', '')}",
                 )
@@ -52,7 +53,7 @@ def submit_problems(
 
 
 def holds_sealed(protocol: Protocol) -> bool:
-    """Whether a locked version of this design holds the sealed rows (BR-ED-13)."""
+    """Whether a locked version of this design holds the sealed rows."""
     return protocol.level == "confirmation" and protocol.validation.sealed
 
 

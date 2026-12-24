@@ -42,7 +42,7 @@ def progress(record: StudyRecord, *, limit: int = 20, offset: int = 0) -> dict[s
     excluded_by_criterion: Counter[str] = Counter()
     historical = {card.paper: card for card in cards.latest(record) if card.paper}
     citable = {card.paper: card for card in cards.citable(record) if card.paper}
-    full_text = review.full_texts(record)
+    full_text, fetched = review.full_texts(record), review.fetched_texts(record)
     limits = {item.paper: item for item in record.items(ExtractionLimit)}
     scope = review.scoped(record)
     by_card: dict[str, list[str]] = {}
@@ -138,7 +138,8 @@ def progress(record: StudyRecord, *, limit: int = 20, offset: int = 0) -> dict[s
                 "recheck": bool(history and history.included and not card
                                 and not excluded and not paper.retracted and disposition is None),
                 "full_text_access": "read" if paper.id in full_text else "selected_document"
-                if selected else "open_access" if paper.oa_url else "not_indexed",
+                if selected else "ready" if paper.id in fetched
+                else "open_access" if paper.oa_url else "not_indexed",
                 "decisions": {
                     name: {
                         "id": decision.id,

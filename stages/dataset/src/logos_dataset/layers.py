@@ -16,11 +16,13 @@ import csv
 import hashlib
 import io
 import json
+import math
 import platform
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from importlib import metadata
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -42,10 +44,63 @@ _DELIMITERS = ",;\t|"
 _SAMPLE_BYTES = 64_000
 _INTEGER = re.compile(r"-?(0|[1-9]\d*)")
 _INT64_DIGITS = 18  # a whole number of more digits may not fit in int64: it stays text
+#: lines of whole numbers written as ``str(int(cell))`` writes them, of at most ``_INT64_DIGITS``
+_WHOLE = rf"(?:0|-?[1-9][0-9]{{0,{_INT64_DIGITS - 1}}})"
+_NOT_WHOLE = re.compile(rf"(?m)^(?!{_WHOLE}$)")
 
 
 class ReadError(ValueError):
     """The file cannot be read into a table without losing information."""
+
+
+class Cells(Sequence):
+    """The cells of a text file as written, row by row. They are kept by column as Arrow strings:
+    a Python string of its own for each cell costs some fifty bytes beyond its text, which on a
+    large file is several times the table itself."""
+
+    def __init__(self, columns: Sequence[Sequence[str]], rows: int) -> None:
+        self._columns = [self.kept(c) for c in columns]
+        self._rows = rows
+
+    @staticmethod
+    def kept(column: Sequence[str]) -> Any:
+        """One column as Arrow keeps it; ``Cells.of`` takes them back."""
+        import pyarrow as pa
+
+        return pa.array(list(column), type=pa.large_string())
+
+    @classmethod
+    def of(cls, kept: list[Any], rows: int) -> Cells:
+        cells = cls([], rows)
+        cells._columns = kept
+        return cells
+
+    def column(self, j: int) -> list[str]:
+        return self._columns[j].to_pylist()
+
+    @property
+    def nbytes(self) -> int:
+        return sum(c.nbytes for c in self._columns)
+
+    def __len__(self) -> int:
+        return self._rows
+
+    def __iter__(self) -> Iterator[list[str]]:
+        return (list(row) for row in zip(*(c.to_pylist() for c in self._columns), strict=True))
+
+    def __getitem__(self, i):  # type: ignore[override]
+        if isinstance(i, slice):
+            return [self[k] for k in range(*i.indices(self._rows))]
+        return [c[i].as_py() for c in self._columns]
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Sequence):
+            return NotImplemented
+        if len(other) != self._rows:
+            return False
+        return all(a == list(b) for a, b in zip(self, other, strict=True))
+
+    __hash__ = None  # type: ignore[assignment]
 
 
 @dataclass
@@ -57,7 +112,7 @@ class Readable:
     options: dict[str, Any] = field(default_factory=dict)
     value_labels: dict[str, dict[str, str]] = field(default_factory=dict)
     declared_missing: dict[str, list[str]] = field(default_factory=dict)
-    texts: list[list[str]] | None = None  # the cells of a text file as written, header excluded
+    texts: Cells | None = None  # the cells of a text file as written, header excluded
     documents: list[tuple[str, str]] = field(default_factory=list)  # (name, text) read beside it
 
 
@@ -169,19 +224,20 @@ def _column_format(cells: list[str]) -> str:
     present = [c for c in cells if c != ""]
     if not present:
         return "text"
-    if all(
-        _INTEGER.fullmatch(c) and len(c.lstrip("-")) <= _INT64_DIGITS and str(int(c)) == c
-        for c in present
-    ):
+    joined = "\n".join(present)
+    # every cell at once: whole numbers as Python writes them, one per line, no cell holding a line
+    # break of its own
+    if joined.count("\n") == len(present) - 1 and not _NOT_WHOLE.search(joined):
         return "int"  # "-0" is not: as a number it is written "0"
+    distinct = list(set(present))  # a cell written alike is read alike: each is read once
     try:
-        numbers = [float(c) for c in present]
+        numbers = [float(c) for c in distinct]
     except ValueError:
         return "text"
-    if not all(np.isfinite(n) for n in numbers):
+    if not all(math.isfinite(n) for n in numbers):
         return "text"
     for plain in (False, True):
-        if all(_float_text(n, plain) == c for n, c in zip(numbers, present, strict=True)):
+        if all(_float_text(n, plain) == c for n, c in zip(numbers, distinct, strict=True)):
             return "float_plain" if plain else "float"
     return "text"
 
@@ -204,42 +260,121 @@ def _cell_text(value: Any, form: str) -> str:
     return str(value)
 
 
+def column_texts(column: pd.Series, form: str) -> list[str]:
+    """Every cell of a typed column written back as text (``_cell_text``), a value that repeats
+    written once."""
+    values = column.tolist()
+    filled = column.dropna()
+    if form in ("float", "float_plain") and bool(np.signbit(filled[filled == 0]).any()):
+        return [_cell_text(v, form) for v in values]  # "-0.0" and "0.0" are one key, two texts
+    written = {v: _cell_text(v, form) for v in filled.unique().tolist()}
+    return [written.get(v, "") for v in values]
+
+
 #: The positions (0-based data rows) of the short rows a reading keeps, beyond their count.
 SHORT_ROWS_KEPT = 50
+
+
+class _Grid:
+    """The rows of a text file as they are read, kept by column as Arrow strings a block at a
+    time: a Python string for each cell of a large file is several times the file. Empty lines
+    before the first row and after the last are no rows."""
+
+    BLOCK = 20_000
+
+    def __init__(self) -> None:
+        self.width = 0
+        self.lengths: list[int] = []  # the cells of each row as written, 0 for an empty line
+        self.blank = 0  # rows with every cell empty
+        self.head: list[list[str]] = []  # the first rows, for ``_has_header``
+        self._empty = 0  # empty lines since the last row, rows only when another row comes
+        self._block: list[list[str]] = []
+        self._chunks: list[list[Any]] = []
+        self._sizes: list[int] = []
+
+    @property
+    def rows(self) -> int:
+        return len(self.lengths)
+
+    def add(self, row: list[str]) -> None:
+        if not row:
+            self._empty += bool(self.lengths)
+            return
+        for _ in range(self._empty):
+            self._put([])
+        self._empty = 0
+        self._put(row)
+
+    def _put(self, row: list[str]) -> None:
+        self.width = max(self.width, len(row))
+        self.lengths.append(len(row))
+        self.blank += not any(row)
+        if len(self.head) < 51:
+            self.head.append(row)
+        self._block.append(row)
+        if len(self._block) == self.BLOCK:
+            self._keep()
+
+    def _keep(self) -> None:
+        by_column = zip_longest(*self._block, fillvalue="")
+        self._chunks.append([Cells.kept(c) for c in by_column])
+        self._sizes.append(len(self._block))
+        self._block = []
+
+    def columns(self) -> list[Any]:
+        """Each column whole; a column a block had no cell of is empty there."""
+        import pyarrow as pa
+
+        if self._block:
+            self._keep()
+        out = []
+        for j in range(self.width):
+            parts = [
+                chunk[j] if j < len(chunk) else Cells.kept([""] * size)
+                for chunk, size in zip(self._chunks, self._sizes, strict=True)
+            ]
+            for chunk in self._chunks:  # each part let go once its column is whole
+                if j < len(chunk):
+                    chunk[j] = None
+            out.append(pa.concat_arrays(parts))
+        self._chunks = []
+        return out
 
 
 def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
     """A CSV or TSV file. ``header``: whether its first row names the columns; None guesses
     (``_has_header``). The choice is kept in the options, so every reading again makes it."""
     encoding = encoding_of(data)
-    text = data.decode(encoding)
-    delimiter = _delimiter(text, suffix)
-    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
-    # empty lines before the header and after the last row are no rows; every other line is a
-    # row, an empty line one with every cell empty
-    while rows and not rows[-1]:
-        rows.pop()
-    while rows and not rows[0]:
-        rows.pop(0)
-    if not rows:
+    # a character takes at most four bytes: enough of the file for the sample, never all of it
+    sample = codecs.getincrementaldecoder(encoding)().decode(data[: 4 * _SAMPLE_BYTES + 4])
+    delimiter = _delimiter(sample, suffix)
+    lines = io.TextIOWrapper(io.BytesIO(data), encoding=encoding, newline="")
+    grid = _Grid()
+    for row in csv.reader(lines, delimiter=delimiter):
+        grid.add(row)
+    if not grid.rows:
         raise ReadError("the file holds no row")
-    width = max(len(row) for row in rows)
-    rows = [row if row else [""] * width for row in rows]
-    header_row = _has_header(rows) if header is None else bool(header)
-    header = rows[0] if header_row else None
-    body = rows[1:] if header_row else rows
+    width = grid.width
+    head = [row if row else [""] * width for row in grid.head]
+    header_row = _has_header(head) if header is None else bool(header)
+    header = head[0] if header_row else None
     # a row short of cells is read with the missing ones empty, never refused: which rows were
-    # short is kept, since the table alone no longer shows it
-    ragged = [i for i, row in enumerate(body) if len(row) != width]
-    body = [row + [""] * (width - len(row)) for row in body]
+    # short is kept, since the table alone no longer shows it. An empty line between two rows is a
+    # row with every cell empty
+    first = int(header_row)
+    lengths = grid.lengths[first:]
+    ragged = [i for i, n in enumerate(lengths) if n not in (0, width)]
+    blank = grid.blank - int(header_row and not any(head[0]))
     names, renamed = column_names(header, width)
-    columns = list(zip(*body, strict=True)) if body else [() for _ in names]
+    rows_read = len(lengths)
     formats: dict[str, str] = {}
     data_columns: dict[str, pd.Series] = {}
-    for name, cells in zip(names, columns, strict=True):
-        cells = list(cells)
+    written = [column.slice(first) for column in grid.columns()]
+    for name, column in zip(names, written, strict=True):
+        cells = column.to_pylist()
         formats[name] = _column_format(cells)
         data_columns[name] = _typed_column(cells, formats[name])
+        del cells
     frame = pd.DataFrame(data_columns)
     options = {
         "encoding": encoding,
@@ -247,11 +382,11 @@ def read_text(data: bytes, suffix: str, header: bool | None = None) -> Readable:
         "header": header_row,
         "formats": formats,
         "renamed": renamed,
-        "blank_rows": sum(1 for row in body if not any(cell != "" for cell in row)),
+        "blank_rows": blank,
         **({"short_rows": {"rows": len(ragged), "first": ragged[:SHORT_ROWS_KEPT]}}
            if ragged else {}),
     }  # fmt: skip
-    return Readable(frame, "text", options, texts=[list(r) for r in body])
+    return Readable(frame, "text", options, texts=Cells.of(written, rows_read))
 
 
 # ---- other formats ------------------------------------------------------------------------------
@@ -457,6 +592,10 @@ def rows_sha256(frame: pd.DataFrame) -> str:
 
 def _same(a: pd.Series, b: pd.Series) -> np.ndarray:
     both_missing = a.isna().to_numpy() & b.isna().to_numpy()
+    if a.dtype == b.dtype and a.dtype != object:
+        filled = a.notna().to_numpy() & b.notna().to_numpy()
+        equal = a.reset_index(drop=True) == b.reset_index(drop=True)
+        return both_missing | (filled & equal.fillna(False).to_numpy(dtype=bool))
     left = a.astype(object).where(a.notna(), None).to_numpy()
     right = b.astype(object).where(b.notna(), None).to_numpy()
     return both_missing | np.array([x == y for x, y in zip(left, right, strict=True)], dtype=bool)
@@ -472,13 +611,9 @@ def mismatched_cells(readable: Readable, reread: pd.DataFrame) -> int:
     if readable.texts is not None:
         formats = readable.options["formats"]
         for j, name in enumerate(frame.columns):
-            values = reread[name].tolist()
-            form = formats[name]
-            bad += sum(
-                1
-                for row, value in zip(readable.texts, values, strict=True)
-                if _cell_text(value, form) != row[j]
-            )
+            got, want = column_texts(reread[name], formats[name]), readable.texts.column(j)
+            if got != want:
+                bad += sum(1 for a, b in zip(got, want, strict=True) if a != b)
     return bad
 
 

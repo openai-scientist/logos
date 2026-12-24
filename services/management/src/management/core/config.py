@@ -5,8 +5,6 @@ from cryptography.fernet import Fernet
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from management.core.engine_settings import EngineSettings, PipelineStage, validate_pipelines
-
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -22,9 +20,10 @@ class Settings(BaseSettings):
     api_prefix: str = "/api/v1"
     workspace_final_review_max_rounds: int = Field(default=3, ge=1)
     database_url: str = "postgresql+asyncpg://platform:platform@localhost:5432/platform"
-    # Connections each process keeps open, and how many more it may open under load.
-    database_pool_size: int = Field(default=5, ge=1, le=200)
-    database_max_overflow: int = Field(default=10, ge=0, le=200)
+    # Connections each process keeps open, and how many more it may open under load. One opened
+    # beyond the pool is closed after its request, and opening one costs more than most requests.
+    database_pool_size: int = Field(default=15, ge=1, le=200)
+    database_max_overflow: int = Field(default=0, ge=0, le=200)
     cors_allowed_origins: str = (
         "http://localhost:3000,http://localhost:5173,http://localhost:5500,"
         "http://127.0.0.1:3000,http://127.0.0.1:5173,http://127.0.0.1:5500"
@@ -66,17 +65,15 @@ class Settings(BaseSettings):
     r2_bucket: str | None = None
     r2_access_key_id: str | None = None
     r2_secret_access_key: SecretStr | None = None
-    dataset_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
+    dataset_max_upload_bytes: int = Field(default=104_857_600, ge=1024, le=1_073_741_824)
     # Aggregate file bytes in a dataset package (multipart framing is allowed separately).
     dataset_package_max_upload_bytes: int = Field(default=268_435_456, ge=1024, le=1_073_741_824)
-    artifact_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     project_file_max_upload_bytes: int = Field(default=52_428_800, ge=1024, le=1_073_741_824)
     avatar_max_upload_bytes: int = Field(default=4_194_304, ge=65_536, le=5_242_880)
     public_base_url: str = "http://localhost:8080"
     engine_callback_base_url: str | None = None
-    # Engines call models through the Platform's gateway with a short-lived lease token, never
-    # with the provider key. Off: the key goes in the run request as before.
-    model_gateway_enabled: bool = True
+    # A Workspace calls its model through the Platform's gateway with a short-lived lease token,
+    # never with the provider key.
     model_gateway_lease_ttl_seconds: int = Field(default=3600, ge=60, le=86_400)
     model_gateway_timeout_seconds: float = Field(default=600.0, gt=0, le=3600)
     model_gateway_max_body_bytes: int = Field(default=20_971_520, ge=1024, le=104_857_600)
@@ -89,29 +86,12 @@ class Settings(BaseSettings):
     # effort, so the call ends inside the limit instead of failing every retry the same way.
     # None: no second ask; the cut is passed on.
     model_gateway_effort_after_cut: Literal["minimal", "low", "medium"] | None = "low"
-    # How long a reasoning model thinks per call. Engines send it to reasoning models only; a
-    # model profile's own ``extra.reasoning_effort`` wins. None: the provider's default applies.
-    model_reasoning_effort: Literal["minimal", "low", "medium", "high"] | None = None
-    engines: dict[str, EngineSettings] = Field(default_factory=dict)
-    pipelines: dict[str, list[PipelineStage]] = Field(default_factory=dict)
-    # The AI PI service. A URL cannot be known here, so the code default is none; the deployments
-    # turn the PI on, and PI_SERVICE=null opts out (no PI, the pipeline runs without it).
-    pi_service: EngineSettings | None = None
-    default_pipeline: str = "dataset_first"
-    # The pipeline a run with a dataset starts.
-    dataset_pipeline: str = "dataset_first"
-    # The pipeline a manuscript asked for on a completed run starts, from that run's research
-    # package. Not in `pipelines`: no manuscript can be asked for.
-    manuscript_pipeline: str = "manuscript"
     # The writing bank (a Cloudflare Worker) is the source of truth for journals, their paper
     # templates and writing content; the Platform reads it server to server. Without a URL or a
     # key the admin pages for it answer "not configured".
     writing_bank_url: str | None = "https://writingbank-worker.hyperdatalab.workers.dev"
     writing_bank_key: SecretStr | None = None
     writing_bank_timeout_seconds: float = Field(default=20, ge=1, le=120)
-    #: Whether the writing stage waits for the researcher to pick a writing frame (logos spec 11,
-    #: WB-106). Unset: it waits whenever a writing bank is configured.
-    writing_bank_required: bool | None = None
     # How long the known bank release is trusted before the bank is asked for it again. Bodies
     # read for one release never change, so they are kept until the release moves on.
     writing_bank_release_ttl_seconds: int = Field(default=600, ge=0, le=86_400)
@@ -153,8 +133,8 @@ class Settings(BaseSettings):
     audit_checkpoint_key: SecretStr | None = None
     # How often the rows appended to the audit chain are sealed by a checkpoint.
     audit_checkpoint_interval_seconds: int = Field(default=3600, ge=60, le=86400)
-    # Where the Platform posts one JSON body when a stage stalls, a stage runs out of automatic
-    # reruns or the API error rate is high. It holds a token, so it is never logged or returned.
+    # Where the Platform posts one JSON body when the API error rate is high. It holds a token,
+    # so it is never logged or returned.
     alert_webhook_url: SecretStr | None = None
     # The explorer service that answers a researcher's question about the exploration rows of a
     # run's table. Empty: the exploration routes answer 503 EXPLORER_OFF.
@@ -167,9 +147,6 @@ class Settings(BaseSettings):
     papers_service_token: SecretStr | None = None
     papers_timeout_seconds: float = Field(default=60.0, gt=0, le=600)
     papers_poll_interval_seconds: float = Field(default=5.0, ge=0.5, le=300)
-    # How many times the PI may ask the explorer a question at one stage outcome before it must
-    # accept or send the stage back. 0 turns the PI's exploring off.
-    pi_explore_per_stage: int = Field(default=2, ge=0, le=10)
     # Lets a connection point at a loopback or private address. Local development and tests only.
     connection_allow_private_hosts: bool = False
     connection_connect_timeout_seconds: float = Field(default=10, ge=1, le=60)
@@ -187,30 +164,11 @@ class Settings(BaseSettings):
     # The most one BigQuery query may scan, and so be billed for, in bytes. BigQuery bills at
     # least 10 MiB for each table a query reads, so a lower limit would refuse every query.
     connection_bigquery_max_bytes_billed: int = Field(default=1024**3, ge=10 * 1024**2)
-    # The key the analysis runner sends with every call. Without one, the runner routes refuse all.
-    runner_service_key: SecretStr | None = None
-    # How many times the Platform starts one failed stage again by itself before it hands the stage
-    # to a person; 0 turns the automatic reruns off. A starting value until calibration.
-    stage_max_heals: int = Field(default=3, ge=0, le=10)
-    # In a light run the Platform answers an ordinary question of the writing stage with the
-    # option the stage recommends and records what it decided; the claim, its wording, the sign-off
-    # and the export stay questions. false (default): every question waits for the researcher.
-    writing_auto_ordinary_gates: bool = False
-    # A claimed job goes back to the queue once its own time limit plus this margin has passed.
-    job_claim_margin_seconds: int = Field(default=300, ge=0)
-    # A job claimed this many times without a result is finished as a technical failure.
-    job_max_claims: int = Field(default=3, ge=1)
-    # Commit entries one lock's envelope takes; each commit is confirmed at most once.
-    envelope_max_commits: int = Field(default=3, ge=1)
-    # How long one claim call waits for a job before it answers that there is none.
-    job_long_poll_seconds: int = Field(default=25, ge=0, le=120)
-    # The cloud worker that has not called the Platform for this long counts as offline.
-    runner_offline_after_seconds: int = Field(default=90, ge=1)
     # Bounded and redacted technical events use a 14-day proposed retention by default.
     monitoring_event_retention_days: int = Field(default=14, ge=1, le=365)
     # The cost ledger is a financial record: kept this long, also after its project is deleted.
     ledger_retention_days: int = Field(default=2555, ge=365)
-    # Ended sign-in sessions, settled engine commands and read notices are deleted this long
+    # Ended sign-in sessions and read notices are deleted this long
     # after they ended; they record no research and no money.
     spent_row_retention_days: int = Field(default=90, ge=7)
     monitoring_event_max_bytes: int = Field(default=4096, ge=512, le=16_384)
@@ -218,6 +176,10 @@ class Settings(BaseSettings):
     monitoring_error_rate_alert_recovery_percent: float | None = Field(default=None, ge=0, le=100)
     monitoring_error_rate_alert_min_samples: int | None = Field(default=None, ge=1, le=100_000)
     monitoring_error_rate_alert_lookback_seconds: int = Field(default=300, ge=60, le=86_400)
+    # The bench turns one mechanism off to measure what it buys (management.core.ablation). The
+    # ablation takes effect only with bench mode on; without it, it is ignored with a warning.
+    logos_ablation: Literal["none", "no_critic", "no_plan_check", "no_skills"] = "none"
+    logos_bench_mode: bool = False
 
     @field_validator("cors_allowed_origins")
     @classmethod
@@ -269,13 +231,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_deployment_security(self) -> "Settings":
-        validate_pipelines(
-            self.engines,
-            self.pipelines,
-            self.default_pipeline,
-            self.dataset_pipeline,
-            self.engine_callback_base_url or self.public_base_url,
-        )
         alert_settings = (
             self.monitoring_error_rate_alert_threshold_percent,
             self.monitoring_error_rate_alert_recovery_percent,
@@ -317,6 +272,8 @@ class Settings(BaseSettings):
                 ) from None
         if self.connection_allow_private_hosts and self.app_env in ("staging", "production"):
             raise ValueError("connection_allow_private_hosts is for local development only")
+        if self.logos_bench_mode and self.app_env in ("staging", "production"):
+            raise ValueError("logos_bench_mode is for the bench only, never staging or production")
         if self.cookie_samesite == "none" and not self.cookie_secure:
             raise ValueError("SameSite=None cookies require Secure")
         if self.app_env == "production":

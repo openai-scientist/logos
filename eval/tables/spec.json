@@ -1,0 +1,1622 @@
+{
+ "tables": [
+  {
+   "table": "adult",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 2",
+   "url": "https://archive.ics.uci.edu/dataset/2/adult",
+   "licence": "CC BY 4.0",
+   "published": "1996-05-01",
+   "domain": "social",
+   "rows": 32561,
+   "columns": 15,
+   "outcome": "income",
+   "outcome_type": "binary",
+   "missing_share": 0.008726,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 32561,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 6,
+     "text": 9
+    },
+    "duplicate_rows": 24,
+    "coded_cells": {
+     "hours-per-week": 85
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 9062,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "f2c62076f19504d99a38b22badf445a7f42530ade6b827acf78dd143fbce38bb",
+   "documentation_sha256": "43263518b92bbb27316499feb4aab0bf621d0af87639fdf88b453b7673cb801a"
+  },
+  {
+   "table": "airfoil",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 291",
+   "url": "https://archive.ics.uci.edu/dataset/291/airfoil+self+noise",
+   "licence": "CC BY 4.0",
+   "published": "2014-03-04",
+   "domain": "engineering",
+   "rows": 1503,
+   "columns": 6,
+   "outcome": "col5",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 1503,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 6,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 245,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "8482e89d928a3f4b2dbe475db0eb915d59014189c082ad68cb9304105e535479",
+   "documentation_sha256": "3faf9cc9d93481687d992cf9e159820e37ce52aa90c5aa1f57d6d333b16e43ae"
+  },
+  {
+   "table": "appendicitis",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 938",
+   "url": "https://archive.ics.uci.edu/dataset/938/regensburg+pediatric+appendicitis",
+   "licence": "CC BY-NC 4.0",
+   "published": "2023-12-07",
+   "domain": "health",
+   "rows": 782,
+   "columns": 58,
+   "outcome": "Diagnosis",
+   "outcome_type": "binary",
+   "missing_share": 0.308846,
+   "structure": {
+    "known_after_outcome": [
+     "Management",
+     "Severity",
+     "Length_of_Stay"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 782,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 18,
+     "text": 40
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "Weight": 1,
+     "Thrombocyte_Count": 1,
+     "US_Number": 1
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 8531,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "e32897cbce0c58c05f86f75647ad214f47f97238ab7834ae1f88da6e9a56c87c",
+   "documentation_sha256": "219eb416f9fd43114e4427a39722e918a37f32fcde3f40c6a78bf0b552202e05"
+  },
+  {
+   "table": "auto_mpg",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 9",
+   "url": "https://archive.ics.uci.edu/dataset/9/auto+mpg",
+   "licence": "CC BY 4.0",
+   "published": "1993-07-07",
+   "domain": "engineering",
+   "rows": 398,
+   "columns": 9,
+   "outcome": "mpg",
+   "outcome_type": "continuous",
+   "missing_share": 0.001675,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 398,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 8,
+     "text": 1
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 3197,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "12b56e6f8c80d487cff67cec498e4b7c12a37eb395a1f7601568139d65d4fc01",
+   "documentation_sha256": "1183a1902b7ca4ca0a71d66c9b563e7d72cd24f86842fe7f774caba941ac167b"
+  },
+  {
+   "table": "bcw_diag",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 17",
+   "url": "https://archive.ics.uci.edu/dataset/17/breast+cancer+wisconsin+diagnostic",
+   "licence": "CC BY 4.0",
+   "published": "1995-11-01",
+   "domain": "health",
+   "rows": 569,
+   "columns": 32,
+   "outcome": "Diagnosis",
+   "outcome_type": "binary",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 569,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 31,
+     "text": 1
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "perimeter3": 1
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 8138,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "a8fd6aa3987b2ace9fb514e9d103b8aafafa7024646167508472fa611abaeb1a",
+   "documentation_sha256": "86ff2807a78c0edd3da4302241bf2033f02287f44ea9667ad37c089100010387"
+  },
+  {
+   "table": "beijing_air",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 501",
+   "url": "https://archive.ics.uci.edu/dataset/501/beijing+multi+site+air+quality+data",
+   "licence": "CC BY 4.0",
+   "published": "2019-09-20",
+   "domain": "environment",
+   "rows": 420768,
+   "columns": 18,
+   "outcome": "PM2.5",
+   "outcome_type": "continuous",
+   "missing_share": 0.009774,
+   "structure": {
+    "time_order": "year, month, day, hour, March 2013 to February 2017",
+    "repeated_unit": "station: 12 monitoring sites, one row an hour each",
+    "id_columns": [
+     "No"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 420768,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 16,
+     "text": 2
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "No": 24,
+     "PM2.5": 1516,
+     "PM10": 1806,
+     "SO2": 170,
+     "NO2": 1470,
+     "O3": 1314,
+     "TEMP": 2562,
+     "PRES": 1281,
+     "DEWP": 743
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 1711,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "2d2bf578a828f52dd00f436693b586b37c96510ec3c4bfeae74a91b02e57e3ee",
+   "documentation_sha256": "643556979fcefb97a00ba5212be1f27ab80b8971790abb7c0e8c26c5a63d7c85"
+  },
+  {
+   "table": "cdc_diabetes",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 891",
+   "url": "https://archive.ics.uci.edu/dataset/891/cdc+diabetes+health+indicators",
+   "licence": "CC0 1.0",
+   "published": "2023-09-26",
+   "domain": "health",
+   "rows": 253680,
+   "columns": 23,
+   "outcome": "Diabetes_binary",
+   "outcome_type": "imbalanced",
+   "missing_share": 0.0,
+   "structure": {
+    "id_columns": [
+     "ID"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 253680,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 23,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "ID": 2
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 4012,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "c75c2d1fd66c86883e996a80977ae0eea83e1a1b56d39272c1abcea46574afcb",
+   "documentation_sha256": "4c37a735417bf9002414c777bb78a9f11fb5afe1114c5a7b6bc3eb20917b2b18"
+  },
+  {
+   "table": "cirrhosis",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 878",
+   "url": "https://archive.ics.uci.edu/dataset/878/cirrhosis+patient+survival+prediction+dataset-1",
+   "licence": "CC BY 4.0",
+   "published": "2023-09-12",
+   "domain": "health",
+   "rows": 418,
+   "columns": 20,
+   "outcome": "Status",
+   "outcome_type": "multiclass",
+   "missing_share": 0.123565,
+   "structure": {
+    "id_columns": [
+     "ID"
+    ],
+    "known_after_outcome": [
+     "N_Days"
+    ],
+    "outcome_kind": "survival: Status (C censored, CL transplant, D death) at N_Days"
+   },
+   "intake": {
+    "rows_on_source": 418,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 13,
+     "text": 7
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "ID": 1,
+     "N_Days": 1,
+     "SGOT": 1,
+     "Tryglicerides": 3
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 3984,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "d60dc93ef66aa610484be01e8911bb95fee901735fc326cf614e6c3040b68876",
+   "documentation_sha256": "c11770761133b323d78717d49a049bca3f03b2a36440c397abf2a77c43a1e0b2"
+  },
+  {
+   "table": "concrete",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 165",
+   "url": "https://archive.ics.uci.edu/dataset/165/concrete+compressive+strength",
+   "licence": "CC BY 4.0",
+   "published": "2007-08-03",
+   "domain": "engineering",
+   "rows": 1030,
+   "columns": 9,
+   "outcome": "Concrete compressive strength",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "repeated_unit": "one mixture is tested at several ages (428 mixtures)"
+   },
+   "intake": {
+    "rows_on_source": 1030,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 9,
+     "text": 0
+    },
+    "duplicate_rows": 25,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 2063,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "93167e81cb5161494f84af7b15b4bf665d934d51183f22c474e9c39b71c65d55",
+   "documentation_sha256": "8dc3c2c9667822d60b1eee4abfe8419be69a07832645d2fb598c8cd354bdc3bf"
+  },
+  {
+   "table": "creditcard",
+   "source": "OpenML",
+   "id": "OpenML 1597",
+   "url": "https://www.openml.org/d/1597",
+   "licence": "DbCL 1.0",
+   "published": "2015-06-25",
+   "domain": "finance",
+   "rows": 284807,
+   "columns": 31,
+   "outcome": "Class",
+   "outcome_type": "imbalanced",
+   "missing_share": 0.0,
+   "structure": {
+    "time_order": "Time: seconds since the first transaction"
+   },
+   "intake": {
+    "rows_on_source": 284807,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 31,
+     "text": 0
+    },
+    "duplicate_rows": 1081,
+    "coded_cells": {
+     "Time": 4,
+     "Amount": 484
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 2163,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "a949becdc43a8a4f16cf8eff14f375e3b24ed7f885e81cab843539943f6a168a",
+   "documentation_sha256": "11c7905ba07c6370b570fd9fd2fa172c5dc83ef247ab9fa00736a6ac5c2eadeb"
+  },
+  {
+   "table": "diamonds",
+   "source": "OpenML",
+   "id": "OpenML 42225",
+   "url": "https://www.openml.org/d/42225",
+   "licence": "MIT",
+   "published": "2019-12-24",
+   "domain": "business",
+   "rows": 53940,
+   "columns": 10,
+   "outcome": "price",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 53940,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 7,
+     "text": 3
+    },
+    "duplicate_rows": 146,
+    "coded_cells": {
+     "price": 19
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 709,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "0e7164799468299f8dc09b006cf396c43717c3dc71f947f0a32cc6e199895b46",
+   "documentation_sha256": "fc9be3a7741874fe4d63b8fddf52f55a724889334a4cfcb6536b0d9fa3e4e32c"
+  },
+  {
+   "table": "dresses_sales",
+   "source": "OpenML",
+   "id": "OpenML 23381",
+   "url": "https://www.openml.org/d/23381",
+   "licence": "CC BY 4.0",
+   "published": "2016-04-11",
+   "domain": "business",
+   "rows": 500,
+   "columns": 13,
+   "outcome": "Class",
+   "outcome_type": "binary",
+   "missing_share": 0.128462,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 500,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 2,
+     "text": 11
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "Decoration": 2,
+     "Pattern Type": 1
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 1785,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "511c73d64ef0f56dac27bf3da36d3bc744c457f6c1a8b8a900d18da25243d29b",
+   "documentation_sha256": "292b04acc5d37039e455b8b4c2ff554efeea18a49f739ac19572ee2dfda8f961"
+  },
+  {
+   "table": "dry_bean",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 602",
+   "url": "https://archive.ics.uci.edu/dataset/602/dry+bean+dataset",
+   "licence": "CC BY 4.0",
+   "published": "2020-09-14",
+   "domain": "biology",
+   "rows": 13611,
+   "columns": 17,
+   "outcome": "Class",
+   "outcome_type": "multiclass",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 13611,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 16,
+     "text": 1
+    },
+    "duplicate_rows": 68,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 4016,
+    "columns_named_in_documentation": 0.9412
+   },
+   "sha256": "41457e55bb07426ecf613c95b9429660e2c4c43ecf4673d8b5c7a69ac88055ef",
+   "documentation_sha256": "eba5091a4e924da892456f652bb17cea4aab4e76063f10a7e13152424a244740"
+  },
+  {
+   "table": "energy",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 242",
+   "url": "https://archive.ics.uci.edu/dataset/242/energy+efficiency",
+   "licence": "CC BY 4.0",
+   "published": "2012-11-30",
+   "domain": "engineering",
+   "rows": 768,
+   "columns": 10,
+   "outcome": "Y1",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "known_with_outcome": [
+     "Y2"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 768,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 10,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 250,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "3eb371b34400e84f7ec4fcf9938b4e191f74c226fc11e49a8f18f868cecdcf73",
+   "documentation_sha256": "dbd86c4522ab1be80f7e50ca10a0ebd010d6bf6b33185618dc194cc3e5f49bd5"
+  },
+  {
+   "table": "fps_benchmark",
+   "source": "OpenML",
+   "id": "OpenML 44992",
+   "url": "https://www.openml.org/d/44992",
+   "licence": "CC BY",
+   "published": "2022-12-22",
+   "domain": "engineering",
+   "rows": 24624,
+   "columns": 44,
+   "outcome": "FPS",
+   "outcome_type": "continuous",
+   "missing_share": 0.064327,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 24624,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 35,
+     "text": 9
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "FPS": 13
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 2769,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "abf6330e265239a6408406650f53b89e27cc3200f371741c4289f3282f5778a5",
+   "documentation_sha256": "e53a2717a6ab15d666a9221dd111bf4ede4c2839f7efde0c6476eb2c5e4cf2c5"
+  },
+  {
+   "table": "garment_productivity",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 597",
+   "url": "https://archive.ics.uci.edu/dataset/597/productivity+prediction+of+garment+employees",
+   "licence": "CC BY 4.0",
+   "published": "2020-08-03",
+   "domain": "business",
+   "rows": 1197,
+   "columns": 15,
+   "outcome": "actual_productivity",
+   "outcome_type": "continuous",
+   "missing_share": 0.028182,
+   "structure": {
+    "time_order": "date, January to March 2015",
+    "repeated_unit": "team: the same teams on many days"
+   },
+   "intake": {
+    "rows_on_source": 1197,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 11,
+     "text": 4
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 2970,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "8b0d55c29b36810f1b157da8360eb9e70e68cd1857fe3bcb5643ad0e40f74c92",
+   "documentation_sha256": "abe3942a7f5ef054ff76f78e4cd5a26e17b7f78a369336dfbd4a3652c3818df1"
+  },
+  {
+   "table": "german",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 144",
+   "url": "https://archive.ics.uci.edu/dataset/144/statlog+german+credit+data",
+   "licence": "CC BY 4.0",
+   "published": "1994-11-17",
+   "domain": "finance",
+   "rows": 1000,
+   "columns": 21,
+   "outcome": "class",
+   "outcome_type": "binary",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 1000,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 8,
+     "text": 13
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "Attribute5": 1
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 10643,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "4ce6007c9eb3dbcd67e7858773566b0eb3ff140033cf67b2d8a42b3a89edfb9d",
+   "documentation_sha256": "21633ef5a60a11f59341aaad07cb7a85c737e422fd0f662df233ad1cb503f455"
+  },
+  {
+   "table": "miceprotein",
+   "source": "OpenML",
+   "id": "OpenML 40966",
+   "url": "https://www.openml.org/d/40966",
+   "licence": "CC BY 4.0",
+   "published": "2017-11-08",
+   "domain": "biology",
+   "rows": 1080,
+   "columns": 79,
+   "outcome": "class",
+   "outcome_type": "multiclass",
+   "missing_share": 0.016362,
+   "structure": {
+    "id_columns": [
+     "MouseID"
+    ],
+    "repeated_unit": "the mouse: MouseID is the mouse number, an underscore and the measurement; 72 mice with 15 measurements each",
+    "dropped": {
+     "Genotype": "the outcome class is made of it (OpenML ignore_attribute)",
+     "Treatment": "the outcome class is made of it (OpenML ignore_attribute)",
+     "Behavior": "the outcome class is made of it (OpenML ignore_attribute)"
+    }
+   },
+   "intake": {
+    "rows_on_source": 1080,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 77,
+     "text": 2
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [
+     "MouseID"
+    ],
+    "documentation_characters": 9319,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "1503522c82b16e13e666073b5a8121dd340ccd340f37464c23e483a3cf80aaf1",
+   "documentation_sha256": "63138376ca63dd93d6c61b16f408402c2681a07c6692418f15c8dedec2aa5c4c"
+  },
+  {
+   "table": "mushroom",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 73",
+   "url": "https://archive.ics.uci.edu/dataset/73/mushroom",
+   "licence": "CC BY 4.0",
+   "published": "1987-04-27",
+   "domain": "biology",
+   "rows": 8124,
+   "columns": 23,
+   "outcome": "poisonous",
+   "outcome_type": "binary",
+   "missing_share": 0.013273,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 8124,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 0,
+     "text": 23
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 11724,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "c083830604ca8de188c1409de712f24b0711a310d86f213ca92c64e67e2f9d93",
+   "documentation_sha256": "be72ce277d34325f2c9a8ad90bdb41b794795f0469ee23c54cd36a54e7aae438"
+  },
+  {
+   "table": "nyc_taxi_green_dec_2016",
+   "source": "OpenML",
+   "id": "OpenML 42729",
+   "url": "https://www.openml.org/d/42729",
+   "licence": "no restrictions on use",
+   "published": "2020-11-18",
+   "domain": "social",
+   "rows": 581835,
+   "columns": 18,
+   "outcome": "tip_amount",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "time_order": "pickup and dropoff day, hour and minute in December 2016",
+    "dropped": {
+     "total_amount": "it holds tip_amount, the outcome (OpenML's description)"
+    }
+   },
+   "intake": {
+    "rows_on_source": 581835,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 17,
+     "text": 1
+    },
+    "duplicate_rows": 104,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 3841,
+    "columns_named_in_documentation": 0.6667
+   },
+   "sha256": "b435016ec6ebe13aeab52c0106e881b32d6f7217567accc87ae9162ec60fd987",
+   "documentation_sha256": "1a625d244b06d084a6ece879b1a2b666d374253054336bf345ce41ea60a84c1e"
+  },
+  {
+   "table": "obesity_levels",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 544",
+   "url": "https://archive.ics.uci.edu/dataset/544/estimation+of+obesity+levels+based+on+eating+habits+and+physical+condition",
+   "licence": "CC BY 4.0",
+   "published": "2019-08-27",
+   "domain": "health",
+   "rows": 2111,
+   "columns": 17,
+   "outcome": "NObeyesdad",
+   "outcome_type": "multiclass",
+   "missing_share": 0.0,
+   "structure": {
+    "generated_rows": "77% of the rows were generated with the SMOTE filter and 23% collected from people (the UCI page)"
+   },
+   "intake": {
+    "rows_on_source": 2111,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 8,
+     "text": 9
+    },
+    "duplicate_rows": 24,
+    "coded_cells": {
+     "Weight": 4
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 2512,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "b62e1eb1c8c981379bee23e39e35683f5455683bd772dc722827158dde929a1f",
+   "documentation_sha256": "4f2a3f3cdbd267e802924880e3671608a6d0d5149d9b76ff57331e697b371fb0"
+  },
+  {
+   "table": "occupancy_detection",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 357",
+   "url": "https://archive.ics.uci.edu/dataset/357/occupancy+detection",
+   "licence": "CC BY 4.0",
+   "published": "2016-02-29",
+   "domain": "engineering",
+   "rows": 20560,
+   "columns": 7,
+   "outcome": "Occupancy",
+   "outcome_type": "binary",
+   "missing_share": 0.0,
+   "structure": {
+    "time_order": "date, one row a minute in February 2015; the three files (datatest, datatest2, datatraining) are joined in name order, so the rows are not in time order",
+    "dropped": {
+     "id": "the row number each file writes first, under no header name; it starts again in each file"
+    }
+   },
+   "intake": {
+    "rows_on_source": 20560,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 6,
+     "text": 1
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "Light": 1,
+     "CO2": 3
+    },
+    "text_columns_unique_per_row": [
+     "date"
+    ],
+    "documentation_characters": 1375,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "0bc88897cd6772eda9b91dcb37a2aae6c25b293ae4cd3d5a05abbeffe3fe2d3a",
+   "documentation_sha256": "d705fa5415fef91be10da38cbba7c3e5dab81e59d6420d1b4d43604d26560281"
+  },
+  {
+   "table": "parkinsons_telemonitoring",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 189",
+   "url": "https://archive.ics.uci.edu/dataset/189/parkinsons+telemonitoring",
+   "licence": "CC BY 4.0",
+   "published": "2009-10-29",
+   "domain": "health",
+   "rows": 5875,
+   "columns": 22,
+   "outcome": "total_UPDRS",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "repeated_unit": "subject#: 42 people, about 200 recordings each over six months",
+    "time_order": "test_time: days since the person was recruited",
+    "known_with_outcome": [
+     "motor_UPDRS"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 5875,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 22,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 4806,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "cacdc7007846c68ca852cb3dbb43b1f68b7a9edefa2336f965f6610551cd30e6",
+   "documentation_sha256": "af1c416e881eb61315761a049e27501a02719a268aee7cfa21091a3b59e96891"
+  },
+  {
+   "table": "phishingwebsites",
+   "source": "OpenML",
+   "id": "OpenML 4534",
+   "url": "https://www.openml.org/d/4534",
+   "licence": "CC BY 4.0",
+   "published": "2016-02-16",
+   "domain": "engineering",
+   "rows": 11055,
+   "columns": 31,
+   "outcome": "Result",
+   "outcome_type": "binary",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 11055,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 31,
+     "text": 0
+    },
+    "duplicate_rows": 5206,
+    "coded_cells": {
+     "having_IP_Address": 3793,
+     "URL_Length": 8960,
+     "Shortining_Service": 1444,
+     "having_At_Symbol": 1655,
+     "double_slash_redirecting": 1429,
+     "Prefix_Suffix": 9590,
+     "having_Sub_Domain": 3363,
+     "SSLfinal_State": 3557,
+     "Domain_registeration_length": 7389,
+     "Favicon": 2053,
+     "port": 1502,
+     "HTTPS_token": 1796,
+     "Request_URL": 4495,
+     "URL_of_Anchor": 3282,
+     "Links_in_tags": 3956,
+     "SFH": 8440,
+     "Submitting_to_email": 2014,
+     "Abnormal_URL": 1629,
+     "on_mouseover": 1315,
+     "RightClick": 476,
+     "popUpWidnow": 2137,
+     "Iframe": 1012,
+     "age_of_domain": 5189,
+     "DNSRecord": 3443,
+     "web_traffic": 2655,
+     "Page_Rank": 8201,
+     "Google_Index": 1539,
+     "Links_pointing_to_page": 548,
+     "Statistical_report": 1550,
+     "Result": 4898
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 5032,
+    "columns_named_in_documentation": 0.9355
+   },
+   "sha256": "685e9fbdbe08c8b23fdb82e06cf5e154a8516e93f7b07f8a67328f17f86d0d72",
+   "documentation_sha256": "4ff9584d7da08a0b5ef8cf4654141134d203107ab01582ca2c9d64fb3a7cb887"
+  },
+  {
+   "table": "points_a",
+   "source": "generated (logos_eval.tables.points, fixed seed)",
+   "id": "logos_eval.tables.points('points_a'), seed 61",
+   "url": "eval/src/logos_eval/tables.py (this repository)",
+   "licence": "generated in this repository",
+   "published": null,
+   "synthetic": true,
+   "synthetic_note": "a synthetic table generated in this repository by logos_eval.tables.points with a fixed seed (scikit-learn make_classification, or a formula with noise for points_c); it is not public data and has no source outside the repository",
+   "domain": "generated",
+   "rows": 1000,
+   "columns": 7,
+   "outcome": "y",
+   "outcome_type": "binary",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 1000,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 7,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 92,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "d1c652059c602fc3b73844804097d4fcaf78c1e0a334b6f3136e7e896501681b",
+   "documentation_sha256": "3012820cecb3ea89c16233b93ab7a725428e9ea1ccff5476c2f54f0d9c21f939"
+  },
+  {
+   "table": "points_b",
+   "source": "generated (logos_eval.tables.points, fixed seed)",
+   "id": "logos_eval.tables.points('points_b'), seed 62",
+   "url": "eval/src/logos_eval/tables.py (this repository)",
+   "licence": "generated in this repository",
+   "published": null,
+   "synthetic": true,
+   "synthetic_note": "a synthetic table generated in this repository by logos_eval.tables.points with a fixed seed (scikit-learn make_classification, or a formula with noise for points_c); it is not public data and has no source outside the repository",
+   "domain": "generated",
+   "rows": 4000,
+   "columns": 7,
+   "outcome": "y",
+   "outcome_type": "imbalanced",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 4000,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 7,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 92,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "7250306eae2a0047751acf56f3a63e04b86b49097baa93be027093f4cc3c7581",
+   "documentation_sha256": "a354bfae8a8a4bdba9ee0a96ce7b0d21ee975781b509c3f89180fb73bb77a4a9"
+  },
+  {
+   "table": "points_c",
+   "source": "generated (logos_eval.tables.points, fixed seed)",
+   "id": "logos_eval.tables.points('points_c'), seed 60",
+   "url": "eval/src/logos_eval/tables.py (this repository)",
+   "licence": "generated in this repository",
+   "published": null,
+   "synthetic": true,
+   "synthetic_note": "a synthetic table generated in this repository by logos_eval.tables.points with a fixed seed (scikit-learn make_classification, or a formula with noise for points_c); it is not public data and has no source outside the repository",
+   "domain": "generated",
+   "rows": 1000,
+   "columns": 5,
+   "outcome": "y",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 1000,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 5,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 77,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "424ce3494cd0f837cf8ec0b5df0a41526495663334ec1fa13d65a82c71aea05c",
+   "documentation_sha256": "9b31e6b9cbacf1654e695579ddf80a281109e323488d31fc1f848e0079e95d6f"
+  },
+  {
+   "table": "qsar_fish_toxicity",
+   "source": "OpenML",
+   "id": "OpenML 44970",
+   "url": "https://www.openml.org/d/44970",
+   "licence": "CC BY 4.0",
+   "published": "2022-12-22",
+   "domain": "biology",
+   "rows": 908,
+   "columns": 7,
+   "outcome": "LC50",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 908,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 7,
+     "text": 0
+    },
+    "duplicate_rows": 1,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 881,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "49ae8f5b296de375c34f63d89a1e9cb0169969190d9959e631e0df2c064cc5de",
+   "documentation_sha256": "bcf762bbacd1366e0bcfc140700d4ff9608f268bf029de2a9fdaae020dab45ff"
+  },
+  {
+   "table": "real_estate_valuation",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 477",
+   "url": "https://archive.ics.uci.edu/dataset/477/real+estate+valuation+data+set",
+   "licence": "CC BY 4.0",
+   "published": "2018-08-18",
+   "domain": "social",
+   "rows": 414,
+   "columns": 8,
+   "outcome": "Y house price of unit area",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "id_columns": [
+     "No"
+    ],
+    "time_order": "X1 transaction date, a year with its fraction (2012.667 to 2013.583)"
+   },
+   "intake": {
+    "rows_on_source": 414,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 8,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "No": 1
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 1972,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "67e7f24cb39fa509d6c452d11c02ac6298b9bceb61166acdb5969ee68307a395",
+   "documentation_sha256": "55a6fdff4d0b3934ce005d65a8047b68e31c0371d7a6ac09ffadd5cf1c7bd408"
+  },
+  {
+   "table": "rt_iot2022",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 942",
+   "url": "https://archive.ics.uci.edu/dataset/942/rt-iot2022",
+   "licence": "CC BY 4.0",
+   "published": "2024-01-05",
+   "domain": "engineering",
+   "rows": 123117,
+   "columns": 84,
+   "outcome": "Attack_type",
+   "outcome_type": "multiclass",
+   "missing_share": 0.0,
+   "structure": {
+    "dropped": {
+     "": "the row number pandas wrote, no name"
+    }
+   },
+   "intake": {
+    "rows_on_source": 123117,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 81,
+     "text": 3
+    },
+    "duplicate_rows": 5195,
+    "coded_cells": {
+     "id.orig_p": 3,
+     "id.resp_p": 12,
+     "fwd_pkts_tot": 1,
+     "bwd_pkts_tot": 1,
+     "bwd_data_pkts_tot": 3,
+     "bwd_PSH_flag_count": 1,
+     "flow_ACK_flag_count": 2,
+     "fwd_last_window_size": 1
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 6755,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "744900b150f3c11e94e2a6d0b1196d80c7d17aab57823b0332d2e9e199edc6a1",
+   "documentation_sha256": "65cc54c2a156255f7bc1b34d646212a8805c00d7599a78c487b73be046de0852"
+  },
+  {
+   "table": "seoul_bike",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 560",
+   "url": "https://archive.ics.uci.edu/dataset/560/seoul+bike+sharing+demand",
+   "licence": "CC BY 4.0",
+   "published": "2020-03-01",
+   "domain": "social",
+   "rows": 8760,
+   "columns": 14,
+   "outcome": "Rented Bike Count",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "time_order": "Date and Hour, December 2017 to November 2018",
+    "outcome_kind": "a count of bikes rented in the hour",
+    "coded_missing": "Functioning Day = No: no service, the count is 0"
+   },
+   "intake": {
+    "rows_on_source": 8760,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 10,
+     "text": 4
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "Rented Bike Count": 14,
+     "Temperature(°C)": 12,
+     "Dew point temperature(°C)": 29
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 2064,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "c69a068cea02997f6ff3ed54b52432678d15c0cec472df79dc2823c7f6401660",
+   "documentation_sha256": "ca1188a91efb97e2df3e43badaec0c81fa30c4b76016fea1cc79a3c646a735dc"
+  },
+  {
+   "table": "sick",
+   "source": "OpenML",
+   "id": "OpenML 38",
+   "url": "https://www.openml.org/d/38",
+   "licence": "CC BY 4.0",
+   "published": "2014-04-06",
+   "domain": "health",
+   "rows": 3772,
+   "columns": 30,
+   "outcome": "Class",
+   "outcome_type": "imbalanced",
+   "missing_share": 0.053588,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 3772,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 7,
+     "text": 23
+    },
+    "duplicate_rows": 61,
+    "coded_cells": {
+     "TSH": 1,
+     "TT4": 55,
+     "FTI": 54
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 3627,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "fd53589ecfe96e79cd6cb5d1b22a6e078d9863c42ec9a94fbc35edf6552b1d05",
+   "documentation_sha256": "a7edcbb5c91c66466398b1856fe611e5696b6b11f5c957b0bc851782a0ab2bad"
+  },
+  {
+   "table": "splice_junction",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 69",
+   "url": "https://archive.ics.uci.edu/dataset/69/molecular+biology+splice+junction+gene+sequences",
+   "licence": "CC BY 4.0",
+   "published": "1992-01-01",
+   "domain": "biology",
+   "rows": 3190,
+   "columns": 62,
+   "outcome": "class",
+   "outcome_type": "multiclass",
+   "missing_share": 0.0,
+   "structure": {
+    "id_columns": [
+     "instancename"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 3190,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 0,
+     "text": 62
+    },
+    "duplicate_rows": 12,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 4849,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "622814014217649d07941f7a03a740eacd2795dc2e8590f1e981cfcca60e6b2f",
+   "documentation_sha256": "d735dd554193640fba83402d69a8213ccf62e4e9fbff15012dedcfd1ae1dd87c"
+  },
+  {
+   "table": "student_dropout",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 697",
+   "url": "https://archive.ics.uci.edu/dataset/697/predict+students+dropout+and+academic+success",
+   "licence": "CC BY 4.0",
+   "published": "2021-12-13",
+   "domain": "social",
+   "rows": 4424,
+   "columns": 37,
+   "outcome": "Target",
+   "outcome_type": "multiclass",
+   "missing_share": 0.0,
+   "structure": {
+    "known_after_outcome": [
+     "Curricular units 2nd sem (credited)",
+     "Curricular units 2nd sem (enrolled)",
+     "Curricular units 2nd sem (evaluations)",
+     "Curricular units 2nd sem (approved)",
+     "Curricular units 2nd sem (grade)",
+     "Curricular units 2nd sem (without evaluations)"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 4424,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 36,
+     "text": 1
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "Mother's occupation": 17,
+     "Father's occupation": 19
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 13335,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "e8944d7769294ccf26d771acacb413b97f9fc4a9957dffad1b5b70fdf2d7aaee",
+   "documentation_sha256": "9f0a591451b872b2947358a41c5e450f7df30cd848dd06e41b6c0d15acb2252f"
+  },
+  {
+   "table": "student_performance",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 320",
+   "url": "https://archive.ics.uci.edu/dataset/320/student+performance",
+   "licence": "CC BY 4.0",
+   "published": "2014-11-27",
+   "domain": "social",
+   "rows": 649,
+   "columns": 33,
+   "outcome": "G3",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "outcome_kind": "G3, the final grade from 0 to 20; G1 and G2 are the first and second period grades of the same school year",
+    "file": "student-por.csv only (Portuguese); student-mat.csv holds many of the same students in mathematics"
+   },
+   "intake": {
+    "rows_on_source": 649,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 16,
+     "text": 17
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 7814,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "3fb408fe4b66d4cdb90ad4ec5e3fb6de94ba662d0471a3d46c03da483069f76b",
+   "documentation_sha256": "f7cb9ba6b06435180b3a3e785b4793cfb209c2f02b7244b9093a97e6f6fcccaf"
+  },
+  {
+   "table": "support2",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 880",
+   "url": "https://archive.ics.uci.edu/dataset/880/support2",
+   "licence": "free use with citation",
+   "published": "2023-09-15",
+   "domain": "health",
+   "rows": 9105,
+   "columns": 48,
+   "outcome": "hospdead",
+   "outcome_type": "binary",
+   "missing_share": 0.107793,
+   "structure": {
+    "id_columns": [
+     "id"
+    ],
+    "known_after_outcome": [
+     "death",
+     "d.time",
+     "slos",
+     "sfdm2",
+     "charges",
+     "totcst",
+     "totmcst"
+    ],
+    "outcome_kind": "also a survival outcome: d.time days to death or last follow-up"
+   },
+   "intake": {
+    "rows_on_source": 9105,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 40,
+     "text": 8
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "id": 2,
+     "slos": 3,
+     "d.time": 13,
+     "aps": 4,
+     "dnrday": 163,
+     "meanbp": 76,
+     "wblc": 1,
+     "hrt": 8,
+     "glucose": 48,
+     "bun": 10
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 11545,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "67463aa28a11f9e812292baba81cf1338408296c0963cd8a5182cd2a71b4209f",
+   "documentation_sha256": "cad177b3987f26b033b5f03e34f86b1bcb0594ae90d78c86be1226cee209d6eb"
+  },
+  {
+   "table": "tetouan_power",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 849",
+   "url": "https://archive.ics.uci.edu/dataset/849/power+consumption+of+tetouan+city",
+   "licence": "CC BY 4.0",
+   "published": "2023-08-14",
+   "domain": "engineering",
+   "rows": 52416,
+   "columns": 9,
+   "outcome": "Zone 1 Power Consumption",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {
+    "time_order": "DateTime, every 10 minutes in 2017",
+    "known_with_outcome": [
+     "Zone 2  Power Consumption",
+     "Zone 3  Power Consumption"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 52416,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 8,
+     "text": 1
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "general diffuse flows": 7,
+     "diffuse flows": 20
+    },
+    "text_columns_unique_per_row": [
+     "DateTime"
+    ],
+    "documentation_characters": 1092,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "d5f8e1062bbc30c0f4855d61d33103f5185ad4e70ed0e5a42393975d536dcb55",
+   "documentation_sha256": "77a94515f649de2d9bd2410c056a7a1b20745b6686b0420d5f5d875ba96d39ab"
+  },
+  {
+   "table": "thyroid_recurrence",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 915",
+   "url": "https://archive.ics.uci.edu/dataset/915/differentiated+thyroid+cancer+recurrence",
+   "licence": "CC BY 4.0",
+   "published": "2023-10-31",
+   "domain": "health",
+   "rows": 383,
+   "columns": 17,
+   "outcome": "Recurred",
+   "outcome_type": "binary",
+   "missing_share": 0.0,
+   "structure": {
+    "known_after_outcome": [
+     "Response"
+    ]
+   },
+   "intake": {
+    "rows_on_source": 383,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 1,
+     "text": 16
+    },
+    "duplicate_rows": 19,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 1264,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "9b8d6954b03dae9acc6fb2cd73592d0a43f7d0f57db2bba4e9b1790ced1bd577",
+   "documentation_sha256": "887828516c8fef7a3810c62749c87b051a1fc8e875a419baa2dfe7be29156e9a"
+  },
+  {
+   "table": "transfusion",
+   "source": "OpenML",
+   "id": "OpenML 1464",
+   "url": "https://www.openml.org/d/1464",
+   "licence": "CC BY 4.0",
+   "published": "2015-05-21",
+   "domain": "health",
+   "rows": 748,
+   "columns": 5,
+   "outcome": "Class",
+   "outcome_type": "binary",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 748,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 5,
+     "text": 0
+    },
+    "duplicate_rows": 215,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 1366,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "c3e5dc8f63e2bdc41e30f2b7a9398207203ac1c594bac206d450441a04d268c2",
+   "documentation_sha256": "dd45a85abfeabdff7d29a60b2986b2b69c2f1c3d1aa93ae5fcb789d87140a1e6"
+  },
+  {
+   "table": "uci_bank",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 222",
+   "url": "https://archive.ics.uci.edu/dataset/222/bank+marketing",
+   "licence": "CC BY 4.0",
+   "published": "2012-02-14",
+   "domain": "business",
+   "rows": 41188,
+   "columns": 21,
+   "outcome": "y",
+   "outcome_type": "imbalanced",
+   "missing_share": 0.0,
+   "structure": {
+    "time_order": "rows run from May 2008 to November 2010 (the documentation says so)",
+    "known_after_outcome": [
+     "duration"
+    ],
+    "coded_missing": "'unknown' in six text columns; pdays = 999: not contacted before"
+   },
+   "intake": {
+    "rows_on_source": 41188,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 10,
+     "text": 11
+    },
+    "duplicate_rows": 12,
+    "coded_cells": {
+     "job": 330,
+     "marital": 80,
+     "education": 1731,
+     "default": 8597,
+     "housing": 990,
+     "loan": 990,
+     "duration": 131,
+     "pdays": 39673
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 5382,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "bb45add91d4e02870fcde28ee4f913b78268a5aa6051e8fbe2c3e16010404355",
+   "documentation_sha256": "a886539a6f6e86b5ce7eda45aba2c0fb989a0f7279430efe8d1147bee7d39df9"
+  },
+  {
+   "table": "us_crime",
+   "source": "OpenML",
+   "id": "OpenML 42730",
+   "url": "https://www.openml.org/d/42730",
+   "licence": "CC BY 4.0",
+   "published": "2020-11-18",
+   "domain": "social",
+   "rows": 1994,
+   "columns": 126,
+   "outcome": "ViolentCrimesPerPop",
+   "outcome_type": "continuous",
+   "missing_share": 0.156032,
+   "structure": {
+    "id_columns": [
+     "state",
+     "county",
+     "community"
+    ],
+    "dropped": {
+     "communityname": "a name, one per row (OpenML ignore_attribute)",
+     "fold": "the cross-validation fold of the original study"
+    }
+   },
+   "intake": {
+    "rows_on_source": 1994,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 126,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 34997,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "e82d32c070c3678f12e24ef48023b3b8f5a29d6286c11574883563bb289c1774",
+   "documentation_sha256": "bd086ef57027e708c55938e50b6490798c83f855a37ee1a29be6810d3bba0bf3"
+  },
+  {
+   "table": "wilt",
+   "source": "OpenML",
+   "id": "OpenML 40983",
+   "url": "https://www.openml.org/d/40983",
+   "licence": "CC BY 4.0",
+   "published": "2017-12-04",
+   "domain": "environment",
+   "rows": 4839,
+   "columns": 6,
+   "outcome": "class",
+   "outcome_type": "imbalanced",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 4839,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 6,
+     "text": 0
+    },
+    "duplicate_rows": 20,
+    "coded_cells": {
+     "Mean_R": 10
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 2201,
+    "columns_named_in_documentation": 0.8333
+   },
+   "sha256": "56c165d30340f9b749e3643e31ef40b9856965d3ed24e6c9680747c909ea3cde",
+   "documentation_sha256": "818c26db57ca2aa732044017d575cd8cdd1c7b22dccce699c82d8155c12510b6"
+  },
+  {
+   "table": "wine",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 109",
+   "url": "https://archive.ics.uci.edu/dataset/109/wine",
+   "licence": "CC BY 4.0",
+   "published": "1991-07-01",
+   "domain": "food",
+   "rows": 178,
+   "columns": 14,
+   "outcome": "class",
+   "outcome_type": "multiclass",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 178,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 14,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {
+     "Magnesium": 1
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 5140,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "6a3a808e2c33130c3569f5549c6324080d7f5be6c9487bbddd3a64f6fb64e35f",
+   "documentation_sha256": "661c57bff4d292f8e39bb640678f36bd21288f8eb2a3764793d8245db0383fb3"
+  },
+  {
+   "table": "wine_quality",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 186",
+   "url": "https://archive.ics.uci.edu/dataset/186/wine+quality",
+   "licence": "CC BY 4.0",
+   "published": "2009-10-07",
+   "domain": "food",
+   "rows": 6497,
+   "columns": 13,
+   "outcome": "quality",
+   "outcome_type": "multiclass",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 6497,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 12,
+     "text": 1
+    },
+    "duplicate_rows": 1177,
+    "coded_cells": {
+     "total sulfur dioxide": 40
+    },
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 3233,
+    "columns_named_in_documentation": 0.9231
+   },
+   "sha256": "4123f70b7c077aec4d5532ace1bc844cefd60918e96a906682c2a0fc26a580f9",
+   "documentation_sha256": "c964be4eb6cd4120ede6f3cc2b14894b363346c282f4b3ee8eaf4248201b3a63"
+  },
+  {
+   "table": "yacht",
+   "source": "UCI Machine Learning Repository",
+   "id": "UCI 243",
+   "url": "https://archive.ics.uci.edu/dataset/243/yacht+hydrodynamics",
+   "licence": "CC BY 4.0",
+   "published": "2013-01-03",
+   "domain": "engineering",
+   "rows": 308,
+   "columns": 7,
+   "outcome": "Residuary resistance per unit weight of displacement",
+   "outcome_type": "continuous",
+   "missing_share": 0.0,
+   "structure": {},
+   "intake": {
+    "rows_on_source": 308,
+    "rows_match_source": true,
+    "column_types": {
+     "number": 7,
+     "text": 0
+    },
+    "duplicate_rows": 0,
+    "coded_cells": {},
+    "text_columns_unique_per_row": [],
+    "documentation_characters": 1514,
+    "columns_named_in_documentation": 1.0
+   },
+   "sha256": "44cbe98e786b52b756a060b2b773d5771e275cdd69dd6bb53c1033cfbb1ba031",
+   "documentation_sha256": "e7fcafcb7f4ca4ade9a97f26ab2c3b56dbba195e5cdf86137a00503e0ad6d7d8"
+  }
+ ]
+}

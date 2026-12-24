@@ -41,6 +41,18 @@ def _current[T](items: list[T]) -> list[T]:
     return [item for item in items if item.id not in replaced]  # type: ignore[attr-defined]
 
 
+def _measured_before(finding: Any, cleans: list[Any]) -> dict[str, Any]:
+    """``measured_before``: the steps that changed the finding's columns after it was measured. The
+    checks read the table as uploaded, and a live package gave a mean price of 11,711 where the
+    rows it handed on had 3,943."""
+    if not cleans or cleans[-1].id in finding.based_on:
+        return {}
+    steps = [{"kind": s.get("kind"), "columns": s.get("columns")} for s in cleans[-1].recipe
+             if s.get("kind") == "drop_duplicates"  # fewer rows: every column's numbers move
+             or set(s.get("columns") or []) & set(finding.columns)]  # fmt: skip
+    return {"measured_before": steps} if steps else {}
+
+
 def facts(record: StudyRecord) -> dict[str, Any]:
     """The data stage's facts at the latest data version of ``record``: its columns and their
     roles (those a person confirmed apart), the context it settled, every look of its ledger,
@@ -112,6 +124,9 @@ def facts(record: StudyRecord) -> dict[str, Any]:
                     "description": p.description,
                     "rows": p.size,
                     "claim": p.claim,
+                    # what is left of it once another explanation was tried
+                    "challenge": p.challenge,
+                    "stands": p.stands,
                     "reads_outcome": p.reads_outcome,
                     "correction": p.correction,
                 }  # type: ignore[attr-defined]
@@ -215,6 +230,7 @@ def facts(record: StudyRecord) -> dict[str, Any]:
                 "part": f.part,
                 "reads_outcome": f.reads_outcome,
                 "status": f.status,
+                **_measured_before(f, cleans),
             }  # type: ignore[attr-defined]
             for f in current
         ],  # fmt: skip

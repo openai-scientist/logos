@@ -1,108 +1,17 @@
-from typing import Any
-
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, ConfigDict, Field
 
 from management.access.service import require_platform_admin
 from management.audit.service import record_audit
-from management.core.errors import APIError
 from management.core.responses import ok
 from management.core.sessions import Principal, require_active_csrf
 from management.db.session import get_db
-from management.research.orchestrator import engine_capabilities
 from management.research.platform_settings import (
     PlatformSettings,
-    drop_stale_overrides,
-    effective_engine_settings,
-    engine_overrides,
     load_platform_settings,
-    save_engine_overrides,
     save_platform_settings,
-    schema_defaults,
-    validate_overrides,
 )
 
 router = APIRouter(prefix="/admin", tags=["settings"])
-
-
-class EngineSettingsIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    overrides: dict[str, Any] = Field(default_factory=dict)
-
-
-async def _engine_view(db, engine_key: str, schema: dict[str, Any]):
-    return {
-        "engine_key": engine_key,
-        "schema": schema,
-        "defaults": schema_defaults(schema),
-        "overrides": drop_stale_overrides(
-            engine_key, await engine_overrides(db, engine_key), schema
-        ),
-        "effective": await effective_engine_settings(db, engine_key, schema),
-    }
-
-
-async def _schema(request: Request, engine_key: str) -> dict[str, Any]:
-    if engine_key not in request.app.state.engines.clients:
-        raise APIError(404, "ENGINE_NOT_FOUND", "No such engine")
-    return (await engine_capabilities(request.app.state, engine_key)).settings_schema
-
-
-@router.get("/engines/{engine_key}/settings")
-async def get_engine_settings(
-    engine_key: str,
-    request: Request,
-    principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db, scope="function"),
-):
-    schema = await _schema(request, engine_key)
-    return ok(await _engine_view(db, engine_key, schema))
-
-
-@router.put("/engines/{engine_key}/settings", dependencies=[Depends(require_active_csrf)])
-async def put_engine_settings(
-    engine_key: str,
-    body: EngineSettingsIn,
-    request: Request,
-    principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db, scope="function"),
-):
-    schema = await _schema(request, engine_key)
-    validate_overrides(schema, body.overrides)
-    await save_engine_overrides(db, engine_key, body.overrides, principal.user.id)
-    record_audit(
-        db,
-        actor_user_id=principal.user.id,
-        action="engine_settings.updated",
-        resource_type="engine_settings",
-        resource_id=engine_key,
-        request_id=getattr(request.state, "request_id", None),
-        details={"keys": sorted(body.overrides)},
-    )
-    await db.flush()
-    return ok(await _engine_view(db, engine_key, schema))
-
-
-@router.delete("/engines/{engine_key}/settings", dependencies=[Depends(require_active_csrf)])
-async def reset_engine_settings(
-    engine_key: str,
-    request: Request,
-    principal: Principal = Depends(require_platform_admin),
-    db=Depends(get_db, scope="function"),
-):
-    schema = await _schema(request, engine_key)
-    if await engine_overrides(db, engine_key):
-        await save_engine_overrides(db, engine_key, {}, principal.user.id)
-    record_audit(
-        db,
-        actor_user_id=principal.user.id,
-        action="engine_settings.reset",
-        resource_type="engine_settings",
-        resource_id=engine_key,
-        request_id=getattr(request.state, "request_id", None),
-    )
-    await db.flush()
-    return ok(await _engine_view(db, engine_key, schema))
 
 
 @router.get("/settings")

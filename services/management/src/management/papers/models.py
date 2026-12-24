@@ -21,17 +21,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from management.db.base import Base
 
-PAPER_STATUSES = (
-    "queued",
-    "parsing",
-    "embedding",
-    "searchable",
-    "profiling",
-    "ready",
-    "failed",
-    "deleting",
-)
-
 
 def _now() -> datetime:
     return datetime.now(UTC)

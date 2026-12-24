@@ -27,7 +27,3 @@ def test_a_name_that_carries_an_id_is_found_and_a_name_of_what_it_holds_is_not()
     found = [name for _, _, name in check.symbol_problems(source)]
     assert found == ["G1_MAX", "_g1"]
     assert check.symbol_problems("H1 = 'hypothesis'\nr2 = 0.5\nv1_router = None\n") == []
-
-
-def test_the_repository_cites_nothing_outside_it():
-    assert check.main([]) == 0

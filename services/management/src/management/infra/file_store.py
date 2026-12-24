@@ -6,12 +6,11 @@ Routes depend on the ``FileStore`` protocol. ``LocalFileStore`` keeps files on d
 
 import asyncio
 import hashlib
-import json
 import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import IO, Any, Protocol
+from typing import IO, Protocol
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -110,15 +109,6 @@ async def iter_file(handle: IO[bytes]) -> AsyncIterator[bytes]:
     """Read an already-open binary file in chunks without blocking the event loop."""
     while chunk := await asyncio.to_thread(handle.read, CHUNK_BYTES):
         yield chunk
-
-
-async def put_json(store: FileStore, key: str, value: Any) -> StoredFile:
-    payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-    async def chunks() -> AsyncIterator[bytes]:
-        yield payload
-
-    return await store.put(key, chunks())
 
 
 def safe_filename(name: str | None, fallback: str) -> str:

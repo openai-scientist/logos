@@ -7,7 +7,7 @@ import pytest
 
 from management.core.errors import APIError
 from management.explore import ask_progress, paper_answers
-from management.explore.paper_answers import cited_sentences, grounded_markdown, support
+from management.explore.paper_answers import cited_sentences, grounded_markdown
 from management.papers.citations import normalize_citations
 
 
@@ -16,11 +16,6 @@ def test_cited_sentence_filter_keeps_decimal_and_post_punctuation_citations():
         "Accuracy is 78.4. [1]",
         "Another finding [2].",
     ]
-
-
-def test_support_is_a_lexical_indicator():
-    assert support("accuracy score 78", "The accuracy score was 78") == "strong"
-    assert support("unrelated topic", "The accuracy score was 78") == "weak"
 
 
 def test_grounded_markdown_retains_table_structure_and_removes_uncited_rows():
@@ -100,23 +95,24 @@ async def test_answer_deadline_includes_verification_and_is_distinct(monkeypatch
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "failure,remaining,attempts",
+    "failure,failing_calls,remaining,attempts",
     [
-        ("provider_transient", 60, 2),
-        ("provider_transient", 1, 1),
-        (None, 60, 1),
-        ("cancel", 60, 1),
+        ("provider_transient", 1, 60, 2),
+        ("provider_transient", 9, 60, 2),
+        ("provider_transient", 1, 1, 1),
+        (None, 1, 60, 1),
+        ("cancel", 1, 60, 1),
     ],
 )
 async def test_verification_retry_is_bounded_and_cancellable(
-    monkeypatch, failure, remaining, attempts
+    monkeypatch, failure, failing_calls, remaining, attempts
 ):
     calls = 0
 
     async def complete(*_args, **_kwargs):
         nonlocal calls
         calls += 1
-        if calls == 1:
+        if calls <= failing_calls:
             if failure == "cancel":
                 raise asyncio.CancelledError
             raise APIError(502, "PAPER_MODEL_ERROR", "failed", reason=failure)
@@ -125,7 +121,7 @@ async def test_verification_retry_is_bounded_and_cancellable(
     monkeypatch.setattr(paper_answers, "complete", complete)
     token = paper_answers._paper_deadline.set(asyncio.get_running_loop().time() + remaining)
     try:
-        if attempts == 2:
+        if attempts > failing_calls:
             assert await paper_answers._verify_completion(None, None, "", "") == "verified"
         elif failure == "cancel":
             with pytest.raises(asyncio.CancelledError):
@@ -134,25 +130,6 @@ async def test_verification_retry_is_bounded_and_cancellable(
             with pytest.raises(APIError):
                 await paper_answers._verify_completion(None, None, "", "")
         assert calls == attempts
-    finally:
-        paper_answers._paper_deadline.reset(token)
-
-
-@pytest.mark.asyncio
-async def test_verification_retry_stops_after_two_failures(monkeypatch):
-    calls = 0
-
-    async def complete(*_args, **_kwargs):
-        nonlocal calls
-        calls += 1
-        raise APIError(502, "PAPER_MODEL_ERROR", "failed", reason="provider_transient")
-
-    monkeypatch.setattr(paper_answers, "complete", complete)
-    token = paper_answers._paper_deadline.set(asyncio.get_running_loop().time() + 60)
-    try:
-        with pytest.raises(APIError):
-            await paper_answers._verify_completion(None, None, "", "")
-        assert calls == 2
     finally:
         paper_answers._paper_deadline.reset(token)
 
@@ -231,9 +208,9 @@ async def test_table_context_source_identity_and_cross_paper_relation(monkeypatc
         "| Accuracy | 92% [2] | 80% [1] |\nBoth papers use 80% [1].",
         [{"file_id": "a", "content": "80%"}, {"file_id": "b", "content": "92%"}],
         {"a": {"filename": "a.pdf"}, "b": {"filename": "b.pdf"}},
-        "so sánh",
+        "compare",
     )
-    assert "| Accuracy | Chưa đủ bằng chứng | Chưa đủ bằng chứng |" in text
+    assert "| Accuracy | Insufficient evidence | Insufficient evidence |" in text
     assert "Both papers" not in text
 
 

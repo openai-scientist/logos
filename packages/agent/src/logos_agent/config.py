@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 import httpx
 from agents import ModelSettings, OpenAIChatCompletionsModel, OpenAIResponsesModel
-from openai import AsyncOpenAI, OpenAIError
+from openai import AsyncOpenAI, OpenAIError, Timeout
 from openai.types.shared import Reasoning
 
 from . import redact
@@ -42,6 +42,9 @@ ENCRYPTED_REASONING = "reasoning.encrypted_content"
 #: (``Retry-After``) is kept when it is longer.
 RETRY_WAITS = (5.0, 15.0, 30.0, 60.0, 120.0)
 MODEL_RETRIES = len(RETRY_WAITS)
+#: How long one model call may stay silent before it is tried again. The longest of 4,518 live
+#: calls took 109 seconds; the client's own 10 minutes left a hung call holding a live run.
+MODEL_TIMEOUT = 240.0
 
 
 class ConfigError(Exception):
@@ -135,6 +138,7 @@ def _client(config: AgentConfig, http_client: httpx.AsyncClient | None) -> Async
         api_key=config.api_key,
         http_client=http_client,
         max_retries=MODEL_RETRIES,
+        timeout=Timeout(MODEL_TIMEOUT, connect=10.0),
     )
 
 

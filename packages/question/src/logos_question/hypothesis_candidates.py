@@ -10,7 +10,13 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from logos_data.record import StudyRecord
 from logos_question import cards, rules
 from logos_question.data_view import DataView, evidence_ids
-from logos_question.objects import Decision, EvidenceFinding, HypothesisCandidate, Question
+from logos_question.objects import (
+    Decision,
+    EvidenceFinding,
+    Hypothesis,
+    HypothesisCandidate,
+    Question,
+)
 
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
 Identifier = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
@@ -107,9 +113,12 @@ def propose(
 ) -> list[HypothesisCandidate]:
     """Save exploratory candidates for a current question; retries reuse existing statements."""
     questions = _questions(record)
-    question = _current(record, questions).get(question_id)
+    current = _current(record, questions)
+    question = current.get(question_id)
     if question is None:
-        raise ValueError("Name a current question before proposing exploratory candidates.")
+        raise ValueError(
+            f"{question_id} is no current question: name one of {', '.join(current) or 'none yet'}"
+        )
     if not candidates:
         raise ValueError("Propose at least one exploratory candidate.")
     if not by.strip():
@@ -259,3 +268,10 @@ def view(record: StudyRecord, question_id: str | None = None) -> list[dict[str, 
             }
         )
     return result
+
+
+def ungrown(record: StudyRecord, question_id: str) -> list[dict[str, Any]]:
+    """The current candidates of the question no hypothesis grew from: the other explanations a
+    study thought of, which stay out of its test unless somebody takes them up."""
+    grown = {ref for h in record.items(Hypothesis) for ref in h.based_on}  # type: ignore[attr-defined]
+    return [c for c in view(record, question_id) if not {c["id"], *c["based_on"]} & grown]

@@ -13,48 +13,6 @@ from logos_dataset.study import check
 from tests.bank_like import checked_bank
 
 
-def _finding(cleaning, kind, column):
-    return next(f.id for f in cleaning.findings() if f.kind == kind and f.columns[0] == column)
-
-
-def test_mean_fill_is_labelled_as_learning_and_missing_codes_pass_unlabelled(tmp_path):
-    record, version = checked_bank(tmp_path)
-    cleaning = Cleaning(record, version)
-    unknown = cleaning.propose(
-        "to_missing",
-        ["job", "education"],
-        {"values": ["unknown"], "reason": "not_applicable"},
-        reason="unknown stands for a missing answer",
-        by="ana",
-        findings=[_finding(cleaning, "missing_word", "job")],
-    )
-    nines = cleaning.propose(
-        "to_missing",
-        ["pdays"],
-        {"values": [999], "reason": "not_applicable"},
-        reason="999 is no number of days",
-        by="ana",
-        findings=[_finding(cleaning, "end_code", "pdays")],
-    )
-    first = cleaning.approve(unknown.id, "binh")
-    assert first.step.state == "approved" and "label" not in first.step.locality
-    review = cleaning.approve(nines.id, "binh")
-    assert review.step.state == "approved" and review.step.locality["local"] is True
-    assert "label" not in review.step.locality and review.constraint is None
-
-    fill = cleaning.propose("fill_mean", ["pdays"], reason="fill the gaps", by="ana")
-    assert cleaning.preview(fill.id)["locality"]["local"] is False  # shown to the reviewer
-    # layer 2 learns nothing: the step is handed on to be fitted in each fold, never approved
-    assert fill.state == "in_fold"
-    assert fill.locality["reason"] == "learns_from_other_rows"
-    assert fill.locality["label"] == "learns from the data"
-    (constraint,) = [c for c in record.items(Constraint) if c.kind == "learn_in_fold"]
-    assert constraint.columns == ["pdays"] and constraint.value["binding"] is True
-    assert fill.id in constraint.based_on
-    assert [e["kind"] for e in cleaning.head().recipe] == ["to_missing", "to_missing"]
-    assert cleaning.rejected() == []
-
-
 @pytest.mark.parametrize(
     ("kind", "params", "local"),
     [
@@ -83,6 +41,16 @@ def test_locality_follows_what_the_step_does_not_its_name(kind, params, local):
     assert locality(step, frame, "y", seed=1)["local"] is local
 
 
+def test_a_bounded_conversion_after_a_code_was_emptied_keeps_numbers_and_empty_cells():
+    # whole numbers with a missing cell: the column once became text, its empty cells "<NA>"
+    frame = pd.DataFrame({"price": pd.array([100, None, 900_000], dtype="Int64")})
+    step = {"kind": "convert_units", "step_class": "outcome", "columns": ["price"],
+            "params": {"factor": 0.01, "above": 30_000}}  # fmt: skip
+    out = apply_step(frame, step, "price")["price"]
+    assert pd.api.types.is_numeric_dtype(out)
+    assert out.isna().tolist() == [False, True, False] and out.dropna().tolist() == [100, 9000]
+
+
 def test_a_step_never_sees_the_outcome_and_the_outcome_follows_its_rows():
     frame = pd.DataFrame({"a": [1, 1, 2], "y": ["no", "yes", "no"]})
     step = {"kind": "drop_duplicates", "step_class": "rows", "columns": ["a"], "params": {}}
@@ -107,9 +75,7 @@ def test_a_step_chosen_by_the_outcome_is_refused_with_its_reason(tmp_path):
         cleaning.propose("map_values", ["job"], {"mapping": {}, "by": "y"}, reason="r", by="a")
     assert raised.value.reason == "reads_outcome"
     with pytest.raises(OutcomeUsed, match="may not change the outcome") as raised:
-        cleaning.propose(
-            "to_missing", ["y"], {"values": ["no"], "reason": "not_applicable"}, reason="r", by="a"
-        )
+        cleaning.propose("clip", ["y"], {"upper": 1}, reason="r", by="a")
     assert raised.value.reason == "changes_outcome"
 
 
@@ -179,3 +145,27 @@ def test_a_bounded_conversion_keeps_every_other_cell_and_a_date_format_must_be_a
     for bad in (["%d/%m"], ["%d %b %Y"], ["%d/%d/%Y"]):
         with pytest.raises(StepRefused):
             spec("parse_date", ["j"], {"formats": bad}, ["j", "y"], "y")
+
+
+def test_the_impossible_values_of_the_outcome_are_emptied_and_nothing_else(tmp_path):
+    from logos_dataset.steps import StepRefused
+
+    rng = np.random.default_rng(4)
+    price = rng.uniform(300, 18000, 400).round(0)
+    price[:12], price[12:16], price[16:20] = -999, -99900, 900_000
+    path = tmp_path / "t.csv"
+    pd.DataFrame({"x": rng.normal(size=400).round(3), "price": price}).to_csv(path, index=False)
+    record = MemoryRecord()
+    check(path, record, outcome="price")
+    cleaning = Cleaning(record, next(iter(record.items(DatasetVersion))))
+    step = cleaning.propose(
+        "to_missing", ["price"], {"below": 0, "above": 20000, "reason": "invalid"},
+        reason="a price is above zero; the document gives 18823 as the largest", by="agent",
+    )  # fmt: skip
+    assert step.step_class == "outcome"  # what the platform leaves to the researcher
+    cleaning.approve(step.id, "binh")
+    clean = cleaning.tier2(cleaning.head())
+    assert list(clean.columns) == ["x", "price"]  # no column made from the outcome
+    assert clean["price"].isna().sum() == 20 and clean["price"].dropna().between(300, 18000).all()
+    with pytest.raises(StepRefused, match="another column takes values"):
+        cleaning.propose("to_missing", ["x"], {"below": 0, "reason": "invalid"}, reason="r", by="a")

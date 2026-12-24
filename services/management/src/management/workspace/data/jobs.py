@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
+from management.core.heavy import run_heavy
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.workspace.data import code, lifecycle
 from management.workspace.data.store import (
@@ -99,11 +100,13 @@ class DataJobs:
         actor: Actor,
         revision: int | None = None,
         expected_floor: int | None = None,
+        size: int = 0,
     ) -> Any:
         """``work`` on the Workspace's core record and the steps of its latest Working
         Revision; what it appended is written, and the steps it changed committed as the next
         revision, before this returns. ``revision``: the revision the change starts from, refused
-        when it is not the latest. A refusal of the core is raised as is."""
+        when it is not the latest. A refusal of the core is raised as is. ``size``: the bytes of
+        the table ``work`` reads, so a large one waits its turn (``run_heavy``)."""
         from management.workspace.runs import open_run
 
         async with study_reads(app_state, workspace_id) as db:
@@ -123,16 +126,20 @@ class DataJobs:
             async with self._lock(workspace_id):
                 try:
                     return await self._run(
-                        app_state, workspace_id, work, actor, revision, expected_floor
+                        app_state, workspace_id, work, actor, revision, expected_floor, size
                     )
                 except BaseException:
+                    # nothing of the operation was written (its writes roll back together): the
+                    # kept record goes back to what the Study Record holds
                     projections_of(app_state).rollback(workspace_id)
                     raise
         finally:
             expected_data_floor.reset(floor_token)
             requested_run.reset(run_token)
 
-    async def _run(self, app_state, workspace_id, work, actor, revision, expected_floor) -> Any:
+    async def _run(
+        self, app_state, workspace_id, work, actor, revision, expected_floor, size
+    ) -> Any:
         async with study_reads(app_state, workspace_id) as db:
             floor = await data_floor(db, workspace_id)
             _ensure_run(floor, expected_floor)
@@ -144,7 +151,7 @@ class DataJobs:
             await at_revision(app_state, db, record, latest)
         before = self._outcomes(record, latest)
         run_code = code.runner(app_state, asyncio.get_running_loop())
-        result = await asyncio.to_thread(_within, run_code, work, record)
+        result = await run_heavy(size, _within, run_code, work, record)
         output = None
         hidden = self._outcomes(record, latest)
         changed = latest is not None and (record.change is not None or hidden != before)
@@ -206,7 +213,7 @@ class DataJobs:
         return lifecycle.outcomes_of(items, latest.opened_from_version_id, latest.outcome)
 
     async def submit(
-        self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor
+        self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor, size: int = 0
     ) -> str:
         from management.workspace.runs import open_run
 
@@ -220,17 +227,19 @@ class DataJobs:
             run_id = current.id if current else ""
             await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, {})
         task = asyncio.create_task(
-            self._job(app_state, workspace_id, job_id, kind, work, actor, floor, run_id)
+            self._job(app_state, workspace_id, job_id, kind, work, actor, floor, run_id, size)
         )
         self.tasks[job_id] = task
         task.add_done_callback(lambda _: self.tasks.pop(job_id, None))
         return job_id
 
-    async def _job(self, app_state, workspace_id, job_id, kind, work, actor, floor, run_id) -> None:
+    async def _job(
+        self, app_state, workspace_id, job_id, kind, work, actor, floor, run_id, size
+    ) -> None:
         run_token = requested_run.set((workspace_id, run_id))
         floor_token = expected_data_floor.set((workspace_id, floor))
         try:
-            await self._finish_job(app_state, workspace_id, job_id, kind, work, actor, floor)
+            await self._finish_job(app_state, workspace_id, job_id, kind, work, actor, floor, size)
         except APIError as error:
             if error.code != "RUN_MISMATCH":
                 raise
@@ -238,17 +247,25 @@ class DataJobs:
             expected_data_floor.reset(floor_token)
             requested_run.reset(run_token)
 
-    async def _finish_job(self, app_state, workspace_id, job_id, kind, work, actor, floor) -> None:
+    async def _finish_job(
+        self, app_state, workspace_id, job_id, kind, work, actor, floor, size
+    ) -> None:
+        # ``stopped_by``: a rule of the data core or of the platform refused the work
+        # (``refusal``), or the work broke (``error``); a job runs in this process, so it has no
+        # exit code of its own: a command it ran in the sandbox keeps its own on its run
         try:
-            result = await self.run(app_state, workspace_id, work, actor, expected_floor=floor)
+            result = await self.run(
+                app_state, workspace_id, work, actor, expected_floor=floor, size=size
+            )
             state, extra = FINISHED, {"result": result}
         except KNOWN as error:
-            state, extra = FAILED, {"error": _message(error)}
+            state, extra = FAILED, {"error": _message(error), "stopped_by": "refusal"}
         except APIError as error:
-            state, extra = FAILED, {"error": error.message}
+            state, extra = FAILED, {"error": error.message, "stopped_by": "refusal",
+                                    "code": error.code}  # fmt: skip
         except Exception as error:  # the message may quote data: only its type is kept
             logger.warning("data job failed: %s", type(error).__name__)
-            state, extra = FAILED, {"error": type(error).__name__}
+            state, extra = FAILED, {"error": type(error).__name__, "stopped_by": "error"}
         async with study_writes(app_state, workspace_id) as db:
             if await data_floor(db, workspace_id) == floor:
                 await _job_record(db, workspace_id, state, job_id, kind, actor, extra)
@@ -394,8 +411,8 @@ async def mine_at(
 ) -> tuple[dict, list[str]]:
     """Mine the exploration rows of data version ``version`` of this Workspace with its own
     methods, for a Workspace downstream: what it found and the lines the run and its looks wrote,
-    which the caller keeps in its own record. Nothing is written here. Refused when the
-    Workspace now stands at another version."""
+    which the caller keeps in its own record. Nothing is written here. A step taken since does
+    not reach these rows; refused when the Workspace took in other data."""
     from logos_agent import Refused
 
     from management.workspace.data import service
@@ -403,16 +420,7 @@ async def mine_at(
     def compute(r):
         def made():
             start = len(r.lines)
-            work = service.cleaning(r)
-            # a pin names the clean version a publication was made of (or, before one, the data
-            # version itself); the rows read are those of the clean version now
-            now = work.head().id
-            if version not in (now, work.version.id):
-                raise CleaningError(
-                    f"the data stage now stands at {now}, not the pinned {version}: "
-                    "analyse through the pinned handoff, or ask the researcher to pin anew"
-                )
-            return service.mine(r, method, columns), list(r.lines[start:])
+            return service.mine(r, method, columns, at=version), list(r.lines[start:])
 
         return r.read(made)
 
@@ -428,8 +436,9 @@ async def rows_at(
     """The exploration rows of data version ``version`` after its recipe, in their order, with
     ``columns`` and the outcome, for code a Workspace downstream writes: the table, the outcome,
     its class counted as positive, the words its output may name, and the lines of the look this
-    read is, which the caller keeps in its own record. Nothing is written here. Refused when the
-    Workspace now stands at another version, or before a seal sets the confirmation rows apart."""
+    read is, which the caller keeps in its own record. Nothing is written here. A step
+    taken since does not reach these rows. Refused when the Workspace took in other data, or
+    before a seal sets the confirmation rows apart."""
     from logos_agent import Refused
 
     from management.workspace.data import service
@@ -437,17 +446,8 @@ async def rows_at(
     def compute(r):
         def made():
             start = len(r.lines)
-            work = service.cleaning(r)
-            # a pin names the clean version a publication was made of (or, before one, the data
-            # version itself); the rows read are those of the clean version now
-            now = work.head().id
-            if version not in (now, work.version.id):
-                raise CleaningError(
-                    f"the data stage now stands at {now}, not the pinned {version}: "
-                    "analyse through the pinned handoff, or ask the researcher to pin anew"
-                )
             return {
-                **service.exploration_rows(r, columns, comparisons),
+                **service.exploration_rows(r, columns, comparisons, at=version),
                 "lines": list(r.lines[start:]),
             }
 

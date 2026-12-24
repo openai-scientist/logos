@@ -199,12 +199,6 @@ async def route(state: Any, model: Any, question: str) -> str:
     return choice if choice in {"data", "papers", "both"} else "both"
 
 
-def support(sentence: str, chunk: str) -> str:
-    words = set(re.findall(r"\b\w{3,}\b", sentence.lower()))
-    evidence = set(re.findall(r"\b\w{3,}\b", chunk.lower()))
-    return "strong" if words and len(words & evidence) / len(words) >= 0.25 else "weak"
-
-
 def cited_sentences(text: str) -> list[str]:
     """Drop uncited sentences while retaining references following punctuation."""
     sentences = re.findall(r"(?:\d+\.\d+|[^.!?\n])+[.!?]?(?:\s*\[\d+\])*", text)
@@ -381,7 +375,7 @@ async def verify_claims(
         paper_ids = {str(chunks[n - 1].get("file_id")) for n in matches}
         relation = re.search(
             r"\b(?:both papers|both models|compared (?:to|with)|versus|whereas|"
-            r"builds? (?:on|upon)|cả hai|so với|khác với|giống nhau)\b",
+            r"builds? (?:on|upon))\b",
             claims[idx],
             re.I,
         )
@@ -428,9 +422,7 @@ async def verify_claims(
                         r"primary objective|"
                         r"core contributions?(?: and architecture)?|stated limitations|"
                         r"training strategy|experimental (?:findings|results)|main findings|"
-                        r"secondary (?:studies|experiments)|ablations?|"
-                        r"phương pháp|kiến trúc|mục tiêu|đóng góp|kết quả|độ chính xác|"
-                        r"dữ liệu|giới hạn)\s*",
+                        r"secondary (?:studies|experiments)|ablations?)\s*",
                         cell.strip().strip("*_: "),
                         re.I,
                     )
@@ -438,14 +430,7 @@ async def verify_claims(
                 if (matching is None and not structural) or (
                     matching is not None and matching not in valid
                 ):
-                    cells[j] = (
-                        "Chưa đủ bằng chứng"
-                        if re.search(
-                            r"[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]",
-                            question.lower(),
-                        )
-                        else "Insufficient evidence"
-                    )
+                    cells[j] = "Insufficient evidence"
             lines[i] = "| " + " | ".join(cell.strip() for cell in cells) + " |"
         elif indices:
             lines[i] = " ".join(claims[k] for k in indices if k in valid)
@@ -519,8 +504,6 @@ async def _answer(
 
     def clarification():
         message = "Please clarify which paper or claim you mean."
-        if re.search(r"còn", question, re.I):
-            message = "Bạn muốn hỏi tiếp về bài báo hoặc nhận định nào?"
         return {
             "answer": message,
             "citations": [],
@@ -548,8 +531,7 @@ async def _answer(
         }
 
     if not context and re.fullmatch(
-        r"\s*(?:what about (?:it|that|this)|and (?:it|that)|"
-        r"còn (?:nó|điều đó|cái đó) thì sao)\s*[?.!]*\s*",
+        r"\s*(?:what about (?:it|that|this)|and (?:it|that))\s*[?.!]*\s*",
         question,
         re.I,
     ):
@@ -607,8 +589,7 @@ async def _answer(
             " Cover the requested dimensions concisely and state evidence gaps."
             + (
                 " For comparison tables use only these exact row labels: Objective, Contribution, "
-                "Architecture, Methodology, Results, Limitations, Ablations; in Vietnamese use "
-                "Mục tiêu, Đóng góp, Kiến trúc, Phương pháp, Kết quả, Giới hạn, Ablations."
+                "Architecture, Methodology, Results, Limitations, Ablations."
                 + paper_comparison.INSTRUCTIONS
                 if comparison
                 else ""

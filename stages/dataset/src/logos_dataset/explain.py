@@ -61,8 +61,14 @@ def rows_read(part: str) -> str:
 # ---- the findings -------------------------------------------------------------------------------
 
 
+#: a count of fewer rows than this is said as "fewer than" it: the rows could show one person
+FEW = 5
+
+
 def _of_rows(f: Finding, key: str, total: str = "n_rows") -> str:
-    return f"{count(f.counts.get(key))} of {count(f.counts.get(total))} rows"
+    n = f.counts.get(key)
+    said = f"fewer than {FEW}" if isinstance(n, int) and 0 < n < FEW else count(n)
+    return f"{said} of {count(f.counts.get(total))} rows"
 
 
 def _value(f: Finding) -> float:
@@ -132,8 +138,9 @@ def _rounding(f: Finding) -> tuple[str, str]:
 
 def _rare_event(f: Finding) -> tuple[str, str]:
     return (
-        f"The rarer of the two values of {f.columns[0]} holds {_of_rows(f, 'n_minor')} "
-        f"({share(_value(f))}).",
+        f"The rarer of the two values of {f.columns[0]} holds {_of_rows(f, 'n_minor')}"
+        # the share of a count too small to say would give it back
+        + ("." if 0 < (f.counts.get("n_minor") or 0) < FEW else f" ({share(_value(f))})."),
         "An analysis has few cases of it to learn from.",
     )
 
@@ -197,10 +204,47 @@ def _little_mcar(f: Finding) -> tuple[str, str]:
     )
 
 
-def _extreme_values(f: Finding) -> tuple[str, str]:
+def _change_point(f: Finding) -> tuple[str, str]:
+    shares = f.statistics.get("at_share_of_rows") or []
+    breaks = int(f.counts.get("n_breaks") or 0)
+    places = ", ".join(f"{s:.0%}" for s in shares)
     return (
-        f"{f.columns[0]} has {count(f.counts.get('n_beyond'))} values far from the bulk of the "
-        "column.",
+        f"The level of {f.columns[0]} shifts at {count(breaks)} place{'' if breaks == 1 else 's'} "
+        f"along the file (after {places} of the rows).",
+        "Rows before and after a shift may come from different times, places or ways of recording; "
+        "one average over all of them mixes these.",
+    )
+
+
+def _multivariate_outlier(f: Finding) -> tuple[str, str]:
+    learnt = f.statistics.get("fit_rows")
+    how = f" What is usual was learnt from {count(learnt)} rows drawn at random." if learnt else ""
+    return (
+        f"{count(f.counts.get('n_flagged'))} of {count(f.counts.get('n_rows'))} rows are unusual "
+        f"when {names(f.columns)} are read together.{how}",
+        "Each value may be ordinary alone while their combination is rare; such rows can be "
+        "errors, or the most interesting cases.",
+    )
+
+
+def _structured_text(f: Finding) -> tuple[str, str]:
+    return (
+        f"The text of {f.columns[0]} ({count(f.counts.get('n_levels'))} different answers) may "
+        "hold a structure: an order, a range, or several values in one cell.",
+        "Read as plain names, an order or a number written in the text is lost.",
+    )
+
+
+def _extreme_values(f: Finding) -> tuple[str, str]:
+    apart, beyond = f.counts.get("n_apart"), f.counts.get("n_beyond")
+    if not apart and not beyond:
+        return (
+            f"The values of {f.columns[0]} are strongly lopsided, with none far from the rest.",
+            "The mean sits away from the typical value: the median says more.",
+        )
+    return (
+        f"{f.columns[0]} has {count(apart or beyond)} values "
+        + ("a gap parts from all the others." if apart else "far from the bulk of the column."),
         "A few far values can move a mean or a fitted line on their own; whether they are errors "
         "or real is for someone who knows the measure to say.",
     )
@@ -208,8 +252,12 @@ def _extreme_values(f: Finding) -> tuple[str, str]:
 
 def _cross_rule(f: Finding) -> tuple[str, str]:
     family = f.statistics.get("family", "a rule")
+    held = f"{names(f.columns)} follow {family} on most rows"
+    if family in ("not_greater", "date_order") and len(f.columns) == 2:
+        than = "later" if family == "date_order" else "larger"
+        held = f"{f.columns[0]} is no {than} than {f.columns[1]} on almost every row"
     return (
-        f"{names(f.columns)} follow {family} on most rows, and "
+        f"{held}, and "
         f"{count(f.counts.get('n_violations'))} of {count(f.counts.get('n_rows'))} rows break it.",
         "A rule that almost always holds and sometimes does not points to errors of entry or to "
         "rows of another kind.",
@@ -266,7 +314,7 @@ def _exact_duplicates(f: Finding) -> tuple[str, str]:
     return (
         f"{count(f.counts.get('n_duplicates'))} rows repeat an earlier row exactly on every "
         f"column but the outcome, which this check does not read.{held} Whether the copies agree "
-        "on the outcome is in outcome_profile, on the exploration rows, once the data is sealed.",
+        "on the outcome is checked on the open rows, once the data is sealed.",
         "A copy counts the same case twice; whether it is a copy or two real cases that agree is "
         "for the people who made the file to say.",
     )
@@ -276,7 +324,8 @@ def _label_variant(f: Finding) -> tuple[str, str]:
     c = f.counts
     return (
         f"{count(c.get('n_spelled_apart'))} of the {count(c.get('n_labels'))} answers of "
-        f"{f.columns[0]} are written more than one way (case, spaces or a stray mark); "
+        f"{f.columns[0]} are written more than one way (case, spaces, a stray "
+        f"mark or a typing slip); "
         f"{_of_rows(f, 'n_in_variants')} use a spelling other than the usual one.",
         "Each spelling counts as an answer of its own unless they are joined.",
     )
@@ -339,9 +388,11 @@ def _outcome_profile(f: Finding) -> tuple[str, str]:
             "class is already right that often.",
         )
     q = f.statistics.get("quantiles_0_25_50_75_100") or [None] * 5
+    n = f.counts.get("n_doubtful")
+    doubtful = f" {count(n)} values may be no real value of it: negative, or a code." if n else ""
     return (
         f"{f.columns[0]} runs from {q[0]} to {q[4]}, half of its rows between {q[1]} "
-        f"and {q[3]}.{copies}",
+        f"and {q[3]}.{doubtful}{copies}",
         "Its spread is the yardstick of any error a model makes on it.",
     )
 
@@ -461,6 +512,9 @@ SENTENCES: dict[str, Sentence] = {
     "co_missing": _co_missing,
     "little_mcar": _little_mcar,
     "extreme_values": _extreme_values,
+    "change_point": _change_point,
+    "multivariate_outlier": _multivariate_outlier,
+    "structured_text_candidate": _structured_text,
     "cross_rule": _cross_rule,
     "key_candidate": _key_candidate,
     "unit_candidate": _unit_candidate,
@@ -587,7 +641,3 @@ READINGS: dict[str, tuple[str, ...]] = {
 def readings(f: Finding) -> list[str] | None:
     found = READINGS.get(f.kind)
     return None if found is None else list(found)
-
-
-def finding_line(f: Finding) -> str:
-    return finding(f).see

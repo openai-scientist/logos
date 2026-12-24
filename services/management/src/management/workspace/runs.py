@@ -38,6 +38,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core import ablation
+from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.projects.models import Project
@@ -147,6 +149,7 @@ class Run:
             "configuration": started.get("configuration"),
             "requested": ended.get("requested"),
             "environment": started.get("environment", {}),
+            "ablation": started.get("ablation"),
             "outputs": ended.get("outputs"),
             "metrics": ended.get("metrics"),
             "seq": {"from": self.start_seq, "to": self.end_seq},
@@ -415,6 +418,7 @@ async def start_run(
             lineage = {**(lineage or {}), "bound_by_links": bound}
     number = max((run.number for run in runs), default=0) + 1
     settings = await configuration.opening(db, app_state, workspace)
+    environment = environment_of(app_state, settings["values"])
     data = {
         "number": number,
         "title": title,
@@ -425,7 +429,9 @@ async def start_run(
         "lineage": {**(lineage or {}), "from_runs": sources},
         "conditions": list(dict.fromkeys(conditions or [])),
         "configuration": settings,
-        "environment": environment_of(app_state, settings["values"]),
+        "environment": environment,
+        # the bench's switch, and the hashes that show two arms differ by it alone
+        "ablation": ablation.record(settings["values"], environment),
         **({"plan": plan} if plan else {}),
         **(
             {"question_intake": question_intake, "question_data": question_data}
@@ -440,7 +446,11 @@ async def start_run(
             db,
             workspace.id,
             kind=STARTED,
-            payload={"summary": f"Started Run #{number:03d}: {title}.", "data": data},
+            payload={
+                "summary": f"Started Run #{number:03d}: {title}."
+                + (f" ({label})" if (label := ablation.label()) else ""),
+                "data": data,
+            },
             actor_kind="user",
             actor_user_id=actor_user_id,
             object_id=run_id,
@@ -519,7 +529,8 @@ def instructions_for(run: Run | None) -> str | None:
             )
         elif not run.data.get("question_data"):
             lines.append(
-                "The Run expects a DSW input and has no accepted data publication. Record the "
+                "The Run expects an input from a Data Workspace and has no accepted data "
+                "publication. Record the "
                 "integrity limit. Use the selected sources for research you can support."
             )
         public_sources = {
@@ -559,11 +570,6 @@ def instructions_for(run: Run | None) -> str | None:
 
 
 # ---- what a Run made and cost ------------------------------------------------------------------
-
-
-def _aware(moment: datetime) -> datetime:
-    """A time read back without its zone (SQLite) is UTC, as every record is written."""
-    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
 def turn_key(turn_id: str) -> UUID:
@@ -671,7 +677,7 @@ async def metrics_of(
         for role, tokens_in, tokens_out, spent in booked.all():
             tokens[str(role)] = {"input": int(tokens_in or 0), "output": int(tokens_out or 0)}
             credits += float(spent or 0)
-    started = _aware(started)
+    started = as_utc(started)
     return {
         "turns": len(turns),
         "turn_ends": dict(ends),
@@ -686,7 +692,7 @@ async def metrics_of(
         "records": len(rows),
         "wall_seconds": None
         if ended is None
-        else round((_aware(ended) - started).total_seconds(), 1),
+        else round((as_utc(ended) - started).total_seconds(), 1),
     }
 
 

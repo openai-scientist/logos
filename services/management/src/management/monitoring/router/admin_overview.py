@@ -61,12 +61,7 @@ class SeriesPoint(BaseModel):
 class ChartSeries(BaseModel):
     """One chart line. Buckets start at `from`, have a fixed length and cover `[from, to)`.
 
-    Keys: `execution_reliability` (overview) and `project_execution_health` (projects) are
-    the percent of runs finished in the bucket that completed, using the same finished
-    statuses as `successful_runs_rate`; a bucket with no finished run is null, not 0.
-    `active_runs` counts runs between `started_at` and `finished_at`, so paused and
-    awaiting-review time counts; this differs from the `active_runs` metric, which is a
-    snapshot of running runs. `request_rate` is requests per second from request telemetry.
+    Keys: `request_rate` is requests per second from request telemetry.
     `service_reliability` and `queue_depth` (SOURCE_NOT_CONFIGURED) and
     `decision_gate_quality` (OUTCOME_MAPPING_UNDEFINED) stay unavailable; their reason is
     listed in `unavailable_fields` as `series.<key>`.
@@ -95,17 +90,6 @@ class Breakdown(BaseModel):
     available: bool
 
 
-class RecentRun(BaseModel):
-    id: str
-    project_id: str
-    project_name: str
-    status: str
-    topic: str | None
-    created_at: datetime
-    finished_at: datetime | None
-    duration_ms: int | None
-
-
 class UnavailableField(BaseModel):
     key: str
     reason_code: str
@@ -119,7 +103,6 @@ class AdminOverviewData(BaseModel):
     metrics: dict[str, Metric]
     series: list[ChartSeries]
     breakdowns: list[Breakdown]
-    recent_runs: list[RecentRun]
     recent_events: list[dict[str, Any]]
     governance_events: list[dict[str, Any]]
     decision_gates: list[dict[str, Any]]

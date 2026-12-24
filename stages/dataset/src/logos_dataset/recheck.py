@@ -30,14 +30,55 @@ def spelled(cell: object) -> str:
     return text.rstrip(_AFTER).lstrip(_BEFORE) or text
 
 
+#: A label is mistyped when another is this many times as common and one slip away from it.
+SLIP_RATIO = 20
+_SLIP_LETTERS, _SLIP_LABELS = 5, 200  # shortest label read for a slip; most labels compared
+
+
+def _one_slip(typed: str, meant: str) -> bool:
+    """Whether ``typed`` is ``meant`` with two neighbouring letters swapped, one left out or one
+    doubled, inside the word. Another letter in one place is no slip: "type a" and "type b"."""
+    if len(meant) < _SLIP_LETTERS or typed[:1] != meant[:1] or typed[-1:] != meant[-1:]:
+        return False
+    if len(typed) == len(meant):
+        at = [i for i, (a, b) in enumerate(zip(typed, meant, strict=True)) if a != b]
+        return (
+            len(at) == 2
+            and at[1] == at[0] + 1
+            and typed[at[0]] + typed[at[1]] == meant[at[1]] + meant[at[0]]
+            and (typed[at[0]] + typed[at[1]]).isalpha()
+        )
+    short, long = sorted((typed, meant), key=len)
+    if len(long) != len(short) + 1:
+        return False
+    i = next((i for i, a in enumerate(short) if a != long[i]), len(short))
+    doubled = long[i] == long[i - 1]
+    return long[i].isalpha() and long[i + 1 :] == short[i:] and (len(typed) < len(meant) or doubled)
+
+
+def _meant(sizes: pd.Series) -> dict[str, str]:
+    """rare label -> the common label it is one slip away from."""
+    if len(sizes) > _SLIP_LABELS:
+        return {}
+    return {
+        rare: common
+        for rare, n in sizes.items()
+        for common, many in sizes.items()
+        if many >= SLIP_RATIO * n and _one_slip(str(rare), str(common))
+    }
+
+
 def label_variants(cells: pd.Series) -> tuple[int, int]:
     """(rows in another spelling of a label, labels written more than one way): a label is
-    the cells that share ``spelled``; its most frequent form is the one it goes by."""
+    the cells that share ``spelled``, and the rare ones one slip of the keys away from it; its
+    most frequent form is the one it goes by."""
     forms = cells.dropna().astype(str).value_counts()
     forms = forms[forms.index.str.strip() != ""]
     if forms.empty:
         return 0, 0
     keys = forms.index.map(spelled)
+    slips = _meant(forms.groupby(keys).sum())
+    keys = keys.map(lambda key: slips.get(key, key))
     rows = groups = 0
     for _key, sizes in forms.groupby(keys):
         if len(sizes) > 1:
@@ -78,6 +119,8 @@ def _label_variant(frame: pd.DataFrame, finding: Finding) -> int:
 
 def _unit_scale(frame: pd.DataFrame, finding: Finding) -> int:
     """The rows still past the bound between the two units."""
+    if finding.statistics.get("bound") is None:
+        return -1  # recorded by the agent in its own words
     numbers = pd.to_numeric(frame[finding.columns[0]], errors="coerce")
     bound = float(finding.statistics["bound"])
     past = numbers > bound if finding.statistics.get("side") == "above" else numbers < bound

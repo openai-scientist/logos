@@ -24,26 +24,90 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 KINDS = ("self_answerable", "method", "fact", "value")
 #: The longest ``detail``: a plain explanation, not a document.
 DETAIL_MAX = 1500
 #: A label that asks the researcher to type: only "Other" is that way, never a listed option.
 OWN_WORDS = re.compile(
-    r"tôi sẽ (nêu|nói|viết|gõ|tự)|tự (nêu|nhập|gõ|viết)|my own words|"
-    r"i('ll| will) (state|type|write|say)|something else|^\s*(other|khác)\s*$",
+    r"my own words|"
+    r"i('ll| will) (state|type|write|say)|something else|^\s*other\s*$",
     re.IGNORECASE,
 )
 
 
+class Evidence(BaseModel):
+    """One reason, as the researcher reads it: ``says`` in their words; ``source`` where it comes
+    from in two to four words ("counted in the table", "your own words"); ``ref`` the id of the
+    record that gives it, empty only for the researcher's own words."""
+
+    says: str
+    source: str
+    ref: str = ""
+
+
 class Context(BaseModel):
-    """What the agent saw, and the records it saw it in."""
+    """What the agent saw, the records it saw it in, and why it recommends what it does."""
 
     seen: str
     refs: list[str]
+    evidence: list[Evidence] = []
+    #: what could still make the recommendation wrong
+    unsure: str = ""
+
+
+class PictureItem(BaseModel):
+    """One bar or one range: its label in the researcher's words, and its number."""
+
+    label: str
+    value: float
+    #: the two ends of a range
+    low: float | None = None
+    high: float | None = None
+    #: the one the question is about
+    stands_out: bool = False
+
+
+class Picture(BaseModel):
+    """What the researcher sees beside the words, drawn by the interface. ``bars`` compares
+    amounts; ``range`` sets an estimate and its interval beside ``mark``, the number that matters
+    to them (their threshold, or zero). ``source``: the id of the run or finding that gave the
+    numbers."""
+
+    form: Literal["bars", "range"]
+    title: str
+    source: str
+    unit: str = ""
+    items: list[PictureItem] = Field(min_length=1)
+    mark: float | None = None
+    mark_label: str = ""
+
+
+#: How the researcher answers: tap one option; tap several; yes or no; or an amount, whose options
+#: are likely values and whose card takes another number.
+Pick = Literal["one", "several", "yes_no", "amount"]
+
+#: How a question is made easy, the same in every Workspace: added to each ``ask_researcher``.
+EASY = """
+
+The card shows why beside the options, and that is what a newcomer decides on.
+``context.evidence``: one to three reasons for the option you recommend (for an amount: why you
+ask them), each one short sentence on their own data or their own words, with its record.
+``context.unsure``: the one thing that could make you wrong, never left out when there is one.
+``picture``: draw what the question rests on whenever a run or finding holds it: bars of how
+many rows sit where, with ``stands_out`` on the group in question; with no numbers to show,
+leave it out and just ask. The question is one sentence, ``context.seen`` at most two; two or
+three options that truly differ, each consequence one short sentence on what happens next and
+what it costs them. An everyday example goes in ``detail``, which opens only on
+request. They tap, they do not type. ``pick`` fits the card to the question: ``yes_no`` to check
+what you understood (two options), ``one`` to choose a way, ``several`` when more than one may
+hold (recommend each you would take), ``amount`` for a number only they know (likely values as
+options, none recommended: it is not yours to say). For how to clean or read the data, show the
+data themselves, never what each option would do to the result: a cleaning chosen by its result
+proves nothing."""
 
 
 def refusal(code: str, message: str, **more: Any) -> str:
@@ -87,17 +151,25 @@ def question_problem(arguments: dict[str, Any], *, sources: Sequence[str] = ()) 
         )
     options = [o for o in arguments.get("options") or [] if isinstance(o, dict)]
     recommended = [o for o in options if o.get("recommended")]
+    pick = arguments.get("pick") or "one"
+    fits = {"several": len(recommended) >= 1, "amount": True}.get(pick, len(recommended) == 1)
     if kind in ("value", "fact") and (
         len(options) < 2
-        or len(recommended) != 1
-        or not all(_text(o.get("label")) and _text(o.get("consequence")) for o in options)
+        or not fits
+        or not all(
+            _text(o.get("label")) and (pick == "amount" or _text(o.get("consequence")))
+            for o in options
+        )
     ):
         return refusal(
             "needs_options",
             "a question needs two or more specific options, each with its consequence, and "
-            "exactly one recommended: the researcher chooses, never types",
+            "exactly one recommended (pick several: one or more; pick amount: none needed): the "
+            "researcher chooses, never types",
         )
-    if kind in ("value", "fact") and OWN_WORDS.search(_text(recommended[0].get("label"))):
+    if kind in ("value", "fact") and any(
+        OWN_WORDS.search(_text(o.get("label"))) for o in recommended
+    ):
         return refusal(
             "recommended_is_typing",
             "the recommended option is a specific answer, not a request to type: the card "

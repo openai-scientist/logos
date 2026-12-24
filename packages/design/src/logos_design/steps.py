@@ -2,31 +2,25 @@
 
 from collections.abc import Iterable
 
-from logos_design.explain import NINE_STEPS, SEVEN_STEPS, nine, step_of
+from logos_design.explain import STEPS, step_of
 from logos_design.model import Protocol
 from logos_design.problems import Problem
-from logos_design.standard import load, standard_of
 
 
 def steps(
     status: str, protocol: Protocol | None, problems: Iterable[Problem], running: bool
 ) -> list[dict]:
     """Where the design stands at each step, for the screen's step list: done, open (with the
-    codes that hold it), running, or waiting for an earlier step. Nine steps under ed-1.2 and
-    later (ed-methods.html), seven under ed-1.1."""
-    nine_steps = nine(standard_of(protocol) if protocol is not None else load())
+    codes that hold it), running, or waiting for an earlier step."""
     held: dict[str, list[str]] = {}
     for p in problems:
         if p.blocking:
-            held.setdefault(step_of(p.field, nine_steps=nine_steps), []).append(p.code)
-    first, dry_step, last = ("S1", "S8", "S9") if nine_steps else ("B1", "B5", "B6")
+            held.setdefault(step_of(p.field), []).append(p.code)
     out = []
-    for step in NINE_STEPS if nine_steps else SEVEN_STEPS:
-        if step == "B0":
-            state = "done"
-        elif protocol is None:
-            state = "open" if step == first else "waiting"
-        elif step == dry_step:
+    for step in STEPS:
+        if protocol is None:
+            state = "open" if step == "estimand" else "waiting"
+        elif step == "dry_run":
             dry = protocol.dry_run
             state = (
                 "running"
@@ -35,14 +29,14 @@ def steps(
             )
             if protocol.question_type == "explore":
                 state = "done"
-        elif step == last:
+        elif step == "lock":
             state = {"proposed": "waiting", "approved": "waiting", "committed": "done"}.get(
                 status, "open"
             )
         elif (
-            step == "S6"
+            step == "power"
             and protocol.diagnosis is not None
-            and protocol.diagnosis.method == ("pending")
+            and protocol.diagnosis.method == "pending"
         ):
             state = "running" if running else "waiting"
         else:

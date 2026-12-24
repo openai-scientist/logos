@@ -1,5 +1,5 @@
 """Knowledge out of the code, in a data Workspace: the assistant and the critic read the index of
-the Skills and ``read_skill`` (none with ``LOGOS_AGENT_SKILLS=off``), the Workspace keeps its own
+the Skills and ``read_skill``, the Workspace keeps its own
 thresholds (a change needs its reason, is in the Study Record, marks what it made stale, and keeps
 the integrity bounds), the coverage card carries the unit of observation and the missing
 mechanism with their readings, and the context of the data rests on evidence, is settled without
@@ -16,7 +16,7 @@ import pytest
 from logos_agent import READ_SKILL
 from logos_agent.events import Role
 
-from management.workspace import objects
+from management.workspace import exposure, objects
 from management.workspace.data import critic, fetch, service
 from management.workspace.data.brief import brief
 from management.workspace.data.jobs import KNOWN, jobs_of
@@ -85,7 +85,9 @@ async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness
         assert "- codes-and-zeros:" in runtime.instructions
         assert READ_SKILL in runtime.specs
 
-        context = SimpleNamespace(app_state=harness.app.state, workspace_id=ws_row.id)
+        context = SimpleNamespace(
+            app_state=harness.app.state, workspace_id=ws_row.id, scope=exposure.STRICT
+        )
         box = SimpleNamespace(available=False)
         platform = await critic._platform_skills(
             harness.app.state, ws_row.id, Actor("agent", None, "critic:test")
@@ -98,12 +100,7 @@ async def test_the_assistant_and_the_critic_read_the_index_of_the_skills(harness
 
         listed = (await client.get(f"{s.base}/{ws['id']}/data/skills")).json()["data"]
         assert "dataset-context" in {x["name"] for x in listed}
-        assert len(listed) == 11 and all(x["when"] for x in listed)
-
-        harness.app.state.workspace_skills = False  # the ablation of the value bench
-        bare = await make_runtime(harness.app.state, ws_row, row, row.created_by)
-        assert "## Skills" not in bare.instructions and READ_SKILL not in bare.specs
-        assert (await client.get(f"{s.base}/{ws['id']}/data/skills")).json()["data"] == []
+        assert all(x["when"] for x in listed)
 
 
 async def test_a_change_of_a_threshold_is_recorded_and_marks_what_it_made_stale(harness: Harness):

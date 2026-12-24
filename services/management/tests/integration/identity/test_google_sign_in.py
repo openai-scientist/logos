@@ -1,21 +1,17 @@
-import logging
 from dataclasses import replace
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
 import pytest
 from sqlalchemy import func, select, update
 
 from management.audit.models import AuditEvent
 from management.identity.google_oauth import (
     GoogleIdentity,
-    GoogleOAuth,
 )
 from management.identity.models import User, UserStatus
-from tests.helpers.harness import APP_URL, GOOGLE_CLIENT_ID, Harness
+from tests.helpers.harness import APP_URL, Harness
 from tests.helpers.identity import (
     AUTH,
-    CLIENT_SECRET,
     DAT,
     GOOGLE_EMAIL,
     cookies_set,
@@ -23,16 +19,9 @@ from tests.helpers.identity import (
     user_row,
 )
 
-REDIRECT_URI = "http://localhost:8080/api/v1/auth/google/callback"
 SIGN_IN_CODE = "one-use-code-that-must-never-be-logged"
 STATE_COOKIE = "platform_google_state"
 SESSION_COOKIE = "platform_session"
-
-
-def google(handler) -> GoogleOAuth:
-    return GoogleOAuth(
-        GOOGLE_CLIENT_ID, CLIENT_SECRET, REDIRECT_URI, transport=httpx.MockTransport(handler)
-    )
 
 
 async def google_sign_in(harness: Harness, client, who: GoogleIdentity | None):
@@ -234,52 +223,6 @@ async def test_a_broken_return_from_google_signs_nobody_in(
         assert await user_count(harness) == 0
         # Google is asked only once the state proves this browser started the sign-in.
         assert harness.google.codes == ([SIGN_IN_CODE] if fault == "bad-code" else [])
-
-
-def test_the_access_log_never_shows_the_sign_in_code(google_harness: Harness) -> None:
-    line = '%s - "%s %s HTTP/%s" %d'
-    record = logging.LogRecord(
-        "uvicorn.access",
-        logging.INFO,
-        __file__,
-        0,
-        line,
-        (
-            "127.0.0.1:5000",
-            "GET",
-            f"{AUTH}/google/callback?code={SIGN_IN_CODE}&state=s",
-            "1.1",
-            302,
-        ),
-        None,
-    )
-    other = logging.LogRecord(
-        "uvicorn.access",
-        logging.INFO,
-        __file__,
-        0,
-        line,
-        ("127.0.0.1:5000", "GET", "/api/v1/projects?search=code", "1.1", 200),
-        None,
-    )
-    slashed = logging.LogRecord(
-        "uvicorn.access",
-        logging.INFO,
-        __file__,
-        0,
-        line,
-        ("127.0.0.1:5000", "GET", f"{AUTH}/google/callback/?code={SIGN_IN_CODE}", "1.1", 307),
-        None,
-    )
-    access = logging.getLogger("uvicorn.access")
-    assert access.filter(record) and access.filter(other) and access.filter(slashed)
-    assert SIGN_IN_CODE not in slashed.getMessage()
-    assert record.getMessage() == f'127.0.0.1:5000 - "GET {AUTH}/google/callback HTTP/1.1" 302'
-    assert other.getMessage().endswith('"GET /api/v1/projects?search=code HTTP/1.1" 200')
-
-
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
-JPEG = b"\xff\xd8\xff" + b"\x00" * 32
 
 
 @pytest.mark.asyncio

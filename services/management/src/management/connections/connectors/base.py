@@ -2,8 +2,6 @@ from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Protocol, Self
 
-from logos_connectors.errors import REASON_MESSAGES, ConnectorError
-from logos_connectors.types import Column, RowStream, TableRef
 from pydantic import (
     AfterValidator,
     AwareDatetime,
@@ -13,6 +11,9 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+
+from management.connections.connectors.errors import REASON_MESSAGES, ConnectorError
+from management.connections.connectors.types import Column, RowStream, TableRef
 
 # The failure vocabulary and the row shapes are the connector core's: a node reads the same
 # sources and has to name the same failures. Re-exported here because this module is what the

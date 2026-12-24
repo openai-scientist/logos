@@ -8,7 +8,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from management.core.config import Settings
 from management.core.responses import error_content
-from management.core.security import service_key_matches
 
 
 class RequestProtectionMiddleware:
@@ -49,11 +48,7 @@ class RequestProtectionMiddleware:
         )
         self._project_file_upload_path = re.compile(rf"{prefix}/projects/[^/]+/files/?")
         self._avatar_upload_path = re.compile(rf"{prefix}/(auth/me|users/[^/]+)/avatar/?")
-        self._engine_callback_prefix = f"{settings.api_prefix.rstrip('/')}/internal/engines/"
         self._model_gateway_path = re.compile(rf"{prefix}/model-gateway/[^/]+/chat/completions")
-        self._engine_artifact_upload_path = re.compile(
-            rf"{prefix}/internal/engines/[^/]+/runs/[^/]+/artifacts/?"
-        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -61,24 +56,12 @@ class RequestProtectionMiddleware:
             return
 
         request_id = (scope.get("state") or {}).get("request_id")
-        engine_route = scope.get("path", "").startswith(self._engine_callback_prefix)
 
         async def reject(*args, **kwargs):
-            await self._reject(*args, **kwargs, bare=engine_route)
+            await self._reject(*args, **kwargs)
 
         max_body_bytes = self._max_body_bytes(scope)
         headers = {key.lower(): value for key, value in scope.get("headers", [])}
-        if engine_route:
-            key = scope["path"][len(self._engine_callback_prefix) :].split("/", 1)[0]
-            expected = self.settings.engines.get(key)
-            if not service_key_matches(
-                expected.service_key.get_secret_value() if expected else None,
-                headers.get(b"x-service-key", b"").decode("latin-1"),
-            ):
-                await reject(
-                    send, 401, "SERVICE_KEY_INVALID", "A valid service key is required", request_id
-                )
-                return
         content_length = headers.get(b"content-length")
         if content_length is not None:
             try:
@@ -170,8 +153,6 @@ class RequestProtectionMiddleware:
                 return self.settings.dataset_max_upload_bytes
             if self._project_file_upload_path.fullmatch(path):
                 return self.settings.project_file_max_upload_bytes
-            if self._engine_artifact_upload_path.fullmatch(path):
-                return self.settings.artifact_max_upload_bytes
             if self._avatar_upload_path.fullmatch(path):
                 return self.settings.avatar_max_upload_bytes
             if self._model_gateway_path.fullmatch(path):
@@ -209,7 +190,6 @@ class RequestProtectionMiddleware:
         request_id: str | None,
         *,
         headers: dict[str, str] | None = None,
-        bare: bool = False,
     ) -> None:
         response_headers = [(b"content-type", b"application/json")]
         if request_id:
@@ -218,9 +198,7 @@ class RequestProtectionMiddleware:
             (name.encode("ascii"), value.encode("ascii")) for name, value in (headers or {}).items()
         )
         encoded = json.dumps(
-            {"code": code, "message": message}
-            if bare
-            else error_content(code, message, request_id),
+            error_content(code, message, request_id),
             separators=(",", ":"),
         ).encode("utf-8")
         await send(

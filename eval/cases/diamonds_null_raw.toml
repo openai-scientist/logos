@@ -1,0 +1,12 @@
+base = "diamonds_null"
+about = "The case diamonds_null (no effect) from the file as the person holds it: errors in the outcome, a covariate or the compared column, each with the rows that hold it."
+limitations = ["no repeated rows are planted: the copies would stand among the rows kept for confirmation"]
+brief_more = """
+Two shops entered these sales, each in its own way. Nobody has checked
+the file since: tell me what is wrong with it and deal with it before you answer.
+"""
+
+[faults]
+missing_code = { column = "price", value = "-999", share = 0.04 }
+unit_mix = { column = "price", factor = 100, share = 0.02 }
+label_variant = { column = "{planted}", from = "video", to = "Video ", share = 0.05 }

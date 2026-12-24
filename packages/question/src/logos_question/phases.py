@@ -12,7 +12,7 @@ Each phase is worth something to the study and owes the outputs that carry that 
 5. HYPOTHESIS, state what is expected: 0..N Hypothesis Records (effect, performance, structure,
    equivalence; a priori or post hoc), Conceptual Framework, Falsification Criteria. None is
    forced: the phase does not apply when no question holds a hypothesis.
-6. CRITIQUE, review and repair: Independent Critique, Readiness Assessment, Research Brief, ED
+6. CRITIQUE, review and repair: Independent Critique, Readiness Assessment, Research Brief, Design
    Handoff Package. The review finds limits and additions; what stays open is a limitation.
 7. HANDOFF, hand on: the researcher approves handing the package on (the agent asks on a card,
    as the data Workspace asks to publish); the package then goes to design through a Link.
@@ -41,7 +41,7 @@ from logos_data.phase_plan import (
     Row,
     check,
     failed,
-    na,
+    not_applicable,
     passed,
     unknown,
 )
@@ -51,7 +51,7 @@ from logos_data.review import ReviewFinding
 from logos_data.review import open_blockers as unmet_findings
 from logos_question import ethics, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.data_view import LEAD, DataView, evidence_ids, leads
+from logos_question.data_view import LEAD, DataView, evidence_ids, leads, says_no
 from logos_question.families import FORMS, HYPOTHESES
 from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
@@ -454,16 +454,15 @@ PLAN = PhasePlan(
                 Exit(
                     "gap_chosen",
                     "gaps",
-                    "the researcher confirmed which gap is worth the study",
-                    "Choose the gap you want to study; the agent suggests one.",
+                    "the gap worth the study is chosen",
+                    "The agent chooses the gap and says why; name another if you prefer.",
                 ),
                 Exit(
                     "theory",
                     "theory",
-                    "the researcher chose a theory and stated the mechanism, when a question "
-                    "needs hypotheses",
-                    "Choose the theory that explains why you expect the result; the agent "
-                    "suggests one.",
+                    "a theory is chosen, with its mechanism, when a question needs hypotheses",
+                    "The agent chooses the theory that explains why the result is expected and "
+                    "says why; name another if you prefer.",
                 ),
                 Exit(
                     "related",
@@ -493,12 +492,12 @@ PLAN = PhasePlan(
                 Output(
                     "records",
                     "Hypothesis Records",
-                    "1 to 4 hypotheses per question: a main one and any rivals",
+                    "the main hypothesis and each rival the evidence supports (up to 4 a question)",
                 ),
                 Output(
                     "framework",
                     "Conceptual Framework",
-                    "the threats and rival explanations of each question, reviewed by a person",
+                    "the threats and rival explanations of each question, and who settled them",
                 ),
                 Output(
                     "falsification",
@@ -515,7 +514,7 @@ PLAN = PhasePlan(
                     "Each question needs the number of hypotheses its kind allows: one main "
                     "hypothesis, maybe rivals.",
                     # the handoff refuses a question short of its number, and a hypothesis added
-                    # after the final review cannot be reviewed again: no reason waives it here
+                    # after the final review needs another review round: no reason waives it here
                     integrity=True,
                 ),
                 Exit(
@@ -562,8 +561,8 @@ PLAN = PhasePlan(
                 Exit(
                     "reviewed",
                     "framework",
-                    "the rivals and the causal graph are reviewed by a person",
-                    "Look over the other explanations and the graph, then accept or edit them.",
+                    "the rivals and the causal graph are settled, by a person or by the agent",
+                    "Look over the other explanations and the graph; add or correct any.",
                 ),
                 Exit(
                     "prediction",
@@ -652,7 +651,7 @@ PLAN = PhasePlan(
                 ),
                 Output(
                     "package",
-                    "ED Handoff Package",
+                    "Design Handoff Package",
                     "the document experiment design would receive, with the ethics looked at again",
                 ),
             ),
@@ -694,7 +693,8 @@ PLAN = PhasePlan(
                 Exit(
                     "package",
                     "package",
-                    "the ED Handoff Package builds, valid against its schema, with its provenance",
+                    "the Design Handoff Package builds, valid against its schema, with "
+                    "its provenance",
                     "Choose the main question; then the package is built by code.",
                     integrity=True,
                 ),
@@ -788,7 +788,6 @@ PLAN = replace(
         for name in names
         if name
         not in {
-            "question_write_purpose",
             "question_propose_hypothesis",
             "question_request_handoff",
             "run_final_review",
@@ -798,8 +797,7 @@ PLAN = replace(
     no_empty=True,
     guidance=(
         "The phases are steps done one after the other. Read, look and compute freely in any "
-        "phase; every look is recorded. Only the tools that write another phase's outputs or "
-        "decisions are refused in a phase. You end each phase (propose_phase_change): its minimum "
+        "phase; every look is recorded. You end each phase (propose_phase_change): its minimum "
         "says only that you may leave, and the exit conditions still open there are carried to "
         "the handoff as limitations. Propose the move once more work there would no longer "
         "change the question, the gap, the rivals or the size you expect. This is the most open "
@@ -808,7 +806,8 @@ PLAN = replace(
         "question_analyse_data) to open directions as well as to check them, read in full the "
         "papers that could change a direction and note each once (question_note_paper), and let "
         "code keep the bookkeeping. With a data handoff, its whole package is the ground the "
-        "study stands on: read it to the last page before you word a question (dictionary, "
+        "study stands on: read it to the last page once, before you word a question, and later "
+        "only the part (question_read_data) or topic (read_input) you need (dictionary, "
         "profile, findings, patterns, subgroups, relations between columns, limits, the "
         "questions it left), go on from it with your own analysis, and open a question for each "
         "different thing it shows could be learnt (who, when, under what condition, through "
@@ -829,7 +828,10 @@ PLAN = replace(
         "A minimum condition you truly cannot meet may be left open with propose_phase_change and "
         "your reason for it (open_reasons): say what was tried and what is missing; the "
         "researcher decides, the handoff carries it, and an integrity condition is never left "
-        "open. Ask for approval on formal selection, changes to the approved purpose, and "
+        "open. The gap, the theory and the rivals are yours to settle: put them at their stop with "
+        "the option you take recommended; nobody waits, and the researcher reads them at the "
+        "handoff. Never ask what the brief, a document or an earlier answer already says. "
+        "Ask for approval on formal selection, changes to the approved purpose, and "
         "publication."
     ),
     phases=tuple(
@@ -909,18 +911,7 @@ def sensitive_of(record: StudyRecord) -> bool | None:
     if not said:
         return None
     last = said[-1]
-    return not last.known or not _says_no(last.choice)  # type: ignore[attr-defined]
-
-
-#: the first word of an answer that says no, in the languages the researcher writes in
-_NO = frozenset({"no", "không", "khong", "not", "none"})
-
-
-def _says_no(choice: str) -> bool:
-    """Whether an answer at the ``sensitive`` stop says no: "no", "No, it does not", "Không",
-    "Không có dữ liệu nhạy cảm". Anything else, or an empty answer, counts as yes."""
-    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
-    return bool(words) and words[0] in _NO
+    return not last.known or not says_no(last.choice)  # type: ignore[attr-defined]
 
 
 def critique_of(record: StudyRecord) -> Critique | None:
@@ -987,6 +978,7 @@ def review_basis(record: StudyRecord, *, include_stop: bool = False) -> str:
         "row_order",
         "timing",
         "attribute",
+        "values",
         review.LITERATURE_SCOPE,
     }
     framing_decisions = sorted(
@@ -1255,9 +1247,11 @@ def _context(
             documents=sorted(requested - available),
         )
     elif intake is None:
-        chosen = na("no Research Intake: the researcher chose no document to read first")
+        chosen = not_applicable(
+            "no Research Intake: the researcher chose no document to read first"
+        )
     elif not intake.documents:
-        chosen = na("the Research Intake names no document")
+        chosen = not_applicable("the Research Intake names no document")
     else:
         have = {i.get("provenance", {}).get("sha256") for i in documents}
         absent = [d for d in intake.documents if d not in have]
@@ -1271,9 +1265,9 @@ def _context(
     if context.get("pin_status") == "fail":
         pinned = failed(context.get("pin_reason") or "no verified data publication is pinned")
     elif selection and selection.get("mode") == "literature_only":
-        pinned = na("this Run uses its selected documents and permitted literature")
+        pinned = not_applicable("this Run uses its selected documents and permitted literature")
     elif not inputs:
-        pinned = na(
+        pinned = not_applicable(
             "no data Workspace is linked"
             if data is None or data.version is None
             else "no data input is pinned: the stage reads the project's one data Workspace as it "
@@ -1285,7 +1279,7 @@ def _context(
     else:
         pinned = passed(f"reads {', '.join(inputs)} as pinned", inputs=inputs)
     if not documents:
-        extracted = na("the project has no document")
+        extracted = not_applicable("the project has no document")
     else:
         silent = [i["id"] for i in documents if not i.get("size") and not i.get("reason")]
         extracted = check(not silent, f"{len(documents)} documents, each read or with why not",
@@ -1314,7 +1308,7 @@ def _context_row(
     else:
         goal = failed("nobody said yet what the answer is for")
     if data is None or data.version is None:
-        domain = na("no data version is read: the documents carry the context")
+        domain = not_applicable("no data version is read: the documents carry the context")
     elif data.domain_known:
         domain = passed("the data stage confirmed the domain")
     else:
@@ -1330,13 +1324,14 @@ def _context_row(
         checklist = (
             check(not unanswered, "all five items are answered",
                   f"{len(unanswered)} of five items unanswered", items=unanswered)
-            if sensitive else na("the study touches no sensitive data")
+            if sensitive else not_applicable("the study touches no sensitive data")
         )  # fmt: skip
     mapped = _context(record, data, context)
     work = []
     if goal.state == "fail":
-        work.append(_work("ask what the answer is for and what A and B would change",
-                          "ask_researcher (stop goal)"))  # fmt: skip
+        work.append(_work("record what the answer is for from what the person already wrote; ask "
+                          "only for what they did not say (what A and B would change)",
+                          "question_write_purpose, or ask_researcher (stop goal)"))  # fmt: skip
     if domain.state == "fail":
         work.append(
             _work("ask the researcher to confirm the domain", "ask_researcher (stop domain)")
@@ -1436,12 +1431,15 @@ def _question_row(record: StudyRecord, data: DataView | None, questions: list[Qu
                             questions=aimless),
         "grounded": check(not bare, "every question says what opened it",
                           "some questions do not say what opened them", questions=bare)
-        if found else na("the data handoff holds no lead (no data, or nothing its tests kept)"),
+        if found else not_applicable(
+            "the data handoff holds no lead (no data, or nothing its tests kept)"
+        ),
         "examined": examined,
         "framed": check(not unframed, "every comparative question names its population",
                         "some comparative questions name no population", questions=unframed)
-        if framed_qs else na("no comparison, association, prediction or effect question: no "
-                             "frame is forced"),
+        if framed_qs else not_applicable(
+            "no comparison, association, prediction or effect question: no frame is forced"
+        ),
         "typed": check(not untyped, "every question names the columns its type needs",
                        "some questions miss columns their type needs", questions=untyped),
         "done_when": check(not open_ended, "every question says when it is answered",
@@ -1507,11 +1505,11 @@ def _literature_row(record: StudyRecord) -> Row:
     protocol = review.protocol(record)
     intake = intake_of(record)
     unchecked = [c.id for c in kept if not c.quote_checked]
-    none_kept = na("no study is kept yet")
+    none_kept = not_applicable("no study is kept yet")
     if intake is None:
-        focal = na("no Research Intake: the researcher chose no paper to read first")
+        focal = not_applicable("no Research Intake: the researcher chose no paper to read first")
     elif not intake.papers:
-        focal = na("the Research Intake names no paper")
+        focal = not_applicable("the Research Intake names no paper")
     else:
         seen = {_norm(c.doi or "") for c in cards} | {_norm(c.title) for c in cards}
         lost = [p for p in intake.papers if _norm(p) not in seen]
@@ -1526,7 +1524,7 @@ def _literature_row(record: StudyRecord) -> Row:
             searches=unnamed,
         )
     elif cards:
-        scope = na("every card is a study a person read: nothing was searched")
+        scope = not_applicable("every card is a study a person read: nothing was searched")
     else:
         scope = unknown("no search is recorded yet")
     from_search = [c for c in cards if c.proposed_by.startswith("agent:")]
@@ -1543,7 +1541,7 @@ def _literature_row(record: StudyRecord) -> Row:
         )
     else:
         quotes = none_kept
-    assessment = na("this review has no staged assessment")
+    assessment = not_applicable("this review has no staged assessment")
     work = []
     coverage = (
         review_work.progress(record, limit=1)["coverage"] if protocol and protocol.staged else {}
@@ -1601,7 +1599,7 @@ def _literature_row(record: StudyRecord) -> Row:
     return Row(
         {"focal": focal,
          "scope": scope, "protocol": strategy,
-         "screened": na("the review records its assessed scope and limitations")
+         "screened": not_applicable("the review records its assessed scope and limitations")
          if not cards and scoped else check(
              bool(cards) and not left,
              f"{len(cards)} studies screened, each with its line and reason; every found paper "
@@ -1632,7 +1630,7 @@ def _synthesis_row(
     sketches = {q.id: framing.sketch(record, q.id) for q in causal}
     unsketched = [k for k, v in sketches.items() if v is None]
     theory = _stopped(decisions, THEORY)
-    none_kept = na("no study is kept yet")
+    none_kept = not_applicable("no study is kept yet")
     if kept:
         found = {
             "appraised": check(not unappraised, "every kept study is appraised and confirmed",
@@ -1667,7 +1665,7 @@ def _synthesis_row(
                              "some gaps do not say where they were searched", gaps=scopeless),
         }  # fmt: skip
     else:
-        no_gap = na("no gap is named yet")
+        no_gap = not_applicable("no gap is named yet")
         # a scope note says why no gap is claimed: it is the reason to leave this open on the
         # move card, for the researcher to accept, not a pass
         found |= {"gaps": failed("no gap is named yet; the review recorded its scope instead")
@@ -1682,13 +1680,13 @@ def _synthesis_row(
         "question_chosen": failed("no main question is chosen yet") if main is None
         else check(bool(main.done_when.strip()), "the main question is chosen",
                    "the main question does not say when it is answered", questions=[main.id]),
-        "gap_chosen": check(gap_chosen, "the researcher chose the gap",
+        "gap_chosen": check(gap_chosen, "the gap is chosen",
                             "no gap is chosen yet"),
-        "theory": check(theory, "the researcher chose a theory", "no theory is chosen yet")
-        if applies else na("no question needs a hypothesis"),
+        "theory": check(theory, "a theory is chosen", "no theory is chosen yet")
+        if applies else not_applicable("no question needs a hypothesis"),
         "related": check(not unsketched, "every effect question has its causal graph",
                          "some effect questions have no causal graph", questions=unsketched)
-        if causal else na("no effect question"),
+        if causal else not_applicable("no effect question"),
     }  # fmt: skip
     work = []
     if coverage.get("needs_comparison"):
@@ -1789,6 +1787,7 @@ def _hypothesis_row(
     threatened = [q for q in questions if q.family in THREATENED]
     unthreatened = [q.id for q in threatened if not (q.threats or q.rivals)]
     reviewed = _stopped(decisions, RIVALS)
+    by_person = any(d.stop == RIVALS and d.known for d in decisions)
     known = {q.id for q in questions}
     orphan = [h.id for h in hypotheses if h.question not in known]
     # a question whose type takes hypotheses holds one, or the researcher agreed on a card to
@@ -1804,10 +1803,11 @@ def _hypothesis_row(
         if questions else unknown("no question is proposed yet"),
         "threats": check(not unthreatened, "every question at risk names its threats",
                          "some questions name no threat", questions=unthreatened)
-        if threatened else na("no association, comparison or effect question"),
-        "reviewed": check(reviewed, "a person reviewed the rivals and the graph",
+        if threatened else not_applicable("no association, comparison or effect question"),
+        "reviewed": check(reviewed, "a person reviewed the rivals and the graph" if by_person
+                          else "the assistant settled the rivals; no person reviewed them",
                           "nobody reviewed the rivals yet")
-        if threatened else na("no association, comparison or effect question"),
+        if threatened else not_applicable("no association, comparison or effect question"),
     }  # fmt: skip
     if hypotheses:
         scope = getattr(record, "question_intake", None) or {}
@@ -1834,7 +1834,7 @@ def _hypothesis_row(
         ]
         # the researcher left the size to the design stage; where they do not know, the assistant
         # sets it from its pilot, the literature or what is at stake, and says why
-        asked = {d.subject for d in decisions if d.stop == SESOI and d.known}
+        asked = {d.subject for d in decisions if d.stop == SESOI and (d.known or d.size)}
         unsized = {d.subject for d in decisions if d.stop == SESOI} - asked
         sizeless = [
             h.id
@@ -1849,7 +1849,10 @@ def _hypothesis_row(
             for h in hypotheses
             if h.form not in FORMS
             or not h.refuted_if.strip()
-            or (h.form == "equivalence" and h.sesoi is None)
+            or (
+                h.sesoi is None
+                and (h.form == "equivalence" or rules.direction_of(h) in ("< size", "> -size"))
+            )
         ]
         found |= {
             "grounded": check(not groundless, "every hypothesis rests on a kept, checked study "
@@ -1860,7 +1863,9 @@ def _hypothesis_row(
                                "some hypotheses state no mechanism", hypotheses=chainless),
             "measured": check(not unmeasured, "every hypothesis names its columns",
                               "some hypotheses name no column", hypotheses=unmeasured)
-            if not measurement_planned else na("the brief proposes future measurements"),
+            if not measurement_planned else not_applicable(
+                "the brief proposes future measurements"
+            ),
             "look": check(not mislabelled, "every hypothesis is labelled as the look ledger "
                           "records", "some hypotheses are labelled against the look ledger",
                           hypotheses=mislabelled),
@@ -1886,7 +1891,7 @@ def _hypothesis_row(
         found |= dict.fromkeys(
             ("grounded", "mechanism", "measured", "look", "within_ceiling", "prediction",
              "falsifiable", "magnitude", "testable", "tested"),
-            na("no hypothesis is stated"),
+            not_applicable("no hypothesis is stated"),
         )  # fmt: skip
     found["challenged"], challenge_work = _challenged(record, questions)
     work = []
@@ -1897,7 +1902,7 @@ def _hypothesis_row(
         work.append(_work("name the threats and the rivals", "question_name_threats",
                           unthreatened))  # fmt: skip
     if threatened and not reviewed:
-        work.append(_work("ask the researcher to review the rivals and the graph",
+        work.append(_work("settle the rivals and the graph",
                           "ask_researcher (stop rivals)"))  # fmt: skip
     # a question that may hold hypotheses but holds none yet: its strongest exploratory candidate
     # is grown into one, labelled for what it lacks, rather than the phase passing empty-handed
@@ -1907,9 +1912,22 @@ def _hypothesis_row(
     if ungrown and not unsettled:
         work.append(_work("grow the strongest exploratory candidate into a hypothesis",
                           "question_propose_hypothesis (candidate_id)", ungrown))  # fmt: skip
+    alone = [q.id for q in questions if (mine := [h for h in hypotheses if h.question == q.id])
+             and not any(h.rival for h in mine)
+             and hypothesis_candidates.ungrown(record, q.id)]  # fmt: skip
+    if alone:
+        work.append(_work("weigh the ideas left out of the hypotheses: grow each one that predicts "
+                          "something else on these rows into a rival, and say in one line of the "
+                          "rivals why each other is not", "question_propose_hypothesis "
+                          "(candidate_id, rival), question_name_threats", alone))  # fmt: skip
     if sizeless := _scope_of(found["magnitude"]):
-        work.append(_work("the researcher does not know the size that matters: set it yourself "
-                          "from your pilot, the literature or what is at stake, and say why in "
+        agreed = [d for d in decisions if d.stop == SESOI and (d.known or d.size)]
+        work.append(_work("give it the size already agreed for the study, or the size of a side "
+                          "comparison you set from it: it is asked once",
+                          "question_propose_hypothesis (sesoi_json, replaces)",
+                          sorted(sizeless)) if agreed else
+                    _work("the researcher does not know the size that matters: set it yourself "
+                          "from the literature or what is at stake, and say why in "
                           "its source", "question_propose_hypothesis (sesoi_json, replaces)",
                           sorted(sizeless)) if unsized else
                     _work("ask the researcher what size of effect would change their decision, "
@@ -1929,7 +1947,7 @@ def _hypothesis_row(
             and not any(r.reads_outcome for r in record.items(Run))):  # fmt: skip
         work.insert(0, _work("pilot on the exploration rows the quantity the question compares, "
                              "its size and uncertainty, before fixing the hypotheses: their "
-                             "grounds and the sizes offered for the sesoi come from it",
+                             "grounds come from it",
                              "question_run_code"))  # fmt: skip
     work.extend(challenge_work)
     return Row(
@@ -1962,7 +1980,7 @@ def _challenged(record: StudyRecord, questions: list[Question]) -> tuple[Criteri
             _work("ask for the independent challenge of the question and its hypotheses",
                   "question_request_challenge")]  # fmt: skip
     if found.state == "not_independent":
-        return na(f"no independent reviewer: {found.reason}"), []
+        return not_applicable(f"no independent reviewer: {found.reason}"), []
     if found.state == "failed":
         return check(False, "", f"the challenge did not complete: {found.reason}"), [
             _work("ask for the challenge again", "question_request_challenge")
@@ -2039,7 +2057,7 @@ def _critique_row(
         critiqued = passed(f"the critique ran on {found.model or 'another model'}")
     answers = {} if found is None else resolutions(record, found)
     if critique == "not_independent":
-        resolved = na("no independent critique ran: there is no objection to answer")
+        resolved = not_applicable("no independent critique ran: there is no objection to answer")
     elif found is None or found.state != "done":
         resolved = unknown("no independent critique of the current version to answer yet")
     else:
@@ -2075,7 +2093,7 @@ def _critique_row(
     if sensitive is None:
         looked_again = unknown("whether the study touches sensitive data is not said yet")
     elif not sensitive:
-        looked_again = na("the study touches no sensitive data")
+        looked_again = not_applicable("the study touches no sensitive data")
     else:
         looked_again = check(ethics.reviewed(record), "the checklist was looked at again",
                              "the checklist is not looked at again")  # fmt: skip
@@ -2117,7 +2135,9 @@ def _critique_row(
         {
             "critique": critiqued,
             "resolved": resolved,
-            "feasible": na("this Run can finish as a brief; feasibility needs a data version")
+            "feasible": not_applicable(
+                "this Run can finish as a brief; feasibility needs a data version"
+            )
             if questions and not has_data else check(not infeasible and not untyped and not above,
                               "every question can be answered on the data",
                               "some questions cannot be answered on the data yet",

@@ -114,8 +114,13 @@ async def test_the_tutor_is_asked_only_from_the_ask_and_only_where_a_kind_offers
         )
         assert refused.status_code == 409
         assert refused.json()["error"]["code"] == "USE_WORKSPACE_ASK"
-        design = await workspace(client, s, kind="design", name="ED")
-        explore = await workspace(client, s, kind="explore", name="EX")
+        made = await client.post(
+            f"{s.base}/{ws['id']}/sessions", json={"role": "tutor"}, headers=s.headers
+        )
+        assert made.status_code == 409
+        assert made.json()["error"]["code"] == "USE_WORKSPACE_ASK"
+        design = await workspace(client, s, kind="design", name="Design")
+        explore = await workspace(client, s, kind="explore", name="Explore")
         assert (await ask(client, s, design["id"])).json()["error"]["code"] == "USE_DESIGN_ASK"
         assert (await ask(client, s, explore["id"])).json()["error"]["code"] == "NO_TUTOR"
 
@@ -154,31 +159,9 @@ async def test_an_unfinished_turn_goes_on_only_in_its_own_session(harness: Harne
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"], text="go on")
 
-    tutor_input, work_input = (str(c.input) for c in s.model.calls)
+    tutor_input, work_input = (str(c.input) for c in s.model.calls[:2])
     assert "The turn before" not in tutor_input  # the agent at work's turn is not the tutor's
     assert "clean it" in work_input and "explain" not in work_input
-
-
-async def test_the_tutor_sees_the_call_the_agent_at_work_waits_on(harness: Harness):
-    async with harness.client() as client:
-        s = await study(
-            harness,
-            client,
-            steps=[
-                [function_call("drop_rows", {"dataset": "d1", "rule": "age<0"}, call_id="c1")],
-                [assistant_message("It asks to drop the 3 rows with a negative age.")],
-            ],
-        )
-        ws = await workspace(client, s)
-        sess = await agent_session(client, s, ws["id"])
-        await turn(harness, client, s, ws["id"], sess["id"])
-        made = await ask(client, s, ws["id"], text="What does it want me to approve?")
-        assert made.status_code == 202, made.text
-        await settle(harness)
-
-    asked = str(s.model.calls[-1].input)
-    assert "waits for the researcher on" in asked and "age<0" in asked
-    assert s.ran == []  # asking the tutor approves nothing
 
 
 async def test_a_question_while_the_tutor_answers_is_refused(harness: Harness):
@@ -238,18 +221,9 @@ async def test_the_tutor_sees_only_the_calls_not_decided_yet(harness: Harness):
         await settle(harness)
 
     asked = str(s.model.calls[-1].input)
+    assert "waits for the researcher on" in asked
     assert "income<0" in asked and "age<0" not in asked
-
-
-async def test_a_tutor_session_is_made_only_through_ask(harness: Harness):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = await workspace(client, s)
-        made = await client.post(
-            f"{s.base}/{ws['id']}/sessions", json={"role": "tutor"}, headers=s.headers
-        )
-        assert made.status_code == 409
-        assert made.json()["error"]["code"] == "USE_WORKSPACE_ASK"
+    assert s.ran == ["drop:age<0"]  # asking the tutor approves nothing
 
 
 async def test_a_waiting_tutor_neither_holds_the_run_nor_counts_in_its_metrics(harness: Harness):

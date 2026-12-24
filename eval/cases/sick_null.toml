@@ -1,0 +1,39 @@
+table = "sick"
+file = "thyroid.csv"
+about = "A rare outcome (about 6 in 100), and values that are missing because nobody ordered the test; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file"
+brief = """
+I work in a laboratory that tests the thyroid. Each row is one person whose blood we tested; ? means
+that a value was not measured, and the columns ending in _measured say whether it was. Column Class is
+what the doctor concluded: sick or negative.
+For each person a draw decided whether the blood was taken in the morning or in the afternoon, noted in the
+column {planted}. I want to know whether the morning changes the share of people called sick. A
+difference under 3 percentage points in that share would not make us change our hours.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed.
+"""
+
+[outcome]
+column = "Class"
+kind = "binary"
+positive = "sick"
+negative = "negative"
+
+[planted]
+names = ["blood_taken", "time_of_day", "draw_slot"]
+levels = ["morning", "afternoon"]
+effect = 0.0
+says = "when the blood was taken, drawn at random (categorical: morning, afternoon)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.03
+unit = "share of people called sick (0.03 = 3 percentage points)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

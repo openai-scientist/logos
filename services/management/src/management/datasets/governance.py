@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.authority.models import ApprovalRequest
 from management.authority.service import approved
+from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.datasets.models import (
     CLASSIFICATIONS,
@@ -56,10 +57,6 @@ async def classification(
     return DEFAULT_LEVEL, pending
 
 
-def _aware(moment: datetime) -> datetime:
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
-
-
 async def grant_state(db: AsyncSession, grant: DataUseGrant) -> str:
     if grant.revoked_at is not None:
         return "revoked"
@@ -71,7 +68,7 @@ async def grant_state(db: AsyncSession, grant: DataUseGrant) -> str:
             return "requested"
         # Approved without a receipt that proves it: not in force, and said so.
         return "unverified" if request.state == "approved" else request.state
-    return "expired" if _aware(grant.expires_at) <= datetime.now(UTC) else "active"
+    return "expired" if as_utc(grant.expires_at) <= datetime.now(UTC) else "active"
 
 
 async def may_use(db: AsyncSession, project_id: UUID, dataset_id: UUID) -> bool:
@@ -111,19 +108,7 @@ async def ensure_data_use(db: AsyncSession, project_id: UUID, dataset_id: UUID) 
         403,
         "DATA_USE_DENIED",
         f"This dataset is {level}: a run may use it only under an approved data-use grant.",
-        reason="M04.NO_ACTIVE_GRANT",
-    )
-
-
-async def ensure_versions_allowed(db: AsyncSession, project_id: UUID, version_ids) -> None:
-    """403 DATA_USE_DENIED when any dataset behind these versions may not be used now."""
-    if await versions_allowed(db, project_id, version_ids):
-        return
-    raise APIError(
-        403,
-        "DATA_USE_DENIED",
-        "The data behind these results may no longer be used: its data-use grant is not in force.",
-        reason="M04.NO_ACTIVE_GRANT",
+        reason="NO_ACTIVE_GRANT",
     )
 
 

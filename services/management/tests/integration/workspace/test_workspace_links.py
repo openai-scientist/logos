@@ -1,5 +1,5 @@
 """Links between the Workspaces of a Study: pinned inputs, external sources, stale marks,
-requests back up the chain, the shared life of objects, and a Workspace used on its own."""
+requests back up the chain, and the shared life of objects."""
 
 import pytest
 from agents.testing import assistant_message, function_call
@@ -12,7 +12,6 @@ from tests.integration.workspace.helpers import (
     agent_session,
     make_object,
     records,
-    settle,
     study,
     turn,
     workspace,
@@ -95,7 +94,7 @@ async def test_an_external_input_labels_everything_built_on_it(harness: Harness)
         b = await workspace(client, s, name="B")
         pinned = await client.post(
             f"{s.base}/{b['id']}/inputs",
-            json={"external": {"source": "https://example.org/data.csv", "title": "Bộ ngoài"}},
+            json={"external": {"source": "https://example.org/data.csv", "title": "Outside table"}},
             headers=s.headers,
         )
         assert pinned.status_code == 201, pinned.text
@@ -134,8 +133,8 @@ async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness
             f"{s.base}/{b['id']}/requests",
             json={
                 "target_workspace_id": a["id"],
-                "kind": "xin_du_lieu",
-                "message": "Cần thêm cột tuổi",
+                "kind": "data_request",
+                "message": "The age column is needed",
             },
             headers=s.headers,
         )
@@ -153,7 +152,7 @@ async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness
     rows_a = await records(harness, a["id"])
     proposed = [r for r in rows_a if r.kind == "object.proposed"]
     assert [(r.object_kind, r.refs) for r in proposed] == [
-        ("xin_du_lieu", [{"kind": "workspace", "id": b["id"], "version": None}])
+        ("data_request", [{"kind": "workspace", "id": b["id"], "version": None}])
     ]
     assert proposed[0].payload["data"]["preview"]["available"] is False
     status = "approved" if approve else "rejected"
@@ -161,34 +160,9 @@ async def test_a_request_back_goes_through_its_life_in_the_target_stream(harness
     rows_b = [r.kind for r in await records(harness, b["id"])]
     assert rows_b[-2:] == ["request.sent", "request.decided"]
     assert [(r["kind"], r["to_workspace_id"]) for r in open_graph["requests"]] == [
-        ("xin_du_lieu", a["id"])
+        ("data_request", a["id"])
     ]
     assert closed_graph["requests"] == []
-
-
-async def test_a_registered_preview_comes_with_the_request(harness: Harness, monkeypatch):
-    monkeypatch.setitem(
-        objects.IMPACT_PREVIEWS,
-        ("data", "doi_pham_vi"),
-        lambda target, body: {"available": True, "rows_affected": 12},
-    )
-    async with harness.client() as client:
-        s = await study(harness, client)
-        a = await workspace(client, s, name="A")
-        b = await workspace(client, s, kind="question", name="B")
-        sent = await client.post(
-            f"{s.base}/{b['id']}/requests",
-            json={
-                "target_workspace_id": a["id"],
-                "kind": "doi_pham_vi",
-                "message": "Bỏ nhóm trẻ em",
-            },
-            headers=s.headers,
-        )
-    assert sent.json()["data"]["payload"]["data"]["preview"] == {
-        "available": True,
-        "rows_affected": 12,
-    }
 
 
 async def test_nothing_overwrites_an_approved_or_committed_object(harness: Harness):
@@ -222,49 +196,3 @@ async def test_nothing_overwrites_an_approved_or_committed_object(harness: Harne
                 await attempt
             assert refused.value.code == "LIFECYCLE_REFUSED"
         assert await objects.status_of(db, study_id, made["id"], 1) == "committed"
-
-
-async def test_a_study_with_one_workspace_and_no_input_does_everything(harness: Harness):
-    async with harness.client() as client:
-        s = await study(
-            harness,
-            client,
-            steps=[
-                [function_call("drop_rows", {"dataset": "d", "rule": "x"}, call_id="c1")],
-                [assistant_message("ok")],
-                [function_call("slow", {"group": "a"}, call_id="s1")],
-                [assistant_message("never")],
-            ],
-        )
-        only = await workspace(client, s, name="Only")
-        listed = (await client.get(s.base, headers=s.headers)).json()["data"]
-        assert [w["id"] for w in listed] == [only["id"]]
-        graph = (await client.get(f"{s.base}/graph", headers=s.headers)).json()["data"]
-        assert (len(graph["workspaces"]), graph["inputs"], graph["requests"]) == (1, [], [])
-        sess = await agent_session(client, s, only["id"])
-        await turn(harness, client, s, only["id"], sess["id"])
-        decided = await client.post(
-            f"{s.base}/{only['id']}/sessions/{sess['id']}/approvals",
-            json={"decisions": [{"call_id": "c1", "approve": True}]},
-            headers=s.headers,
-        )
-        assert decided.status_code == 202
-        await settle(harness)
-        sent = await client.post(
-            f"{s.base}/{only['id']}/sessions/{sess['id']}/turns",
-            json={"text": "slow"},
-            headers=s.headers,
-        )
-        assert sent.status_code == 202
-        await s.gate["started"].wait()
-        s.gate["release"].set()
-        cancel = await client.post(
-            f"{s.base}/{only['id']}/sessions/{sess['id']}/cancel", headers=s.headers
-        )
-        await settle(harness)
-
-    assert cancel.status_code in (200, 409)  # 409 when the turn ended before the cancel
-    statuses = [r.payload["status"] for r in await records(harness, only["id"])
-                if r.kind == "turn.finished"]  # fmt: skip
-    assert statuses[:2] == ["waiting_approval", "done"]
-    assert statuses[2] in ("cancelled", "done")

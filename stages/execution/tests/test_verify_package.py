@@ -3,6 +3,8 @@ tests behind a rule, the same adjustments and the same conclusions."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 from pathlib import Path
 
@@ -52,3 +54,25 @@ def test_the_check_imports_nothing_of_logos():
     assert "logos" not in "".join(
         line for line in text.splitlines() if line.startswith(("import ", "from "))
     )
+
+
+def _code_step(code: str | None, digest: str) -> dict:
+    params = {"code_sha256": digest} | ({} if code is None else {"code": code})
+    return {"step": 1, "kind": "code", "params": params}
+
+
+def test_the_check_reads_each_cleaning_step_written_as_code_against_its_hash(tmp_path):
+    code = "def step(df):\n    return df\n"
+    digest = hashlib.sha256(code.encode()).hexdigest()
+    (tmp_path / "SHA256SUMS").write_text("", "utf-8")
+    (tmp_path / "readings.json").write_text("[]", "utf-8")
+    found = {}
+    for case, step in {"kept": _code_step(code, digest), "changed": _code_step(code + "#", digest),
+                       "left_out": _code_step(None, digest)}.items():  # fmt: skip
+        contents_json = {"data": {"cleaning": [step]}}
+        (tmp_path / "contents.json").write_text(json.dumps(contents_json), "utf-8")
+        found[case] = verify_package.check(tmp_path)
+    assert found["kept"] == (["match         cleaning step 1 (code): the text has its code_sha256"],
+                             True)  # fmt: skip
+    assert found["changed"][1] is False
+    assert found["left_out"][1] is True and "not rechecked" in found["left_out"][0][0]

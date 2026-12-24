@@ -55,34 +55,45 @@ async def _sealed_setup(harness: Harness, client):
     """A data Workspace that sealed a fifth of the clinic rows and published, an Explore
     Workspace pinning the version, and a question Workspace."""
     s = await study(harness, client)
-    data = await workspace(client, s)
-    base = f"{s.base}/{data['id']}/data"
-    up = await upload_dataset(
-        client, s.session, s.project["id"], content=clinic_csv(), filename="clinic.csv"
+
+    async def build():
+        data = await workspace(client, s)
+        base = f"{s.base}/{data['id']}/data"
+        up = await upload_dataset(
+            client, s.session, s.project["id"], content=clinic_csv(), filename="clinic.csv"
+        )
+        assert up.status_code == 201, up.text
+        version_id = await intake_of(client, s, up.json()["data"])
+        await open_data(client, s, data, version_id, outcome="no_show", purpose="explore")
+        checks = await client.post(
+            f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
+        )
+        await _job(harness, client, base, checks)
+        sealed = await client.post(
+            f"{base}/seal", json={"method": "random", "fraction": 0.2}, headers=s.headers
+        )
+        assert (await _job(harness, client, base, sealed))["seal"][
+            "confirmation_rows"
+        ] == CONFIRMATION
+        await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
+        await verify(harness, client, s, base)
+        published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
+        assert published.status_code == 201, published.text
+        (handoff,) = [
+            r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"
+        ]
+        explore = await workspace(client, s, kind="explore", name="Explore")
+        pinned = await _pin(client, s, explore, handoff.object_id)
+        question = await workspace(client, s, kind="question", name="Hypothesis")
+        return explore, pinned, question, published.json()["data"]
+
+    explore, pinned, question, version = await harness.remembered(
+        client, ("sealed_explore",), build
     )
-    assert up.status_code == 201, up.text
-    version_id = await intake_of(client, s, up.json()["data"])
-    await open_data(client, s, data, version_id, outcome="no_show", purpose="explore")
-    checks = await client.post(
-        f"{base}/checks", json={"dataset_version_id": version_id}, headers=s.headers
-    )
-    await _job(harness, client, base, checks)
-    sealed = await client.post(
-        f"{base}/seal", json={"method": "random", "fraction": 0.2}, headers=s.headers
-    )
-    assert (await _job(harness, client, base, sealed))["seal"]["confirmation_rows"] == CONFIRMATION
-    await jobs_of(harness.app.state).run(harness.app.state, UUID(data["id"]), _meanings, AGENT)
-    await verify(harness, client, s, base)
-    published = await client.post(f"{base}/revisions/1/publish", headers=s.headers)
-    assert published.status_code == 201, published.text
-    (handoff,) = [r for r in await records(harness, data["id"]) if r.object_kind == "data.handoff"]
-    explore = await workspace(client, s, kind="explore", name="Explore")
-    pinned = await _pin(client, s, explore, handoff.object_id)
-    question = await workspace(client, s, kind="question", name="Hypothesis")
     sandbox = LocalSandbox()
     harness.app.state.workspace_sandbox = lambda: (sandbox, None)
     harness.app.state.settings.explorer_url = EXPLORER
-    return s, explore, pinned, question, published.json()["data"]
+    return s, explore, pinned, question, version
 
 
 def _rows_sent(sent: dict) -> int:

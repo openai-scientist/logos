@@ -1,4 +1,4 @@
-"""Inputs of the two examples of the ED specification: Bank Marketing (a method comparison on
+"""Inputs of two example designs: Bank Marketing (a method comparison on
 data in time order with a sealed tail) and students' work and GPA (a comparison of groups with
 adjustment, no seal)."""
 
@@ -74,7 +74,7 @@ def bank_decisions(**changes: Any) -> Decisions:
         primary_metric="average_precision",
         sesoi=0.01,
         arms=["imbalance:class_weight", "imbalance:smote"],
-        # steps 3 and 5 of ed-1.2: what was known before, where the margin comes from
+        # the rows and rule steps: what was known before, where the margin comes from
         known_before="Only the column list and the class counts; no relation to the outcome.",
         sesoi_basis="practical",
         sesoi_source="The fraud team acts on a gain of one point of average precision.",

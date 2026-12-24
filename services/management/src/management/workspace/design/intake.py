@@ -1,4 +1,4 @@
-"""Verify an accepted Workspace link and adapt its research snapshot to ED input."""
+"""Verify an accepted Workspace link and adapt its research snapshot to design input."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -47,6 +47,7 @@ async def build_input(
     if len(approved) != 1:
         raise APIError(409, "HANDOFF_UNAVAILABLE", "Select one approved handoff hash")
     snapshot, item = approved[0]
+    fields = await _with_pinned_data(db, workspace, snapshot, fields)
     try:
         result = design_input.build(
             snapshot, fields, at=datetime.fromisoformat(transfer["response"]["at"])
@@ -93,6 +94,54 @@ async def build_input(
     )
 
 
+#: the data fields the platform fills from its own records, never from who writes the input
+PLATFORM_DATA = ("workspace_id", "clean_version_id", "sha256", "rows")
+#: what a snapshot's data says once Data published a corrected version in its place
+REPLACED = (
+    "Data published a corrected version since: a plan made here reads the corrected one by itself, "
+    "with the same question and size. Nobody attaches it or approves it again."
+)
+
+
+async def pinned_data(
+    db: AsyncSession, workspace: Workspace, snapshot: Handed
+) -> dict[str, Any] | None:
+    """The data version the snapshot was built on, read from the platform's records: the data
+    handoff the snapshot pins and the publication it names, with its ``status`` (``active``
+    until Data publishes another in its place). None when the snapshot pins none."""
+    binding = snapshot.data_handoff
+    if binding is None:
+        return None
+    row = await objects.creation(db, workspace.project_id, binding.object_id, binding.version)
+    published_id = row.payload["data"].get("dataset_version_id") if row is not None else None
+    if row is None or row.object_kind != "data.handoff" or not published_id:
+        return None
+    version = await db.get(DatasetVersion, UUID(published_id))
+    if version is None:
+        return None
+    return {
+        "workspace_id": binding.workspace_id,
+        "clean_version_id": published_id,
+        "sha256": version.sha256,
+        "rows": version.row_count,
+        "columns": list(version.column_names),
+        "status": version.status,
+    }
+
+
+async def _with_pinned_data(
+    db: AsyncSession, workspace: Workspace, snapshot: Handed, fields: dict[str, Any]
+) -> dict[str, Any]:
+    """``fields`` with the data version, hash and rows of the snapshot's data handoff where they
+    are left out: the platform fills them, so nobody types an id. A value given is kept and
+    checked against the records like the rest."""
+    pinned = await pinned_data(db, workspace, snapshot)
+    given = fields.get("data", {})
+    if pinned is None or not isinstance(given, dict):
+        return fields
+    return {**fields, "data": {**{key: pinned[key] for key in PLATFORM_DATA}, **given}}
+
+
 async def _verified_data(
     db: AsyncSession, workspace: Workspace, snapshot: Handed, data: dict[str, Any]
 ) -> StudyRecord:
@@ -113,17 +162,25 @@ async def _verified_data(
         raise APIError(409, "PRODUCT_INTEGRITY", "The pinned data handoff hash changed")
     published_id = row.payload["data"].get("dataset_version_id")
     if data["workspace_id"] != binding.workspace_id or data["clean_version_id"] != published_id:
-        raise APIError(409, "INPUT_DATA_MISMATCH", "Use the data version pinned by the snapshot")
+        raise APIError(
+            409, "INPUT_DATA_MISMATCH",
+            "Use the data version pinned by the snapshot: leave data.workspace_id and "
+            "data.clean_version_id out and the platform fills them",
+        )  # fmt: skip
     version = await db.get(DatasetVersion, UUID(published_id))
     if (
         version is None
         or version.kind != "published"
-        or version.status != "active"
+        or version.status == "withdrawn"
         or version.sha256 != data["sha256"]
         or version.row_count != data["rows"]
         or (manifest is not None and manifest["result"].get("dataset_sha256") != version.sha256)
     ):
-        raise APIError(409, "INPUT_DATA_MISMATCH", "Input does not match the active publication")
+        raise APIError(
+            409, "INPUT_DATA_MISMATCH",
+            "Input does not match the publication: leave data.sha256 and data.rows out "
+            "and the platform fills them",
+        )  # fmt: skip
     if {column["name"] for column in data["dictionary"]} - set(version.column_names):
         raise APIError(409, "INPUT_DATA_MISMATCH", "The dictionary names unpublished columns")
     await ensure_publication_use(db, workspace.project_id, version)

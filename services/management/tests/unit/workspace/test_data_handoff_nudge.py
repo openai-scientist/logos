@@ -16,26 +16,33 @@ class _Jobs:
         return []  # nothing proposed and left undecided
 
 
-@pytest.mark.parametrize(("published", "told"), [(False, agent.HANDOFF_ON), (True, None)])
-async def test_an_unpublished_handoff_in_auto_mode_tells_the_agent_to_go_on(
-    monkeypatch, published, told
+@pytest.mark.parametrize(
+    ("phase", "published", "reported", "told"),
+    [
+        ("handoff", False, False, agent.HANDOFF_ON),
+        ("handoff", True, False, agent.REPORT_ON),
+        ("handoff", True, True, None),
+        ("intake", False, False, agent.GO_ON.format(phase="intake")),
+        # the researcher published by hand: after a request was answered, a live agent was sent
+        # through every phase again and asked to hand on the same version (bench run c3e1)
+        ("intake", True, False, None),
+    ],
+)
+async def test_an_unpublished_handoff_tells_the_agent_to_go_on(
+    monkeypatch, phase, published, reported, told
 ):
-    async def is_published(*_args):
+    async def is_published(*_args, **_kwargs):
         return published
 
     monkeypatch.setattr(agent, "jobs_of", lambda _state: _Jobs())
+
+    async def is_reported(*_args):
+        return reported
+
     monkeypatch.setattr(agent, "_published", is_published)
+    monkeypatch.setattr(agent, "_reported", is_reported)
     actor = agent.Actor("agent", uuid4(), "assistant:test")
     hanging = agent.hanging_of(
-        SimpleNamespace(), uuid4(), actor, "auto", lambda: SimpleNamespace(key="handoff")
+        SimpleNamespace(), uuid4(), actor, lambda: SimpleNamespace(key=phase)
     )
     assert await hanging() == told
-
-
-async def test_together_mode_leaves_the_end_of_the_turn_to_the_researcher(monkeypatch):
-    monkeypatch.setattr(agent, "jobs_of", lambda _state: _Jobs())
-    actor = agent.Actor("agent", uuid4(), "assistant:test")
-    hanging = agent.hanging_of(
-        SimpleNamespace(), uuid4(), actor, "together", lambda: SimpleNamespace(key="handoff")
-    )
-    assert await hanging() is None

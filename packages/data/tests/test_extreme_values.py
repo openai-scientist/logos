@@ -34,11 +34,21 @@ def test_a_coded_scale_is_never_lopsided_and_a_continuous_skewed_column_is():
     assert found["skewed"]["lopsided"]
 
 
+def test_a_few_values_across_a_gap_are_told_and_a_long_tail_is_not():
+    rng = np.random.default_rng(4)
+    x = rng.uniform(20, 60, N)
+    x[:6] = 104  # nearer than ten robust spreads
+    tail = np.sort(rng.lognormal(3, 0.6, N))
+    found = {i["column"]: i for i in _found(pd.DataFrame({"age": x, "income": tail}))}
+    assert (found["age"]["n_apart"], found["age"]["n_beyond"]) == (6, 0)
+    assert not found.get("income", {}).get("n_apart")
+
+
 def test_no_row_value_leaves_in_the_answer():
     x = _normal()
     x[:8] = np.linspace(4000, 6000, 8)
     (item,) = _found(pd.DataFrame({"age": x}))
-    assert set(item) == {"column", "n_beyond", "skew", "negative", "lopsided"}
+    assert set(item) == {"column", "n_beyond", "n_apart", "skew", "negative", "lopsided"}
 
 
 def test_a_tail_of_real_values_that_goes_on_to_the_rest_is_no_other_unit():

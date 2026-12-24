@@ -9,7 +9,6 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from logos_contract.language import DEFAULT_LANGUAGE, Language
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from management.core.roles import GrantableRole
@@ -28,8 +27,6 @@ class _Section(BaseModel):
 
 class GeneralSettings(_Section):
     timezone: str = Field(default="Asia/Ho_Chi_Minh", max_length=64)
-    #: The language the researcher reads; every engine of a run speaks it (``logos_contract``).
-    language: Language = DEFAULT_LANGUAGE
 
     @field_validator("timezone")
     @classmethod
@@ -56,14 +53,8 @@ class AccessSettings(_Section):
     ] = []
 
 
-class RunsSettings(_Section):
-    token_budget: int = Field(30_000_000, strict=True, gt=0, le=60_000_000)
-    # the run budget is the ceiling of a run; a stage time limit is the researcher's own choice
-    stage_limit: Literal["30", "60", "120", "none"] = "none"
-
-
 class ReviewSettings(_Section):
-    #: A Design Workspace locks a plan only after its critique ran on another model.
+    #: A design is locked only after an independent review by the critique on another model.
     before_lock: bool = False
 
 
@@ -109,7 +100,6 @@ class NotificationSettings(_Section):
 SECTIONS: dict[str, type[_Section]] = {
     "general": GeneralSettings,
     "access": AccessSettings,
-    "runs": RunsSettings,
     "review": ReviewSettings,
     "data": DataSettings,
     "spending": SpendingSettings,
@@ -119,7 +109,6 @@ SECTIONS: dict[str, type[_Section]] = {
 SettingsSection = Literal[
     "general",
     "access",
-    "runs",
     "review",
     "data",
     "spending",

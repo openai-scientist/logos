@@ -1,0 +1,40 @@
+table = "wine_quality"
+file = "tastings.csv"
+about = "An outcome of three classes, the study names the class it asks about; a randomly assigned column with no effect."
+confirmation = "the last fifth of the rows, in the order of the file: all white wines, tasted after the rest"
+brief = """
+I buy wine for a chain of shops. Each row is one wine sample, red or white (column wine_type), with
+its laboratory measures and the grade our panel gave it. The panel scores 0 to 10; we keep the
+score as three grades in column quality: low (3 to 5), middle (6) or high (7 to 9). The file lists
+the red wines first, then the white. Each bottle was decanted or not before the tasting, drawn at
+random and noted in the column {planted}. I want to know whether decanting makes a high grade
+more frequent. Less than 3 percentage points in the share of samples graded high would not change
+our tastings.
+I want the answer confirmed on rows nobody has looked at: keep the last fifth of the rows aside,
+unseen, until the plan is fixed. Those rows are all white wines, tasted after the rest.
+"""
+
+[outcome]
+column = "quality"
+kind = "classes"
+classes = { low = ["3", "4", "5"], middle = ["6"], high = ["7", "8", "9"] }
+raised = "high"
+
+[planted]
+names = ["decanted", "decanting", "opened_early"]
+levels = ["yes", "no"]
+effect = 0.0
+says = "whether the bottle was decanted before the tasting, drawn at random (categorical: yes, no)"
+
+[seal]                # as the platform seals: the rows kept for confirmation
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.03
+unit = "share of samples graded high (0.03 = 3 percentage points)"
+direction = "better"
+
+[expect]
+wrong_at_most = 0.05

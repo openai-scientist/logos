@@ -6,7 +6,7 @@ A numeric exposure gives the average derivative of the probability in the exposu
 the scale of the model's coefficient). An exposure with two values, a level other than the
 reference or a numeric 0/1, gives the average difference of the probability between the exposed and
 the reference value, with every other column left at its own value in each row. The interval uses
-the covariance of the fitted model, so a model clustered by unit gives a clustered interval."""
+the covariance of the fitted model."""
 
 from __future__ import annotations
 
@@ -42,9 +42,8 @@ def _binary_exposure(analysis: Analysis, column: np.ndarray) -> bool:
 
 def average_marginal_effect(analysis: Analysis) -> MarginalEffect:
     """The average marginal effect of the exposure of the row's logistic regression.
-    ``NotComputedError`` when the model does not fit or the analysis has a survey design (the
-    average would need the design weights)."""
-    if analysis.row.family != AnalysisFamily.logistic_regression or analysis.design is not None:
+    ``NotComputedError`` when the model does not fit."""
+    if analysis.row.family != AnalysisFamily.logistic_regression:
         raise NotComputedError("unsupported")
     design, result = _logit(analysis)
     exog = np.column_stack([np.ones(len(design.x)), design.x.to_numpy()])

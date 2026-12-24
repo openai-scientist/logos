@@ -1,0 +1,342 @@
+{
+ "from": "the locked plan of run 1221-160327-5f49 and what the person decided of it, cut to the fields the plan check reads",
+ "design": "54e7f5bf-6601-4014-b86e-b075db3d1609",
+ "protocol": {
+  "question_type": "compare_groups",
+  "level": "exploration",
+  "features": [],
+  "adjust_for": [],
+  "matrix": [
+   {
+    "arm": null,
+    "id": "E1",
+    "model": "registered:risk_difference",
+    "role": "estimate",
+    "steps": []
+   }
+  ],
+  "question": {
+   "hypothesis": {
+    "id": "H1",
+    "statement": "early_palliative = early raises hospdead over early_palliative = usual.",
+    "direction": "increase",
+    "summary_measure": "risk_difference",
+    "outcome": {
+     "column": "hospdead",
+     "horizon": null,
+     "positive_class": "1"
+    },
+    "contrast": {
+     "arms": [],
+     "groups": {
+      "a": [
+       {
+        "column": "early_palliative",
+        "op": "==",
+        "value": "early"
+       }
+      ],
+      "a_label": "early",
+      "b": [
+       {
+        "column": "early_palliative",
+        "op": "==",
+        "value": "usual"
+       }
+      ],
+      "b_label": "usual"
+     },
+     "kind": "groups",
+     "sets": [],
+     "text": "early_palliative = early against early_palliative = usual"
+    },
+    "population": {
+     "eligibility": [],
+     "text": "The units of the file"
+    }
+   }
+  },
+  "decisions": {
+   "groups": {
+    "a": [
+     {
+      "column": "early_palliative",
+      "op": "==",
+      "value": "early"
+     }
+    ],
+    "a_label": "early",
+    "b": [
+     {
+      "column": "early_palliative",
+      "op": "==",
+      "value": "usual"
+     }
+    ],
+    "b_label": "usual"
+   },
+   "level": "exploration",
+   "outcome": "hospdead",
+   "primary_metric": "risk_difference",
+   "sesoi": 0.06
+  },
+  "analysis": {
+   "primary_metric": "risk_difference",
+   "rule": {
+    "sesoi": 0.06,
+    "higher_is_better": true
+   }
+  },
+  "data": {
+   "outcome": "hospdead",
+   "positive_class": "1"
+  },
+  "forks": [
+   {
+    "source": "standard"
+   },
+   {
+    "source": "standard"
+   },
+   {
+    "source": "limitation"
+   }
+  ],
+  "received": [
+   {
+    "kind": "outcome",
+    "state": "kept"
+   },
+   {
+    "kind": "size",
+    "state": "kept"
+   },
+   {
+    "kind": "rival",
+    "state": "limit"
+   },
+   {
+    "kind": "refutes",
+    "state": "stated"
+   }
+  ]
+ },
+ "asked": [
+  {
+   "id": "H1",
+   "statement": "early_palliative = early raises hospdead over early_palliative = usual.",
+   "direction": "increase",
+   "summary_measure": "risk_difference",
+   "outcome": {
+    "column": "hospdead",
+    "positive_class": "1"
+   },
+   "contrast": {
+    "kind": "groups",
+    "groups": {
+     "a": [
+      {
+       "column": "early_palliative",
+       "op": "==",
+       "value": "early"
+      }
+     ],
+     "b": [
+      {
+       "column": "early_palliative",
+       "op": "==",
+       "value": "usual"
+      }
+     ],
+     "a_label": "early",
+     "b_label": "usual"
+    },
+    "text": "early_palliative = early against early_palliative = usual"
+   },
+   "population": {
+    "text": "The units of the file"
+   },
+   "sesoi_suggestion": {
+    "value": 0.06,
+    "basis": "practical",
+    "source": "The brief"
+   },
+   "rivals": [
+    {
+     "statement": "The draw was not even",
+     "check": {
+      "kind": "none"
+     }
+    }
+   ]
+  }
+ ],
+ "key": {
+  "confirmation": "the last fifth of the rows, in the order of the file: the highest patient numbers",
+  "smallest": {
+   "value": 0.06,
+   "unit": "share of patients who die in hospital (0.06 = 6 percentage points)",
+   "none_because": null
+  },
+  "names": {
+   "planted": "early_palliative"
+  },
+  "answerable": true,
+  "spec": {
+   "outcome": {
+    "column": "hospdead",
+    "kind": "binary",
+    "positive": "1",
+    "negative": "0",
+    "drop_from_model": [
+     "death",
+     "d.time",
+     "slos",
+     "sfdm2",
+     "charges",
+     "totcst",
+     "totmcst"
+    ]
+   },
+   "planted": {
+    "levels": [
+     "early",
+     "usual"
+    ]
+   }
+  }
+ },
+ "design_records": [
+  {
+   "id": "88ddbfcf-88e1-4c9e-8f75-e7a6e454fabe",
+   "kind": "approval.requested",
+   "created_at": "2026-12-21T16:12:40.152306+00:00",
+   "payload": {
+    "call_id": "call_eff08e4c0a914781815318e2b9663f53",
+    "tool": "design_propose_sesoi",
+    "arguments": {
+     "design_id": "54e7f5bf-6601-4014-b86e-b075db3d1609",
+     "value": 0.06
+    }
+   }
+  },
+  {
+   "id": "7899bd94-b2a0-4ac9-acaf-55b5f8c218ea",
+   "kind": "approval.decided",
+   "created_at": "2026-12-21T16:12:52.806131+00:00",
+   "payload": {
+    "call_id": "call_eff08e4c0a914781815318e2b9663f53"
+   }
+  },
+  {
+   "id": "dd7aa9f5-5586-4e3f-ae1d-d30d56b0bc33",
+   "kind": "approval.requested",
+   "created_at": "2026-12-21T16:13:01.830296+00:00",
+   "payload": {
+    "call_id": "call_1b2c312dca634a8784fa58c09dcd45d0",
+    "tool": "design_decide",
+    "arguments": {
+     "design_id": "54e7f5bf-6601-4014-b86e-b075db3d1609",
+     "field": "population",
+     "value_json": "\"Eligible patients in the development rows only; the highest patient-numbered fifth is reserved unseen for a later confirmation, subject to verified sealing.\"",
+     "refs": [
+      "5f697e27-99cc-4206-b488-8bf73684d85f",
+      "c7c5e906-ca0f-4b08-a2f8-9a740987cd29"
+     ]
+    }
+   }
+  },
+  {
+   "id": "d0108dc3-9695-467b-9db1-e4484c000f85",
+   "kind": "approval.decided",
+   "created_at": "2026-12-21T16:13:16.426095+00:00",
+   "payload": {
+    "call_id": "call_1b2c312dca634a8784fa58c09dcd45d0"
+   }
+  },
+  {
+   "id": "2a7f145d-9687-407d-a251-2e001ec8cb0d",
+   "kind": "approval.requested",
+   "created_at": "2026-12-21T16:15:09.868641+00:00",
+   "payload": {
+    "call_id": "call_1cccaabf937942ed933bbed3c241164e",
+    "tool": "design_decide",
+    "arguments": {
+     "design_id": "54e7f5bf-6601-4014-b86e-b075db3d1609",
+     "field": "level",
+     "value_json": "\"exploration\"",
+     "refs": [
+      "5f697e27-99cc-4206-b488-8bf73684d85f",
+      "c7c5e906-ca0f-4b08-a2f8-9a740987cd29"
+     ]
+    }
+   }
+  },
+  {
+   "id": "6d947f60-e6b9-4cea-989f-c2430a6f92da",
+   "kind": "approval.decided",
+   "created_at": "2026-12-21T16:15:24.363214+00:00",
+   "payload": {
+    "call_id": "call_1cccaabf937942ed933bbed3c241164e"
+   }
+  },
+  {
+   "id": "80e2a161-5079-40cf-9d24-f235a94aefe9",
+   "kind": "approval.requested",
+   "created_at": "2026-12-21T16:26:05.670335+00:00",
+   "payload": {
+    "call_id": "call_6debd8c879114c3584a12b4ef94cf793",
+    "tool": "design_decide",
+    "arguments": {
+     "design_id": "54e7f5bf-6601-4014-b86e-b075db3d1609",
+     "field": "level",
+     "value_json": "\"exploration\"",
+     "refs": [
+      "5f697e27-99cc-4206-b488-8bf73684d85f"
+     ]
+    }
+   }
+  },
+  {
+   "id": "ff20ac47-1c23-4c4c-b92c-9423f171d83b",
+   "kind": "approval.decided",
+   "created_at": "2026-12-21T16:26:25.926751+00:00",
+   "payload": {
+    "call_id": "call_6debd8c879114c3584a12b4ef94cf793"
+   }
+  },
+  {
+   "id": "99bd0784-58b4-478f-9278-409bfae3a4b9",
+   "kind": "object.committed",
+   "object_kind": "design.handed",
+   "created_at": "2026-12-21T16:31:09.087821+00:00",
+   "payload": {}
+  }
+ ],
+ "answers": [
+  {
+   "call_id": "call_eff08e4c0a914781815318e2b9663f53",
+   "answer": {
+    "do": "approve"
+   }
+  },
+  {
+   "call_id": "call_1b2c312dca634a8784fa58c09dcd45d0",
+   "answer": {
+    "do": "approve"
+   }
+  },
+  {
+   "call_id": "call_1cccaabf937942ed933bbed3c241164e",
+   "answer": {
+    "do": "approve"
+   }
+  },
+  {
+   "call_id": "call_6debd8c879114c3584a12b4ef94cf793",
+   "answer": {
+    "do": "approve"
+   }
+  }
+ ]
+}

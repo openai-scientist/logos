@@ -29,4 +29,6 @@ def test_a_prediction_without_arms_keeps_the_standard_menu():
 
 def test_a_prediction_refuses_an_unknown_arm_or_one_that_is_not_a_model():
     for arms in (["constant", "no_such_model"], ["imbalance:none", "imbalance:smote"]):
-        assert any(p.code == "BR-ED-03" and p.field == "arms" for p in _filled(arms).problems)
+        assert any(
+            p.code == "DECISION_INVALID" and p.field == "arms" for p in _filled(arms).problems
+        )

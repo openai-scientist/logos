@@ -2,8 +2,9 @@
 
 A number in the text matches a known number when it is that number rounded to the decimals the
 text writes (53.16 or 53,16 for 53.157), or the same as a percentage (12% or 12.0% for a share of
-0.12). Numbers inside a word (``x2``, ``age_65``) are names, not numbers. ``unknown`` lists the
-numbers of the text that match nothing. They do not refuse the text: ``warn`` records them beside
+0.12). Thousands may be marked with commas or dots (1,917,000 or 32.950.000). Numbers inside a
+word (``x2``, ``age_65``) are names, not numbers. ``unknown`` lists the numbers of the text that
+match nothing. They do not refuse the text: ``warn`` records them beside
 it (``NumberWarning``). Only a chart that draws such a number is refused."""
 
 from __future__ import annotations
@@ -16,7 +17,10 @@ from typing import Any
 from logos_data.objects import NumberWarning, Stored
 from logos_data.record import StudyRecord
 
-NUMBER = re.compile(r"(?<![\w.,])[-+]?\d+(?:[.,]\d+)?(?:[eE][-+]?\d+)?%?(?![\w])")
+NUMBER = re.compile(
+    r"(?<![\w.,])[-+]?(?:\d{1,3}(?:[.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
+    r"(?:[eE][-+]?\d+)?%?(?![\w])"
+)
 
 
 def known(*sources: Any) -> list[float]:
@@ -45,36 +49,50 @@ def known(*sources: Any) -> list[float]:
 
 
 def _readings(token: str) -> list[float]:
-    """The values a written number may mean: a comma is a decimal mark or a thousands mark, and
-    so is a dot followed by three digits (``32.950`` in Vietnamese is 32950)."""
+    """The values a written number may mean."""
+    return [value for value, _ in _read(token)]
+
+
+def _read(token: str) -> list[tuple[float, int]]:
+    """The values a written number may mean, each with the decimals it is written to. Several
+    marks: the last is the decimal one when it differs from the others or is not followed by three
+    digits (``1,917.5``, ``1.917,5``), else all mark thousands (``1,917,000``, ``32.950.000``).
+    One mark: a comma or a dot is a decimal mark, or a thousands mark when three digits follow
+    (``32.950`` in Vietnamese is 32950)."""
     body = token.rstrip("%")
+    exponent = re.search(r"[eE][-+]?\d+$", body)
+    tail = exponent.group(0) if exponent else ""
+    body = body[: len(body) - len(tail)]
+    marks = re.findall(r"[.,]", body)
+    parts = re.split(r"[.,]", body)
+    if not marks:
+        texts = [(body, 0)]
+    elif len(marks) == 1:
+        texts = [(f"{parts[0]}.{parts[1]}", len(parts[1]))]
+        if len(parts[1]) == 3 and len(parts[0].lstrip("+-")) <= 3:
+            texts.append((parts[0] + parts[1], 0))
+    elif len(set(marks)) == 1 and len(parts[-1]) == 3:
+        texts = [("".join(parts), 0)]
+    else:
+        texts = [("".join(parts[:-1]) + "." + parts[-1], len(parts[-1]))]
     readings = []
-    texts = {body.replace(",", "."), body.replace(",", "")}
-    if re.fullmatch(r"[-+]?\d{1,3}\.\d{3}", body):
-        texts.add(body.replace(".", ""))
-    for text in texts:
+    for text, places in texts:
         try:
-            readings.append(float(text))
+            readings.append((float(text + tail), places))
         except ValueError:
             continue
     return readings
 
 
-def _decimals(token: str) -> int:
-    body = token.rstrip("%").lstrip("+-")
-    mantissa = re.split("[eE]", body)[0]
-    for mark in (".", ","):
-        if mark in mantissa:
-            return len(mantissa.split(mark, 1)[1])
-    return 0
-
-
 def _matches(token: str, values: list[float]) -> bool:
-    places = _decimals(token)
-    tolerance = 0.5 * 10 ** (-places) + 1e-9
     percent = token.endswith("%")
-    for written in _readings(token):
+    for written, places in _read(token):
+        tolerance = 0.5 * 10 ** (-places) + 1e-9
         for v in values:
+            # a whole number is no rounding of a value below one: "1 column" is a count, never
+            # a strength of 0.71
+            if not places and not percent and abs(v) < 1 and v != round(v):
+                continue
             if abs(written - v) <= tolerance * max(1.0, abs(v) * 1e-12):
                 return True
             if percent and abs(written - v * 100) <= tolerance:

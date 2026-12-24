@@ -1,7 +1,7 @@
 """``step.applied``: one record per approved cleaning step, with what the spec asks of it (9.5).
 
 The core's ``Step`` keeps its evidence, decision and approval; this record adds what only the
-moment of approval knows: the mode it ran in, the table before and after, the impact measured
+moment of approval knows: the table before and after, the impact measured
 on the exploration rows and the findings the step was expected to answer. ``Verify`` reads the
 findings that actually went (``actual_findings``) against these. Nothing here decides: a record
 that cannot be written never undoes the approval."""

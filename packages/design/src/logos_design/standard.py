@@ -1,4 +1,4 @@
-"""The ED standard: the defaults the design core fills, read from a versioned TOML file.
+"""The design standard: the defaults the design core fills, read from a versioned TOML file.
 
 The file holds only what is a reasonable default (level 2 of the specification): metrics offered
 by outcome kind, the model menu, the arms a method comparison may compare, the texts of every
@@ -93,7 +93,7 @@ class Standard:
 
     @property
     def execution(self) -> dict[str, Any]:
-        """How the run function is built, run and checked (B5, Execution)."""
+        """How the run function is built, run and checked (the dry run, Execution)."""
         return {k: v for k, v in self.data["execution"].items() if k != "classes"}
 
     def model_class(self, model: str) -> str | None:
@@ -105,7 +105,7 @@ class Standard:
 
     @property
     def ablation_components(self) -> dict[str, dict[str, Any]]:
-        """What an ablation may remove from the full pipeline (v1.1; none in v1.0)."""
+        """What an ablation may remove from the full pipeline."""
         return {k: dict(v) for k, v in self.data.get("ablation", {}).get("components", {}).items()}
 
     @property
@@ -125,7 +125,7 @@ class Standard:
         return None
 
     def step(self, step: str) -> dict[str, Any]:
-        """What a step teaches: what to know, what to enter, where to find it (spec 6a)."""
+        """What a step teaches: what to know, what to enter, where to find it."""
         return dict(self.data["steps"][step])
 
     @property
@@ -152,7 +152,7 @@ def load(standard_id: str = CURRENT) -> Standard:
     files = resources.files("logos_design").joinpath("standards")
     path = files.joinpath(name)
     if not path.is_file():
-        raise KeyError(f"unknown ED standard {standard_id}")
+        raise KeyError(f"unknown design standard {standard_id}")
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if data.get("id") != standard_id:
         raise ValueError(f"the file of {standard_id} names {data.get('id')}")

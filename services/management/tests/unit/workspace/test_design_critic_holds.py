@@ -7,8 +7,11 @@ from types import SimpleNamespace as N
 from management.workspace.design.critic import code_saw, holds
 
 
-def _protocol(leakage=(), roles=("baseline",), rule="Conclude a gain beyond 0.01."):
+def _protocol(
+    leakage=(), roles=("baseline",), rule="Conclude a gain beyond 0.01.", question="compare_methods"
+):
     return N(
+        question_type=question,
         dry_run=N(leakage=[N(code=c, status=s, detail=f"{c} read") for c, s in leakage])
         if leakage
         else None,
@@ -30,6 +33,8 @@ def test_a_rule_code_could_not_check_or_saw_failing_stops_it():
     assert not holds(_protocol([("L3.2", "fail")]), "units_whole")
     assert not holds(_protocol([("L1.1", "pass"), ("L1.2", "warn")]), "learning_in_folds")
     assert not holds(_protocol(roles=("compared",)), "baseline")
+    # two groups are each other's reference: a live plan was stopped for a baseline it cannot have
+    assert holds(_protocol(roles=("estimate",), question="compare_groups"), "baseline")
     assert not holds(_protocol(rule=" "), "rule_before_results")
 
 

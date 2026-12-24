@@ -1,4 +1,5 @@
-"""Explore's ask stream gets a data answer's explanation as the model writes it."""
+"""How Data Formulator's answer is read, once for every place that asks it: the explanation as the
+model writes it and its length, an answer with no table, and an answer that is the table itself."""
 
 import io
 import json
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pandas as pd
+import pytest
 
 from management.workspace.data import formulator
 
@@ -132,3 +134,49 @@ async def test_a_stream_that_ends_without_an_answer_is_an_error():
         _state(handler), MODEL, _table(), "Which class?", on_code=lambda _piece: None
     )
     assert answer["status"] == "error" and "stopped" in answer["message"]
+
+
+@pytest.mark.parametrize("columns, status", [([], "error"), (["cls"], "ok")])
+async def test_an_answer_with_no_table_is_an_error_and_an_empty_filter_is_not(columns, status):
+    reply = {"status": "ok", "rows": [], "row_count": 0, "columns": columns}
+    answer = await formulator.ask(
+        _state(lambda _request: httpx.Response(200, json=reply)), MODEL, _table(), "missing?"
+    )
+    assert answer["status"] == status
+    if status == "error":
+        assert "Check the column names" in answer["message"] and "alcohol" in answer["message"]
+        assert "14.4" not in answer["message"]  # names only, never a value
+
+
+@pytest.mark.parametrize(
+    "row_count, columns, is_the_table",
+    [
+        (3, ["cls", "alcohol"], True),  # a copy, or the same rows sorted
+        (3, ["alcohol"], True),  # a subset of the columns
+        (2, ["cls", "alcohol"], False),  # the first rows or a filter
+        (2, ["cls", "size"], False),  # a grouping
+        (3, ["cls", "alcohol", "double"], False),  # a new column
+    ],
+)
+def test_an_answer_is_the_table_itself_when_it_has_every_row_and_no_new_column(
+    row_count, columns, is_the_table
+):
+    assert formulator.passes_through(_table(), row_count, columns) is is_the_table
+
+
+async def test_a_long_explanation_is_cut_at_a_line_and_keeps_its_bullets():
+    lead = "Students have the highest rate, 28.7%."
+    bullets = [f"- Group {i}: {'x' * 150}" for i in range(6)]
+    written = {
+        "\n\n".join([lead, *bullets]): "\n".join([lead, *bullets[:3]]),
+        "word " * 400: ("word " * 400)[:600],  # one line longer than the limit
+    }
+    for text, shown in written.items():
+        reply = {"status": "ok", "rows": ROWS, "row_count": 2, "explanation": text}
+        answer = await formulator.ask(
+            _state(lambda _request, reply=reply: httpx.Response(200, json=reply)),
+            MODEL,
+            _table(),
+            "Which class?",
+        )
+        assert answer["explanation"].strip() == shown.strip()

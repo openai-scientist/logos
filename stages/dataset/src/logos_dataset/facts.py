@@ -8,7 +8,8 @@ compute them again; the platform keeps its tables of dataset versions here too
 (``management.workspace.data.tables``). A fact is never a second source of truth: drop it and
 it is computed again, the same.
 
-The least recently used fact leaves first once ``limit`` facts are held.
+The least recently used fact leaves first once ``limit`` facts are held, or once the tables among
+them take more than ``max_bytes``: a few large tables must not fill the memory of the process.
 
 A platform may also keep some kinds beyond the process (``use``): a ``FactStore`` is asked before
 a fact is computed and told after, so the same content read again after a restart, or by
@@ -23,12 +24,28 @@ from collections import OrderedDict
 from collections.abc import Callable, Hashable, Iterable
 from typing import Any, Protocol, TypeVar
 
-T = TypeVar("T")
+import pandas as pd
+
+Computed = TypeVar("T")
 
 logger = logging.getLogger(__name__)
 
 #: How many facts the process holds: a few tables of a few Workspaces, with their checks.
 LIMIT = 64
+#: How many bytes of tables it holds; the fact last used stays however large it is.
+MAX_BYTES = 256 * 1024 * 1024
+
+
+def weight(value: Any) -> int:
+    """The bytes a table takes: a stored file, a frame, or a table read with its cells as written.
+    Anything else is small and weighs nothing."""
+    if isinstance(value, bytes):
+        return len(value)
+    if isinstance(value, pd.DataFrame):
+        return int(value.memory_usage(deep=True).sum())
+    if isinstance(frame := getattr(value, "frame", None), pd.DataFrame):
+        return weight(frame) + getattr(getattr(value, "texts", None), "nbytes", 0)
+    return 0
 
 
 class FactStore(Protocol):
@@ -40,8 +57,10 @@ class FactStore(Protocol):
 
 
 class Facts:
-    def __init__(self, limit: int = LIMIT) -> None:
+    def __init__(self, limit: int = LIMIT, max_bytes: int = MAX_BYTES) -> None:
         self.limit = limit
+        self.max_bytes = max_bytes
+        self._weights: dict[tuple[str, Hashable], int] = {}
         self.entries: OrderedDict[tuple[str, Hashable], Any] = OrderedDict()
         self.computed: dict[str, int] = {}  # how many times each kind was computed (tests)
         self.loaded: dict[str, int] = {}  # how many times each kind came from the store
@@ -80,13 +99,21 @@ class Facts:
             return found
 
     def put(self, kind: str, key: Hashable, value: Any) -> None:
+        taken = weight(value)
         with self._lock:
+            # one table kept under two names is held once
+            if any(v is value for k, v in self.entries.items() if k != (kind, key)):
+                taken = 0
             self.entries[(kind, key)] = value
+            self._weights[(kind, key)] = taken
             self.entries.move_to_end((kind, key))
-            while len(self.entries) > self.limit:
-                self.entries.popitem(last=False)
+            while len(self.entries) > self.limit or (
+                len(self.entries) > 1 and sum(self._weights.values()) > self.max_bytes
+            ):
+                gone, _ = self.entries.popitem(last=False)
+                del self._weights[gone]
 
-    def of(self, kind: str, key: Hashable, compute: Callable[[], T]) -> T:
+    def of(self, kind: str, key: Hashable, compute: Callable[[], Computed]) -> Computed:
         """The fact ``kind`` of ``key``, computed once."""
         found = self.get(kind, key)
         if found is not None:
@@ -107,6 +134,7 @@ class Facts:
     def clear(self) -> None:
         with self._lock:
             self.entries.clear()
+            self._weights.clear()
             self.computed.clear()
             self.loaded.clear()
 

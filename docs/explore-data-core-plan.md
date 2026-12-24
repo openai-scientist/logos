@@ -16,24 +16,24 @@ Mục tiêu là tránh trả về một con số có vẻ hợp lý khi dữ li�
 | Gộp 4 giá trị USD và 2 giá trị EUR | Trả 66,67 kèm cảnh báo | Cần chặn phép gộp thiếu quy đổi. Có thể trả riêng 25 USD và 150 EUR |
 | Tạo Report trung bình value_usd | HTTP 200 rồi stream kết thúc lỗi ValueError | Phải kiểm tra sự kiện cuối. Chưa biết nguyên nhân gốc |
 
-Tài liệu chạy thử nằm ở `services/management/tests/data_eval/README.md` và báo cáo cục bộ `.cache/data-eval-live/DIRECT_REPORT.md`. Đưa các ca tái hiện đã loại thông tin nhạy cảm vào bộ kiểm thử trước khi tối ưu. Không phụ thuộc vào cache của máy phát triển khi chạy CI.
+Tài liệu chạy thử nằm trong lịch sử git (`services/management/tests/data_eval`, đã gỡ), báo cáo cục bộ `.cache/data-eval-live/DIRECT_REPORT.md`. Đưa các ca tái hiện đã loại thông tin nhạy cảm vào bộ kiểm thử trước khi tối ưu. Không phụ thuộc vào cache của máy phát triển khi chạy CI.
 
-## 2. Ranh giới với Dataset Workspace (DSW)
+## 2. Ranh giới với Data Workspace
 
 | Thành phần | Trách nhiệm | Explore sử dụng thế nào |
 |---|---|---|
 | Library / Intake | File, phiên bản, resource, schema, hash, metadata nhập liệu | Đọc thông tin có sẵn theo quyền hiện tại |
-| DSW | Kiểm tra chất lượng nghiên cứu, vai trò biến, outcome, seal, Look, quyết định xử lý dữ liệu và lịch sử biến đổi | Tuân thủ chính sách hiện có. Chỉ tham khảo metadata khi xác định được đúng workspace, phiên bản, resource và lineage |
+| Data Workspace | Kiểm tra chất lượng nghiên cứu, vai trò biến, outcome, seal, Look, quyết định xử lý dữ liệu và lịch sử biến đổi | Tuân thủ chính sách hiện có. Chỉ tham khảo metadata khi xác định được đúng workspace, phiên bản, resource và lineage |
 | Project Explore | Trả lời câu hỏi, so sánh, tính toán, giải thích và tạo report theo yêu cầu | Chỉ kiểm tra những điều kiện cần cho phép tính đang được hỏi. Lưu bằng chứng theo step |
 
-Không tạo job profiling sau upload, chạy lại bộ check DSW, tự sửa dữ liệu, ghi Finding, xác nhận vai trò hay tạo dataset version. Giữ nguyên việc ghi nhận Look bắt buộc qua đường đọc được cấp phép. Không tự mở file gốc để đi vòng qua kiểm soát. Không chọn tùy ý một workspace khi các định nghĩa mâu thuẫn. Nếu thiếu metadata tùy chọn, dùng schema được phép và hỏi lại khi cần. Nếu không xác minh được quyền hoặc seal, dừng đọc.
+Không tạo job profiling sau upload, chạy lại bộ check Data Workspace, tự sửa dữ liệu, ghi Finding, xác nhận vai trò hay tạo dataset version. Giữ nguyên việc ghi nhận Look bắt buộc qua đường đọc được cấp phép. Không tự mở file gốc để đi vòng qua kiểm soát. Không chọn tùy ý một workspace khi các định nghĩa mâu thuẫn. Nếu thiếu metadata tùy chọn, dùng schema được phép và hỏi lại khi cần. Nếu không xác minh được quyền hoặc seal, dừng đọc.
 
-Ví dụ, Explore có thể đếm số khóa trùng trên hai bảng được phép đọc để quyết định có thể join cho câu hỏi hiện tại hay không. Việc xử lý bản ghi trùng lâu dài thuộc DSW.
+Ví dụ, Explore có thể đếm số khóa trùng trên hai bảng được phép đọc để quyết định có thể join cho câu hỏi hiện tại hay không. Việc xử lý bản ghi trùng lâu dài thuộc Data Workspace.
 
 ## 3. Điểm tích hợp và giới hạn của Data Formulator
 
 - [Project Explore routes](../services/management/src/management/explore/routes.py) gọi [service](../services/management/src/management/explore/service.py) để kiểm tra phiên bản, mở bảng và lưu step. Giữ các điểm kiểm soát `holdings`, `table_plan`, `read_all` và chính sách ẩn outcome riêng của Report.
-- [Adapter hiện tại](../services/management/src/management/workspace/data/formulator.py) được cả Project Explore và DSW gọi. Đặt logic mới dưới `management/explore/`. Giữ hành vi mặc định của DSW và các session cũ.
+- [Adapter hiện tại](../services/management/src/management/workspace/data/formulator.py) được cả Project Explore và Data Workspace gọi. Đặt logic mới dưới `management/explore/`. Giữ hành vi mặc định của Data Workspace và các session cũ.
 - [Explorer](../services/explorer/app.py) dùng `DataTransformationAgent.run/followup` cho Answer. Agent vừa chọn cách biến đổi vừa thực thi. Report đi qua `/analyze` với `DataAgent` và `ReportGenAgent`. Chỉ sửa prompt Answer sẽ bỏ sót Report.
 - Phiên bản thư viện được ghim trong [pyproject](../services/explorer/pyproject.toml) và [Dockerfile](../services/explorer/Dockerfile). Giữ nguyên cả hai trong đợt đầu. Không sửa mã trong thư viện.
 
@@ -63,14 +63,14 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
 - Ghi nhận nguồn theo project, version, resource, hash khi có, thứ tự và phạm vi truy cập. Đối chiếu lại trước mỗi follow-up. Khi nguồn đổi, ngừng gửi dialog và mẫu kết quả cũ, yêu cầu chọn phân tích mới hoặc quay về nguồn cũ nếu còn quyền.
 - Đưa 8 ca thực tế vào bộ chạy lại. Đo riêng đường engine và đường API có session. Tách điều tra lỗi Report ngay tại bước này bằng log theo giai đoạn, mã lỗi đã lọc và trạng thái cuối stream.
 
-**Đạt khi** chọn đúng resource từ giao diện đến backend, lịch sử giữ tên file, không lẫn dữ liệu sau đổi nguồn, có thể tái hiện hai lỗi ngữ nghĩa với dữ liệu tổng hợp. DSW Ask và các ca seal hiện có vẫn qua.
+**Đạt khi** chọn đúng resource từ giao diện đến backend, lịch sử giữ tên file, không lẫn dữ liệu sau đổi nguồn, có thể tái hiện hai lỗi ngữ nghĩa với dữ liệu tổng hợp. Data Workspace Ask và các ca seal hiện có vẫn qua.
 
 ### PR2 — Kiểm tra ý nghĩa trước khi tính
 
 - Ghi nhận những ràng buộc xác định được từ câu hỏi và schema gồm nguồn, cột, chỉ số, phép toán, đơn vị, bộ lọc, mức tổng hợp, mẫu số, quy tắc null và khóa join nếu cần. Chỉ yêu cầu những trường liên quan.
 - Phân biệt “so sánh riêng từng file”, “gộp dòng” và “nối theo khóa”. Hai bảng không liên quan vẫn có thể so sánh số dòng. Không suy ra quan hệ từ tên cột giống nhau.
 - Nếu người dùng chỉ hỏi một bảng, bỏ nguồn dư và cho biết nguồn thực sự cần thiết. Nếu họ yêu cầu cả hai nhưng một bảng thiếu dữ liệu, nêu rõ phần trả lời được và phần thiếu.
-- Chặn chỉ số tự suy diễn, gộp đơn vị không tương thích và tỷ giá không có cơ sở. Hỏi một câu cụ thể, cho phép trả lời tiếp trong cùng session. Không sửa metadata DSW.
+- Chặn chỉ số tự suy diễn, gộp đơn vị không tương thích và tỷ giá không có cơ sở. Hỏi một câu cụ thể, cho phép trả lời tiếp trong cùng session. Không sửa metadata Data Workspace.
 
 **Đạt khi** hai lỗi profit và USD/EUR không còn tạo KPI sai, kể cả khi đảo thứ tự nguồn hoặc hỏi bằng tiếng Việt. Câu hỏi rõ ràng vẫn chạy trực tiếp.
 
@@ -90,13 +90,13 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
 - Tách tình huống cần hỏi lại, thiếu bằng chứng, từ chối theo quyền và lỗi thực thi. Bổ sung trường phản hồi tương thích ngược. UI hiển thị nguồn, công thức, giả định và cảnh báo theo nhu cầu mở rộng.
 - Tái hiện và sửa lỗi Report theo nguyên nhân đã xác minh. Kiểm tra hủy, timeout, thử lại và chống tạo step trùng. Nếu không đủ căn cứ, trả lời rõ phần còn thiếu và giữ nguyên điều kiện an toàn.
 
-**Đạt khi** Report và Answer cho cùng số liệu với cùng định nghĩa, Report có trạng thái cuối rõ ràng, không còn lỗi không phân loại trong ca tái hiện. Session cũ mở được và DSW không thay đổi hành vi.
+**Đạt khi** Report và Answer cho cùng số liệu với cùng định nghĩa, Report có trạng thái cuối rõ ràng, không còn lỗi không phân loại trong ca tái hiện. Session cũ mở được và Data Workspace không thay đổi hành vi.
 
 ## 6. Tiêu chí phát hành đề xuất
 
 | Nhóm | Cách đo |
 |---|---|
-| Hạ tầng | Chạy lại 24 ca có kế hoạch viết sẵn, 4 ca intent, package, quyền, seal, đổi phiên bản và DSW Ask |
+| Hạ tầng | Chạy lại 24 ca có kế hoạch viết sẵn, 4 ca intent, package, quyền, seal, đổi phiên bản và Data Workspace Ask |
 | Model thật | 8 ca gốc và các ca join, nhiều file, follow-up, câu hỏi mơ hồ. Chạy VI/EN và đảo nguồn khi phù hợp. Mỗi ca trọng yếu chạy 3 lần, giữ một nhóm câu chưa dùng để chỉnh prompt |
 | Độ đúng | So với đáp án tính độc lập, đúng số và đơn vị, đúng nguồn, không trả số khi cần hỏi lại. Chấm riêng khả năng trả lời câu hợp lệ để tránh việc từ chối mọi câu |
 | Độ tin cậy | Ghi tỷ lệ thành công, lỗi, timeout, độ trễ từng bước và chi phí khi có. So cùng model, dữ liệu và cấu hình. Báo riêng ca bị chặn và lần phải thử lại |
@@ -105,6 +105,6 @@ Câu hỏi + nguồn đã chọn + ngữ cảnh hợp lệ
 
 ## 7. Tích hợp và triển khai
 
-1. Dùng đường gọi hiện có của Data Formulator. Giữ mặc định của DSW, Papers và phiên bản thư viện. Không chỉnh mã trong gói cài đặt.
+1. Dùng đường gọi hiện có của Data Formulator. Giữ mặc định của Data Workspace, Papers và phiên bản thư viện. Không chỉnh mã trong gói cài đặt.
 2. Dùng chung các kiểm tra đầu vào và đầu ra giữa Answer và Report khi dữ liệu cho phép. Nếu Report chỉ trả mô tả hoặc ảnh, ghi rõ giới hạn xác minh, không suy ra số liệu từ ảnh.
-3. Chạy benchmark có đối chứng trên dữ liệu tổng hợp, kiểm thử session và kiểm tra hồi quy DSW trước khi mở theo nhóm bằng cờ riêng cho Project Explore. Khi cần quay lại phiên bản trước, giữ lịch sử và chặn các phép tính đã biết có rủi ro. Không thay đổi dữ liệu nghiên cứu.
+3. Chạy benchmark có đối chứng trên dữ liệu tổng hợp, kiểm thử session và kiểm tra hồi quy Data Workspace trước khi mở theo nhóm bằng cờ riêng cho Project Explore. Khi cần quay lại phiên bản trước, giữ lịch sử và chặn các phép tính đã biết có rủi ro. Không thay đổi dữ liệu nghiên cứu.

@@ -33,11 +33,14 @@ public dataset.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import inspect
 import io
 import json
 import logging
+import re
+from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -51,10 +54,10 @@ from logos_agent import (
     ToolSpec,
     tool,
 )
-from logos_agent.questions import Context
+from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import Document, PhaseSummary
-from logos_dataset.cleaning import CleaningError
-from logos_dataset.context import add_range_check
+from logos_dataset.cleaning import OUTCOME_FREE, CleaningError
+from logos_dataset.context import add_range_check, resolve
 from logos_dataset.coverage import CATALOGUE
 from logos_dataset.dictionary import (
     add_document,
@@ -74,7 +77,7 @@ from management.datasets.intake import raw_bytes
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.service import receive_csv
 from management.identity.models import User
-from management.workspace import answer_check, objects
+from management.workspace import answer_check, objects, report
 from management.workspace import ask as ask_flow
 from management.workspace.ask import (  # noqa: F401 - names other modules read here
     ASK,
@@ -95,7 +98,11 @@ from management.workspace.ask import (  # noqa: F401 - names other modules read 
 from management.workspace.data import fetch, service
 from management.workspace.data.brief import brief
 from management.workspace.data.jobs import KNOWN, jobs_of
-from management.workspace.data.lifecycle import latest_revision, published_from_recipe
+from management.workspace.data.lifecycle import (
+    corrected_by_the_researcher,
+    latest_revision,
+    published_from_recipe,
+)
 from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.exposure import OPEN
 from management.workspace.models import StudyRecord, Workspace
@@ -134,7 +141,7 @@ the researcher is told and may change it later), ``fact`` (only the data's sourc
 ``value`` (a goal or a value: options with the recommended one and each one's consequence).
 ``context``: what you saw that leads to the question, with the ids of the records (findings,
 runs, documents). ``explanation``: why the researcher, not you, must decide. ``detail``: the
-question explained in plain words to someone new to it: what is asked, why it matters for the
+question explained: what is asked, why it matters for the
 result, what each option changes in practice, with counts from the data as examples (never row
 values); short. ``scope``: the columns the question is about. ``blocks``: the tools that must
 wait if they leave it for later.
@@ -148,13 +155,18 @@ the evidence, as your decision, with why and what would change it; not knowing i
 Ask only what changes the result and that neither the documents nor the data can settle: each
 question costs the researcher time that research should have. When you can decide from the goal
 and the evidence, decide, say it as a ``method`` (it does not wait) and go on.
-Ask for context, not technical classification: ask what the researcher knows in plain words and
-settle the technical class (the domain, a column's role, why values are missing, whether a value
-leaks the outcome) yourself, with evidence.
-Right: "Where does this data come from, and what is one row?" / "When is this value written
-down: before or after the moment you want to predict?"
-Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is this a leakage feature?" / "What is
-the role of column y?"
+Ask for context, not technical classification: ask what the researcher knows and settle the
+technical class (the domain, a column's role, why values are missing, whether a value leaks the
+outcome) yourself, with evidence.
+Right: "Where does this data come from, and what is one row?" / "When is this value written down:
+before or after the moment you want to predict?"
+Wrong: "Is the missingness MCAR, MAR or MNAR?" / "Is this a leakage feature?" / "What is the role
+of column y?"
+One thing in one question, and never again a thing they have answered: when a document says other
+than they do, ask about that difference alone.
+Right: "We can compare stones of the same size, but not what nobody wrote down."
+Wrong: "Unrecorded selection may bias the comparison" / "supports a causal estimate" /
+"exploration rows" / "sealed for confirmation" / "revision 7".
 Recommend the option the evidence supports. "Unclear, keep as it is" is the recommended option
 only when the evidence is truly split: a measurement that shows the defect (rows equal on every
 column, values exactly x1000 away from the rest) supports the repair.
@@ -172,7 +184,9 @@ def _graded(cleaning, evidence: list[dict[str, Any]]) -> str:
         if ref.startswith("run-"):
             run = cleaning._evidence(ref.split("~", 1)[0])
             if getattr(run, "reads_outcome", False):
-                raise CleaningError(f"run {ref} read the outcome: it is no evidence for cleaning")
+                raise CleaningError(
+                    f"run {ref} read the outcome: it is no evidence for cleaning. {OUTCOME_FREE}"
+                )
     sourced = any(
         item.get("quote") or str(item.get("ref", "")).startswith("answer:") for item in evidence
     )
@@ -190,7 +204,7 @@ def _looked(evidence: list[dict[str, Any]]) -> bool:
 
 class MeaningItem(BaseModel):
     """One column of ``data_propose_meaning``: its meaning, role and unit, and the document
-    (its sha256) with the words that say so."""
+    (its sha256, or ``message`` for the researcher's own message) with the words that say so."""
 
     column: str
     meaning: Annotated[str, Field(description="Meaning in 5-12 English words; retain uncertainty.")]
@@ -202,10 +216,12 @@ class MeaningItem(BaseModel):
 
 class TimingItem(BaseModel):
     """One column of ``data_settle_timing``: whether it is known before the outcome, with the
-    evidence (as for data_confirm_role) and why."""
+    evidence (as for data_confirm_role) and why. ``sure``: false when nothing says when the value
+    is written and you judged it by what the column most likely means."""
 
     column: str
     known_before: bool
+    sure: bool
     evidence_json: str
     reason: str
 
@@ -272,6 +288,20 @@ DOCUMENT_SOURCE = "catalogue"
 ANSWER_SOURCE = "researcher"  # the researcher's answer to a question, kept to be quoted
 MESSAGE = "message"  # evidence that quotes what the researcher wrote in a message
 MESSAGE_SOURCE = "researcher_message"  # that message, kept as a document to be quoted
+#: Where a turn's text goes on after the summary of an unfinished turn (``turns.continuation``):
+#: the researcher's words follow it.
+NOW_SAYS = "The researcher now says: "
+
+
+def researcher_words(started: dict[str, Any]) -> str:
+    """The researcher's own words that opened a turn (a ``turn.started`` payload): its ``said``,
+    never the rest of its text, which may be the platform's (a Run's opening) or the agent's (the
+    summary of the turn before). A turn recorded before ``said`` was kept gives the words after
+    ``NOW_SAYS``, else none."""
+    if "said" in started:
+        return str(started["said"] or "")
+    text = str(started.get("text") or "")
+    return text.split(NOW_SAYS, 1)[1] if NOW_SAYS in text else ""
 
 
 logger = logging.getLogger(__name__)
@@ -307,11 +337,6 @@ def _text(value: Any) -> str:
 
 #: The question flow of a data Workspace (``ask``): where its agent looks.
 DATA_ASK = AskPlan(sources=SOURCES)
-
-
-def question_problem(arguments: dict[str, Any]) -> str | None:
-    """The shared question contract with this Workspace's sources."""
-    return DATA_ASK.problem(arguments)
 
 
 def asks_for(app_state, workspace_id: UUID):
@@ -368,6 +393,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     # ---- findings ---------------------------------------------------------------------------
 
+    async def outcome_unsettled(_params: Any) -> bool:
+        """Whether that there is no outcome is still to be said: asked once."""
+        return not await run(lambda r: service.cleaning(r).declared())
+
     @tool(
         reads_outcome=False,
         changes_data=False,
@@ -421,7 +450,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["rejected", "runs", "looks"],
-        title="Dismiss finding {finding_id}",
+        title="Dismiss a finding",
     )
     async def data_reject_finding(finding_id: str, evidence: list[str], reason: str) -> Result:
         """Reject a finding of the library with evidence on this data version (run ids, or ids
@@ -485,7 +514,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         Working Revision and whether a version of this recipe is published. Read it before you
         sum up a phase or when you need an earlier decision, in place of searching for it: it is
         open in every phase."""
-        given = await brief(context.app_state, context.workspace_id, actor)
+        given = await brief(context.app_state, context.workspace_id, actor, questions=True)
         given["phases"] = await run(_phase_summaries)
         published, critique = await phase_inputs(context.app_state, context.workspace_id)
         given["critique"] = critique or "not run"
@@ -524,17 +553,23 @@ def agent_toolkit(context) -> list[ToolSpec]:
         ],
         title="Read the EDA of the data",
     )
-    async def data_eda() -> Result:
+    async def data_eda(layer: str = "") -> Result:
         """What the EDA engine found on the latest data version, in its layers (structure,
         columns, quality, relations, multivariate, time and groups; the outcome's chart opens
         with ``data_outcome_chart``): each chart with what it shows, why it matters and the
         detail, its columns, its n and the part of the rows it read, the findings it rests on
         and, where the data's classification lets you see them, the summary numbers it draws.
-        Read it whenever you reason about the data: it is open in every phase. When writing an
-        EDA summary, lead with up to 3 observations, state their row scope, and do not infer
-        causation from association. Keep the evidence and uncertainty."""
+        Read it whenever you reason about the data: it is open in every phase. ``layer``: only
+        the charts of one layer, by the name it has here. When writing an EDA summary, lead with
+        up to 3 observations, state their row scope, and do not infer causation from association.
+        Keep the evidence and uncertainty."""
         story = await run(service.eda)
         charts = [*story["items"], *story["more"]]
+        if layer:
+            layers = sorted({c["layer"] for c in charts})
+            if layer not in layers:
+                raise Refused(f"no layer {layer}: one of {', '.join(layers)}")
+            charts = [c for c in charts if c["layer"] == layer]
         if context.scope != OPEN:
             # the names and the counts only: an explanation or a summary may hold a value
             layers: dict[str, dict[str, int]] = {}
@@ -565,21 +600,34 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_propose_meaning(items: list[MeaningItem]) -> Result:
         """Propose what several columns mean in one call: each item a column, its meaning, unit
-        and role, quoting a source document word for word (``document`` is its sha256). Each
-        item is checked on its own: a quote not found leaves that column unsourced, an item
-        that is wrong (no such column or document) is refused, and neither touches the
-        others."""
+        and role, quoting a source document word for word (``document`` is its sha256). When the
+        researcher stated the meaning in a message, ``document`` is ``message`` and ``quote``
+        their words exactly: the message is kept as a source document. Each item is checked on
+        its own: a quote not found leaves that column unsourced, an item that is wrong (no such
+        column or document, a message that does not hold the quote) is refused, and neither
+        touches the others."""
         if not items:
             raise Refused("give at least one item")
+        documents = [item.document for item in items]  # a quoted message becomes its sha256
+        unquoted: dict[int, str] = {}  # a message that does not hold the quote: why
+        for i, item in enumerate(items):
+            if item.document == MESSAGE:
+                try:
+                    documents[i] = (await quoted({"ref": MESSAGE, "quote": item.quote}))["ref"]
+                except Refused as error:
+                    unquoted[i] = str(error)
 
         def propose_all(r) -> list[tuple[str, Any]]:
             work = service.cleaning(r)
             out: list[tuple[str, Any]] = []
-            for item in items:
+            for i, item in enumerate(items):
+                if i in unquoted:
+                    out.append((item.column, unquoted[i]))
+                    continue
                 try:
                     out.append((item.column, propose_meaning(
                         work, column=item.column, meaning=item.meaning, role=item.role, by=by,
-                        unit=item.unit or None, document_sha256=item.document or None,
+                        unit=item.unit or None, document_sha256=documents[i] or None,
                         quote=item.quote or None,
                     )))  # fmt: skip
                 except CleaningError as error:
@@ -608,8 +656,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """The evidence of something the agent settles: a JSON list of items with a ``ref`` (a
         finding id, ``column:<name>``, a document's sha256 with a word-for-word ``quote``, or
         ``answer:<call_id>`` of the researcher's answer, or ``message`` with a ``quote`` of what
-        the researcher wrote in a message, word for word). An answer or a message must exist: a
-        quoted message is kept as a document and cited by its sha256 like one."""
+        the researcher wrote in a message, word for word). What it cites must exist, and a quote
+        must be in its document: a quoted message is kept as a document and cited by its
+        sha256 like one."""
         try:
             items = json.loads(evidence_json or "[]")
         except ValueError as error:
@@ -625,8 +674,13 @@ def agent_toolkit(context) -> list[ToolSpec]:
             target = str(item["ref"])
             if target.startswith("answer:"):
                 await answer_text(target.removeprefix("answer:"))
-            if target == MESSAGE:
+            elif target == MESSAGE:
                 item = await quoted(item)
+            else:
+                cited = {**item, "ref": core_id(target)}
+                held = await run(lambda r, cited=cited: resolve(r, cited))
+                if "quote" in item and held.get("quote") != item["quote"]:
+                    item = {k: v for k, v in item.items() if k != "quote"}  # no document's words
             kept.append(item)
         return kept
 
@@ -719,7 +773,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["settled"],
-        title="Settle role {role} of column {column}",
+        title="Settle what column {column} is used for",
     )
     async def data_confirm_role(column: str, role: str, evidence_json: str, reason: str) -> Result:
         """Settle the role of an important column yourself, with evidence (``evidence_json``: a
@@ -730,11 +784,15 @@ def agent_toolkit(context) -> list[ToolSpec]:
         time (when the row was observed: a date, a year, a wave), weight, stratum and cluster
         (the survey's design), identifier (names the row), other. The structural roles set how
         the rows are split and checked, with or without an outcome: the profile and the checks
-        run again, and what the old roles made goes stale. Ask them about the context in plain
-        words if you need it, never "what is the role of this column"; they may correct your
-        choice. Role outcome declares an outcome, as the check's declaration does; a table may
-        have several (heating and cooling): the first is the one the cleaning follows, and each is
-        sealed and hidden from code alike."""
+        run again, and what the old roles made goes stale. Ask them about the context if you need
+        it, never "what is the role of this column"; they may correct your choice. When two columns
+        each name a case (a patient and their visits), which one must stay independent changes what
+        the study is about: ask the researcher (ask_researcher) before you settle the other as
+        measure or reject it. Declaring one settles no other. Role outcome declares an outcome, as
+        the check's declaration does; a table may have several (heating and cooling): the first is
+        the one the cleaning follows, and each is sealed and hidden from code alike. The checks
+        that read the outcome wait for the seal decision, so decide it next (data_seal; method none
+        reads every row)."""
         evidence = await evidenced(evidence_json)
 
         def confirm(r) -> tuple[Any, int, list[str]]:
@@ -773,13 +831,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_settle_timing(items: list[TimingItem]) -> Result:
         """Settle yourself, for several columns in one call, whether each is known before the
         outcome, with evidence (as for data_confirm_role); a column known only after it is
-        handed on as a forbidden predictor. Each item is checked on its own. Ask the researcher
-        about the context in plain words ("when is this value written down: before or after the
-        moment you want to predict?"), never "is this column leakage"; they may correct it.
-        Settle only the columns whose time something gives (a document, what the column means, a
-        leakage signal); say the moment of prediction you assume once, not again for every
-        column. When neither they nor the documents say the moment of prediction, decide the one
-        the question and the columns best fit and say it in ``reason`` with what would change
+        handed on as a forbidden predictor. Each item is checked on its own. Fill in every column
+        of the table before you hand on, and set ``sure`` to false on those nothing gives a time
+        for (no document, no plain meaning, no leakage signal): the researcher reads the whole
+        table once and corrects it, so do not ask them column by column. When you do ask about the
+        context, ask it like this ("when is this value written down: before or after the moment you
+        want to predict?"), never "is this column leakage". Say the moment of prediction you assume
+        once, not again for every column. When neither they nor the documents say it, decide the
+        one the question and the columns best fit and say it in ``reason`` with what would change
         otherwise; ``known_before`` false needs a sign that the value is written after that moment
         (what the column means, a document), never only that its time is not known."""
         if not items:
@@ -791,7 +850,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
             try:
                 evidence = await evidenced(item.evidence_json)
                 made = await run(lambda r, i=item: service.answer_timing(
-                    r, i.column, i.known_before, i.reason, by))  # fmt: skip
+                    r, i.column, i.known_before, i.reason, by, i.sure))  # fmt: skip
             except Refused as error:
                 refused.append(f"{item.column}: {error}")
                 continue
@@ -800,7 +859,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 f"The agent settled: column {item.column} is "
                 f"{'known' if item.known_before else 'not known'} before the outcome; you may "
                 "change it.",
-                column=item.column, known_before=item.known_before, evidence=evidence,
+                column=item.column, known_before=item.known_before, sure=item.sure,
+                evidence=evidence,
                 reason=item.reason, by=by,
             )  # fmt: skip
             settled += 1
@@ -876,7 +936,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["settled"],
-        title="Settle how the outcome is scored: {metric}",
+        title="Settle how the outcome is scored",
     )
     async def data_settle_metric(metric: str, baseline: str, reason: str) -> Result:
         """Settle how a class outcome is to be scored by the stages after, and against which
@@ -899,7 +959,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
     )
     async def data_declare_positive_class(level: str) -> Result:
         """The outcome's level counted as positive (the event the study is about, such as a
-        subscription or a malignant tumour), as the documents or the researcher name it: ask the
+        subscription or a malignant tumour), as the documents or the researcher name it, written
+        as the table writes it now (a later change of codes carries it along): ask the
         researcher when no document says (ask_researcher). Never read the outcome to find it.
         Every handoff names it, so design knows what a rate or a recall counts."""
         made = await run(lambda r: service.cleaning(r).declare_positive(level))
@@ -911,6 +972,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         decision=True,
         words=["declared"],
         title="Declare that the data has no outcome yet",
+        waits=outcome_unsettled,
     )
     async def data_declare_no_outcome() -> Result:
         """Once the researcher says the data has no outcome (yet): code may then run on every
@@ -929,8 +991,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """The source documents of the dictionary: name and sha256 (quote them by sha256). Read
         them (data_search_document, data_read_document) and keep what they say with
         data_extract_from_document before you propose meanings or ask what they answer. When
-        there is none, ask the researcher once, in plain words (ask_researcher), whether they have
-        a file that describes the data, which they can upload; then go on either way."""
+        there is none, ask the researcher once (ask_researcher) whether they have
+        a file that describes the data, which they can upload; then go on either way. When the
+        researcher states what a code or a column means in a message, record it with
+        data_propose_meaning (document ``message``, their words as the quote) before proposing a
+        step that relies on it; never ask them to upload what they already wrote."""
         docs = await run(lambda r: [d for d in r.items(Document)])
         group = {d.sha256: {"n": len(d.text), "label": d.name} for d in docs}
         return Result(
@@ -987,9 +1052,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         no item touches the others. column_meaning (with columns and role, unit if it has one)
         goes into the column dictionary as sourced. code (with the column and the value, such as
         -1) says what a special value stands for and attaches to its finding: classify with it.
-        timing says when a column is known (settle it yourself, and ask the researcher in plain
-        words only when the documents leave it open). sampling and collection go into the data
-        context. Read the whole document first, then keep everything it says in one call."""
+        timing says when a column is known (settle it yourself, and ask the researcher only when
+        the documents leave it open). sampling and collection go into the data context. Read the
+        whole document first, then keep everything it says in one call."""
         if not items:
             raise Refused("give at least one item")
 
@@ -1080,15 +1145,17 @@ def agent_toolkit(context) -> list[ToolSpec]:
         blocks: list[str],
         detail: str | None = None,
         follows_check: str | None = None,
+        picture: Picture | None = None,
+        pick: Pick = "one",
     ) -> Result:
         asked = Asked(
             question, kind, context, options, explanation, list(scope), list(blocks), detail,
-            follows_check,
+            follows_check, picture, pick,
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return Result(made.data, words=made.words)
 
-    ask_researcher.fn.__doc__ = ASK_DESCRIPTION
+    ask_researcher.fn.__doc__ = ASK_DESCRIPTION + EASY
     context_of_tool = context
 
     from management.workspace.data.critic import ANSWER_CHECK  # it imports this module
@@ -1102,7 +1169,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["recorded", "values"],
-        title="Record a chart from run {run_id}",
+        title="Record a chart",
     )
     async def data_add_chart(run_id: str, spec_json: str) -> Result:
         """Record a Vega-Lite 5 chart you built with Altair (``chart.to_dict()``) from the numbers
@@ -1197,7 +1264,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         decision=False,
         words=["rows", "run", "structure", "no structure", "clusters", "profiles", "stable",
                "unstable", "retained", "components", "loadings", "tested", "found", "rules"],
-        title="Mine {method} on {columns}",
+        title="Look for patterns in {columns}",
     )  # fmt: skip
     async def data_mine(
         method: Literal["clusters", "components", "rules"], columns: list[str]
@@ -1276,12 +1343,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         title="Chart the relation with the outcome (after the prediction)",
     )
     async def data_outcome_chart(prediction: str = "", expected: list[str] | None = None) -> Result:
-        """The chart of each column's relation with the outcome against the noise bar. Better
-        first ask the researcher what they expect (ask_researcher): two or three specific
-        predictions, each a list of the columns expected to relate, as options (the card adds
-        Other); ``prediction`` is the label they chose, word for word, and ``expected`` the
-        columns of that prediction. Without a prediction the chart is made all the same and
-        labelled "no prediction stated before looking"."""
+        """The chart of each column's relation with the outcome against the noise bar. When the
+        researcher already said what they expect, ``prediction`` is their words, word for word, and
+        ``expected`` the columns it names. Do not ask them for one: without it the chart is made
+        all the same and labelled "no prediction stated before looking"."""
         if await run(lambda r: service.cleaning(r).outcome) is None:
             raise Refused(
                 "no outcome is declared: ask the researcher which column it is (options: the "
@@ -1375,7 +1440,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["chosen"],
-        title="Choose dataset {chosen}",
+        title="Choose a dataset",
     )
     async def data_choose(
         chosen: str, criteria: list[str], scores_json: str, reason: str
@@ -1469,7 +1534,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=False,
         words=["taken_in", "rows", "findings"],
-        title="Download dataset {key}",
+        title="Download a dataset",
     )
     async def data_intake(key: str, table: str = "") -> Result:
         """Download a dataset (key openml:<id> or uci:<id>) through the Platform's intake, then
@@ -1544,45 +1609,57 @@ def agent_toolkit(context) -> list[ToolSpec]:
                     StudyRecord.kind == "approval.decided",
                 )
             )
-            for r in rows:
-                payload = r.payload or {}
-                if payload.get("call_id") == call_id and payload.get("answer"):
-                    return str(payload["answer"])
+            given = {
+                str(p.get("call_id")): str(p["answer"])
+                for p in (r.payload or {} for r in rows)
+                if p.get("answer")
+            }
+        if call_id in given:
+            return given[call_id]
+        held = "; ".join(f"answer:{i} ({text[:60]!r})" for i, text in given.items())
         raise Refused(
-            f"no answer of the researcher to {call_id}; to cite what they wrote in a message, "
+            f"no answer of the researcher to {call_id}; their answers here: {held or 'none'}; "
+            "to cite what they wrote in a message, "
             'give {"ref": "message", "quote": "<their words, exactly>"}'
         )
 
     async def quoted(item: dict[str, Any]) -> dict[str, Any]:
-        """Evidence that quotes the researcher's message: the message, kept as a document, cited
-        by its sha256 with the quote (checked word for word)."""
+        """Evidence that quotes the researcher: the message, or the answer to a question, that
+        holds the words, kept as a document and cited by its sha256 with the quote. The words are
+        checked one by one; where a line breaks between two of them is no part of what was said."""
         quote = _text(item.get("quote"))
+        words = re.compile(r"\s+".join(map(re.escape, quote.split()))) if quote else None
         async with study_reads(context.app_state, context.workspace_id) as db:
             rows = await db.scalars(
                 select(StudyRecord)
                 .where(
                     StudyRecord.workspace_id == context.workspace_id,
                     StudyRecord.seq > await data_floor(db, context.workspace_id),
-                    StudyRecord.kind == "turn.started",
+                    StudyRecord.kind.in_(("turn.started", "approval.decided")),
                 )
                 .order_by(StudyRecord.seq.desc())
             )
             said = [
-                (str(p.get("turn_id")), str(p.get("text") or ""))
-                for p in (r.payload or {} for r in rows)
-                if p.get("role") == "assistant"
+                (f"message {p.get('turn_id')}", researcher_words(p))
+                if r.kind == "turn.started"
+                else (f"answer {p.get('call_id')}", str(p.get("answer") or ""))
+                for r in rows
+                if (p := r.payload or {}).get("role") == "assistant"
+                # an option they chose is worded by the agent: it is cited by its call id
+                and (r.kind == "turn.started" or p.get("response") == "answer")
             ]
-        found = next(((turn, text) for turn, text in said if quote and quote in text), None)
+        found = next(
+            ((name, text, at[0]) for name, text in said if words and (at := words.search(text))),
+            None,
+        )
         if found is None:
             raise Refused(
-                "no message of the researcher holds this quote word for word: copy their words "
-                "exactly as they wrote them, or ask them (ask_researcher)"
+                f"the researcher wrote no message or answer with these words: {quote[:200]!r}; "
+                "copy their words word for word, or ask them (ask_researcher)"
             )
-        turn, text = found
-        doc = await run(
-            lambda r: add_document(r, f"researcher message {turn}", text, MESSAGE_SOURCE)
-        )
-        return {**item, "ref": doc.sha256, "quote": quote}
+        name, text, exact = found
+        doc = await run(lambda r: add_document(r, f"researcher {name}", text, MESSAGE_SOURCE))
+        return {**item, "ref": doc.sha256, "quote": exact}
 
     @tool(
         reads_outcome=False,
@@ -1707,6 +1784,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         range comes from: {"kind": "document", "ref": <sha256>, "quote": <word for word>},
         {"kind": "context", "ref": <context id>} or {"kind": "reasoning", "said": <your
         reasoning>}. A range without a source is refused; each item is checked on its own.
+        On the outcome it is a look at the outcome, recorded as one: before some rows are kept
+        aside, do it only when the study needs it.
         Nothing is changed in the data; each finding keeps its readings open. With no value
         outside the range, the finding is "clear": the check passed, nothing to classify."""
         if not items:
@@ -1751,7 +1830,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["changed", "stale"],
-        title="Change threshold {field} to {value}",
+        title="Change a limit of the checks to {value}",
     )
     async def data_propose_params(field: str, value: str, reason: str) -> Result:
         """Propose a change of one threshold of this Workspace (a field of Params; ``value`` as
@@ -1784,9 +1863,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
     async def data_wait_for_critique(seconds: int = 240) -> Result:
         """Wait for the independent critique the verification started (at most ``seconds``, up
         to 600), then its state: done, running, failed, unavailable, stale or not_independent.
-        Call it when the critique is all the Verify phase still needs; while it runs you may
-        read and look. A failed one starts again with ``data_verify``; one that failed again is
-        ``unavailable``: go on, the label carries it."""
+        Call it in the Verify phase, when the critique is all it still needs; while it runs, and
+        in every earlier phase, go on with the work. A failed one starts again with
+        ``data_verify``; one that failed again is ``unavailable``: go on, the label carries it.
+        Weigh an objection to a step the researcher chose against what you measured. One that brings
+        no measurement against it (no document confirms the step) is a limitation to record, not
+        a question to ask again. One that does is theirs to decide: tell them what each
+        measurement shows (ask_researcher), recommend what they support, and do not withdraw the
+        step yourself. When it asks for a source, record one (data_propose_meaning)."""
         from management.workspace.data import critic  # it imports this module
 
         task = await critic.critics_of(context.app_state).task_for(
@@ -1801,21 +1885,53 @@ def agent_toolkit(context) -> list[ToolSpec]:
         state = state or "not_run"
         return Result({"critique": state}, words=["critique", state])
 
+    async def handed_off(arguments) -> str | None:
+        """Why this revision needs no handoff, told before the researcher is asked for one: a live
+        one approved the same published revision twice."""
+        revision = arguments.get("revision")
+        async with context.app_state.session_factory() as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            latest = await latest_revision(db, workspace)
+            if latest is not None and latest.number != revision:
+                return f"revision {revision} is not the latest ({latest.number}): ask again for it"
+            if await published_from_recipe(db, workspace, revision):
+                return (
+                    f"revision {revision} is already published: a request that changed no step "
+                    "needs no new version, answer it (answer_request)"
+                )
+        return None
+
+    async def needs_the_researcher(arguments: dict[str, Any]) -> bool:
+        """The first version waits for the researcher. A correction of it does not when they
+        approved every step it adds: they agreed to it there, for the whole study."""
+        async with context.app_state.session_factory() as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+            return not await corrected_by_the_researcher(
+                db, workspace, (arguments or {}).get("revision")
+            )
+
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=True,
+        refuses=handed_off,
+        waits=needs_the_researcher,
         words=["published"],
-        title="Hand off revision {revision}",
+        title="Pass the prepared data to the next step",
     )
     async def data_request_handoff(revision: int, summary: str) -> Result:
         """Ask the researcher to hand off Working Revision ``revision`` (its number is in
-        ``study_record``), the version the next stages build on, once Verify is done.
-        ``summary``: in plain words, what the version did and the limits it carries; the
-        researcher reads it on the card. A revision that is no longer the latest is refused. On
+        ``study_record``), the version the next stages build on, once Verify is done and the
+        report is written (``data_write_report``).
+        ``summary``: what the researcher needs to decide: what you checked in
+        each column and found there ("nothing wrong" too), what you repaired, what you left as it
+        is and why, and what they asked for that could not be done. An open question that is no
+        error does not make the table unclean: say what it is and what it means for their use.
+        They read it on the card. A correction of a version already handed on, whose every new
+        step they approved, goes on without a second card. A revision that is no longer the latest
+        is refused. On
         approval the platform publishes it as the researcher does (its integrity checked again,
-        every limitation on its label); an integrity error refuses it with its codes. In guided
-        mode the researcher publishes it themselves, with their own restatement. Once it is
+        every limitation on its label); an integrity error refuses it with its codes. Once it is
         published the handoff is done: end the turn with a short summary of what was published
         and its limits, from this result, without reading the record again."""
         from management.core.errors import APIError
@@ -1824,13 +1940,13 @@ def agent_toolkit(context) -> list[ToolSpec]:
             publish_revision_as,
         )
 
+        if why := await handed_off({"revision": revision}):
+            raise Refused(why)
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
             latest = await latest_revision(db, workspace)
             if latest is None:
                 raise Refused("no Working Revision to publish yet")
-            if await published_from_recipe(db, workspace, revision):
-                raise Refused(f"revision {revision} is already published")
             if latest.number != revision:
                 raise Refused(
                     f"revision {revision} is not the latest ({latest.number}): ask again for it"
@@ -1858,9 +1974,22 @@ def agent_toolkit(context) -> list[ToolSpec]:
             refs=[objects.ref("dataset_version", str(version.id), None)],
         )
 
+    # ---- the report ---------------------------------------------------------------------------
+
+    async def overview() -> dict[str, Any]:
+        from management.workspace.data.reading import gathered
+
+        async with context.app_state.session_factory() as db:
+            workspace = await db.get(Workspace, context.workspace_id)
+        found = await gathered(context.app_state, workspace, actor)
+        if not found:
+            raise Refused("no data version is read yet: there is nothing to report")
+        return found["overview"]
+
     # ---- the phases -------------------------------------------------------------------------
 
     return [
+        *report.tools("data", overview, context, report.SECTIONS),
         data_add_finding,
         data_reject_finding,
         data_settle_context,
@@ -1929,30 +2058,38 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     return PhaseAccess(run, moved=service.carry, note=note)
 
 
-#: What the model is told in auto mode when it answered before the handoff with nothing waiting
+#: What the model is told when it answered before the handoff with nothing waiting
 #: for the researcher: the researcher handed the walk to it.
 GO_ON = (
-    "Auto mode: the researcher handed you the whole walk and the study is in {phase}, before the "
+    "The researcher handed you the whole walk and the study is in {phase}, before the "
     "handoff. Do not end the turn: go on with the next open item of this phase (your "
     "instructions list them) or propose the next phase. End it only to wait for the researcher "
     "or once publication is requested."
 )
-#: What the model is told in auto mode when it answered in the handoff phase and nothing is
+#: What the model is told when it answered in the handoff phase and nothing is
 #: published: a refusal it read is work left, not the end of the walk.
 HANDOFF_ON = (
-    "Auto mode: the study is at the handoff and no version is published yet. Do not end the "
+    "The study is at the handoff and no version is published yet. Do not end the "
     "turn: repair what refused the handoff, record each finding you rechecked with "
     "record_finding_recheck, ask the researcher with ask_researcher what only they hold (a fact "
     "about a column, a choice), then request the handoff again."
 )
+#: What the model is told once the version is published with no report of it
+REPORT_ON = (
+    "The version is published and the study has no report yet. Read what it found with "
+    "data_overview and write the report with data_write_report, then end the turn."
+)
 
 
-async def _published(app_state, workspace_id: UUID) -> bool:
-    """Whether the latest Working Revision of the Workspace is published."""
+async def _published(app_state, workspace_id: UUID, *, none_yet: bool = True) -> bool:
+    """Whether the latest Working Revision of the Workspace is published; ``none_yet`` when it
+    has no revision."""
     async with app_state.session_factory() as db:
         workspace = await db.get(Workspace, workspace_id)
         latest = await latest_revision(db, workspace)
-        return latest is None or bool(await published_from_recipe(db, workspace, latest.number))
+        if latest is None:
+            return none_yet
+        return bool(await published_from_recipe(db, workspace, latest.number))
 
 
 #: What the model is told, once per set of blockers, when it answered in the handoff while
@@ -1991,12 +2128,49 @@ async def _blockers_text(app_state, workspace_id: UUID, actor: Actor) -> tuple[s
     return key, listed
 
 
-def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = None, phase=None):
+async def _reported(app_state, workspace_id: UUID) -> bool:
+    async with study_reads(app_state, workspace_id) as db:
+        found = await db.scalar(
+            select(StudyRecord.id)
+            .where(
+                StudyRecord.workspace_id == workspace_id,
+                StudyRecord.object_kind == report.kind_of("data"),
+            )
+            .limit(1)
+        )
+    return found is not None
+
+
+async def close_declined(
+    app_state, workspace_id: UUID, user_id: UUID, calls: Sequence[tuple[str, Mapping[str, Any]]]
+) -> None:
+    """The step or feature whose approval the researcher declined is rejected on the record, in
+    their name: left proposed, ``hanging_of`` had the agent ask for it again without end."""
+    for name, given in calls:
+        reason = str(given.get("said") or "the researcher declined it")
+        if name == "data_approve_step":
+            if given.get("also"):
+                continue  # one of several is not theirs to take: which one, the agent asks
+            close, of = service.reject, given.get("step_id")
+        elif name == "data_approve_feature":
+            close, of = service.reject_feature, given.get("feature_id")
+        else:
+            continue
+        with contextlib.suppress(CleaningError):  # decided already, or no such proposal
+            await jobs_of(app_state).run(
+                app_state,
+                workspace_id,
+                lambda r, close=close, of=of: close(r, str(of), str(user_id), reason),
+                Actor("user", user_id),
+            )
+
+
+def hanging_of(app_state, workspace_id: UUID, actor: Actor, phase=None):
     """What the model is told when it answered and a step or a feature it proposed has no
-    request for the researcher: to ask for each now. In auto mode, before the handoff, to go on
-    (``GO_ON``). In the handoff, once per set of open critique blockers, to clear them itself
-    (``BLOCKERS_OPEN``); told once, the turn may end on them. In auto mode, with nothing blocking
-    and no version published, to go on with the handoff (``HANDOFF_ON``). None when nothing is
+    request for the researcher: to ask for each now. Before the handoff, to go on (``GO_ON``). In
+    the handoff, once per set of open critique blockers, to clear them itself
+    (``BLOCKERS_OPEN``); told once, the turn may end on them. With nothing blocking and
+    no version published, to go on with the handoff (``HANDOFF_ON``). None when nothing is
     left to do in the turn."""
     told: set[str] = set()
 
@@ -2027,8 +2201,26 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
             features = await jobs.run(app_state, workspace_id, service.features, actor)
         except CleaningError:
             features = []  # no table is loaded yet: nothing can have been proposed
+        proposed = [x["id"] for x in steps if x.get("state") == "proposed"]
+        theirs = [
+            i for i in proposed
+            if await jobs.run(
+                app_state, workspace_id, lambda r, i=i: service.researcher_approves(r, i), actor
+            )
+        ]  # fmt: skip
+        # what waits for the researcher waits on one card
+        cards = [i for i in proposed if i not in theirs or len(theirs) == 1]
         asks = [
-            f"data_approve_step(step_id={x['id']})" for x in steps if x.get("state") == "proposed"
+            *(f"data_approve_step(step_id={i})" for i in cards),
+            *(
+                [
+                    f"data_approve_step(step_id={theirs[0]}, also={theirs[1:]}) (if they declined "
+                    "that card, ask which step they would change, reject that one, then ask for "
+                    "the rest)"
+                ]
+                if len(theirs) > 1
+                else []
+            ),
         ] + [
             f"data_approve_feature(feature_id={x['id']})"
             for x in features
@@ -2038,19 +2230,24 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, mode: str | None = N
             blocked = await blocked_handoff()
             if blocked is not None:
                 return blocked or None
-            if mode != "auto" or phase is None:
+            if phase is None:
                 return None
             now = phase()
             now = await now if inspect.isawaitable(now) else now
             if now is None:
                 return None
             if now.key != "handoff":
+                # published by hand before the walk ended: a turn that answered a request is done
+                if await _published(app_state, workspace_id, none_yet=False):
+                    return None
                 return GO_ON.format(phase=now.key)
-            return None if await _published(app_state, workspace_id) else HANDOFF_ON
+            if not await _published(app_state, workspace_id):
+                return HANDOFF_ON
+            return None if await _reported(app_state, workspace_id) else REPORT_ON
         return (
             "You proposed these and did not decide them: "
             + "; ".join(asks)
-            + ". Call each now (what the Workspace's mode leaves to the researcher waits for them "
+            + ". Call each now (what is the researcher's to decide waits for them "
             "on a card); do not end the turn before."
         )
 

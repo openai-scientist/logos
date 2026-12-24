@@ -44,9 +44,10 @@ from uuid import UUID
 
 from agents.sandbox import Manifest
 from agents.sandbox.entries import File
+from agents.sandbox.errors import ExecTransportError
 from logos_agent import (
     CellDisclosure,
-    Mode,
+    OpenDisclosure,
     Refused,
     Result,
     Role,
@@ -74,10 +75,11 @@ from logos_data.review import open_blockers as unmet_findings
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.numbers import unknown
 from logos_dataset.seal import SealGate
+from logos_dataset.steps import StepRefused
 from sqlalchemy import func, select
 
 from management.core.errors import APIError
-from management.workspace import answer_check, objects
+from management.workspace import answer_check, exposure, objects
 from management.workspace import sandbox as shared_sandbox
 from management.workspace.configuration import critic_of
 from management.workspace.data import sandbox as data_sandbox_module
@@ -107,9 +109,11 @@ logger = logging.getLogger("management.workspace.data")
 
 BLIND = "critic.blind_analysis"
 CRITIQUE = "critic.critique"
-BY = "agent:critic"
+CRITIC_ACTOR = "agent:critic"
 KINDS = ("missed", "step", "conclusion")
 OPEN, UNREPRODUCED, REJECTED = "open", "unreproduced", "rejected"
+#: the integrity rules a difference about the data may name; only one that does can stop a handoff
+IntegrityRule = Literal["provenance", "no_peeking", "forbidden_column", "full_denominator"]
 SIDES = {"critic": "critic", "assistant": "assistant"}
 
 BLIND_INSTRUCTIONS = (
@@ -132,7 +136,10 @@ COMPARE_INSTRUCTIONS = (
     "finding or run ids (a problem it missed needs none of its ids). A difference without the "
     "evidence it needs is rejected; every cited run is replayed. Before you call a code, a unit "
     "or a column's meaning an open question, read the source documents (critic_documents, "
-    "critic_read_document). You may propose a step (data_propose_step); the researcher reviews "
+    "critic_read_document). Documents seldom list the errors of their file: their silence speaks "
+    "neither for nor against a correction that rests on a measurement. Make the measurement again "
+    "and disagree when yours comes out otherwise; that no document confirms it is a limitation, "
+    "not a disagreement. You may propose a step (data_propose_step); the researcher reviews "
     "it. The data stage prepares and documents the data; how it is split, which models and "
     "metrics are used and how they are tuned are decided by the design stage after it, so a "
     "difference about those blocks no purpose here: leave blocking_purposes empty and say it "
@@ -177,15 +184,18 @@ class Critics:
         *,
         after: Awaitable[Any] | None = None,
         only_if_needed: bool = False,
+        once_decided: bool = False,
     ) -> bool:
         """Start the critique in the background (after ``after``, a job it must follow); False
-        when one is already running. ``only_if_needed``: skip it when a current one exists."""
+        when one is already running. ``only_if_needed``: skip it when a current one exists.
+        ``once_decided``: skip it while a step still waits for a decision, which would make the
+        whole critique run again; the last decision, or Verify, starts it."""
         scope = await self.key(app_state, workspace_id)
         if scope in self.tasks:
             return False
         self.failed.pop(scope, None)
 
-        async def go() -> None:
+        async def review_when_ready() -> None:
             from management.workspace import final_review
 
             run_token = requested_run.set((workspace_id, scope[1]))
@@ -201,6 +211,11 @@ class Critics:
                 await asyncio.gather(after, return_exceptions=True)
             if await self.key(app_state, workspace_id) != scope:
                 return
+            if once_decided and await jobs_of(app_state).run(
+                app_state, workspace_id, _undecided, Actor("agent", user_id, CRITIC_ACTOR),
+                expected_floor=scope[2],
+            ):
+                return
             if only_if_needed:
                 async with study_reads(app_state, workspace_id) as db:
                     if not await final_review.rounds_available(app_state, db, workspace_id):
@@ -211,14 +226,14 @@ class Critics:
                 # is of the current revision, and stands while its data version is the current one
                 if found is not None and found["state"] in ("done", "not_independent"):
                     version = await jobs_of(app_state).run(
-                        app_state, workspace_id, _version_id, Actor("agent", user_id, BY),
+                        app_state, workspace_id, _version_id, Actor("agent", user_id, CRITIC_ACTOR),
                         expected_floor=scope[2],
                     )
                     if found["dataset_version"] == version:
                         return
             await critique(app_state, workspace_id, user_id)
 
-        task = asyncio.create_task(go())
+        task = asyncio.create_task(review_when_ready())
         self.tasks[scope] = task
         # the data jobs' settle waits for it too, so a test or a shutdown sees it end
         jobs = jobs_of(app_state)
@@ -254,6 +269,10 @@ def critics_of(app_state) -> Critics:
     if critics is None:
         critics = app_state.workspace_critics = Critics()
     return critics
+
+
+def _undecided(record: WorkspaceRecord) -> bool:
+    return any(s.state == "proposed" for s in service.cleaning(record).steps())
 
 
 def _version_id(record: WorkspaceRecord) -> str | None:
@@ -294,11 +313,18 @@ async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
     }
 
 
+def _carried(item: dict[str, Any]) -> str:
+    """What a confirmed difference takes beyond this stage (the sealed part, a later stage's plan,
+    a fact or choice only the person holds): it travels as a limitation. Empty: none recorded."""
+    resolved = item.get("resolved") or {}
+    return str(resolved.get("needs") or "").strip() if resolved.get("choice") == "critic" else ""
+
+
 def limitations(data: dict[str, Any]) -> list[str]:
     if data["state"] == "not_independent":
         return [NOT_INDEPENDENT]
-    return [
-        f"critique: {d['text']} (both sides reproduced; waiting for your decision)"
+    open_items = [
+        f"An independent review sees it another way: {d['text']} (not settled)"
         + (
             f" [numbers not in the evidence: {', '.join(d['unsourced_numbers'])}]"
             if d.get("unsourced_numbers")
@@ -307,6 +333,12 @@ def limitations(data: dict[str, Any]) -> list[str]:
         for d in data.get("disagreements", [])
         if d["status"] == OPEN and not d.get("resolved")
     ]
+    carried = [
+        f"An independent review found, and it was confirmed: {d['text']} (it takes {_carried(d)})"
+        for d in data.get("disagreements", [])
+        if d["status"] == OPEN and _carried(d)
+    ]
+    return open_items + carried
 
 
 def open_blockers(
@@ -328,9 +360,15 @@ def open_blockers(
             text=item["text"],
             evidence=item["critic_evidence"],
             clear_when=item.get("clear_when", ""),
-            blocking=purpose in item.get("blocking_purposes", []) and bool(item.get("clear_when")),
-            resolved=(item.get("resolved") or {}).get("choice")
-            in {"assistant", "neither", "fixed"},
+            # only what breaks an integrity rule stops a handoff; any other point is rechecked and
+            # travels as a limitation: that a run gives its number again does not make the
+            # objection right (runs 4126 and 3332: a right repair was held up by one)
+            blocking=bool(item.get("rule"))
+            and purpose in item.get("blocking_purposes", [])
+            and bool(item.get("clear_when")),
+            # a confirmed one that takes what this stage does not have travels as a limitation
+            resolved=(item.get("resolved") or {}).get("choice") in {"assistant", "neither", "fixed"}
+            or bool(_carried(item)),
             rechecked=bool(item.get("resolved")),
         )
         for index, item in enumerate(report.get("disagreements", []))
@@ -344,12 +382,6 @@ def publication_review(review: dict | None, purpose: str) -> dict[str, Any]:
 
     report = (review or {}).get("critique") or {}
     work = split_review_work(open_blockers(review, purpose, include_stale=True))
-    stale = (review or {}).get("state") == "stale"
-    repaired = any(
-        (decision := item.get("resolved") or {}).get("choice") == "fixed"
-        and decision.get("evidence")
-        for item in report.get("disagreements", [])
-    )
     if (review or {}).get("state") == "running":
         code = "REVIEW_RUNNING"
     elif report.get("state") not in final_review.REVIEWED:
@@ -358,15 +390,13 @@ def publication_review(review: dict | None, purpose: str) -> dict[str, Any]:
         code = "REVIEW_RECHECK_REQUIRED"
     elif work["open_blockers"]:
         code = "REVIEW_BLOCKED"
-    elif stale and not repaired:
-        code = "REPAIRS_REQUIRED"
     else:
         code = None
     return {
         "code": code,
         "pending_rechecks": len(work["pending_rechecks"]),
         "open_blockers": len(work["open_blockers"]),
-        "requires_restatement": stale,
+        "requires_restatement": False,
     }
 
 
@@ -380,7 +410,7 @@ async def current_review(app_state, db, workspace: Workspace) -> dict | None:
         return {
             "state": "failed" if critics.failures.get(scope, 1) < 2 else "unavailable",
             "dataset_version": None,
-            "limitations": [f"the critique failed ({critics.failed[scope]})"],
+            "limitations": [f"the independent review did not finish ({critics.failed[scope]})"],
         }
     return await latest(db, workspace)
 
@@ -492,6 +522,9 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         study_id = workspace.project_id
+        # what the data's own permission lets the assistant see, the critic sees too: with counts
+        # hidden from it alone, it objected to what it could not read
+        scope = await exposure.scope_of(db, workspace)
     reviewer = await critic_of(app_state, workspace_id)
     critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     context = WorkspaceContext(
@@ -502,6 +535,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         user_id=user_id,
         role=str(Role.CRITIC),
         model=name or "none",
+        scope=scope,
     )
     actor = Actor("agent", user_id, f"{context.role}:{context.model}")
     version = await jobs_of(app_state).run(app_state, workspace_id, _version_id, actor)
@@ -556,7 +590,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         [
             *reading,
             _assistant_tool(context, actor),
-            _disagree_tool(work),
+            _disagree_tool(context, actor, work),
             propose,
             *_box_tools(box, context),
         ],
@@ -593,15 +627,16 @@ def _runtime(
 ) -> Runtime:
     """The critic's run. ``skills``: the platform's Skills only (``_platform_skills``)."""
     if box.available:
-        instructions = f"{instructions}\n\n{data_sandbox_module.INSTRUCTIONS}"
+        box_of = data_sandbox_module
+        shown = box_of.OPEN_INSTRUCTIONS if context.scope == exposure.OPEN else box_of.INSTRUCTIONS
+        instructions = f"{instructions}\n\n{shown}"
     return Runtime(
         model=model,
         tools=tools,
         instructions=instructions,
         sandbox=box.sandbox() if box.available else None,
         record=StudyRecordPort(context),
-        disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
+        disclosure=OpenDisclosure() if context.scope == exposure.OPEN else CellDisclosure(),
         role=Role.CRITIC,
         blind=blind,
         skills=skills,
@@ -712,7 +747,8 @@ def _reading_tools(context, actor) -> list[ToolSpec]:
         """Each column of the data version: its storage type, missing and distinct counts. The
         counts of the outcomes (every column declared one) are a look at them: only on the
         exploration rows after the seal (or on every row when the purpose needs no seal), each
-        read a recorded ``Look``."""
+        read a recorded ``Look``. An outcome counts fewer rows than the other columns: the rest
+        are the sealed rows, kept unseen for the confirmation, and none of them is missing."""
         async with study_reads(context.app_state, context.workspace_id) as db:
             opened = await opening(db, await db.get(Workspace, context.workspace_id))
         unsealed = opened is not None and seal_suggestion(opened.purpose) is None
@@ -780,13 +816,14 @@ def _read_tool(context, actor) -> ToolSpec:
     """The whole text of a source document: what a code, a unit or a column means is read there
     before it is called an open question."""
 
-    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read document {sha256}")
+    @tool(reads_outcome=False, changes_data=False, decision=False, title="Read a document")
     async def critic_read_document(sha256: str) -> Result:
-        """The whole text of one source document, by its sha256."""
+        """The whole text of one source document, by its sha256 or its name."""
         docs = await _work_on(context, actor, lambda r: list(r.items(Document)))
-        doc = next((d for d in docs if d.sha256 == sha256), None)
-        if doc is None:
-            raise Refused("no document has this sha256")
+        doc = next((d for d in docs if sha256 in (d.sha256, d.name)), None)
+        if doc is None:  # one character copied wrong, and the review went on without the source
+            held = "; ".join(f"{d.name}: {d.sha256}" for d in docs)
+            raise Refused(f"no document has this sha256 or name. The documents are: {held}")
         return Result({"text": doc.text}, words=["text", doc.text])
 
     return critic_read_document
@@ -890,7 +927,13 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
             context, actor, lambda r: _evidence(r, runs, evidence, ("critic", "library"))
         )
         if not found:
-            raise Refused("cite your own run ids or the library's finding ids as evidence")
+            own = [f"{k} ({str(v[1].get('command') or '')[:60]!r})"
+                   for k, v in runs.items() if _critic_row(v[0])][-12:]  # fmt: skip
+            raise Refused(
+                "cite your own run ids or the library's finding ids as evidence, not their order. "
+                + (f"Your runs, the latest last: {'; '.join(own)}" if own else
+                   "You have run nothing yet")
+            )  # fmt: skip
         wrong = unknown(f"{reason} {treatment}", _numbers(found))
         work.notes.append(
             {"name": name, "columns": columns, "evidence": [x["id"] for x in found],
@@ -900,6 +943,32 @@ def _note_tool(context, actor, work: _Work, since: int) -> ToolSpec:
         return Result({"noted": {"n": len(work.notes)}})
 
     return critic_note
+
+
+#: how much of one cited run's output the critic is shown with the step; the rest is said
+RUN_SHOWN = 3000
+
+
+def _measured(work, step, runs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """What a step does, what it changed and the measurements it rests on. Shown a bare "price:
+    convert_units", five critics of five called a right repair unproven: the measurement that
+    proved it was in a run none of them was pointed to."""
+    try:
+        effect = work.effect(step.id)
+    except (CleaningError, StepRefused):  # it can no longer be applied: its state says so
+        effect = None
+    evidence = []
+    for ref in step.evidence:
+        run = runs.get(core_id(str(ref)))
+        if run is None:
+            evidence.append({"id": ref})
+            continue
+        text = json.dumps(run.get("output"), ensure_ascii=False, default=str)
+        cut = len(text) - RUN_SHOWN
+        evidence.append(
+            {"id": ref, "gave": text[:RUN_SHOWN] + (f" [{cut} characters more]" if cut > 0 else "")}
+        )
+    return {"does": step.params, "changed": effect, "rests_on": evidence, "claim": step.reason}
 
 
 def _role_constraints(cleaning, stored) -> dict[str, dict[str, Any]]:
@@ -933,12 +1002,18 @@ def _assistant_tool(context, actor) -> ToolSpec:
     )
     async def critic_assistant_work() -> Result:
         """The assistant's work, after your analysis is locked: its findings (added or
-        rejected), its steps (with their state and every column they change), the constraints it
+        rejected), its steps (with their state, every column they change, what they do and
+        change, and the runs they rest on with what those gave; ``approved_by`` researcher: they
+        said yes to that change, which stands over what they answered before; ``claim`` is the
+        assistant's own reason: weigh it against the measurement), the constraints it
         hands on (a column not known before the outcome is forbidden, and so is one whose role is
         identifier or unit: its group says "from role"), the limitations it
         carries (an unknown unit among them), its runs, the looks at the outcome and the latest
         verification label."""
         runs = await _runs(context.app_state, context.workspace_id)
+        given = {core_id(k): data for k, (_, data) in runs.items()}
+        # a step's parameters and its runs' output hold values: whole only where the data are open
+        shown_whole = context.scope == exposure.OPEN
 
         def read(record: WorkspaceRecord) -> dict[str, Any]:
             work = service.cleaning(record)
@@ -951,7 +1026,9 @@ def _assistant_tool(context, actor) -> ToolSpec:
                 if f.source != "library" or f.status != "unknown" or f.reason
             }  # fmt: skip
             steps = {
-                s.id: {"n": 1, "label": s.kind, "group": s.state, "column": ", ".join(s.columns)}
+                s.id: {"n": 1, "label": s.kind, "group": s.state, "column": ", ".join(s.columns),
+                       **({"approved_by": s.approved_by} if s.approved_by else {}),
+                       **(_measured(work, s, given) if shown_whole else {})}
                 for s in work.steps()
             }  # fmt: skip
             constraints = {
@@ -1023,13 +1100,27 @@ def _assistant_tool(context, actor) -> ToolSpec:
     return critic_assistant_work
 
 
-def _disagree_tool(work: _Work) -> ToolSpec:
+def _citable(record: WorkspaceRecord) -> set[str]:
+    """The ids of the assistant's work, the library's findings and the sources a difference may
+    cite, each version of a finding included."""
+    work = service.cleaning(record)
+    return {
+        *(s.id for s in work.steps()),
+        *(f.id for f in record.items(Finding)),
+        *(f.id for f in work.findings()),
+        *(x.id for kind in (Limitation, Constraint, Document, DocumentExtract)
+          for x in record.items(kind)),
+        *(x.sha256 for x in record.items(Document) if getattr(x, "sha256", None)),
+    }  # fmt: skip
+
+
+def _disagree_tool(context, actor, work: _Work) -> ToolSpec:
     @tool(
         reads_outcome=False,
         changes_data=False,
         decision=False,
         words=["recorded"],
-        title="Record a difference ({kind})",
+        title="Record a point where the reviews differ",
     )
     async def critic_disagree(
         kind: Literal["missed", "step", "conclusion"],
@@ -1042,15 +1133,43 @@ def _disagree_tool(work: _Work) -> ToolSpec:
         ]
         | None = None,
         clear_when: str = "",
+        rule: IntegrityRule | None = None,
     ) -> Result:
         """Record a difference: a problem the assistant missed, a step you disagree with, or a
         conclusion that changes with the treatment; cite your run or finding ids, and the
         assistant's step, finding or run ids (none for a problem it missed). Rate the impact.
+        ``rule``: the integrity rule it breaks, or none: provenance (a value or change nobody can
+        trace), no_peeking (the outcome chose the cleaning, or the sealed rows were read),
+        forbidden_column (a column known only after the outcome is offered as a predictor),
+        full_denominator (rows left out and not said). Only a difference that names one can stop
+        the handoff; every other one is rechecked and travels as a limitation, so say it plainly.
+        The rows sealed for the confirmation show no outcome on purpose: that breaks none.
         List only purposes that cannot be met with this issue present: the data's own, never the
         split, models, metrics or tuning the design stage decides. For a blocker, specify
-        exactly what a researcher must change or demonstrate to clear it."""
+        exactly what a researcher must change or demonstrate to clear it, naming the tool that
+        does it. A step is judged by measurement: name the measurement that would settle it, and
+        block on it only when one of yours goes against the step; that no document or owner
+        confirms it is a limitation, which blocks nothing. A meaning nobody measured is cleared
+        by data_propose_meaning quoting a document or the researcher's own message."""
+        known = await _work_on(context, actor, _citable)
+        runs = {core_id(k) for k in await _runs(context.app_state, context.workspace_id)}
+        if wrong := [x for x in assistant_evidence if core_id(x) not in known and
+                     core_id(x) not in runs]:  # fmt: skip
+            steps = await _work_on(
+                context, actor, lambda r: [s.id for s in service.cleaning(r).steps()]
+            )
+            raise Refused(
+                f"no object of the assistant's work has the id {', '.join(wrong)}: copy the ids "
+                f"critic_assistant_work gives. Its steps: {', '.join(steps) or 'none'}"
+            )
+        if rule and not (clear_when.strip() and blocking_purposes):
+            raise Refused(
+                f"a difference that breaks {rule} stops the handoff only with blocking_purposes "
+                "and clear_when: say both, or leave rule out and it travels as a limitation"
+            )
         work.differences.append(
             {"kind": kind, "text": text, "critic_evidence": list(critic_evidence),
+             **({"rule": rule} if rule else {}),
              "assistant_evidence": list(assistant_evidence), "severity": severity,
              "blocking_purposes": list(blocking_purposes or []) if clear_when.strip() else [],
              "clear_when": clear_when.strip()}
@@ -1063,14 +1182,28 @@ def _disagree_tool(work: _Work) -> ToolSpec:
 # ---- judging the differences --------------------------------------------------------------------
 
 
+def _settled_steps(record: WorkspaceRecord) -> set[str]:
+    """The steps whose change is traced already: they rest on a run on record and the researcher
+    approved them. A doubt about one names no break of provenance; it travels as a limitation."""
+    return {
+        core_id(s.id) for s in service.cleaning(record).steps()
+        if s.state == "approved" and s.approved_by == "researcher"
+        and any(core_id(str(e)).startswith("run-") for e in s.evidence)
+    }  # fmt: skip
+
+
 async def _judge(app_state, context, actor, differences) -> list[dict[str, Any]]:
     """Each difference with its status: ``rejected`` (no evidence of a side, though a problem
     the assistant missed needs none of its, or an id that is no such object), ``unreproduced`` (a
     side's runs did not give their output again) or ``open`` (both sides reproduced: the
     researcher decides). A number the evidence does not give is flagged."""
     runs = await _runs(app_state, context.workspace_id)
+    traced = await _work_on(context, actor, _settled_steps)
     out = []
     for given in differences:
+        cited = set(map(core_id, given["assistant_evidence"]))
+        if given.get("rule") == "provenance" and traced & cited:
+            given = {k: v for k, v in given.items() if k != "rule"}
         critic = await _work_on(
             context, actor,
             lambda r, g=given: _evidence(r, runs, g["critic_evidence"], ("critic", "library")),
@@ -1173,23 +1306,40 @@ async def _replay_in_sandbox(app_state, context, actor, run: dict[str, Any]) -> 
     files = await _work_on(context, actor, read)
     if any(digest_bytes(files.get(n, b"")) != sha for n, sha in tables.items()):
         return None  # the tables are not the ones it ran on
-    client, options = found
-    session = await client.create(
-        manifest=Manifest(entries={n: File(content=d) for n, d in files.items()}), options=options
-    )
-    try:
-        async with session:
-            done = await session.exec(run["command"], timeout=300)
-    finally:
-        await client.delete(session)
-    text = f"Process exited with code {done.exit_code}\nOutput:\n" + done.stdout.decode(
-        "utf-8", "replace"
-    )
+    done = await _run_again(found, files, run["command"])
+    # the two streams joined as the sandbox's own tool joins them, a warning included
+    out, err = (x.decode("utf-8", "replace") for x in (done.stdout, done.stderr))
+    joined = out + ("" if not out or not err or out.endswith("\n") else "\n") + err
+    text = f"Process exited with code {done.exit_code}\nOutput:\n{joined}"
     now = await _work_on(context, actor, data_sandbox_module.features)
-    policy = shared_sandbox.disclosure(now["min_cell"])
+    # the policy the run was shown under: without it no run of an open Workspace gave its output
+    # again, and every difference of eight studies read as unreproduced
+    policy = shared_sandbox.disclosure(now["min_cell"], open_=context.scope == exposure.OPEN)
     shown = judge(text, run["command"], policy, frozenset(now["columns"]))
     usable = shown.execution_status == "succeeded" and shown.output_status != "withheld"
     return shown.output if usable else None
+
+
+async def _run_again(found: tuple[Any, Any], files: dict[str, bytes], command: str) -> Any:
+    """``command`` in a new session of the sandbox ``found`` that holds ``files``. Docker's exec
+    stream may lose a reply while the files are copied in: nothing ran yet, so a second session is
+    the same start, once. A reply lost by the command itself is raised: it may have run."""
+    client, options = found
+    for attempt in (1, 2):
+        session = await client.create(
+            manifest=Manifest(entries={n: File(content=d) for n, d in files.items()}),
+            options=options,
+        )
+        started = False
+        try:
+            async with session:
+                started = True
+                return await session.exec(command, timeout=300)
+        except ExecTransportError:
+            if started or attempt == 2:
+                raise
+        finally:
+            await client.delete(session)
 
 
 def digest_bytes(data: bytes) -> str:
@@ -1209,16 +1359,23 @@ async def resolve(
     *,
     evidence: list[str] | None = None,
     expected: tuple[str, int] | None = None,
+    needs: str = "",
+    by_agent: str | None = None,
 ) -> dict[str, Any]:
-    """The researcher decides an open difference: a new version of the critique says so, and the
-    difference leaves the label."""
+    """The researcher, or the assistant that rechecked it (``by_agent``: its label), decides an
+    open difference: a new version of the critique says so, and the difference leaves the label.
+    ``needs``: for a confirmed one, what its repair takes beyond this
+    stage; it then travels on the label as a limitation instead of stopping the handoff."""
     async with study_writes(app_state, workspace.id) as db:
         found = await latest(db, workspace)
         if found is None or found["critique"]["state"] != "done":
             raise APIError(409, "NO_CRITIQUE", "There is no current critique to decide on")
         if expected is not None and expected != (found["object_id"], found["version"]):
             raise APIError(
-                409, "REVIEW_MOVED", "Read the current review before recording a recheck"
+                409,
+                "REVIEW_MOVED",
+                f"Record the recheck on the current review: review_id {found['object_id']}, "
+                f"version {found['version']}.",
             )
         data = found["critique"]
         items = data.get("disagreements", [])
@@ -1231,8 +1388,9 @@ async def resolve(
         items[index]["resolved"] = {
             "choice": choice,
             "reason": reason,
-            "by": str(user_id),
+            "by": f"agent:{by_agent.split(':')[0]}" if by_agent else str(user_id),
             **({"evidence": evidence} if evidence else {}),
+            **({"needs": needs.strip()} if choice == "critic" and needs.strip() else {}),
         }
         made = await objects.create_object(
             db,
@@ -1240,11 +1398,14 @@ async def resolve(
             object_kind=CRITIQUE,
             data={**data, "disagreements": items},
             status="committed",
-            actor_kind="user",
+            actor_kind="agent" if by_agent else "user",
             actor_user_id=user_id,
+            actor_label=by_agent,
             based_on=row.based_on,
             object_id=found["object_id"],
-            summary=f"You decided difference {index + 1} of the critique.",
+            summary="The assistant rechecked a point of the independent review."
+            if by_agent
+            else "You decided a point of the independent review.",
         )
         return {**made.payload["data"], "version": made.version}
 

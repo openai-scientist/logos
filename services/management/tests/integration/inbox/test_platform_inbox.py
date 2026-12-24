@@ -1,8 +1,5 @@
-from datetime import UTC, datetime
-
 import pytest
 
-from management.inbox.service import _PROVIDERS, InboxItem, register_inbox_provider
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member, create_project
@@ -45,28 +42,3 @@ async def test_the_inbox_lists_invitations_and_requests_waiting_for_me(harness: 
         assert (await steward_client.get(INBOX)).json()["data"] == []
         assert (await asker_client.get(INBOX)).json()["data"] == []
         assert (await manager_client.get(INBOX)).json()["data"] == []
-
-
-@pytest.mark.asyncio
-async def test_another_service_can_add_a_kind_of_item(harness: Harness) -> None:
-    async def gate_items(_db, user_id):
-        return [
-            InboxItem(
-                kind="run_gate",
-                id="gate-1",
-                created_at=datetime.now(UTC),
-                project_id=None,
-                project_name=None,
-                title="A run needs your answer",
-                data={"run_id": "r1"},
-            )
-        ]
-
-    register_inbox_provider("run_gate", gate_items)
-    try:
-        async with harness.client() as client:
-            await login(harness, client, uid="someone", email="someone@example.com")
-            items = (await client.get(INBOX)).json()["data"]
-            assert [i["kind"] for i in items] == ["run_gate"]
-    finally:
-        _PROVIDERS.pop("run_gate", None)

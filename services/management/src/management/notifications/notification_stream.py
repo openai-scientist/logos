@@ -41,7 +41,7 @@ class NotificationHub(ListenHub):
         self._recipients_key = recipients_key
 
     def bind(self, db: AsyncSession) -> None:
-        """Cover implicit request commits and explicit commits before Popper errors."""
+        """Cover implicit request commits and explicit commits."""
         session = db.sync_session
         event.listen(session, "before_commit", self._before_commit)
         event.listen(session, "after_commit", self._after_commit)

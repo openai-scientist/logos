@@ -2,15 +2,16 @@
 name: research-methodology
 when: When the researcher asks why a design holds what it holds, what to enter at a step, or how to decide the smallest difference that matters, a level, or the role of a variable.
 stages: design
-phases: estimand,analysis,decision,robustness,lock,S1,S2,S3,S4,S5,S6,S7,S9,B1,B2,B3,B4,B6
+phases: estimand,analysis,decision,robustness,lock,variables,rows,rule,power,decision_rule,critique_and_lock
 ---
 
 # Guiding a researcher through a design
 
 The researcher decides. In a design-specific conversation, explain and propose through
-`design_suggest`. In the Workspace session, use `design_decide` to show the impact and wait for
-approval before a decision is saved. The smallest difference that matters belongs to the
-researcher. Help them find it, or seek their approval of a proposal if they explicitly delegate.
+`design_suggest`. In the Workspace session, fill the plan in with `design_decide`: each value is
+recorded as yours, and one that would change the question waits for the researcher, who approves
+the whole plan at the lock. The smallest difference that matters belongs to the researcher: use the
+one the question set, and choose one with its source only where it set none.
 
 ## Explain from the design, then in plain words
 
@@ -57,7 +58,8 @@ check, never in its place.
 
 ## The smallest difference that matters
 
-Do not give a number. Ask, in this order:
+When the question already set the size, keep it and do not ask again. Otherwise reason in this
+order, propose a number with its source, and let the researcher change it:
 
 1. The decision: "Would a difference of half this size change what the user of the result does?
    Of twice this size?"
@@ -68,7 +70,7 @@ Do not give a number. Ask, in this order:
 If they cannot answer, "I don't know" is a valid answer: the result is then an interval with its
 sign only, and the question goes to the supervisor (Lakens 2022, sample size justification).
 
-## The role of a variable (B1, comparison of groups)
+## The role of a variable (comparison of groups)
 
 Ask the two plain questions the screen asks, never the term: "Was it there before the exposure
 began?" and "Can the exposure change it?". A variable that causes both sides is adjusted for; one
@@ -83,12 +85,14 @@ enough data to say", and give the three ways out the screen offers: move to expl
 fewer arms, or ask the data stage for more data. "Not enough data" is a valid result, not a
 failure.
 
-## The critique and the statement (step 9)
+## The critique and the statement (the lock step)
 
-For each critique item, help the researcher choose: fix it at its step, or accept it as a limit
+For each critique item, help the researcher choose: fix it at its step (an analysis it asks for that
+the menu lacks is a method you write beside the main one), or accept it as a limit
 with a reason they could defend to their committee. An item that breaks a rule the field agrees
 on cannot be a limit. When they ask you about an item, say in plain words what it means for this
-design and what they can do, then draft their answer with `design_draft_answer` (the item's id
-from `design_read`): `fixed` with what to change at which step when the design should change,
-else `limit` with the reason. The draft waits beside the item; they answer it, never you. The statement is theirs: "I will conclude ___ if ___; I will say it is
+design and what they can do, then draft their answers with `design_draft_answer`, all the open
+items in one call (each by its id from `design_read`): `fixed` with what to change at which step when the design should change,
+else `limit` with the reason. The answers are recorded as yours; they read them before the lock and may change any. A change of
+the question itself waits for them. The statement is theirs: "I will conclude ___ if ___; I will say it is
 inconclusive if ___", naming the primary metric and the smallest difference.

@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.core.clock import as_utc
 from management.core.search import contains_text
 from management.core.telemetry import CATALOGUE, SAMPLE_EVENT_TYPES, sanitize_attributes
 from management.monitoring.models import (
@@ -125,29 +126,29 @@ async def check_capture_coverage(
     )
     if not states:
         return CaptureCoverage(False, "CAPTURE_NOT_STARTED", None, 0)
-    earliest_start = min(_utc(state.started_at) for state in states)
+    earliest_start = min(as_utc(state.started_at) for state in states)
     if start < earliest_start:
         return CaptureCoverage(False, "CAPTURE_NOT_STARTED", None, 0)
 
     relevant = [
         state
         for state in states
-        if _utc(state.started_at) < end
-        and (state.stopped_at is None or _utc(state.stopped_at) > start)
+        if as_utc(state.started_at) < end
+        and (state.stopped_at is None or as_utc(state.stopped_at) > start)
     ]
     if not relevant:
         return CaptureCoverage(False, "CAPTURE_INCOMPLETE", None, 0)
 
     for worker in relevant:
-        worker_start = max(start, _utc(worker.started_at))
-        worker_end = min(end, _utc(worker.stopped_at) if worker.stopped_at else end)
+        worker_start = max(start, as_utc(worker.started_at))
+        worker_end = min(end, as_utc(worker.stopped_at) if worker.stopped_at else end)
         if worker.status in ("starting", "degraded"):
             return CaptureCoverage(False, "CAPTURE_INCOMPLETE", None, len(relevant))
-        if worker.status in ("ready", "starting", "degraded") and _utc(
+        if worker.status in ("ready", "starting", "degraded") and as_utc(
             worker.heartbeat_at
         ) < now - timedelta(seconds=WORKER_STALE_SECONDS):
             return CaptureCoverage(False, "CAPTURE_INCOMPLETE", None, len(relevant))
-        watermark = _utc(worker.persisted_watermark) if worker.persisted_watermark else None
+        watermark = as_utc(worker.persisted_watermark) if worker.persisted_watermark else None
         if watermark is None or watermark < worker_end:
             return CaptureCoverage(False, "CAPTURE_INCOMPLETE", watermark, len(relevant))
         if worker_start >= worker_end:
@@ -164,15 +165,11 @@ async def check_capture_coverage(
     if gap is not None:
         return CaptureCoverage(False, "CAPTURE_INCOMPLETE", None, len(relevant))
     observed_at = min(
-        _utc(state.persisted_watermark)
+        as_utc(state.persisted_watermark)
         for state in relevant
         if state.persisted_watermark is not None
     )
     return CaptureCoverage(True, None, observed_at, len(relevant))
-
-
-def _utc(value: datetime) -> datetime:
-    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
 async def request_events(
@@ -312,7 +309,7 @@ def request_bucket_points(
     errors = [0] * point_count
     latencies: list[list[float]] = [[] for _ in range(point_count)]
     for event in events:
-        index = int((_utc(event.created_at) - start).total_seconds() // interval_seconds)
+        index = int((as_utc(event.created_at) - start).total_seconds() // interval_seconds)
         if index < 0 or index >= point_count:
             continue
         counts[index] += 1
@@ -364,7 +361,7 @@ def event_to_public(event: MonitoringEvent, *, environment: str) -> dict[str, An
         "attributes": safe_attributes,
         "level": {"warning": "WARN"}.get(event.level, event.level.upper()),
         "message": event.message[:160],
-        "created_at": _utc(event.created_at),
+        "created_at": as_utc(event.created_at),
         "duration_ms": event.duration_ms,
         "status": str(event.status_code) if event.status_code is not None else None,
         "request_id": event.request_id,
@@ -420,7 +417,7 @@ def fill_resource_points(
     counts = [dict.fromkeys(RESOURCE_METRICS, 0) for _ in points]
     seen = dict.fromkeys(RESOURCE_METRICS, False)
     for created_at, attributes in samples:
-        index = int((_utc(created_at) - start).total_seconds() // interval_seconds)
+        index = int((as_utc(created_at) - start).total_seconds() // interval_seconds)
         if index < 0 or index >= len(points):
             continue
         for name in RESOURCE_METRICS:

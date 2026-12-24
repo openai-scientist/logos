@@ -185,7 +185,7 @@ async def require_project_access(
             403,
             "FORBIDDEN",
             "Your organisation is suspended on this Platform",
-            reason="M01.TENANT_SUSPENDED",
+            reason="TENANT_SUSPENDED",
             denied=denied,
         )
     role = "Project Manager" if manage else "Project Manager or Researcher"

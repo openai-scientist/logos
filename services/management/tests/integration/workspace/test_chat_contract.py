@@ -1,13 +1,20 @@
 """The data chat's model from the Platform's profiles, session discovery, and question stream."""
 
-from uuid import UUID
-
+import pytest
 from agents.testing import assistant_message, function_call
+from logos_agent.runtime import SETTLE_NUDGES
 
 from management.research.models import CredentialVersion, ModelProfile
-from management.workspace.configuration import critic_of
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import agent_session, open_stream, settle, study, workspace
+from tests.integration.workspace.helpers import (
+    agent_session,
+    open_stream,
+    records,
+    settle,
+    study,
+    turn,
+    workspace,
+)
 from tests.integration.workspace.test_workspace_data_agent import ask, ready
 
 
@@ -19,13 +26,11 @@ async def test_the_stage_profile_starts_a_turn_and_sessions_are_listed(
         ws = await workspace(client, s)
         other = await workspace(client, s, name="other")
         one = await agent_session(client, s, ws["id"])
-        two = await agent_session(client, s, ws["id"], mode="guided")
+        two = await agent_session(client, s, ws["id"])
         await agent_session(client, s, other["id"])
         listed = await client.get(f"{s.base}/{ws['id']}/sessions")
         assert listed.status_code == 200
         assert {item["id"] for item in listed.json()["data"]} == {one["id"], two["id"]}
-        # a Workspace has one mode: the last session opened in one set it
-        assert {item["mode"] for item in listed.json()["data"]} == {"guided"}
         async with harness.factory() as db:
             db.add(
                 ModelProfile(
@@ -78,35 +83,6 @@ async def test_missing_profile_refuses_without_server_error(harness: Harness, mo
         assert "AGENT_UNAVAILABLE" in response.text
 
 
-async def test_critic_uses_review_profile_only(harness: Harness, monkeypatch):
-    async with harness.client() as client:
-        s = await study(harness, client)
-        ws = UUID((await workspace(client, s))["id"])
-    harness.app.state.workspace_models = None
-    assert (await critic_of(harness.app.state, ws)).why == "missing"
-    async with harness.factory() as db:
-        db.add(
-            ModelProfile(
-                role="review",
-                scope="global",
-                provider="openai_compatible",
-                base_url="http://review.test/v1",
-                model="review-model",
-            )
-        )
-        db.add(
-            CredentialVersion(
-                role="review",
-                version=1,
-                state="active",
-                ciphertext=harness.app.state.secret_box.seal({"api_key": "dummy"}),
-            )
-        )
-        await db.commit()
-    monkeypatch.setattr("management.workspace.configuration.build_model", lambda config: config)
-    assert (await critic_of(harness.app.state, ws)).name == "review-model"
-
-
 async def test_question_and_answer_on_stream(harness: Harness):
     question = ask("What is one row?", ["one client", "one call"])
     async with harness.client() as client:
@@ -115,7 +91,8 @@ async def test_question_and_answer_on_stream(harness: Harness):
             client,
             [
                 [function_call("ask_researcher", question, call_id="q1")],
-                [assistant_message("thank you")],
+                # told to go on before the handoff, up to the limit
+                *([assistant_message("thank you")] for _ in range(1 + SETTLE_NUDGES)),
             ],
             data=False,
         )
@@ -166,3 +143,17 @@ async def test_question_and_answer_on_stream(harness: Harness):
             assert decided["payload"]["response"] == "choose"
             assert decided["payload"]["answer"] == "one client"
             assert later[-1]["payload"]["status"] == "done"
+
+
+@pytest.mark.parametrize("kind", ["data", "design"])
+async def test_the_message_of_a_session_reaches_the_researcher_in_words(harness: Harness, kind):
+    """The door reads the study's columns first: a door that fails shows the text as it was."""
+    async with harness.client() as client:
+        said = [assistant_message("The first group is better_meaningful.")]
+        s = await study(harness, client, steps=[said] * 4)
+        harness.app.state.workspace_toolkits = {kind: lambda _context: []}
+        ws = await workspace(client, s, kind=kind)
+        await turn(harness, client, s, ws["id"], (await agent_session(client, s, ws["id"]))["id"])
+        done = [r.payload["text"] for r in await records(harness, ws["id"])
+                if r.kind == "message.done"]  # fmt: skip
+    assert done and set(done) == {"The first group is better by a meaningful amount."}

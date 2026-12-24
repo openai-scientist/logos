@@ -103,10 +103,11 @@ def finding_change(before: list[Finding], after: list[Finding]) -> dict[str, lis
     }
 
 
-def summary(series: pd.Series, min_cell: int) -> dict[str, Any]:
+def summary(series: pd.Series, min_cell: int, top: int | None = TOP_LEVELS) -> dict[str, Any]:
     """A column in numbers: its size, missing cells and, for numbers, mean, spread and quantiles;
     for text, the count of distinct values and of the most common levels. A level held by fewer
-    than ``min_cell`` rows is left out, name and count: a rare text may be one row's value."""
+    than ``min_cell`` rows is left out, name and count: a rare text may be one row's value.
+    ``top``: the most levels given (None: all of them)."""
     out: dict[str, Any] = {"n": int(len(series)), "missing": int(series.isna().sum())}
     numeric = pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series)
     if numeric:
@@ -121,7 +122,7 @@ def summary(series: pd.Series, min_cell: int) -> dict[str, Any]:
         return out
     counts = series.dropna().astype(str).value_counts()
     out["distinct"] = int(len(counts))
-    common = counts[counts >= min_cell].head(TOP_LEVELS)
+    common = counts[counts >= min_cell].head(top if top is not None else len(counts))
     out["top"] = {str(k): int(v) for k, v in common.items()}
     return out
 
@@ -171,7 +172,7 @@ def frame_change(before: pd.DataFrame, after: pd.DataFrame, outcome: Outcomes) -
     }
 
 
-def _tie(mask: pd.Series, levels: pd.Series) -> float | None:
+def _cramers_v(mask: pd.Series, levels: pd.Series) -> float | None:
     """Cramér's V between holding the code and the levels of another column."""
     table = pd.crosstab(mask, levels)
     if min(table.shape) < 2:
@@ -213,7 +214,7 @@ def code_rows(
             levels = levels_of(other)
             if not 2 <= levels.nunique() <= p.max_gate_levels:
                 continue
-            tie = _tie(coded, levels.fillna("(missing)"))
+            tie = _cramers_v(coded, levels.fillna("(missing)"))
             if tie is not None and (best is None or tie > best[0]):
                 best = (tie, str(other), levels.fillna("(missing)"))
         if best is None:

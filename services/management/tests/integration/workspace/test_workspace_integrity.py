@@ -16,19 +16,23 @@ from management.workspace.data.sandbox import (
     CLEAN,
     EXPLORATION,
     FEATURES,
-    INSTRUCTIONS,
     RUN_LOOK,
     data_sandbox,
 )
 from management.workspace.models import Workspace
 from management.workspace.record import core_id
 from tests.helpers.harness import Harness
-from tests.integration.workspace.helpers import agent_session, at_phase, records
+from tests.integration.workspace.helpers import agent_session, at_phase, records, settle
 from tests.integration.workspace.test_workspace_data_agent import (
     kinds,
     objects_of,
 )
-from tests.integration.workspace.test_workspace_prepare import _approve, _prepared, _say
+from tests.integration.workspace.test_workspace_prepare import (
+    _approve,
+    _prepared,
+    _received,
+    _say,
+)
 
 
 async def test_two_runs_on_one_load_of_the_outcome_are_two_looks(harness: Harness):
@@ -90,23 +94,60 @@ async def test_the_thresholds_of_the_record_reach_the_sandbox_the_seal_and_the_o
         assert service.seal(record, "random", None, [])["seal"]["fraction"] == 0.3
 
 
+async def test_a_declined_feature_is_closed_and_one_of_its_own_row_asks_nobody(harness: Harness):
+    """A person declined four features; left proposed, each was asked for again five times."""
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client)
+        sess = await agent_session(client, s, ws["id"])
+        await at_phase(harness, ws["id"], "treat")
+        for name, given in (
+            ("city_share", {"kind": "frequency", "columns": ["city"]}),
+            ("income_per_age", {"kind": "ratio", "columns": ["income", "age"]}),
+        ):
+            await _say(harness, client, s, ws, sess, function_call(
+                "data_propose_feature", {**given, "name": name, "reason": "a view of the data"},
+                call_id=f"propose-{name}",
+            ))  # fmt: skip
+            made = (await client.get(f"{base}/features")).json()["data"]
+            feature = next(f for f in made if f["name"] == name)
+            await _say(harness, client, s, ws, sess, function_call(
+                "data_approve_feature", {"feature_id": feature["id"]}, call_id=f"ask-{name}"
+            ))  # fmt: skip
+            if name == "city_share":
+                sent = await client.post(
+                    f"{s.base}/{ws['id']}/sessions/{sess['id']}/approvals",
+                    json={"decisions": [{"call_id": "ask-city_share", "approve": False}]},
+                    headers=s.headers,
+                )
+                assert sent.status_code == 202, sent.text
+                await settle(harness)
+        made = {f["name"]: f for f in (await client.get(f"{base}/features")).json()["data"]}
+        rows = await records(harness, ws["id"])
+    assert made["city_share"]["state"] == "rejected"
+    assert made["city_share"]["reviewer"] == s.session["user"]["id"]
+    assert made["income_per_age"]["state"] == "approved"
+    assert made["income_per_age"]["reviewer"].startswith("agent:")
+    asked = [r.payload["call_id"] for r in rows if r.kind == "approval.requested"]
+    assert asked == ["ask-city_share"]
+
+
 async def test_a_feature_approval_and_a_role_confirmation_name_the_person(harness: Harness):
     async with harness.client() as client:
         s, ws, base = await _prepared(harness, client)
         person = s.session["user"]["id"]
-        sess = await agent_session(client, s, ws["id"], mode="together")
+        sess = await agent_session(client, s, ws["id"])
         await at_phase(harness, ws["id"], "treat")
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_feature",
-            {"kind": "ratio", "name": "income_per_age", "columns": ["income", "age"],
-             "reason": "income for each year of age"},
+            {"kind": "frequency", "name": "city_share", "columns": ["city"],
+             "reason": "how common the city is"},
             call_id="f1",
         ))  # fmt: skip
         (feature,) = (await client.get(f"{base}/features")).json()["data"]
         await _say(harness, client, s, ws, sess, function_call(
             "data_approve_feature", {"feature_id": feature["id"]}, call_id="a1"
         ))  # fmt: skip
-        await _approve(harness, client, s, ws, sess, "a1", "together")
+        await _approve(harness, client, s, ws, sess, "a1")
         (approved,) = (await client.get(f"{base}/features")).json()["data"]
         await at_phase(harness, ws["id"], "understand")
 
@@ -196,7 +237,7 @@ async def test_no_sandbox_starts_before_the_outcome_is_declared_and_a_late_one_l
         harness.app.state.workspace_sandbox = lambda: None  # the turns below run no code
 
         await at_phase(harness, ws["id"], "understand")
-        sess = await agent_session(client, s, ws["id"], mode="together")
+        sess = await agent_session(client, s, ws["id"])
         await _say(harness, client, s, ws, sess, function_call(
             "data_propose_meaning",
             {"items": [{"column": "y", "meaning": "the client subscribed", "role": "outcome"}]},
@@ -217,27 +258,6 @@ async def test_no_sandbox_starts_before_the_outcome_is_declared_and_a_late_one_l
     assert kinds(rows).count(CLAIM_LOWERED) == 1
     limits = [x["kind"] for x in objects_of(rows, "data.limitation")]
     assert "outcome_read_before_declared" in limits
-
-
-# ---- level names a code may need ----------------------------------------------------------------
-
-
-def test_a_level_held_by_min_cell_rows_is_a_word_and_a_rarer_one_is_withheld():
-    import pandas as pd
-    from logos_agent import CellDisclosure, Withheld
-
-    from management.workspace.data.sandbox import levels
-
-    frame = pd.DataFrame({"sex": ["male"] * 6 + ["Male "] * 5 + ["Nguyen Van A"], "age": range(12)})
-    words = levels(frame, 5)
-    assert words == ["Male ", "male"]
-    disclosure = CellDisclosure(min_cell=5)
-    shown = {"by_level": {"male": {"n": 6}, "Male ": {"n": 5}}}
-    assert disclosure.check(shown, allowed=frozenset([*words, "by_level"])) == shown
-    with pytest.raises(Withheld):
-        disclosure.check(
-            {"by_level": {"Nguyen Van A": {"n": 1}}}, allowed=frozenset([*words, "by_level"])
-        )
 
 
 async def test_the_sandbox_holds_the_table_after_the_recipe_but_not_for_the_blind_critic(
@@ -275,8 +295,6 @@ async def test_the_sandbox_holds_the_table_after_the_recipe_but_not_for_the_blin
         box = await data_sandbox(context)
         blind = await data_sandbox(context, clean=False)
 
-    # the agent is told the cleaned table is clean.parquet: the sandbox holds it under that name
-    assert CLEAN == "clean.parquet" and "clean.parquet" in INSTRUCTIONS
     raw, clean = table_from_bytes(box.files[FEATURES]), table_from_bytes(box.files[CLEAN])
     assert (raw["pdays"] == 999).any() and not (clean["pdays"] == 999).any()
     assert clean["pdays"].isna().sum() == (raw["pdays"] == 999).sum()
@@ -348,3 +366,24 @@ async def test_the_project_gives_the_default_thresholds_and_a_new_run_marks_what
             assert await min_cell_of(harness.app.state, db, UUID(ws["id"])) == 12
         after = len([r for r in await records(harness, ws["id"]) if r.kind == "object.stale"])
         assert after == marked
+
+
+async def test_an_approved_no_outcome_opens_the_code_in_the_same_turn(harness: Harness):
+    """Bench run 1222-181941-7368: the code stayed closed and the researcher was asked twice."""
+    async with harness.client() as client:
+        s, ws, _base, _context = await _unchecked_outcome(harness, client)
+        harness.app.state.workspace_sandbox = lambda: None  # no code runs in this test
+        sess = await agent_session(client, s, ws["id"])
+        await _say(harness, client, s, ws, sess,
+                   function_call("data_declare_no_outcome", {}, call_id="none"),
+                   function_call("exec_command", {"cmd": "python3 a.py"}, call_id="code"),
+                   )  # fmt: skip
+        await _approve(harness, client, s, ws, sess, "none")
+        assert "not declared" not in _received(s, "code")
+        # what was answered is on the record the next phase reads, and is not asked again
+        await _say(harness, client, s, ws, sess,
+                   function_call("data_declare_no_outcome", {}, call_id="again"),
+                   function_call("study_record", {}, call_id="record"),
+                   )  # fmt: skip
+        assert "declared" in _received(s, "again")
+        assert "has no outcome yet" in _received(s, "record")
