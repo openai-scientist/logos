@@ -42,11 +42,23 @@ def test_each_missing_part_of_the_contract_is_named():
 def test_the_researcher_chooses_from_specific_options_never_types():
     one = _ask(options=[{"label": "after", "consequence": "x", "recommended": True}])
     assert _code(question_problem(one)) == "needs_options"
-    typing = _ask(options=[
-        {"label": "I will write it myself", "consequence": "x", "recommended": True},
-        {"label": "before", "consequence": "y", "recommended": False},
+    assert _code(question_problem(_ask(options=[]))) == "needs_options"
+    both = [{"label": x, "consequence": "x", "recommended": True} for x in ("after", "before")]
+    assert _code(question_problem(_ask(options=both))) == "needs_options"
+    assert question_problem(_ask(options=both, pick="several")) is None
+    amounts = [{"label": x, "consequence": "", "recommended": False} for x in ("50", "100")]
+    assert question_problem(_ask(options=amounts, pick="amount")) is None
+    for label in ("I will write it myself", "Other"):
+        typing = _ask(options=[
+            {"label": label, "consequence": "x", "recommended": True},
+            {"label": "before", "consequence": "y", "recommended": False},
+        ])  # fmt: skip
+        assert _code(question_problem(typing)) == "recommended_is_typing", label
+    other = _ask(options=[
+        {"label": "before", "consequence": "y", "recommended": True},
+        {"label": "Other", "consequence": "x", "recommended": False},
     ])  # fmt: skip
-    assert _code(question_problem(typing)) == "recommended_is_typing"
+    assert question_problem(other) is None  # Other may be listed, never recommended
 
 
 def test_a_plain_explanation_may_come_with_the_question_and_is_kept_short():

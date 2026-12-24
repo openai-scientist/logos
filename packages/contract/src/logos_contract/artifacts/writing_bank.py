@@ -1,9 +1,9 @@
-"""The Writing Bank snapshot a writing run is written from (logos spec 11, WB-201 to WB-205).
+"""The Writing Bank snapshot a writing run is written from.
 
 Management takes the snapshot when the researcher confirms the journal and the research context,
 from the bank release it holds. The writing stage reads only this artifact: it never calls the bank,
-so a run is repeatable without the bank (WB-202), and a revision reuses its run's snapshot (WB-108).
-Each entry keeps the bank's own ``status``, ``verification`` and ``sources`` (WB-203).
+so a run is repeatable without the bank, and a revision reuses its run's snapshot.
+Each entry keeps the bank's own ``status``, ``verification`` and ``sources``.
 """
 
 from datetime import datetime
@@ -17,7 +17,6 @@ PLATFORM_WRITING_BANK_FRAME = "platform.writing_bank_frame/v1"
 
 __all__ = [
     "FRAME_COLLECTIONS",
-    "FRAME_OPTIONAL",
     "PLATFORM_WRITING_BANK_FRAME",
     "BankParity",
     "BankRelease",
@@ -30,7 +29,7 @@ __all__ = [
     "parity_for",
 ]
 
-#: The bank collections the stage computes from (WB-201): the plan (moves, frames, rules,
+#: The bank collections the stage computes from : the plan (moves, frames, rules,
 #: techniques, overclaims, words, styles), the method (standards, designs, threats, framing,
 #: argument elements, declarations) and the strength of claims (claim types, evidence, modifiers,
 #: strength levels, the matrix), with the venues and research contexts they name.
@@ -71,21 +70,20 @@ class BankRelease(ContractModel):
     release: str = Field(min_length=1)
     date: str
     content_hash: str = Field(alias="contentHash", min_length=1)
-    #: The bank commit the Worker that served the snapshot was built from (WB-915).
+    #: The bank commit the Worker that served the snapshot was built from.
     bank_commit: str = Field(alias="bankCommit", min_length=1)
 
 
 class BankParity(ContractModel):
-    """The parity cases this release and commit passed in logos's tests (WB-205)."""
+    """The parity cases this release and commit passed in logos's tests ."""
 
     release: str
     bank_commit: str = Field(alias="bankCommit")
     cases: int = Field(ge=1)
 
 
-#: The bank releases, each with the bank commit that served it, whose parity cases logos's
-#: writing stage passes 100% (``stages/writing/tests/test_bank_parity.py``, which checks this list
-#: against its fixture). A snapshot is taken only from one of them (WB-106, WB-205): 7920 strength
+#: The bank releases, each with the bank commit that served it, whose parity cases passed
+#: in full. A snapshot is taken only from one of them : 7920 strength
 #: cases, 469 steps, 6 contexts and 190 check cases for each release.
 PARITY_PASSED: tuple[BankParity, ...] = (
     BankParity(
@@ -106,13 +104,6 @@ PARITY_PASSED: tuple[BankParity, ...] = (
 )
 
 
-#: The bank collections a snapshot takes when the bank serves them, and a snapshot made before
-#: they were taken may lack: the stage reads each one where it is there and works without it.
-#: ``metrics``: the bank's metric entries, which tell whether a prior study's result is on this
-#: study's measure.
-FRAME_OPTIONAL: tuple[str, ...] = ("metrics",)
-
-
 def parity_for(release: str, bank_commit: str) -> BankParity | None:
     """The parity cases this release and bank commit passed, or None when they have none."""
     return next(
@@ -121,7 +112,7 @@ def parity_for(release: str, bank_commit: str) -> BankParity | None:
     )
 
 
-#: The ERP methods whose bank design is fixed (logos spec 11, WB-451, Q-B7, Q-B17). The evidence
+#: The ERP methods whose bank design is fixed. The evidence
 #: type is read from the bank: the type whose ``designs`` name the design.
 FIXED_DESIGN: dict[str, str] = {
     "offline_evaluation": "rd.benchmark-evaluation",
@@ -129,7 +120,7 @@ FIXED_DESIGN: dict[str, str] = {
     "online_ab": "rd.controlled-experiment",
     "simulation": "rd.simulation-study",
 }
-#: The ERP methods a person matches to a bank design, from these (WB-451, WB-453): the record
+#: The ERP methods a person matches to a bank design, from these : the record
 #: does not say whether units were assigned at random, nor how an observational sample was drawn.
 CHOSEN_DESIGN: dict[str, tuple[str, ...]] = {
     "observational_evaluation": (
@@ -159,7 +150,7 @@ def design_options(evidence_types: list[dict[str, Any]], method: str) -> list[di
 
 class DesignChoice(ContractModel):
     """The researcher's match of one ERP method to a bank design, where the record does not fix
-    it (WB-453): an observational sample, or a controlled experiment whose assignment the record
+    it : an observational sample, or a controlled experiment whose assignment the record
     does not state."""
 
     design: str = Field(min_length=1)
@@ -183,7 +174,7 @@ class WritingBankFrame(ContractModel):
     collections: dict[str, list[dict[str, Any]]]
     aliases: dict[str, str] = Field(default_factory=dict)
     parity: BankParity
-    #: The researcher's design for each ERP method the table leaves open, by method (WB-453).
+    #: The researcher's design for each ERP method the table leaves open, by method.
     designs: dict[str, DesignChoice] = Field(default_factory=dict)
     captured_at: datetime
 

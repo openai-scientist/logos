@@ -10,8 +10,7 @@ cell; a measured numeric column has no levels to count.
 
 A finding names where the value was found (path and column) and never the count or the level: a
 level with few rows is itself the small cell, so a level is not named outside the data
-environment. The engine (every artifact a stage publishes), the tables package
-and the runner (the wire) all call this module; none keeps a copy.
+environment. Every caller uses this module; none keeps a copy.
 
 A table rendered as CSV or a markdown table is read back into rows and checked by the same rule,
 so a small cell cannot leave in a render that the data it came from would not have passed."""
@@ -67,35 +66,6 @@ def is_small(value: Any, min_cell: int) -> bool:
     """Whether ``value`` is a count between 1 and ``min_cell - 1``: the one test of a small cell,
     which every suppression of a count in the workspace asks."""
     return is_count(value) and 0 < value < min_cell
-
-
-def zero_count_shown(n_zero: Any, n_of: Any, min_cell: int) -> int | None:
-    """``n_zero`` zero cells among ``n_of`` rows as a reader may see it: None when the count, or
-    what is left of the rows it is counted among, is between 1 and ``min_cell - 1``, or when
-    either is no count; the one the rows left would give back is as small as the count itself."""
-    if not is_count(n_zero) or not is_count(n_of) or n_zero > n_of:
-        return None
-    return None if is_small(n_zero, min_cell) or is_small(n_of - n_zero, min_cell) else n_zero
-
-
-def binary_ones_small(
-    mean: Any, low: Any, high: Any, n: Any, min_cell: int, distinct: Any = None
-) -> bool:
-    """Whether the mean of a two-valued column over ``n`` cells names a count between 1 and
-    ``min_cell - 1``: the cells at the high value are ``(mean - low) / (high - low) * n``, and the
-    others are what is left. With ``distinct`` the column must hold two values; without it only a
-    column that runs from 0 to 1 is taken for one, and another with the same extremes is hidden
-    by the same test, which only withholds a mean."""
-    if not all(isinstance(x, int | float) and not isinstance(x, bool) for x in (mean, low, high)):
-        return False
-    if not is_count(n) or high <= low:
-        return False
-    if distinct is None and (low != 0 or high != 1):
-        return False
-    if distinct is not None and distinct != 2:
-        return False
-    ones = round((mean - low) / (high - low) * n)
-    return is_small(ones, min_cell) or is_small(n - ones, min_cell)
 
 
 def _is_matrix(value: Any) -> bool:
@@ -167,27 +137,6 @@ def small_cells(obj: Any, min_cell: int) -> list[Finding]:
     between 1 and ``min_cell - 1``. A tally that is not a number of rows takes its own key where
     it is computed, so no label inside the artifact exempts a count."""
     return _walk(obj, min_cell)[1]
-
-
-def small_level(
-    column: str,
-    counts: Mapping[Any, int],
-    min_cell: int,
-    *,
-    numeric: bool = False,
-    measured: bool = False,
-) -> Finding | None:
-    """A finding when a level of a categorical ``column`` has fewer than ``min_cell`` rows, else
-    None. ``counts`` maps each level to its number of rows. A column whose every value is a
-    number and that has more than ``MAX_LEVELS`` distinct values is a measurement (``numeric``):
-    it has no levels to count. So is a numeric column the dataset recorded as a measurement
-    (``measured``), whatever its count of distinct values."""
-    if numeric and (measured or len(counts) > MAX_LEVELS):
-        return None
-    for level, n in counts.items():
-        if n < min_cell:
-            return Finding(column, "small_level", column)
-    return None
 
 
 def _number(text: str) -> Any:

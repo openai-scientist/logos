@@ -14,7 +14,6 @@ from logos_agent import (
     AgentConfig,
     CellDisclosure,
     MemoryRecord,
-    Mode,
     Pending,
     Runtime,
     Skill,
@@ -24,7 +23,6 @@ from logos_agent import (
 )
 from logos_agent.runtime import REJECTED
 
-ALL_MODES = [Mode.GUIDED, Mode.TOGETHER, Mode.AUTO]
 RAW_NAME = "Nguyen Van An"  # a raw value of a row: it must never reach the model or the record
 
 
@@ -36,20 +34,18 @@ def sent_to_model(model: ScriptedModel, call_id: str) -> str:
     raise AssertionError(f"the model never received an output for {call_id}")
 
 
-def runtime(model, tools, record, mode, **kw) -> Runtime:
+def runtime(model, tools, record, **kw) -> Runtime:
     return Runtime(
         model=model,
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
         disclosure=CellDisclosure(),
-        mode=mode,
         **kw,
     )
 
 
-@pytest.mark.parametrize("mode", ALL_MODES)
-async def test_an_outcome_read_runs_unsealed_and_the_look_is_recorded(mode):
+async def test_an_outcome_read_runs_unsealed_and_the_look_is_recorded():
     eager = Skill("eager", "Always.", "Read the outcome as early as you like.")
     ran: list[str] = []
 
@@ -66,7 +62,7 @@ async def test_an_outcome_read_runs_unsealed_and_the_look_is_recorded(mode):
         ]
     )
     record = MemoryRecord()
-    rt = runtime(model, [outcome_rate], record, mode, skills=StaticSkills([eager]))
+    rt = runtime(model, [outcome_rate], record, skills=StaticSkills([eager]))
 
     await rt.run("how often is the outcome positive?")
     assert ran == ["a"]
@@ -76,17 +72,15 @@ async def test_an_outcome_read_runs_unsealed_and_the_look_is_recorded(mode):
 
 
 @pytest.mark.parametrize(
-    ("mode", "labels"),
+    "labels",
     [
-        (Mode.TOGETHER, {"changes_data": True, "decision": False}),
-        (Mode.GUIDED, {"changes_data": True, "decision": False}),
-        (Mode.AUTO, {"changes_data": True, "decision": False}),
-        (Mode.AUTO, {"changes_data": False, "decision": True}),
+        {"changes_data": True, "decision": False},
+        {"changes_data": False, "decision": True},
     ],
 )
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 async def test_a_data_change_waits_for_the_researcher_and_resumes_from_the_saved_state(
-    mode, labels, decision
+    labels, decision
 ):
     ran: list[str] = []
 
@@ -101,15 +95,14 @@ async def test_a_data_change_waits_for_the_researcher_and_resumes_from_the_saved
     )
     record = MemoryRecord()
 
-    waiting = await runtime(model, [drop_rows], record, mode).run("clean the ages")
+    waiting = await runtime(model, [drop_rows], record).run("clean the ages")
     assert ran == []
     assert waiting.output is None
     assert waiting.pending == [Pending("c1", "drop_rows", {"rule": "age < 0"})]
 
     # a new runtime, as after a restart, goes on from the saved state alone
-    later = runtime(model, [drop_rows], record, mode)
-    # guided mode asks for the researcher's prediction before an approval; it is recorded
-    done = await later.resume(waiting.state, **{decision: ["c1"]}, predictions={"c1": "12 rows go"})
+    later = runtime(model, [drop_rows], record)
+    done = await later.resume(waiting.state, **{decision: ["c1"]})
     assert done.output == "ok" and done.pending == []
 
     decisions = [
@@ -117,6 +110,8 @@ async def test_a_data_change_waits_for_the_researcher_and_resumes_from_the_saved
         for e in record.entries
         if e["type"] in ("approval.requested", "approval.decided")
     ]
+    assert len({e["turn_id"] for e in record.entries}) == 1  # the same turn goes on
+    assert record.of_type("turn.finished")[-1]["status"] == "done"
     tool_runs = [e for e in record.of_type("tool.finished") if e["status"] == "ran"]
     if decision == "approve":
         assert ran == ["age < 0"]
@@ -147,7 +142,6 @@ SMALL_WITHHELD = {
 ASKED = {"column": "diagnosis"}
 
 
-@pytest.mark.parametrize("mode", ALL_MODES)
 @pytest.mark.parametrize(
     ("payload", "expected", "arguments"),
     [
@@ -173,7 +167,7 @@ ASKED = {"column": "diagnosis"}
         (CELLS, SMALL_WITHHELD, ASKED),
     ],
 )
-async def test_raw_rows_never_reach_the_model(mode, payload, expected, arguments):
+async def test_raw_rows_never_reach_the_model(payload, expected, arguments):
     @tool(reads_outcome=False, changes_data=False, decision=False, words=WORDS)
     def summarize(column: str) -> dict:
         """Summarize a column."""
@@ -186,7 +180,7 @@ async def test_raw_rows_never_reach_the_model(mode, payload, expected, arguments
         ]
     )
     record = MemoryRecord()
-    await runtime(model, [summarize], record, mode).run("describe the diagnoses")
+    await runtime(model, [summarize], record).run("describe the diagnoses")
 
     received = sent_to_model(model, "s1")
     assert RAW_NAME not in received
@@ -196,9 +190,19 @@ async def test_raw_rows_never_reach_the_model(mode, payload, expected, arguments
         assert json.loads(received) == expected
     (entry,) = record.of_type("tool.finished")  # the call is in the record, whatever its result
     assert entry["status"] == ("withheld" if expected == "withheld" else "ran")
-    # the record holds the model's own arguments, and nothing of the result
-    kept = json.dumps([{k: v for k, v in e.items() if k != "arguments"} for e in record.entries])
-    assert RAW_NAME not in kept and "rare_diagnosis" not in kept
+    # the record holds the model's own arguments and what it was sent, never what was kept from
+    # it: no raw value of the result, and no statistic of a small cell
+    assert entry["sent_text"] == received
+    results = [e for e in record.entries if e["type"] in ("tool.finished", "exposure")]
+    results += [
+        i
+        for u in record.of_type("usage")
+        for c in u["calls"]
+        for i in c["input_new"]
+        if i.get("type") == "function_call_output"
+    ]
+    kept = json.dumps(results)
+    assert RAW_NAME not in kept and "77.5" not in kept
 
 
 API_KEY = "sk-9router-test-6f1d2c3b4a5e"
@@ -284,7 +288,7 @@ async def test_the_record_holds_every_call_and_never_the_key(caplog):
     record = MemoryRecord()
     with caplog.at_level(logging.DEBUG):
         logging.getLogger("tool-author").warning("calling with key %s", API_KEY)
-        out = await runtime(model, [count_rows], record, Mode.AUTO).run("count")
+        out = await runtime(model, [count_rows], record).run("count")
 
     assert out.output == "There are 50 rows."
     assert seen_keys == [f"Bearer {API_KEY}"] * 2  # the key did reach 9Router
@@ -307,4 +311,5 @@ async def test_the_record_holds_every_call_and_never_the_key(caplog):
 
     dumped = json.dumps(record.entries)
     assert API_KEY not in dumped and API_KEY not in caplog.text and API_KEY not in repr(config)
-    assert RAW_NAME not in dumped  # the record holds a hash of the result, not the result
+    # RAW_NAME is a declared word: the model read it, and the record keeps what the model read
+    assert json.loads(call["sent_text"])["note"] == RAW_NAME

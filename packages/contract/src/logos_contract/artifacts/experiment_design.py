@@ -20,7 +20,6 @@ from logos_contract.base import EXPERIMENT_DESIGN_EXPERIMENT_INDEX
 
 __all__ = [
     "EXPERIMENT_DESIGN_EXPERIMENT_INDEX",
-    "SURVEY_FAMILIES",
     "AnalysisFamily",
     "ExperimentIndex",
     "Fallback",
@@ -51,17 +50,6 @@ class AnalysisFamily(StrEnum):
     mcnemar = "mcnemar"
     pearson = "pearson"
     spearman = "spearman"
-
-
-#: The families that have a design-based estimator when the data card records a survey design.
-SURVEY_FAMILIES: frozenset[AnalysisFamily] = frozenset(
-    {
-        AnalysisFamily.mean_difference,
-        AnalysisFamily.two_proportion,
-        AnalysisFamily.linear_regression,
-        AnalysisFamily.logistic_regression,
-    }
-)
 
 
 #: The transforms that derive a column from two others.

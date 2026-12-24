@@ -92,16 +92,6 @@ class RevisionDiff(ContractModel):
     patch: str
 
 
-class DatasetDescriptor(ContractModel):
-    dataset_version_id: str
-    version_number: int = Field(ge=1)
-    original_filename: str
-    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
-    row_count: int | None = None
-    source_type: str
-    download_url: str
-
-
 class ResearchProfile(ContractModel):
     domain: str | None = None
     research_type: str | None = None

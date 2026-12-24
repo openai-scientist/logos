@@ -16,7 +16,6 @@ from logos_agent import (
     AgentConfig,
     CellDisclosure,
     MemoryRecord,
-    Mode,
     Runtime,
     build_model,
     tool,
@@ -32,14 +31,13 @@ def count_rows(group: str) -> dict:
     return {"count": {"n": 50}, "note": RAW_VALUE}
 
 
-def make(model, tools, record, mode=Mode.TOGETHER) -> Runtime:
+def make(model, tools, record) -> Runtime:
     return Runtime(
         model=model,
         tools=tools,
         instructions="You are a research assistant.",
         record=record,
         disclosure=CellDisclosure(),
-        mode=mode,
     )
 
 
@@ -139,7 +137,8 @@ async def test_a_turn_logs_and_reports_its_model_and_tool_spans_without_a_row_va
     logged = [r.getMessage() for r in caplog.records if r.name == "openai.agents"]
     assert sum(m.startswith("span generation name=router-model") for m in logged) == 2
     assert any(m.startswith("span function name=count_rows") for m in logged)
-    assert RAW_VALUE not in caplog.text and RAW_VALUE not in json.dumps(usage)
+    # the record keeps what the model was sent (it passed ``Disclosure``); a span and the log never
+    assert RAW_VALUE not in caplog.text and RAW_VALUE not in json.dumps(usage["spans"])
 
     # the tokens are what 9Router reported, cached and reasoning included
     assert (usage["input_tokens"], usage["output_tokens"]) == (83, 15)
@@ -219,3 +218,56 @@ def _sdk_tokens(usage: Usage) -> tuple:
         usage.output_tokens_details.reasoning_tokens,
         usage.total_tokens,
     )
+
+
+async def test_a_runtime_run_inside_a_tool_keeps_its_own_spans():
+    """A critic run from inside a tool of another turn (an answer check) has its own trace: each
+    turn's ``usage`` holds one generation span for each of its model calls, never the other's."""
+    inner_record = MemoryRecord()
+
+    @tool(reads_outcome=False, changes_data=False, decision=False, words={"said"})
+    async def ask_critic(question: str) -> dict:
+        """Ask the critic."""
+        critic = make(
+            ScriptedModel([[assistant_message("Fine.")]], emit_traces=True), [], inner_record
+        )
+        out = await critic.run(question)
+        return {"said": out.output}
+
+    outer = ScriptedModel(
+        [
+            [function_call("ask_critic", {"question": "is it fine?"}, call_id="a")],
+            [assistant_message("Done.")],
+        ],
+        emit_traces=True,
+    )
+    record = MemoryRecord()
+    await make(outer, [ask_critic], record).run("check")
+    for r in (record, inner_record):
+        (usage,) = r.of_type("usage")
+        generations = [s for s in usage["spans"] if s["type"] == "generation"]
+        assert len(generations) == len(usage["calls"]), (len(generations), len(usage["calls"]))
+
+
+async def test_a_turn_keeps_what_each_model_call_was_sent_and_each_tool_result_whole():
+    """Not only hashes: the record holds each tool result as the model read it, and each model
+    call's input, from which the whole input of every call is rebuilt."""
+    model = ScriptedModel(
+        [
+            [function_call("count_rows", {"group": "a"}, call_id="t1")],
+            [assistant_message("There are 50 rows.")],
+        ]
+    )
+    record = MemoryRecord()
+    await make(model, [count_rows], record).run("count the rows")
+    (finished,) = record.of_type("tool.finished")
+    assert json.loads(finished["sent_text"]) == {"count": {"n": 50}, "note": RAW_VALUE}
+    (usage,) = record.of_type("usage")
+    first, second = usage["calls"]
+    assert first["input_kept"] == 0 and first["input_new"][0]["role"] == "system"
+    assert any("count the rows" in json.dumps(i) for i in first["input_new"])
+    # the second call was sent the first one's input, then the call and its result
+    whole = first["input_new"][: second["input_kept"]] + second["input_new"]
+    assert len(whole) == second["input_items"] > first["input_items"]
+    outputs = [i for i in whole if i.get("type") == "function_call_output"]
+    assert outputs and json.loads(outputs[0]["output"]) == json.loads(finished["sent_text"])

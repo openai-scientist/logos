@@ -1,7 +1,6 @@
 """The researcher works with the agent: the plan it shows (``plan.updated``, a step done when its
 tool runs), the conversation it remembers (the SDK's Session), a message sent while a turn runs
-(it reaches the model before its next call) and a mode changed during a turn (the next tool call
-follows it). Scripted model."""
+(it reaches the model before its next call). Scripted model."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from logos_agent import (
     CellDisclosure,
     Change,
     MemoryRecord,
-    Mode,
     Result,
     Runtime,
     tool,
@@ -27,28 +25,25 @@ from logos_agent import (
 holder: list[Runtime] = []
 
 
-@tool(reads_outcome=False, changes_data=False, decision=False, title="Đếm {group}")
+@tool(reads_outcome=False, changes_data=False, decision=False, title="Count {group}")
 def count_rows(group: str) -> Result:
     """Count the rows of a group."""
     return Result({"count": {"n": 50}})
 
 
 @tool(reads_outcome=False, changes_data=Change.FORMAT, decision=False, words=["changed"],
-      title="Đổi kiểu {column}")  # fmt: skip
+      title="Change the type of {column}")  # fmt: skip
 def retype(column: str) -> Result:
     """Change the storage type of a column."""
     return Result({"changed": {"n": 1}})
 
 
 @tool(
-    reads_outcome=False, changes_data=False, decision=False, words=["done"], title="Nhắn giữa lượt"
+    reads_outcome=False, changes_data=False, decision=False, words=["done"], title="Interrupt"
 )
 def interrupt(note: str) -> Result:
-    """A tool during which the researcher acts: sends a message, or changes the mode."""
-    if note == "message":
-        holder[0].send("Also check column income please")
-    else:
-        holder[0].set_mode(Mode.GUIDED)
+    """A tool during which the researcher acts: sends a message."""
+    holder[0].send("Also check column income please")
     return Result({"done": {"n": 1}})
 
 
@@ -86,7 +81,7 @@ async def test_the_plan_is_shown_and_a_step_is_done_when_its_tool_runs():
         ]
     )
     record = MemoryRecord()
-    rt = make(model, record, mode=Mode.TOGETHER)
+    rt = make(model, record)
     assert PLAN in [t.name for t in rt.agent.tools]
     await rt.run("go")
     shown, done = record.of_type("plan.updated")
@@ -96,15 +91,6 @@ async def test_the_plan_is_shown_and_a_step_is_done_when_its_tool_runs():
     assert rt.plan[0]["state"] == "done"
     # showing the plan is no run of code: it never shows as a (failed) sandbox command
     assert not [e for e in record.entries if e.get("tool") == PLAN]
-
-
-async def test_guided_mode_tells_the_agent_to_plan_first():
-    model = ScriptedModel([[assistant_message("ok")]])
-    await make(model, MemoryRecord(), mode=Mode.GUIDED).run("go")
-    assert "call set_plan before any other tool" in str(model.last_call.system_instructions)
-    together = ScriptedModel([[assistant_message("ok")]])
-    await make(together, MemoryRecord(), mode=Mode.TOGETHER).run("go")
-    assert "set_plan before" not in str(together.last_call.system_instructions)
 
 
 async def test_the_second_turn_gets_the_first_through_the_session():
@@ -139,23 +125,6 @@ async def test_a_message_sent_during_the_turn_reaches_the_next_model_call():
     assert delivered["text"] == "Also check column income please"
     kinds = [e["type"] for e in record.entries]
     assert kinds.index("tool.finished") < kinds.index("user.message.delivered")
-
-
-async def test_a_mode_changed_during_the_turn_holds_from_the_next_tool_call():
-    model = ScriptedModel(
-        [
-            [_call("retype", {"column": "age"}, "r1")],
-            [_call("interrupt", {"note": "mode"}, "i")],
-            [_call("retype", {"column": "income"}, "r2")],
-            [assistant_message("done")],
-        ]
-    )
-    record = MemoryRecord()
-    outcome = await make(model, record, mode=Mode.TOGETHER).run("go")
-    ran = [e["call_id"] for e in record.of_type("tool.finished") if e["status"] == "ran"]
-    assert ran == ["r1", "i"]  # a format change ran at once in together mode, then waited
-    assert outcome.status == "waiting_approval"
-    assert [p.call_id for p in outcome.pending] == ["r2"]
 
 
 class DownModel(ScriptedModel):

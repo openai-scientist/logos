@@ -12,13 +12,10 @@ from logos_agent import (
     BLIND_REFUSED,
     CellDisclosure,
     MemoryRecord,
-    Mode,
     Role,
     Runtime,
     tool,
 )
-
-SECRET = "assistant-said-drop-pdays"
 
 
 @tool(
@@ -58,7 +55,6 @@ def critic_runtime(model, record, *, blind=True) -> Runtime:
         instructions="You are the independent analyst.",
         record=record,
         disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
         role=Role.CRITIC,
         blind=blind,
     )
@@ -77,7 +73,7 @@ async def test_the_blind_guardrail_refuses_the_assistants_work_even_from_a_wrong
     record = MemoryRecord()
     runtime = critic_runtime(model, record)
 
-    await runtime.run("phân tích")
+    await runtime.run("analyse")
 
     assert json.loads(sent(model, "ok")) == {"source": "library", "findings": {"n": 4}}
     assert sent(model, "bad") == BLIND_REFUSED
@@ -85,6 +81,12 @@ async def test_the_blind_guardrail_refuses_the_assistants_work_even_from_a_wrong
     refused = [e for e in record.of_type("rule.withheld") if e.get("reason") == "blind"]
     assert {e["call_id"] for e in refused} == {"bad", "bad2"}
     assert all(e["role"] == "critic" and e["model"] == "critic-model" for e in refused)
+    # the record keeps what the model read: the refusal, never the assistant's work
+    finished = {e["call_id"]: e for e in record.of_type("tool.finished")}
+    for call_id in ("bad", "bad2"):
+        assert finished[call_id]["sent_text"] == BLIND_REFUSED
+        assert finished[call_id]["status"] == "refused"
+        assert '"agent"' not in json.dumps(finished[call_id])
     # the critic has no critique tool of its own
     assert "critique" not in {t.name for t in model.first_call.tools}
 
@@ -93,5 +95,39 @@ async def test_out_of_the_blind_analysis_the_same_result_passes():
     model = ScriptedModel(
         [[function_call("misconfigured", {}, call_id="bad")], [assistant_message("done")]]
     )
-    await critic_runtime(model, MemoryRecord(), blind=False).run("so sánh")
+    await critic_runtime(model, MemoryRecord(), blind=False).run("compare")
     assert json.loads(sent(model, "bad")) == {"source": "agent", "findings": {"n": 2}}
+
+
+@tool(reads_outcome=False, changes_data=False, decision=False, words={"source", "agent", "notes"})
+def agent_notes() -> dict:
+    """A read the same call may repeat: the assistant's notes."""
+    return {"source": "agent", "notes": {"n": 7}}
+
+
+async def test_the_same_call_again_after_a_blind_refusal_is_refused_again():
+    """A refused result is never kept to answer its twin, and nothing of it is on the record."""
+    model = ScriptedModel(
+        [
+            [function_call("agent_notes", {}, call_id="n1")],
+            [function_call("agent_notes", {}, call_id="n2")],
+            [assistant_message("done")],
+        ]
+    )
+    record = MemoryRecord()
+    runtime = Runtime(
+        model=model, tools=[agent_notes], instructions="You are the independent analyst.",
+        record=record, disclosure=CellDisclosure(), role=Role.CRITIC, blind=True,
+    )  # fmt: skip
+    await runtime.run("analyse")
+    assert sent(model, "n1") == sent(model, "n2") == BLIND_REFUSED
+    for event in record.of_type("tool.finished"):
+        assert not {"rows_shown", "result_sha256", "result", "repeated"} & set(event), event
+
+
+def test_the_assistants_work_quoted_as_json_text_is_still_its_work():
+    from logos_agent.runtime import assistant_work
+
+    quoted = json.dumps({"note": "already ran", "result": json.dumps({"source": "agent"})})
+    assert assistant_work(quoted)
+    assert not assistant_work({"note": "plain words about an agent"})

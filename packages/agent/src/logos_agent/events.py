@@ -1,6 +1,6 @@
 """The events of a turn: what the researcher sees, in the order it happens.
 
-Every event is a plain dict with ``v`` (the format), ``type``, ``summary`` (one Vietnamese
+Every event is a plain dict with ``v`` (the format), ``type``, ``summary`` (one
 sentence the frontend shows as it is), ``turn_id``, ``role`` and ``model``. Every event but
 ``message.delta`` is written to the record before it is sent, so the record rebuilds the sequence.
 An event holds only what the model was shown (after ``Disclosure``) or what it wrote, never a raw
@@ -18,7 +18,7 @@ AgentEvent = dict[str, Any]
 
 
 class Role(StrEnum):
-    """Who the agent is in this session (D12); the critic runs on another model (D10)."""
+    """Who the agent is in this session; the critic runs on another model."""
 
     GUIDE = "guide"
     DEMO = "demo"
@@ -48,7 +48,6 @@ APPROVAL_REQUESTED = "approval.requested"
 APPROVAL_DECIDED = "approval.decided"
 FAST_APPROVAL = "nudge.fast_approval"
 USAGE = "usage"
-CRITIC_ANSWERED = "critic.answered"
 CRITIC_UNAVAILABLE = "rule.critic_unavailable"
 REASONING = "agent.reasoning"
 PLAN_UPDATED = "plan.updated"
@@ -60,10 +59,15 @@ WHY_DESCRIPTION = (
     "At most 12 words, in English whatever language the researcher writes: why you make this "
     "call now."
 )
+#: the same for a call the researcher must approve: it is what they read before they decide
+DECISION_WHY_DESCRIPTION = (
+    "What the researcher reads before approving, in English: two or three short sentences on what "
+    "approving changes for their question, what you recommend and why, and what is lost if they "
+    "say no. A call that runs without asking needs one short sentence. Ask only for what you "
+    "recommend: what you would have them check first, check yourself before you ask, and say what "
+    "you found."
+)
 
-PREDICTION_QUESTION = "What do you expect to happen?"
-
-MODE_NAMES = {"guided": "guided", "together": "together", "auto": "auto"}
 FINISHED = {
     "done": "The turn is done.",
     "waiting_approval": "The turn stopped to wait for your approval.",
@@ -80,11 +84,6 @@ WITHHELD_TEXT = (
 DELTA_TEXT = "The agent is writing its answer."
 CLAIM_NAMES = {"exploratory": "exploratory", "confirmatory": "confirmatory"}
 NOT_INDEPENDENT = "not independently critiqued"
-CRITIC_MISSING = {
-    "missing": "no critic model is set",
-    "same_model": "the critic model is the assistant's model",
-}
-CRITIC_TEXT = "The critic agent (another model) answered."
 DELIVERED_TEXT = "The agent received the message you sent while it ran."
 RESPONSE_NAMES = {
     "choose": "chose",
@@ -102,8 +101,9 @@ def response_text(response: str, text: str | None) -> str:
 def provider_text(provider: dict[str, Any]) -> str:
     code = provider.get("status_code") or "no connection"
     return (
-        f"The model provider did not answer ({code}, {provider.get('attempts') or '?'} "
-        "attempts); the turn stopped, send 'continue' to go on."
+        "The AI service is not answering right now, so I had to stop. Nothing is lost: what was "
+        "done so far is kept. Send 'continue' in a few minutes and I go on from there. "
+        f"(Model provider: {code}, {provider.get('attempts') or '?'} attempts.)"
     )
 
 
@@ -111,14 +111,12 @@ def plan_text(done: int, total: int) -> str:
     return f"Plan: {done} of {total} steps done."
 
 
-def critic_unavailable_text(reason: str) -> str:
-    return f"No critic ran: {CRITIC_MISSING[reason]}; limitation: {NOT_INDEPENDENT}."
-
-
-def with_why(schema: dict[str, Any]) -> dict[str, Any]:
-    """A tool's parameter schema with ``why`` added as a required string."""
-    properties = {**(schema.get("properties") or {}), WHY: {"type": "string",
-                  "description": WHY_DESCRIPTION}}  # fmt: skip
+def with_why(schema: dict[str, Any], *, decision: bool = False) -> dict[str, Any]:
+    """A tool's parameter schema with ``why`` added as a required string. ``decision``: the
+    researcher approves the call, so its ``why`` is written for them."""
+    about = DECISION_WHY_DESCRIPTION if decision else WHY_DESCRIPTION
+    why = {"type": "string", "description": about}
+    properties = {**(schema.get("properties") or {}), WHY: why}
     required = [*(r for r in schema.get("required") or [] if r != WHY), WHY]
     return {**schema, "properties": properties, "required": required}
 

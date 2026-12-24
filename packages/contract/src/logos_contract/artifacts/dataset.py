@@ -16,29 +16,20 @@ from typing import Literal
 from pydantic import ConfigDict, Field, model_validator
 
 from logos_contract.base import ContractModel
-from logos_contract.disclosure import DEFAULT_MIN_CELL
-from logos_contract.handoff_dataset import WorkingOutcome
 
 DATASET_DATA_CARD = "dataset.data_card/v1"
-DATASET_BRIEF = "dataset.brief/v2"
 
 __all__ = [
-    "DATASET_BRIEF",
     "DATASET_DATA_CARD",
     "NUMERIC_MEASURES",
-    "AccessRecord",
     "AttributeSource",
     "Chosen",
-    "DataCard",
     "DataSource",
     "Decision",
-    "DatasetBrief",
     "Measure",
     "Question",
-    "SensitiveMark",
     "Split",
     "Summary",
-    "SurveyDesign",
     "ValueLabel",
     "Variable",
 ]
@@ -148,15 +139,6 @@ class DataSource(ContractModel):
     selection: Literal["table", "query", "timeseries"] | None = None
 
 
-class AccessRecord(ContractModel):
-    """Who saw what of the data before the analysis plan was locked (secondary-data disclosure)."""
-
-    actor: Literal["code", "llm", "researcher", "data_formulator"]
-    what: str = Field(min_length=1)  # "univariate profile", "variable descriptions"
-    rows: Literal["all", "exploration", "none"]  # the rows whose values it saw
-    detail: str | None = None
-
-
 class Split(ContractModel):
     """Rows split once, before anyone looks at relations between variables. A split by unit draws
     once per unit of ``unit_column``, so no unit has rows in two parts."""
@@ -188,90 +170,6 @@ class Decision(ContractModel):
     by: Literal["researcher", "agent"]
 
 
-class SurveyDesign(ContractModel):
-    """The sampling design of a survey, named by card variables. A cluster is a primary sampling
-    unit nested inside its stratum."""
-
-    weight: str | None = None
-    cluster: str | None = None
-    strata: str | None = None
-
-
-class SensitiveMark(ContractModel):
-    """A column that may hold a sensitive attribute of a person. Code marks it from the column's
-    name and values; ``confirmed`` is True once the researcher said yes. A column the researcher
-    said no to has no mark."""
-
-    column: str = Field(min_length=1)
-    kind: Literal["sex_gender", "ethnicity_race", "income", "health", "religion"]
-    confirmed: bool = False
-
-
-class DataCard(_Open):
-    dataset_id: str = Field(default="D1", min_length=1)
-    title: str = Field(min_length=1)
-    description: str | None = None
-    unit_of_observation: str | None = None  # "one survey respondent"
-    unit_source: AttributeSource | None = None
-    n_rows: int = Field(ge=0)
-    n_columns: int = Field(ge=1)
-    min_cell: int = Field(
-        default=DEFAULT_MIN_CELL, ge=1
-    )  # categories with fewer rows show no count
-    source: DataSource
-    variables: list[Variable] = Field(min_length=1)
-    access: list[AccessRecord] = Field(default_factory=list)
-    split: Split | None = None
-    caveats: list[str] = Field(default_factory=list)
-    gaps: list[str] = Field(default_factory=list)  # what the engine could not settle
-    decisions: list[Decision] = Field(default_factory=list)  # questions asked during describe
-    design: SurveyDesign | None = None  # None: a simple random sample is assumed
-    sensitive: list[SensitiveMark] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _names_are_unique(self) -> "DataCard":
-        names = [v.name for v in self.variables]
-        if len(set(names)) != len(names):
-            raise ValueError("variable names must be unique")
-        if self.n_columns != len(self.variables):
-            raise ValueError("n_columns must equal the number of variables")
-        if self.design is not None:
-            named = [self.design.weight, self.design.cluster, self.design.strata]
-            if any(n is not None and n not in names for n in named):
-                raise ValueError("the survey design must name variables of the card")
-        if any(m.column not in names for m in self.sensitive):
-            raise ValueError("a sensitive mark must name a variable of the card")
-        return self
-
-    def variable(self, name: str) -> Variable | None:
-        return next((v for v in self.variables if v.name == name), None)
-
-    def concerns(self, name: str, *, as_outcome: bool = False) -> list[str]:
-        """Why a known variable is a poor choice for an analysis; content, not a contract break,
-        so callers keep these as findings. An unknown name is a contract break: check
-        ``variable`` first."""
-        v = self.variable(name)
-        if v is None:
-            return []
-        found = []
-        if v.kind in ("identifier", "free_text"):
-            found.append(f"{name} is {v.kind.replace('_', ' ')}, not a variable to analyse")
-        if as_outcome and v.kind == "multi_response":
-            found.append(f"{name} is multi-response; use one of its options as the outcome")
-        if "possible_pii" in v.flags:
-            found.append(f"{name} may hold personal data")
-        if "constant" in v.flags:
-            found.append(f"{name} is constant")
-        if "high_missing" in v.flags:
-            valid, missing = v.summary.n_valid, v.summary.n_missing
-            found.append(
-                f"{name} is missing in {missing} of {valid + missing} rows"
-                if valid is not None and missing is not None
-                else f"{name} is missing in most of its rows"
-            )
-        return found
-
-
 class Question(_Open):
     """A research question the dataset can answer, in variables of the data card."""
 
@@ -290,33 +188,3 @@ class Chosen(ContractModel):
     text: str = Field(min_length=12)
     # proposed: a question the engine proposed; researcher_refined: the researcher's wording of one.
     source: Literal["proposed", "researcher_refined"]
-
-
-class DatasetBrief(_Open):
-    """What the next stages start from: the questions the data can answer, in card variables."""
-
-    dataset_id: str = Field(default="D1", min_length=1)
-    data_card_sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")  # body of the data card artifact
-    questions: list[Question] = Field(default_factory=list)
-    chosen: Chosen | None = None
-    domains: list[str] = Field(default_factory=list)
-    #: The outcome an open case explored while its question was still open, if it named one.
-    working_outcome: WorkingOutcome | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
-
-    @model_validator(mode="after")
-    def _chosen_question_exists(self) -> "DatasetBrief":
-        ids = [q.id for q in self.questions]
-        if len(set(ids)) != len(ids):
-            raise ValueError("question ids must be unique")
-        if self.chosen is not None and self.chosen.question_id not in ids:
-            raise ValueError(f"chosen names unknown question {self.chosen.question_id}")
-        return self
-
-    @property
-    def question(self) -> Question | None:
-        """The chosen question, if any."""
-        if self.chosen is None:
-            return None
-        return next((q for q in self.questions if q.id == self.chosen.question_id), None)

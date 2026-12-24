@@ -6,7 +6,7 @@ import asyncio
 
 from agents.testing import ScriptedModel, assistant_message, function_call
 
-from logos_agent import CellDisclosure, MemoryRecord, Mode, Runtime, tool
+from logos_agent import CellDisclosure, MemoryRecord, Runtime, tool
 
 
 class HeldRecord(MemoryRecord):
@@ -43,7 +43,6 @@ async def test_a_turn_cancelled_before_the_model_runs_calls_no_model_and_no_tool
         instructions="You are a research assistant.",
         record=record,
         disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
     )
     events: list[dict] = []
 

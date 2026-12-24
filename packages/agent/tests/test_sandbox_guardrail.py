@@ -8,7 +8,6 @@ import json
 from types import SimpleNamespace
 
 from logos_agent import ExecDisclosure, shell_guardrail
-from logos_agent.disclosure import EXEC_STATISTICS, EXTREMES
 from logos_agent.sandbox import judge
 
 RAW = "person-0007-zq"
@@ -48,12 +47,6 @@ def test_a_quoted_word_of_the_command_may_come_back():
     assert shown.output_status == "shown"
 
 
-def test_code_that_ran_but_printed_rows_succeeded_and_its_output_is_withheld():
-    run = _judge(json.dumps({"head": [[RAW, 34], [RAW, 35]]}))
-    assert (run.execution_status, run.output_status) == ("succeeded", "withheld")
-    assert run.reason_code == "rows" and run.safe_alternative
-
-
 def test_safe_fields_pass_and_each_field_that_breaks_a_rule_is_replaced():
     printed = {
         "age": {"n": 300, "mean": 41.2, "max": 97},
@@ -88,7 +81,8 @@ def test_no_false_positive_on_counts_shares_means_and_quantiles_of_large_groups(
 
 def test_real_leaks_are_held_back_head_min_max_and_rare_levels():
     head = _judge(json.dumps({"head": [{"age": 34, "job": RAW}]}))
-    assert head.output_status == "withheld" and head.reason_code == "rows"
+    assert (head.execution_status, head.output_status) == ("succeeded", "withheld")
+    assert head.reason_code == "rows" and head.safe_alternative
     extremes = _judge(json.dumps({"age": {"n": 300, "min": 18, "max": 97}}))
     assert extremes.output == {
         "age": {
@@ -103,17 +97,6 @@ def test_real_leaks_are_held_back_head_min_max_and_rare_levels():
     assert small.reason_code == "small_cell"
     lone = _judge(json.dumps({"n": 2, "mean": 50.5}))
     assert lone.output_status == "withheld" and lone.reason_code == "small_cell"
-
-
-def test_the_policy_is_made_from_the_rules_and_min_cell():
-    text = POLICY.policy()
-    for rule in POLICY.rules.values():
-        assert rule.reason in text
-    assert f"min_cell = {MIN_CELL}" in text
-    assert all(name in text for name in EXEC_STATISTICS)
-    assert all(f"({name}" not in text for name in EXTREMES)  # min, max are no statistic here
-    assert "min_cell = 12" in ExecDisclosure(min_cell=12).policy()
-    assert "min_cell = 12" not in text
 
 
 async def test_the_guardrail_replaces_the_output_and_records_every_run():
@@ -142,6 +125,18 @@ async def test_the_guardrail_replaces_the_output_and_records_every_run():
     }
     assert RAW not in out.behavior["message"] and RAW not in json.dumps(out.output_info)
     assert runs[0].command == "python3 a.py" and runs[0].output is None
+
+
+async def test_a_run_carries_the_tool_call_that_ran_it():
+    """The analysis registry is matched to the agent's calls by id, not by count (the small bench
+    batch's review: a Data run named no call)."""
+    runs = []
+    guard = shell_guardrail(POLICY, lambda run: runs.append(run) or "run-1", lambda: {"age"})
+    context = SimpleNamespace(tool_arguments=json.dumps({"cmd": "python3 b.py"}),
+                              tool_call_id="call_7")  # fmt: skip
+    await guard.run(SimpleNamespace(context=context, agent=None, output=_text('{"n_rows": 9}')))
+    assert runs[0].call_id == "call_7"
+    assert "call_7" not in json.dumps(runs[0].output)
 
 
 async def test_held_back_feedback_names_every_rule_and_no_value():

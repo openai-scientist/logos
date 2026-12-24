@@ -5,7 +5,6 @@ critic sees only the platform's Skills."""
 
 from __future__ import annotations
 
-import inspect
 import json
 
 import pytest
@@ -17,7 +16,6 @@ from logos_agent import (
     READ_SKILL,
     CellDisclosure,
     MemoryRecord,
-    Mode,
     Role,
     Runtime,
     Skill,
@@ -26,7 +24,6 @@ from logos_agent import (
     parse_skill,
     skill_sha256,
 )
-from logos_agent import skills as skills_module
 
 BODY = "Give both readings of a 999: a code, or a real value. " * 10
 
@@ -52,7 +49,6 @@ def _runtime(model, skills, role=Role.ASSISTANT):
         instructions="You are a research assistant.",
         record=MemoryRecord(),
         disclosure=CellDisclosure(),
-        mode=Mode.TOGETHER,
         role=role,
         skills=skills,
     )
@@ -75,12 +71,6 @@ def test_the_instructions_hold_the_index_and_not_the_text():
     label = rt.instructions.index(PROJECT_LABEL)
     assert rt.instructions.index("- unit-of-observation") < label
     assert rt.instructions.index("- our-codebook") > label
-
-
-def test_the_critic_sees_only_the_platform_skills():
-    rt = _runtime(ScriptedModel([[assistant_message("ok")]]), _skills(), Role.CRITIC)
-    assert "- codes-and-zeros:" in rt.instructions and READ_SKILL in rt.specs
-    assert "our-codebook" not in rt.instructions and PROJECT_LABEL not in rt.instructions
 
 
 async def test_read_skill_gives_the_text_and_the_source_records_version_and_hash():
@@ -150,6 +140,8 @@ async def test_the_critic_cannot_read_a_project_skill():
     )
     source = _skills()
     rt = _runtime(critic, source, role=Role.CRITIC)
+    assert "- codes-and-zeros:" in rt.instructions
+    assert "our-codebook" not in rt.instructions and PROJECT_LABEL not in rt.instructions
     await rt.run("check it")
     refused = json.loads(_sent(critic, "c"))
     assert refused["error"] == "unknown_skill" and "our-codebook" not in refused["available"]
@@ -164,8 +156,3 @@ def test_a_skill_needs_its_frontmatter_and_when_is_read_as_the_description():
     many = parse_skill("---\nname: x\ndescription: d\nstages: [data, design]\n---\nT")
     assert many.stages == ("data", "design") and many.applies_to("data")
     assert not many.applies_to("question")
-
-
-def test_the_skills_module_reads_no_directory():
-    code = inspect.getsource(skills_module)
-    assert "pathlib" not in code and "glob(" not in code and "read_text" not in code

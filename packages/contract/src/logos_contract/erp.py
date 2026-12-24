@@ -31,7 +31,6 @@ __all__ = [
     "ErpSection",
     "ErpSectionRef",
     "section_hash",
-    "section_key",
 ]
 
 DATA_INTELLIGENCE = "data_intelligence"
@@ -59,11 +58,6 @@ SECTION_OWNERS = {
 
 #: The key of ``built_from`` that names the decisions a section was built on.
 LEDGER = "ledger"
-
-
-def section_key(key: str) -> str:
-    """The key of ``built_from`` that names an upstream section."""
-    return f"section:{key}"
 
 
 def section_hash(content: Any) -> str:
@@ -98,16 +92,3 @@ class ErpSection(ErpSectionRef):
             built_from=dict(built_from or {}),
             content=held,
         )
-
-
-def execution_contents(package: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
-    """The content of each section the execution stage builds, read from a result package: the
-    stage hashes these parts, and a reader compares two versions of them."""
-    found = {
-        RESULTS: dict(package.get("results") or {}),
-        FIGURES: {"figures": list(package.get("figures") or [])},
-        QUALITY: dict(package.get("quality") or {}),
-    }
-    if tree := package.get("research_tree"):
-        found[RESEARCH_TREE] = dict(tree)
-    return found

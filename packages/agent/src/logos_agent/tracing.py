@@ -28,7 +28,7 @@ def _name(data: Any) -> str | None:
     return name if isinstance(name, str) else None
 
 
-def _ms(start: str | None, end: str | None) -> float | None:
+def _milliseconds_between(start: str | None, end: str | None) -> float | None:
     if not start or not end:
         return None
     delta = datetime.fromisoformat(end) - datetime.fromisoformat(start)
@@ -42,7 +42,7 @@ def summary(span: Span[Any]) -> dict[str, Any]:
         "name": _name(data),
         "started_at": span.started_at,
         "ended_at": span.ended_at,
-        "duration_ms": _ms(span.started_at, span.ended_at),
+        "duration_ms": _milliseconds_between(span.started_at, span.ended_at),
         "error": span.error is not None,
     }
 
