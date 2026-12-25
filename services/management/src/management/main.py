@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import management.projects.membership_events  # noqa: F401  Records MembershipChanged.
+import management.workspace.waiting  # noqa: F401  Lists what waits in the inbox.
 from management.audit.chain import checkpoint_forever
 from management.audit.router import router as audit_router
 from management.audit.secrets import refuse_secrets

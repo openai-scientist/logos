@@ -1,46 +1,24 @@
-from uuid import UUID
-
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
 
 from management.datasets.models import Dataset, DatasetVersion
 from management.projects.models import Project
-from management.workspace.models import StudyRecord, Workspace
-
-#: The Workspaces whose Runs are the project's research; Explore is one member's own reading.
-STAGE_KINDS = ("data", "question", "design", "execution")
-
-
-async def _stage_run_open(db: AsyncSession, project_id: UUID) -> bool:
-    """Whether a Run of a stage is open, whoever's and in whichever Workspace."""
-    finished = aliased(StudyRecord)
-    found = await db.scalar(
-        select(StudyRecord.id)
-        .join(Workspace, Workspace.id == StudyRecord.workspace_id)
-        .where(
-            StudyRecord.study_id == project_id,
-            StudyRecord.kind == "run.started",
-            Workspace.kind.in_(STAGE_KINDS),
-            ~select(finished.id)
-            .where(
-                finished.workspace_id == StudyRecord.workspace_id,
-                finished.object_id == StudyRecord.object_id,
-                finished.kind == "run.finished",
-            )
-            .exists(),
-        )
-        .limit(1)
-        .execution_options(include_all_runs=True)
-    )
-    return found is not None
+from management.workspace import pending
 
 
 async def derive_project_status(db: AsyncSession, project: Project) -> str:
-    """Research progress as the project's datasets show it."""
+    """Where the project stands: something waits for a Project Manager's decision, else research
+    is under way or has given a result, else it has data, else nothing yet."""
     await db.flush()
-    if await _stage_run_open(db, project.id):
-        return "researching"
+    ids = [project.id]
+    for status, waiting in (
+        ("needs_review", pending.links(ids, ["submitted"])),
+        ("needs_review", pending.designs(ids, ["proposed"])),
+        ("researching", pending.stage_runs(ids)),
+        ("researching", pending.stage_runs(ids, completed=True)),
+    ):
+        if (await db.execute(waiting.limit(1))).first() is not None:
+            return status
     has_data = await db.scalar(
         select(DatasetVersion.id)
         .join(Dataset, Dataset.id == DatasetVersion.dataset_id)
@@ -51,7 +29,7 @@ async def derive_project_status(db: AsyncSession, project: Project) -> str:
 
 
 async def refresh_project_status(db: AsyncSession, project: Project) -> None:
-    """Recompute the status after a dataset change.
+    """Recompute the status after a dataset, a Run or a request for approval changed.
 
     ``completed`` is set by a Project Manager and stays until they reopen the project.
     """

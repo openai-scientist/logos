@@ -11,7 +11,11 @@ from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
+from management.access.service import (
+    ensure_writable_project,
+    other_managers,
+    require_project_access,
+)
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
@@ -129,20 +133,26 @@ async def list_links(
     status: str | None = None,
     for_me: Literal["decide", "answer"] | None = Query(
         default=None,
-        description="`decide`: the requests a Project Manager has to decide (submitted). "
+        description="`decide`: the submitted requests the caller can approve. "
         "`answer`: my approved requests waiting for me to accept or decline.",
     ),
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[dict[str, Any]]]:
+    """``can_approve``: the caller is one who can approve the request now; whoever sent it is not
+    while the project has another Project Manager."""
     await require_project_access(db, principal, project_id)
-    found = await links.links_of(db, project_id)
+    me = str(principal.user.id)
+    manager = await _manages(db, principal, project_id)
+    alone = manager and not await other_managers(db, project_id, principal.user.id)
+    found = [
+        {**x, "can_approve": manager and x["status"] == "submitted"
+         and (alone or x.get("requested_by") != me)}
+        for x in await links.links_of(db, project_id)
+    ]  # fmt: skip
     if for_me == "decide":
-        found = [x for x in found if x["status"] == "submitted"]
-        if not await _manages(db, principal, project_id):
-            found = []
+        found = [x for x in found if x["can_approve"]]
     elif for_me == "answer":
-        me = str(principal.user.id)
         found = [x for x in found if x["status"] == "approved" and x.get("requested_by") == me]
     return ok([x for x in found if status is None or x["status"] == status])
 

@@ -451,6 +451,8 @@ async def list_project_members(
         "`researchers` (403 INVITE_NOT_ALLOWED otherwise). With allowed `domains` set, only "
         "emails at one of them are listed. "
         "Platform Admin accounts are excluded from the candidates. "
+        "Only people who already share a project with the caller are listed, and whoever has "
+        "exactly the email given as `q`. "
         "Existing active members and pending invitations (including expired ones) are "
         "excluded before pagination. Removed members and cancelled or declined invitations "
         "can be invited again. Archived projects are read-only."
@@ -472,7 +474,7 @@ async def list_project_invite_candidates(
     rights = await require_invite_access(db, principal, project_id)
     ensure_writable_project(rights.project)
     return await _invite_candidates(
-        db, project_id, q, limit, offset, prefix, rights.access["domains"]
+        db, project_id, q, limit, offset, prefix, rights.access["domains"], principal.user.id
     )
 
 
@@ -505,12 +507,12 @@ async def stream_project_invite_candidates(
     factory = request.app.state.session_factory
     prefix = api_prefix(request)
 
-    async def authorize(db: AsyncSession) -> list[str]:
+    async def authorize(db: AsyncSession) -> tuple[list[str], UUID]:
         """Checked again on every event, so a changed role or setting ends the stream."""
         principal = await get_principal(request, db)
         rights = await require_invite_access(db, principal, project_id)
         ensure_writable_project(rights.project)
-        return rights.access["domains"]
+        return rights.access["domains"], principal.user.id
 
     async with factory() as db:
         await authorize(db)
@@ -530,11 +532,11 @@ async def stream_project_invite_candidates(
                 try:
                     # Never keep a database transaction/connection across an SSE wait.
                     async with factory() as db:
-                        domains = await authorize(db)
+                        domains, inviter_id = await authorize(db)
                         if refresh or domains != last_domains:
                             last_domains, refresh = domains, True
                             snapshot = await _invite_candidates(
-                                db, project_id, q, limit, offset, prefix, domains
+                                db, project_id, q, limit, offset, prefix, domains, inviter_id
                             )
                             await db.commit()
                 except APIError as exc:

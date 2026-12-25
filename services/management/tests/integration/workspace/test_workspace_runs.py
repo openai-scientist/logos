@@ -571,6 +571,40 @@ async def test_a_declined_or_rejected_or_withdrawn_link_starts_nothing(harness: 
                             third["id"]: "withdrawn"}  # fmt: skip
 
 
+async def test_a_manager_does_not_approve_their_own_request_while_another_can(harness: Harness):
+    async with harness.client() as client, harness.client() as other:
+        s, ws, question, run = await _published_run(harness, client)
+        second = await login(harness, other, uid="second", email="second@example.com")
+        await add_member(client, s.session, s.project["id"], "second@example.com",
+                         "project_manager")  # fmt: skip
+        project = s.base[: -len("/workspaces")]
+        asked = await _post(client, f"{project}/links", {
+            "source_workspace_id": ws["id"], "target_workspace_id": question["id"],
+            "run_id": run["id"], "message": "Form hypotheses"}, s.headers)  # fmt: skip
+        assert asked.status_code == 201, asked.text
+        decision = f"{project}/links/{asked.json()['data']['id']}/decision"
+
+        async def waits(who) -> tuple[bool, int, str, list[tuple[str, str]]]:
+            (link,) = (await who.get(f"{project}/links")).json()["data"]
+            to_decide = (await who.get(f"{project}/links?for_me=decide")).json()["data"]
+            inbox = (await who.get("/api/v1/inbox/platform")).json()["data"]
+            status = (await who.get(project)).json()["data"]["status"]
+            return (link["can_approve"], len(to_decide), status,
+                    [(i["kind"], i["data"]["step"]) for i in inbox])  # fmt: skip
+
+        assert await waits(client) == (False, 0, "needs_review", [])
+        assert await waits(other) == (True, 1, "needs_review", [("handoff", "decide")])
+        own = await _post(client, decision, {"version": 1, "decision": "approve"}, s.headers)
+        assert own.status_code == 403 and "SELF_APPROVAL" in own.text
+        approved = await _post(other, decision, {"version": 1, "decision": "approve"},
+                               mutation_headers(second["csrf_token"]))  # fmt: skip
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["data"]["decision"]["self_approved"] is False
+        # the data Run was completed: the project stays in research, and the requester goes on
+        assert await waits(client) == (False, 0, "researching", [("handoff", "accept")])
+        assert await waits(other) == (False, 0, "researching", [])
+
+
 async def test_a_later_run_hands_on_its_own_version_and_an_approval_overtaken_is_not_run(
     harness: Harness,
 ):

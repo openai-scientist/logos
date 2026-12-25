@@ -36,19 +36,21 @@ from logos_design.model import DataLimit, Protocol
 from logos_design.standard import standard_of
 from logos_design.steps import steps
 from pydantic import BaseModel, Field, ValidationError
-from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from management.access.service import ensure_writable_project, require_project_access
+from management.access.service import (
+    ensure_writable_project,
+    other_managers,
+    require_project_access,
+)
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, error_response, ok
 from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.notifications.service import notify_project_members
-from management.projects.models import ProjectMembership
 from management.projects.settings_service import effective_section
-from management.workspace import objects, plain, skill_context
+from management.workspace import objects, plain, runs, skill_context
 from management.workspace.access import workspace_in
 from management.workspace.configuration import in_use
 from management.workspace.data.store import Actor
@@ -1346,6 +1348,7 @@ async def submit_design(
             labels=["design_deviation"] if after_lock else [],
             summary=f"Sent for approval: {design.title}.",
         )
+        await runs.refresh_status(writes, workspace)
         await notify_project_members(
             writes,
             project_id,
@@ -1359,23 +1362,6 @@ async def submit_design(
         )
         design = await _design(writes, workspace, design_id)
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
-
-
-async def _other_managers(db: AsyncSession, project_id: UUID, user_id: UUID) -> int:
-    """How many Project Managers the project has besides ``user_id``."""
-    return int(
-        await db.scalar(
-            select(func.count())
-            .select_from(ProjectMembership)
-            .where(
-                ProjectMembership.project_id == project_id,
-                ProjectMembership.role_code == ProjectRole.MANAGER,
-                ProjectMembership.status == "active",
-                ProjectMembership.user_id != user_id,
-            )
-        )
-        or 0
-    )
 
 
 async def _tell_submitter(
@@ -1410,7 +1396,7 @@ async def list_reviews(
     workspace, membership = await _workspace(db, principal, project_id, workspace_id)
     found = await service.reviews_of(db, workspace.id)
     manager = membership is not None and membership.role_code == ProjectRole.MANAGER
-    alone = manager and not await _other_managers(db, project_id, principal.user.id)
+    alone = manager and not await other_managers(db, project_id, principal.user.id)
     await db.commit()
     me = str(principal.user.id)
     return ok(
@@ -1458,7 +1444,7 @@ async def approve_design(
         own = me in (design.created_by, design.latest.get("by"))
         self_approved = False
         if own:
-            if await _other_managers(db, project_id, principal.user.id):
+            if await other_managers(db, project_id, principal.user.id):
                 raise APIError(
                     403,
                     "SELF_APPROVAL",
@@ -1523,6 +1509,7 @@ async def approve_design(
             labels=list(row.labels or []),
             summary=f"Locked: {design.title} (version {version}, approved).",
         )
+        await runs.refresh_status(writes, workspace)
         await _tell_submitter(writes, project_id, workspace, design, principal.user.id, "approved")
         design = await _design(writes, workspace, design_id)
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
@@ -1561,6 +1548,7 @@ async def return_design(
             actor_user_id=principal.user.id,
             payload={"reason": body.reason},
         )
+        await runs.refresh_status(writes, workspace)
         await _tell_submitter(
             writes, project_id, workspace, design, principal.user.id, f"returned: {body.reason}"
         )

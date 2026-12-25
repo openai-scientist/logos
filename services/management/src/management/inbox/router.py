@@ -14,8 +14,10 @@ router = APIRouter(prefix="/inbox/platform", tags=["inbox"])
     response_model=ApiResponse[list[InboxItem]],
     summary="What is waiting for me",
     description=(
-        "My open items: project invitations to accept or decline. Newest first; "
-        "`meta.pagination.total` is the count for a badge. Other services add their own kinds."
+        "My open items: project invitations (`project_invitation`), Runs I started that wait for "
+        "me (`stage_run`), and handoffs and designs I can approve, or have to accept or change "
+        "(`handoff`, `design`). `data.step` says what to do: continue, decide, accept or revise. "
+        "Newest first; `meta.pagination.total` is the count for a badge."
     ),
 )
 async def read_inbox(

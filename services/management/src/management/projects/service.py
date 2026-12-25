@@ -5,6 +5,7 @@ from uuid import UUID
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from management.access.service import (
     invite_expired,
@@ -19,6 +20,7 @@ from management.core.roles import ProjectRole
 from management.core.search import matches
 from management.core.sessions import (
     Principal,
+    normalize_email,
 )
 from management.core.urls import avatar_url
 from management.identity.models import User, UserPlatformRole, UserStatus
@@ -220,7 +222,20 @@ async def _invite_candidates(
     offset: int,
     prefix: str,
     domains: list[str],
+    inviter_id: UUID,
 ) -> ApiResponse[list[ProjectInviteCandidate]]:
+    """Whom ``inviter_id`` may pick: the people they already share a project with, and anyone
+    whose whole email they typed. Everybody else on the Platform stays unnamed."""
+    mine = aliased(ProjectMembership)
+    known = (
+        select(ProjectMembership.user_id)
+        .join(mine, mine.project_id == ProjectMembership.project_id)
+        .where(
+            mine.user_id == inviter_id,
+            mine.status == "active",
+            ProjectMembership.status == "active",
+        )
+    )
     existing_membership = (
         select(ProjectMembership.id)
         .where(
@@ -237,6 +252,7 @@ async def _invite_candidates(
         == select(Project.tenant_id).where(Project.id == project_id).scalar_subquery(),
         User.id.not_in(select(UserPlatformRole.user_id)),
         ~existing_membership,
+        or_(User.id.in_(known), User.email_normalized == normalize_email(q or "")),
     ]
     if domains:
         # Exact domain after the @, the same rule an invitation is checked against.

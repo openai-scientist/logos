@@ -21,7 +21,6 @@ from management.core.urls import avatar_url
 from management.datasets.models import Dataset
 from management.identity.models import User
 from management.projects.models import ProjectFile
-from management.projects.project_status import STAGE_KINDS
 from management.projects.schemas.activity import (
     ActivityActor,
     ActivityCategory,
@@ -31,6 +30,7 @@ from management.projects.schemas.activity import (
 )
 from management.projects.settings_service import PRIVATE_FIELDS
 from management.workspace.models import StudyRecord, Workspace
+from management.workspace.pending import STAGE_KINDS
 
 # Detail keys that may name a resource that no longer exists. Nothing else from `details`
 # is ever shown: other keys can hold old values, emails, hosts or file hashes.

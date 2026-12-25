@@ -66,6 +66,20 @@ async def lock_user_project_scopes(db: AsyncSession, user_id: UUID) -> None:
             locked.add(project_id)
 
 
+async def other_managers(db: AsyncSession, project_id: UUID, user_id: UUID) -> int:
+    """How many Project Managers the project has besides ``user_id``: while there is one, nobody
+    approves what they submitted themselves."""
+    return int(
+        await db.scalar(
+            _active_members(project_id).where(
+                ProjectMembership.role_code == ProjectRole.MANAGER,
+                ProjectMembership.user_id != user_id,
+            )
+        )
+        or 0
+    )
+
+
 def _active_members(project_id: UUID):
     return (
         select(func.count())

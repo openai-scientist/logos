@@ -31,6 +31,7 @@ from logos_question.objects import Handed
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.service import other_managers
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.notifications.service import notify_project_members
@@ -338,6 +339,7 @@ async def _write(
         actor_user_id=actor_user_id,
         refs=[objects.ref(LINK, link_id, version), objects.ref("workspace", str(source.id), None)],
     )
+    await runs.refresh_status(db, source)
     return row
 
 
@@ -479,6 +481,15 @@ async def decide(
     if decision != "approve" and not (reason or "").strip():
         raise APIError(422, "REASON_REQUIRED", "Requesting changes or rejecting needs a reason")
     data = dict(row.payload.get("data") or {})
+    # as for a design: whoever sent the request does not approve it while another manager can
+    if (
+        decision == "approve"
+        and data["requested_by"] == str(actor_user_id)
+        and await other_managers(db, study_id, actor_user_id)
+    ):
+        raise APIError(
+            403, "SELF_APPROVAL", "You sent this request: another Project Manager approves it."
+        )
     asked = {(i["object_id"], i["version"]): i for i in data["items"]}
     if decision == "approve":
         wanted = list(

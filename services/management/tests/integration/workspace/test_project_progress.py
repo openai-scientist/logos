@@ -2,11 +2,12 @@
 activity feed lists, and the designs that wait for a Project Manager."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from management.notifications.service import notify_project_members
 from management.workspace import runs
-from management.workspace.models import Workspace
+from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_writes
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login
@@ -41,6 +42,20 @@ async def _step(harness, workspace_id, run_id, design_id, version, status, by, *
             status=status,
         )  # fmt: skip
         row.run_id = run_id
+
+
+async def _job(harness: Harness, workspace_id: UUID, run_id: str, kind: str, **payload) -> None:
+    async with study_writes(harness.app.state, workspace_id) as db:
+        row = await append_record(
+            db, workspace_id, kind=kind, payload=payload, actor_kind="platform",
+            actor_user_id=None,
+        )
+        row.run_id = run_id
+
+
+async def _refresh(harness: Harness, workspace_id: UUID) -> None:
+    async with study_writes(harness.app.state, workspace_id) as db:
+        await runs.refresh_status(db, await db.get(Workspace, workspace_id))
 
 
 async def test_an_open_stage_run_makes_the_project_researching(harness: Harness):
@@ -156,6 +171,68 @@ async def test_submitted_designs_are_listed_across_runs_for_who_can_approve(harn
         await _finish(harness, design, theirs, one)
         closed = (await seen(client))["waiting"]
         assert not closed["open"] and not closed["can_approve"]
+
+
+async def test_the_inbox_lists_what_waits_for_each_member(harness: Harness):
+    async with harness.client() as client, harness.client() as other:
+        s = await study(harness, client)
+        me = UUID(s.session["user"]["id"])
+        member = await login(harness, other, uid="member", email="member@example.com")
+        await add_member(client, s.session, s.project["id"], "member@example.com", "researcher")
+        theirs = UUID(member["user"]["id"])
+        data = UUID((await workspace(client, s, kind="data", name="Data"))["id"])
+        design = UUID((await workspace(client, s, kind="design", name="Design"))["id"])
+        execution = UUID((await workspace(client, s, kind="execution", name="Execution"))["id"])
+
+        async def waits(who) -> list[tuple[str, str, str]]:
+            response = await who.get("/api/v1/inbox/platform")
+            assert response.status_code == 200, response.text
+            return sorted((i["kind"], i["data"]["step"], i["title"])
+                          for i in response.json()["data"])  # fmt: skip
+
+        async def status() -> str:
+            shown = await client.get(f"{PROJECTS}/{s.project['id']}")
+            return shown.json()["data"]["status"]
+
+        prepared = await _start(harness, data, theirs, "Clean the survey")
+        tested = await _start(harness, execution, theirs, "Test it")
+        drawn = await _start(harness, design, theirs, "Plan it")
+        waiting = [("stage_run", "continue", "Data preparation run #001"),
+                   ("stage_run", "continue", "Execution run #001")]  # fmt: skip
+        assert await waits(other) == waiting
+        assert await waits(client) == []  # another member's Run waits for them
+
+        # a turn of the agent, then an experiment: the Runs do not wait while something works
+        async with harness.app.state.session_factory() as db:
+            turn = AgentSession(workspace_id=data, role="assistant", run_id=prepared,
+                                status="running", created_by=theirs)  # fmt: skip
+            db.add(turn)
+            await db.commit()
+        soon = (datetime.now(UTC) + timedelta(minutes=5)).isoformat()
+        job = {"job_id": "one", "deadline": soon}
+        await _job(harness, execution, tested, "execution.run_started", **job)
+        assert await waits(other) == []
+        async with harness.app.state.session_factory() as db:
+            (await db.get(AgentSession, turn.id)).status = "waiting_approval"
+            await db.commit()
+        await _job(harness, execution, tested, "execution.run_done", **job)
+        assert await waits(other) == waiting
+
+        made = {"data": {"title": "Hours", "created_by": str(theirs)}}
+        await _step(harness, design, drawn, "d", 1, "draft", theirs, **made)
+        assert await waits(client) == [] and await status() == "researching"
+        await _step(harness, design, drawn, "d", 2, "proposed", theirs)
+        assert await waits(client) == [("design", "decide", "Hours")]
+        assert await waits(other) == waiting
+        await _refresh(harness, design)
+        assert await status() == "needs_review"
+        await _step(harness, design, drawn, "d", 2, "rejected", me, reason="Why")
+        assert await waits(client) == []
+        assert await waits(other) == [("design", "revise", "Hours"), *waiting]
+        await _refresh(harness, design)
+        assert await status() == "researching"
+        await _finish(harness, design, theirs, drawn)
+        assert await waits(other) == waiting  # a finished Run takes no change
 
 
 async def test_a_notice_written_with_a_record_reaches_the_live_stream(harness: Harness):
