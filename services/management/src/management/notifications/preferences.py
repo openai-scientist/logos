@@ -36,6 +36,7 @@ GROUPS: dict[str, tuple[str, bool, bool]] = {
 KIND_GROUP = {
     "run_awaiting_review": "review",
     "run_finished": "finished",
+    "study_finished": "finished",
     "run_commented": "comments",
     "added_to_project": "members",
     "invite_accepted": "members",
@@ -43,6 +44,7 @@ KIND_GROUP = {
     "member_role_changed": "members",
     "budget_warning": "budget",
     "budget_exceeded": "budget",
+    "tokens_requested": "budget",
     "integration_failed": "integrations",
     "approval_requested": "review",
     "dataset_pending_approval": "review",

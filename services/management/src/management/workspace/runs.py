@@ -41,7 +41,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core import ablation
 from management.core.clock import as_utc
 from management.core.errors import APIError
+from management.core.roles import ProjectRole
 from management.datasets.models import Dataset, DatasetVersion
+from management.notifications.service import notify_project_members
 from management.projects.models import Project
 from management.projects.project_status import refresh_project_status
 from management.research.models import CostEntry
@@ -789,6 +791,19 @@ async def finish_run(
         status=status,
     )  # fmt: skip
     await refresh_status(db, workspace)
+    if workspace.kind == "execution" and status == "completed":
+        # the last stage is done: whoever decides what the project does next hears of it
+        await notify_project_members(
+            db,
+            workspace.project_id,
+            "study_finished",
+            actor_user_id=actor_user_id,
+            roles=(ProjectRole.MANAGER,),
+            exclude_user_id=actor_user_id,
+            note=title,
+            workspace_id=workspace.id,
+            subject_id=run.id,
+        )
     return run
 
 

@@ -246,3 +246,40 @@ async def test_a_notice_written_with_a_record_reaches_the_live_stream(harness: H
                 await db.flush()
                 assert signals.empty()  # nothing is told before the commit
             await asyncio.wait_for(signals.get(), 2)
+
+
+async def test_the_managers_hear_that_a_study_was_run_to_its_conclusion(harness: Harness):
+    async with harness.client() as client, harness.client() as researcher_client:
+        s = await study(harness, client)
+        researcher = await login(
+            harness, researcher_client, uid="researcher", email="researcher@example.com"
+        )
+        await add_member(client, s.session, s.project["id"], "researcher@example.com", "researcher")
+        me, them = UUID(s.session["user"]["id"]), UUID(researcher["user"]["id"])
+
+        async def finish(kind: str, by: UUID, status: str) -> tuple[UUID, str]:
+            place = UUID((await workspace(client, s, kind=kind, name=kind))["id"])
+            run_id = await _start(harness, place, by, f"{kind} {status}")
+            async with study_writes(harness.app.state, place) as db:
+                await runs.finish_run(
+                    db, await db.get(Workspace, place), run_id,
+                    status=status, reason="Done", actor_user_id=by,
+                )  # fmt: skip
+            return place, run_id
+
+        async def told() -> list[dict]:
+            items = (await client.get("/api/v1/notifications")).json()["data"]
+            return [item for item in items if item["kind"] == "study_finished"]
+
+        await finish("design", them, "completed")  # not the last stage
+        await finish("execution", them, "stopped")
+        await finish("execution", me, "completed")  # the manager's own doing
+        assert await told() == []
+
+        place, run_id = await finish("execution", them, "completed")
+        (notice,) = await told()
+        assert notice["note"] == "execution completed"
+        assert (notice["workspace_id"], notice["subject_id"]) == (str(place), run_id)
+        assert notice["actor_user_id"] == str(them)
+        others = (await researcher_client.get("/api/v1/notifications")).json()["data"]
+        assert "study_finished" not in [item["kind"] for item in others]

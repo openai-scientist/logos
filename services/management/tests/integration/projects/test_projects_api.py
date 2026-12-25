@@ -125,13 +125,6 @@ async def test_member_management_rules(harness: Harness) -> None:
         project = await create_project(manager_client, manager)
         url = f"{PROJECTS}/{project['id']}"
 
-        unknown = await manager_client.post(
-            f"{url}/members",
-            json={"email": "nobody@example.com", "role": "researcher"},
-            headers=headers,
-        )
-        assert unknown.status_code == 404
-        assert unknown.json()["error"]["code"] == "REGISTERED_USER_NOT_FOUND"
         bad_role = await manager_client.post(
             f"{url}/members",
             json={"email": "colleague@example.com", "role": "owner"},

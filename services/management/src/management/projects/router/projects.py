@@ -28,7 +28,6 @@ from management.core.sessions import (
     Principal,
     ensure_recent_auth,
     get_principal,
-    normalize_email,
     require_active_csrf,
     require_active_principal,
     require_origin,
@@ -66,6 +65,7 @@ from management.projects.service import (
     _member_item,
     _project_item,
     _send_invitation,
+    account_to_invite,
     ensure_invitable_email,
     ensure_invitable_role,
     project_access,
@@ -569,10 +569,13 @@ async def stream_project_invite_candidates(
     "/{project_id}/members",
     response_model=ApiResponse[ProjectMemberItem],
     status_code=201,
-    summary="Invite a registered user to the project",
+    summary="Invite someone to the project by email",
     description=(
-        "The person must already have an account. They are told in the app and by email "
-        "and join with the given role once they accept; until then they have no access. "
+        "The person is told in the app and by email and joins with the given role once they "
+        "accept; until then they have no access. An address nobody has used here gets an "
+        "account, and the email says how to sign in to it; 403 INVITE_SIGN_UP_NOT_ALLOWED "
+        "when its domain may not sign up, 429 INVITE_LIMIT_REACHED after 20 such accounts in "
+        "a day. "
         "The invitation can be accepted for as long as the project's access settings say "
         "(7 days unless changed). Who may invite follows the access setting `inviters` "
         "(403 INVITE_NOT_ALLOWED); a Researcher may not invite a Project Manager. An email "
@@ -599,20 +602,13 @@ async def add_project_member(
     ensure_writable_project(current.project)
     ensure_invitable_role(current, body.role)
     ensure_invitable_email(current, str(body.email))
-    user = await db.scalar(
-        select(User)
-        .where(
-            User.email_normalized == normalize_email(str(body.email)),
-            User.email_verified_at.is_not(None),
-            # Someone of another tenant is not found, as if no such account existed.
-            User.tenant_id == current.project.tenant_id,
-        )
-        .with_for_update()
+    user = await account_to_invite(
+        db,
+        principal,
+        current.project,
+        str(body.email),
+        getattr(request.state, "request_id", None),
     )
-    if user is None:
-        raise APIError(
-            404, "REGISTERED_USER_NOT_FOUND", "No registered user has this verified email"
-        )
     if user.status == UserStatus.SUSPENDED:
         raise APIError(409, "USER_SUSPENDED", "A suspended user cannot be added to a project")
     rights = await require_invite_access(db, principal, project_id, lock=True)

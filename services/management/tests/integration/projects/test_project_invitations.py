@@ -174,11 +174,6 @@ async def test_who_can_be_invited_and_by_whom(harness: Harness) -> None:
         )
         harness.emails.sent.clear()
 
-        # Only an account that already exists can be invited.
-        unknown = await raw_invite(
-            manager_client, manager, project["id"], "nobody@example.com", "researcher"
-        )
-        assert code(unknown) == (404, "REGISTERED_USER_NOT_FOUND")
         member = await raw_invite(
             manager_client, manager, project["id"], "researcher@example.com", "researcher"
         )
@@ -407,3 +402,93 @@ async def test_an_old_reviewer_invitation_can_still_be_declined(harness: Harness
 
         declined = await answer(guest, invited, invitation["id"], "decline")
         assert declined.status_code == 200, declined.text
+
+
+@pytest.mark.asyncio
+async def test_someone_without_an_account_is_invited_and_joins(harness: Harness) -> None:
+    async with harness.client() as manager_client, harness.client() as new_client:
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        project = await create_project(manager_client, manager)
+        harness.emails.sent.clear()
+
+        invited = await invite_member(
+            manager_client, manager, project["id"], "new.person@example.com", "researcher"
+        )
+        assert (invited["status"], invited["invite_email_sent"]) == ("invited", True)
+        (mail,) = harness.emails.sent
+        assert mail["to"] == "new.person@example.com"
+        assert "sign in with this email address" in mail["text"]
+        assert "6-digit code" in mail["text"]
+        assert "Study A" not in mail["text"]
+        again = await raw_invite(
+            manager_client, manager, project["id"], "new.person@example.com", "researcher"
+        )
+        assert code(again) == (409, "MEMBERSHIP_EXISTS")
+
+        # The account is theirs once they sign in, with the invitation waiting in it.
+        person = await login(harness, new_client, uid="new", email="new.person@example.com")
+        (mine,) = await invitations(new_client)
+        assert mine["id"] == invited["id"]
+        accepted = await accept_invitation(new_client, person, invited["id"])
+        assert accepted.status_code == 200, accepted.text
+
+    async with harness.factory() as db:
+        opened = (
+            await db.scalars(
+                select(AuditEvent).where(AuditEvent.action == "user.created_by_invite")
+            )
+        ).all()
+    assert [str(event.actor_user_id) for event in opened] == [manager["user"]["id"]]
+
+
+@pytest.mark.asyncio
+async def test_new_accounts_by_invitation_have_limits(harness: Harness, monkeypatch) -> None:
+    from management.projects import service
+
+    async with harness.client() as client:
+        manager = await login(harness, client, uid="manager", email="manager@example.com")
+        project = await create_project(client, manager)
+        monkeypatch.setattr(service, "NEW_ACCOUNTS_PER_DAY", 1)
+        await invite_member(client, manager, project["id"], "one@example.com", "researcher")
+        over = await raw_invite(client, manager, project["id"], "two@example.com", "researcher")
+        assert code(over) == (429, "INVITE_LIMIT_REACHED")
+
+        async def closed(db, email):
+            return False
+
+        monkeypatch.setattr(service, "may_sign_up", closed)
+        refused = await raw_invite(client, manager, project["id"], "two@example.com", "researcher")
+        assert code(refused) == (403, "INVITE_SIGN_UP_NOT_ALLOWED")
+
+
+@pytest.mark.asyncio
+async def test_a_researcher_asks_the_managers_for_more_tokens(harness: Harness) -> None:
+    async with harness.client() as manager_client, harness.client() as researcher_client:
+        manager = await login(harness, manager_client, uid="manager", email="manager@example.com")
+        researcher = await login(
+            harness, researcher_client, uid="researcher", email="researcher@example.com"
+        )
+        project = await create_project(manager_client, manager)
+        await add_member(
+            manager_client, manager, project["id"], "researcher@example.com", "researcher"
+        )
+        url = f"{PROJECTS}/{project['id']}/spending/requests"
+        body = {"message": "  Two more designs to run. "}
+        asked = await researcher_client.post(
+            url, json=body, headers=mutation_headers(researcher["csrf_token"])
+        )
+        assert asked.status_code == 201, asked.text
+        again = await researcher_client.post(
+            url, json=body, headers=mutation_headers(researcher["csrf_token"])
+        )
+        assert code(again) == (429, "ALREADY_ASKED")
+        own = await manager_client.post(
+            url, json={}, headers=mutation_headers(manager["csrf_token"])
+        )
+        assert code(own) == (409, "CAN_CHANGE_LIMIT")
+
+        notices = (await manager_client.get("/api/v1/notifications")).json()["data"]
+        (notice,) = [n for n in notices if n["kind"] == "tokens_requested"]
+        assert notice["note"] == "Two more designs to run."
+        assert notice["actor_user_id"] == researcher["user"]["id"]
+        assert "tokens_requested" not in await kinds(researcher_client)

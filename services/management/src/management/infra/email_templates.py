@@ -122,10 +122,12 @@ def project_invite(
     expires_at: datetime,
     expires_hours: int,
     app_url: str | None,
+    first_sign_in: bool = False,
 ) -> tuple[str, str, str]:
     """An email names no project and no person: it says what to do and links to the app.
 
     The project and the inviter are shown after sign-in, where access is checked.
+    ``first_sign_in``: this address never signed in, so the email also says how.
     """
     role_name = ROLE_NAMES.get(role, role)
     details = [
@@ -140,7 +142,15 @@ def project_invite(
             intro=f"You were invited to a project on the {PRODUCT}.",
             details=details,
             steps=[
-                _sign_in_step(app_url),
+                *(
+                    [
+                        _sign_in_step(app_url, " with this email address"),
+                        "Enter the 6-digit code we email you, or open the sign-in link in that "
+                        "email. You need no password.",
+                    ]
+                    if first_sign_in
+                    else [_sign_in_step(app_url)]
+                ),
                 "Open your invitations and choose Accept or Decline.",
             ],
             notes=[
@@ -149,8 +159,9 @@ def project_invite(
                 "send it again."
             ],
             reason=(
-                "You received this email because a project manager invited your account. "
-                "If you do not want to join, decline the invitation or ignore this email."
+                "You received this email because a project manager invited "
+                + ("this address. " if first_sign_in else "your account. ")
+                + "If you do not want to join, decline the invitation or ignore this email."
             ),
         )
     )
@@ -205,6 +216,16 @@ _NOTICES = {
         "Budget reached",
         "One of your projects has reached its model budget for this month.",
         "Open Settings, Spending to raise the limit if runs must continue.",
+    ),
+    "tokens_requested": (
+        "More tokens requested",
+        "A project member asks for a higher monthly token limit in one of your projects.",
+        "Open Settings, Spending to check the usage and raise the limit.",
+    ),
+    "study_finished": (
+        "Study finished",
+        "A study in one of your projects was run to its conclusion.",
+        "Open the project's research report to read the result.",
     ),
     "link_requested": (
         "Link to review",

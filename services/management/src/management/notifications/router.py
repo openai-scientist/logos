@@ -64,6 +64,11 @@ NotificationKind = Literal[
     # decision (sent to who submitted it, `note` holds the state and the reason).
     "design_submitted",
     "design_decided",
+    # A study was run to its conclusion: an execution Run completed (sent to the managers;
+    # `note` is its title, `workspace_id` and `subject_id` name the Workspace and the Run).
+    "study_finished",
+    # A member asks for a higher monthly token limit (sent to the managers, `note` says why).
+    "tokens_requested",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15
