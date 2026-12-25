@@ -2,6 +2,8 @@
 
 from typing import Any
 
+from logos_data.kinds import NOT_PROBLEMS
+
 from management.workspace.data import service
 
 GROUPS = (
@@ -89,7 +91,7 @@ def diagnose(findings: list[dict[str, Any]], steps: list[dict[str, Any]] = ()) -
         groups[_group(finding)].append(item)
     actionable = [
         f for f in findings
-        if f.get("kind") not in ("clear", "skipped") and f.get("source") != "rejected"
+        if f.get("kind") not in NOT_PROBLEMS and f.get("source") != "rejected"
     ]
     classified = sum(f.get("status") in ("error", "signal") for f in actionable)
     treated_ids = {finding for step in steps if step.get("state") == "approved"

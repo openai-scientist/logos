@@ -14,10 +14,11 @@ def test_grouping_keeps_decisions_and_does_not_count_clear_or_rejected_as_open()
         {"id": "c", "kind": "clear", "status": "unknown"},
         {"id": "d", "kind": "outlier", "status": "unknown", "source": "rejected"},
         {"id": "e", "kind": "unexpected_kind", "status": "signal"},
+        {"id": "p", "kind": "outcome_profile", "status": "unknown"},
     ]
     result = diagnose(findings)
     assert (result["total"], result["classified"], result["open"], result["other_results"]) == (
-        3, 2, 1, 2,
+        3, 2, 1, 3,
     )
     assert result["groups"]["missing"][0] == {
         **findings[0], "treatments": [],
