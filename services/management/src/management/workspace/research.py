@@ -40,7 +40,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core import ablation
-from management.workspace import guard, kinds, links, results
+from management.core.errors import APIError
+from management.workspace import guard, kinds, links, results, studies
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor
 
@@ -206,6 +207,34 @@ def line_of(workspaces: list[Any], items: list[dict[str, Any]]) -> tuple[dict, d
     return chosen, joined, others
 
 
+def line_in(
+    workspaces: list[Any],
+    items: list[dict[str, Any]],
+    line: dict[str, dict[str, Any] | None],
+    pinned: dict[str, set[tuple]],
+) -> tuple[dict, dict, list]:
+    """As ``line_of``, for the Runs of one study (``studies.runs_in``): a link joins two stages when
+    the Run after it was started from what the link handed on. ``pinned``: the objects (id and
+    version) each Run was started from. A stage the study does not reach has no Workspace."""
+    by_id = {str(w.id): w for w in workspaces}
+    chosen: dict[str, Any] = {
+        k: by_id.get(run["workspace"]["id"]) if (run := line.get(k)) else None for k in ORDER
+    }
+    joined: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for a, b in zip(ORDER, ORDER[1:], strict=False):
+        given, taken = line.get(a), line.get(b)
+        joined[(a, b)] = [] if given is None or taken is None else [
+            i for i in items
+            if i.get("status") == links.ACCEPTED
+            and (i.get("source") or {}).get("run_id") == given["id"]
+            and (i.get("target") or {}).get("workspace_id") == taken["workspace"]["id"]
+            and pinned.get(taken["id"], set())
+            & {(x.get("object_id"), x.get("version")) for x in i.get("items") or []}
+        ]  # fmt: skip
+    inside = {i["id"] for between in joined.values() for i in between}
+    return chosen, joined, [_link(i) for i in items if i["id"] not in inside]
+
+
 async def _pinned_now(db: AsyncSession, joined: dict) -> None:
     """Each item a link pinned, with the version its source holds now (``current_version``)."""
     for between in joined.values():
@@ -222,7 +251,7 @@ async def _pinned_now(db: AsyncSession, joined: dict) -> None:
                 )
 
 
-#: built pages kept a short while, by project, keyed by what each stage's Workspace holds
+#: built pages kept a short while, by project (or study), keyed by what each stage's Workspace holds
 _CACHE: dict[str, tuple[tuple, float, tuple]] = {}
 TTL = 60.0
 KEPT = 32
@@ -231,25 +260,70 @@ LEAD = 5
 
 
 async def gather(app_state, db: AsyncSession, project_id: UUID, actor: Actor,
-                 wait: float | None = None) -> dict[str, Any]:  # fmt: skip
-    return build(*await collect(app_state, db, project_id, actor, wait))
+                 wait: float | None = None, study: str | None = None,
+                 line: str | None = None) -> dict[str, Any]:  # fmt: skip
+    return build(*await collect(app_state, db, project_id, actor, wait, study, line))
+
+
+async def _of_study(
+    db: AsyncSession, project_id: UUID, study: str, line: str | None
+) -> tuple[tuple[dict, dict, list], dict[UUID, str], list[dict[str, Any]]]:
+    """The line of one study, the Run of each of its Workspaces, and the project's links."""
+    found = await studies.studies_of(db, project_id)
+    one = next((s for s in found["studies"] if s["id"] == study), None)
+    chain = None if one is None else studies.runs_in(one, line)
+    if chain is None:
+        raise APIError(404, "NOT_FOUND", "The project has no such study")
+    held = [run for run in chain.values() if run]
+    spaces = list(await db.scalars(select(Workspace).where(
+        Workspace.id.in_([UUID(run["workspace"]["id"]) for run in held]))))  # fmt: skip
+    started = await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.study_id == project_id, StudyRecord.kind == "run.started",
+               StudyRecord.object_id.in_([run["id"] for run in held]))
+        .execution_options(include_all_runs=True)
+    )  # fmt: skip
+    pinned = {str(r.object_id): {(i.get("object_id"), i.get("version"))
+                                 for i in (r.payload.get("data") or {}).get("inputs") or []}
+              for r in started}  # fmt: skip
+    items = await links.links_of(db, project_id)
+    run_of = {UUID(run["workspace"]["id"]): run["id"] for run in held}
+    return line_in(spaces, items, chain, pinned), run_of, items
 
 
 async def collect(app_state, db: AsyncSession, project_id: UUID, actor: Actor,
-                  wait: float | None = None) -> tuple[dict, dict, dict]:  # fmt: skip
+                  wait: float | None = None, study: str | None = None,
+                  line: str | None = None) -> tuple[dict, dict, dict]:  # fmt: skip
     """The Workspace of each stage, the links between them (with ``others`` under the key
-    ``"others"``), and each one's results. A stage still working is not kept in the cache."""
+    ``"others"``), and each one's results. A stage still working is not kept in the cache.
+
+    ``study`` (and ``line``, one way it was tested) reads the Runs of that study alone; without it
+    each stage is read at the Run it started last, whichever question that Run is about."""
+    if study is not None:
+        (chosen, joined, others), runs, items = await _of_study(db, project_id, study, line)
+        return await _read(app_state, db, f"{project_id}:{study}:{line or ''}", actor, wait,
+                           chosen, joined, others, runs, items)  # fmt: skip
     found = list(await db.scalars(select(Workspace).where(Workspace.project_id == project_id)))
     # every stage has its Workspace from the start: one with no Run yet has made nothing
     runs = await _newest_runs(db, [w.id for w in found])
     found = [w for w in found if w.id in runs]
     items = await links.links_of(db, project_id)
     chosen, joined, others = line_of(found, items)
+    return await _read(app_state, db, str(project_id), actor, wait,
+                       chosen, joined, others, runs, items)  # fmt: skip
+
+
+async def _read(
+    app_state, db: AsyncSession, name: str, actor: Actor, wait: float | None,
+    chosen: dict, joined: dict, others: list, runs: dict, items: list,
+) -> tuple[dict, dict, dict]:  # fmt: skip
+    """The results of the chosen Runs, kept a short while under ``name``."""
     await _pinned_now(db, joined)
     joined["others"] = others
-    held = tuple((k, str(w.id), int(w.last_seq or 0)) for k, w in chosen.items() if w is not None)
+    held = tuple((k, str(w.id), runs[w.id], int(w.last_seq or 0))
+                 for k, w in chosen.items() if w is not None)  # fmt: skip
     key = (held, json.dumps(items, sort_keys=True, default=str))
-    kept = _CACHE.get(str(project_id))
+    kept = _CACHE.get(name)
     if kept and kept[0] == key and time.monotonic() - kept[1] < TTL:
         return kept[2]
     kinds_held = [k for k in ORDER if chosen[k] is not None]
@@ -266,7 +340,7 @@ async def collect(app_state, db: AsyncSession, project_id: UUID, actor: Actor,
     made = dict(zip(kinds_held, await asyncio.gather(*(one(k) for k in kinds_held)), strict=True))
     out = (chosen, joined, made)
     if not any(m.get("working") or m.get("failed") for m in made.values()):
-        _keep(str(project_id), key, out)
+        _keep(name, key, out)
     return out
 
 

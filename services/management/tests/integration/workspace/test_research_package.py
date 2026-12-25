@@ -56,6 +56,31 @@ async def test_the_research_package_opens_with_two_stages_and_names_the_rest(har
         assert (await client.get(f"{base}/files/nope")).status_code == 404
 
 
+async def test_a_study_is_read_by_itself(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        await workspace(client, s)
+        questions = await made(client, s, kind="question", name="Questions")
+        first = await open_run(client, s, questions["id"])
+        second = await open_run(client, s, questions["id"])
+        base = s.base.removesuffix("/workspaces") + "/research"
+
+        found = (await client.get(f"{base}/studies")).json()["data"]
+        assert {x["id"] for x in found["studies"]} == {first, second}
+        assert len(found["unused_data"]) == 1  # no question was asked of it
+        page = (await client.get(base, params={"study": first})).json()["data"]
+        assert page["failed"] == []
+        # the data Run is not of this study, however new it is
+        assert [f["workspace"] is not None for f in page["flow"]] == [False, True, False, False]
+        file = await client.get(f"{base}/files/report.md", params={"study": first})
+        assert file.status_code == 200
+        for wrong in ({"study": "nope"}, {"study": first, "line": "nope"}):
+            assert (await client.get(base, params=wrong)).status_code == 404
+        async with harness.client() as stranger:
+            await login(harness, stranger, uid="nobody", email="nobody@example.com")
+            assert (await stranger.get(f"{base}/studies")).status_code == 404
+
+
 async def test_the_package_is_kept_until_a_stage_records_something(harness: Harness, monkeypatch):
     calls: list[str] = []
     gather = research.results.gather
