@@ -253,7 +253,8 @@ async def review_step(
     )
     async def step_propose(field: str, value_json: str, reason: str, source: str) -> Result:
         """Propose a value for one decision of this step: field, the value as JSON, why, and the
-        method or paper that grounds it. The researcher uses it or not."""
+        method or paper that grounds it. The researcher uses it or not. The answer says which
+        blocking problems of the plan the value adds or removes."""
         if field not in fields:
             raise Refused("propose one of: " + (", ".join(fields) or "nothing in this step"))
         try:
@@ -275,7 +276,13 @@ async def review_step(
                 "checks": check,
             }
         )
-        return Result({"proposed": {"n": len(proposals), "checks": check}})
+        # lists of declared words beside the cell: inside it, the disclosure would hold back the
+        # whole answer. They name a rule and a decision, never a value of a row.
+        adds, removes = check["adds"], check["removes"]
+        return Result(
+            {"proposed": {"n": len(proposals)}, "valid": True, "adds": adds, "removes": removes},
+            words=["valid", "adds", "removes", *adds, *removes],
+        )
 
     @tool(reads_outcome=False, changes_data=False, decision=False, words=["noted"],
           title="Take a note")  # fmt: skip

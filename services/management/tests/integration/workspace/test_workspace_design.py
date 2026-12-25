@@ -1295,7 +1295,16 @@ async def test_a_steps_agents_propose_challenge_and_never_decide(harness: Harnes
         after = (await client.get(url)).json()["data"]
         found = after["reviews"]["estimand"]
         assert [p["field"] for p in found["proposals"]] == ["population"]  # sesoi refused
-        assert found["proposals"][0]["checks"]["valid"] is True
+        checks = found["proposals"][0]["checks"]
+        assert checks["valid"] is True
+        # the methodologist reads what its proposal changes, and why the other one is refused
+        answers = {
+            item["call_id"]: item["output"]
+            for item in methodologist.calls[1].input
+            if item.get("type") == "function_call_output"
+        }
+        assert json.loads(answers["p1"]) == {"proposed": {"n": 1}, **checks}
+        assert answers["p2"].startswith("refused:")
         assert found["challenges"][0]["severity"] == "major" and found["independent"] is True
         assert found["models"] == {"methodologist": "stage-model", "skeptic": "review-model"}
         assert set(found["skills"]) == {"methodologist", "skeptic"}
