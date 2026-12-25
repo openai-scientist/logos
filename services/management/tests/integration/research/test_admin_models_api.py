@@ -135,7 +135,24 @@ async def test_embedding_providers_keep_their_own_keys(harness):
             "model": "text-embedding-3-small",
             "base_url": None,
             "keys": {"openai": "sk-key", "huggingface": "hf-key"},
+            "unreadable": [],
         }
+        # A key saved under another secret key counts as missing, and is named as unreadable.
+        harness.app.state.secret_box = SecretBox(Fernet.generate_key().decode())
+        served = await client.get(internal, headers={"X-Papers-Token": "papers-token"})
+        assert (served.json()["keys"], served.json()["unreadable"]) == (
+            {},
+            ["huggingface", "openai"],
+        )
+        (listed,) = (await client.get("/api/v1/admin/integrations")).json()["data"]
+        assert (listed["name"], listed["unreadable"]) == ("huggingface", True)
+        info = (await client.get(url)).json()["data"]
+        assert not any(p["key_configured"] for p in info["providers"])
+        assert {p["id"] for p in info["providers"] if p["key_unreadable"]} == {
+            "huggingface",
+            "openai",
+        }
+        harness.app.state.secret_box = box
         stale = await client.put(
             url,
             json={"provider": "openai", "model": "text-embedding-3-small", "version": 0},

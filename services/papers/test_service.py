@@ -404,6 +404,13 @@ def test_settings_come_from_management_and_each_provider_is_called_its_way(monke
         app.embedding_model()
 
     monkeypatch.setenv("PAPERS_MANAGEMENT_URL", "http://management:8080/api/v1/")
+    setting = answers["internal/papers/embedding"]
+    answers["internal/papers/embedding"] = {**setting, "keys": {}, "unreadable": ["openai"]}
+    with pytest.raises(app.HTTPException, match="Save a OpenAI key again"):
+        app.embedding_model()
+    answers["internal/papers/embedding"] = setting
+    monkeypatch.setattr(app, "_settings_cache", None)
+    calls.clear()
     assert app.embedding_config()["provider"] == "openai"
     app.embedding_config()  # read once, then reused
     (read,) = calls

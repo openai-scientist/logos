@@ -5,6 +5,7 @@ from typing import Any
 from uuid import UUID
 
 import httpx
+from sqlalchemy import select
 
 from management.configuration import store
 from management.core.errors import APIError
@@ -132,15 +133,31 @@ def pipeline_matches(pipeline: str | None, provider: str, model: str) -> bool:
     return bool(pipeline) and f"-{tag}:{model}-{DIMENSIONS}-" in pipeline
 
 
-async def provider_key(db, box, provider: str) -> str | None:
-    """A provider's saved key, or None when none is saved or it cannot be opened."""
-    row = await db.get(IntegrationSecret, PROVIDERS[provider].secret, populate_existing=True)
+def open_key(box, row: IntegrationSecret | None) -> str | None:
+    """The key in a saved row, or None when there is none or it cannot be opened (it was saved
+    under another CONNECTION_SECRET_KEY)."""
     if row is None or box is None:
         return None
     try:
         return box.open(row.value_encrypted).get("value") or None
     except SecretBoxError:
         return None
+
+
+async def provider_key(db, box, provider: str) -> str | None:
+    """A provider's saved key, or None when none is saved or it cannot be opened."""
+    row = await db.get(IntegrationSecret, PROVIDERS[provider].secret, populate_existing=True)
+    return open_key(box, row)
+
+
+async def unreadable_keys(db, box) -> list[str]:
+    """The providers whose key is saved but cannot be opened: an admin has to save it again."""
+    rows = {row.name: row for row in await db.scalars(select(IntegrationSecret))}
+    return [
+        name
+        for name, provider in PROVIDERS.items()
+        if provider.secret in rows and open_key(box, rows[provider.secret]) is None
+    ]
 
 
 def papers_token_matches(settings: Any, candidate: str | None) -> bool:

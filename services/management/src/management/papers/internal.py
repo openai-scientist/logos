@@ -33,4 +33,5 @@ async def embedding(request: Request, db=Depends(get_db, scope="function")):
         "model": chosen["model"] or client.DEFAULT_MODEL,
         "base_url": chosen["base_url"],
         "keys": {name: key for name, key in keys.items() if key},
+        "unreadable": await client.unreadable_keys(db, box),
     }

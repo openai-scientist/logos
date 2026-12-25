@@ -125,6 +125,7 @@ def embedding_config() -> dict:
         "model": answer.get("model") or DEFAULT_MODEL,
         "base_url": answer.get("base_url") or None,
         "keys": {name: key for name, key in keys.items() if name in PROVIDERS and key},
+        "unreadable": set(answer.get("unreadable") or ()),
     }
     _settings_cache = (now, config)
     return config
@@ -337,7 +338,17 @@ def embedding_model(
         model = config["model"] if provider == config["provider"] else DEFAULT_MODEL
     key = api_key or config["keys"].get(provider)
     if not key and provider != "openai_compatible":
-        raise HTTPException(409, f"Save a {PROVIDERS[provider][1]} key to index documents")
+        label = PROVIDERS[provider][1]
+        if provider in config.get("unreadable", ()):
+            raise HTTPException(
+                409,
+                f"Save a {label} key again: the saved one can no longer be read. "
+                "An admin does this in Models & Providers.",
+            )
+        raise HTTPException(
+            409,
+            f"Save a {label} key to index documents. An admin does this in Models & Providers.",
+        )
     return EMBEDDINGS[provider](model, key or "", base_url or config["base_url"])
 
 
