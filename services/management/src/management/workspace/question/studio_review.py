@@ -7,7 +7,8 @@ from logos_question import ethics, handoff, phases
 from logos_question.objects import Handed
 
 
-def _short(value: str, limit: int = 240) -> str:
+def _short(value: str, limit: int = 2000) -> str:
+    """One paragraph, cut only when it runs away: half an objection cannot be judged."""
     text = " ".join(value.split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 

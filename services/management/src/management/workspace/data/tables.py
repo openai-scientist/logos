@@ -143,9 +143,36 @@ async def collection_table(
         raise APIError(422, "PACKAGE_NO_TABLE", "A package resource cannot be read") from error
 
 
+async def _published_copy(
+    db: AsyncSession, store: FileStore, intake: DatasetVersion
+) -> bytes | None:
+    """The stored file of a version of the same dataset published with the very table of
+    ``intake`` (no step changed it), checked by hash; None when there is none."""
+    copies = await db.scalars(
+        select(DatasetVersion)
+        .where(
+            DatasetVersion.dataset_id == intake.dataset_id,
+            DatasetVersion.kind == "published",
+            DatasetVersion.layout == "file",
+            DatasetVersion.output_sha256 == intake.output_sha256,
+            DatasetVersion.storage_key.is_not(None),
+        )
+        .order_by(DatasetVersion.created_at)
+    )
+    for copy in copies:
+        if not await store.exists(copy.storage_key):
+            continue
+        table = await _file(store, copy.storage_key)
+        same = await run_in_threadpool(lambda t=table: frame_sha256(table_from_bytes(t)))
+        if same == intake.output_sha256:
+            return table
+    return None
+
+
 async def parent_table(db: AsyncSession, store: FileStore, version: DatasetVersion | None) -> bytes:
     """The table of an intake (built again from its raw file) or of a published version (its
-    stored file), checked against the recorded ``output_sha256``."""
+    stored file), checked against the recorded ``output_sha256``. An intake the core reads
+    otherwise today than when it was recorded is taken from the version published with it."""
     if version is None:
         raise ParentUnreadable("parent_unreadable", "the version opened from no longer exists")
     if version.layout == "package":
@@ -156,10 +183,14 @@ async def parent_table(db: AsyncSession, store: FileStore, version: DatasetVersi
     if version.kind == "intake":
         raw = await db.get(DatasetVersion, version.parent_version_id)
         if raw is None or raw.storage_key is None or not await store.exists(raw.storage_key):
+            if (kept := await _published_copy(db, store, version)) is not None:
+                return kept
             raise ParentUnreadable("parent_unreadable", "the raw file of the Intake cannot be read")
         try:
             return (await load_intake(store, raw, version)).table_bytes()
         except IntakeBroken as error:
+            if (kept := await _published_copy(db, store, version)) is not None:
+                return kept
             raise ParentUnreadable("intake_not_reconstructing", str(error)) from error
     if version.kind == "published":
         if version.storage_key is None or not await store.exists(version.storage_key):

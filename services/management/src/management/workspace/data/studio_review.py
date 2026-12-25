@@ -96,7 +96,7 @@ def review_summary(record: Any, critique: dict[str, Any] | None, published: bool
 
     entries = [e for e in record.items(PhaseEntered) if e.plan == "data"]
     summaries = [s for s in record.items(PhaseSummary) if s.plan == "data"]
-    rows = service.phase_rows(record, published, review.get("state"))
+    rows = service.phase_rows(record, published, review.get("state"), as_published=True)
     phase_blockers = [
         {
             "phase": phase,

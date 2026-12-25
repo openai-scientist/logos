@@ -31,6 +31,7 @@ from logos_data.objects import (
     Seal,
     Step,
     Stored,
+    Verification,
 )
 from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
 from logos_dataset import charts, structured_text, worklist
@@ -123,6 +124,32 @@ def cleaning(record: WorkspaceRecord) -> Cleaning:
         lambda: Cleaning(record, version, outcome=record.outcome, p=p, steps=record.steps or []),
         key=made_of,
         moves_with_lines=False,
+    )
+
+
+class PublishedCleaning(Cleaning):
+    """The cleaning of a Workspace whose version is published, to be read: its clean version is
+    the one that was verified and published, also once the suite of checks has a newer version
+    (the core then names another clean version of the same recipe, verified by no one)."""
+
+    def head(self) -> CleanVersion:
+        now = super().head()
+        verified = {v.clean_version for v in self.record.items(Verification)}  # type: ignore[attr-defined]
+        if now.id in verified:
+            return now
+        same = [
+            v
+            for v in self.versions()
+            if v.id in verified
+            and v.recipe_sha256 == now.recipe_sha256
+            and v.tier1_sha256 == now.tier1_sha256
+        ]
+        return same[-1] if same else now
+
+
+def _as_published(work: Cleaning) -> Cleaning:
+    return PublishedCleaning(
+        work.record, work.version, outcome=work.outcome, p=work.p, steps=work.record.steps or []
     )
 
 
@@ -1343,6 +1370,8 @@ def _progress(
             "coverage": None,
             "clean_version": None,
         }
+    if published:
+        work = _as_published(work)
     head_version = work.head()
     document = handoff_core.handoff(work, gated=True, purpose=purpose_of(record))
     limits = list(critique["limitations"]) if critique and state != "stale" else []
@@ -1365,12 +1394,19 @@ def _progress(
 
 
 def phase_rows(
-    record: WorkspaceRecord, published: bool = False, critique: str | None = None
+    record: WorkspaceRecord,
+    published: bool = False,
+    critique: str | None = None,
+    *,
+    as_published: bool = False,
 ) -> dict[str, Any]:
     """Each phase's exit conditions as the data core reads them (``handoff.readings``), with the
     work left in it (``worklist``): what the platform's phase service shows. A Workspace opened
-    from a dataset version has chosen its data even before the core read it."""
+    from a dataset version has chosen its data even before the core read it. ``as_published``:
+    a published version is read as it was verified (``PublishedCleaning``), for a summary only."""
     work = _work_or_none(record)
+    if as_published and published and work is not None:
+        work = _as_published(work)
     found = handoff_core.readings(work, published, critique, chosen=record.opened_from is not None)
     if work is None:
         return data_phases.rows(found)

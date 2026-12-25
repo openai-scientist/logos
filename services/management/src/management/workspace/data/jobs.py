@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -69,7 +70,25 @@ KNOWN = (
 Work = Callable[[WorkspaceRecord], Any]
 
 
+#: A table is held by the hash of its bytes: a ``KeyError`` naming one is a table not read.
+_TABLE_HASH = re.compile(r"[0-9a-f]{64}")
+UNREADABLE = (
+    "The data of this run can no longer be read from its original file. "
+    "Start a new run on the dataset to work with it again."
+)
+
+
+def _table_missing(error: BaseException) -> bool:
+    return (
+        isinstance(error, KeyError)
+        and bool(error.args)
+        and _TABLE_HASH.fullmatch(str(error.args[0])) is not None
+    )
+
+
 def _message(error: BaseException) -> str:
+    if _table_missing(error):
+        return UNREADABLE
     if isinstance(error, KeyError):
         return f"no column {error.args[0]}" if error.args else "no such column"
     return str(error)
@@ -81,7 +100,8 @@ def refusal(error: BaseException) -> APIError:
         return APIError(409, "NOT_SEALED", _message(error))
     if isinstance(error, StepRefused):
         return APIError(422, "STEP_REFUSED", _message(error), reason=error.reason)
-    return APIError(409, "DATA_REFUSED", _message(error))
+    code = "TABLE_UNREADABLE" if _table_missing(error) else "DATA_REFUSED"
+    return APIError(409, code, _message(error))
 
 
 @dataclass
