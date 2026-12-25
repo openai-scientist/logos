@@ -126,3 +126,9 @@ async def test_overview_uses_real_sources_and_half_open_windows(harness: Harness
             {"id": "review:judge-y", "label": "judge-y (review)", "value": 500},
         ]
         assert by_model["total"] == 2_500
+        # The window is 07:00 to 07:00 in Ho Chi Minh City, so it touches two local days.
+        (by_day,) = [s for s in data["series"] if s["key"] == "token_usage"]
+        assert [(p["timestamp"], p["value"]) for p in by_day["points"]] == [
+            ("2026-09-30T17:00:00Z", 2_500),
+            ("2026-10-01T17:00:00Z", 0),
+        ]

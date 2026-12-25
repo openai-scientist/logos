@@ -172,6 +172,44 @@ async def check_capture_coverage(
     return CaptureCoverage(True, None, observed_at, len(relevant))
 
 
+async def unobserved_intervals(
+    db: AsyncSession, *, environment: str, start: datetime, end: datetime
+) -> list[tuple[datetime, datetime]]:
+    """The parts of ``[start, end)`` in which requests may have gone unrecorded: before the first
+    worker, while none ran, and past what each worker is known to have stored."""
+    start, end = normalize_datetime(start), normalize_datetime(end)
+    states = list(
+        (
+            await db.scalars(
+                select(MonitoringWorkerState).where(
+                    MonitoringWorkerState.service == SERVICE_CODE,
+                    MonitoringWorkerState.environment == environment,
+                )
+            )
+        ).all()
+    )
+    if not states:
+        return [(start, end)]
+    found = [(start, min(as_utc(state.started_at) for state in states))]
+    for state in states:
+        stored = state.persisted_watermark or state.started_at
+        found.append((as_utc(stored), as_utc(state.stopped_at) if state.stopped_at else end))
+    gaps = await db.execute(
+        select(MonitoringCaptureGap.started_at, MonitoringCaptureGap.ended_at).where(
+            MonitoringCaptureGap.service == SERVICE_CODE,
+            MonitoringCaptureGap.environment == environment,
+            MonitoringCaptureGap.started_at < end,
+            MonitoringCaptureGap.ended_at > start,
+        )
+    )
+    found += [(as_utc(since), as_utc(until)) for since, until in gaps]
+    return [
+        (max(since, start), min(until, end))
+        for since, until in found
+        if max(since, start) < min(until, end)
+    ]
+
+
 async def request_events(
     db: AsyncSession,
     *,

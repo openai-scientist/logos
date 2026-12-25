@@ -19,6 +19,7 @@ from management.monitoring.queries import (
     request_bucket_points,
     request_events,
     resource_samples,
+    unobserved_intervals,
 )
 from management.monitoring.schemas.admin_log_monitoring import (
     LogEventOut,
@@ -270,20 +271,33 @@ async def build_service_metrics(
     interval_seconds: int,
     now: datetime,
 ) -> ServiceMetricsData:
-    """Request trend buckets for one service; unmeasured values stay null, never zero."""
+    """Request trend buckets for one service; unmeasured values stay null, never zero. A restart
+    or another gap in the capture blanks the buckets it touches, not the whole window."""
     coverage = await check_capture_coverage(
         db, environment=environment, start=start, end=end, now=now
     )
     events, exceeded = await request_events(db, environment=environment, start=start, end=end)
-    available = coverage.available and not exceeded
-    reason_code = "SAMPLE_LIMIT_EXCEEDED" if exceeded else coverage.reason_code
     points = request_bucket_points(events, start=start, end=end, interval_seconds=interval_seconds)
     samples = await resource_samples(db, environment=environment, start=start, end=end)
     sampled = fill_resource_points(points, samples, start=start, interval_seconds=interval_seconds)
-    if not available:
-        for point in points:
+    gaps = (
+        []
+        if coverage.available
+        else await unobserved_intervals(db, environment=environment, start=start, end=end)
+    )
+    step = timedelta(seconds=interval_seconds)
+    observed = 0
+    for point in points:
+        since, until = point["timestamp"], min(point["timestamp"] + step, end)
+        if exceeded or any(a < until and b > since for a, b in gaps):
             for name in (*EVENT_METRICS, *COLLECTOR_METRICS):
                 point[name] = None
+        else:
+            observed += 1
+    available = observed > 0
+    reason_code = None
+    if not available:
+        reason_code = "SAMPLE_LIMIT_EXCEEDED" if exceeded else coverage.reason_code
     return ServiceMetricsData(
         service_id=service_id,
         environment=environment,

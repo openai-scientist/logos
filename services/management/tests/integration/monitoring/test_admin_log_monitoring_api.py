@@ -5,7 +5,11 @@ import pytest
 from sqlalchemy import func, select
 
 from management.audit.models import AuditEvent
-from management.monitoring.models import MonitoringAlert, MonitoringWorkerState
+from management.monitoring.models import (
+    MonitoringAlert,
+    MonitoringCaptureGap,
+    MonitoringWorkerState,
+)
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
 from tests.helpers.monitoring import login_admin, request_event
@@ -124,6 +128,31 @@ async def test_service_metrics_use_persisted_events_and_enforce_capture_coverage
         assert point["request_rate_per_second"] == pytest.approx(20 / 300)
         assert point["error_rate_percent"] == 10
         assert point["latency_ms"] == 19
+
+        # A restart in the last minute blanks that minute, not the four before it.
+        async with harness.factory() as db:
+            restart = MonitoringCaptureGap(
+                service="platform-api",
+                environment="test",
+                reason="FLEET_DOWNTIME",
+                started_at=end - timedelta(seconds=40),
+                ended_at=end - timedelta(seconds=10),
+            )
+            db.add(restart)
+            await db.commit()
+        restarted = await client.get(
+            f"{BASE}/services/platform-api:test/metrics",
+            params={"from": start.isoformat(), "to": end.isoformat(), "interval_seconds": 60},
+        )
+        restarted_data = restarted.json()["data"]
+        assert restarted_data["available"] is True
+        assert [p["request_rate_per_second"] is None for p in restarted_data["points"]] == [
+            *[False] * 4,
+            True,
+        ]
+        async with harness.factory() as db:
+            await db.delete(await db.get(MonitoringCaptureGap, restart.id))
+            await db.commit()
 
         too_many = await client.get(
             f"{BASE}/services/platform-api:test/metrics",
