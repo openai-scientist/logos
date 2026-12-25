@@ -31,7 +31,10 @@ from management.projects.models import Notification, Project, ProjectMembership
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 NotificationKind = Literal[
+    # A Run stopped and waits for a person (sent to who started it). `note` is why and its title:
+    # "asks: …" (a question is open), "paused: …" (the agent ended its turn), "failed: …".
     "run_awaiting_review",
+    # Someone else ended the recipient's Run. `note` is how and its title: "stopped: …".
     "run_finished",
     # No longer created: joining a project now follows the user's own acceptance.
     "added_to_project",
@@ -64,6 +67,9 @@ NotificationKind = Literal[
     # decision (sent to who submitted it, `note` holds the state and the reason).
     "design_submitted",
     "design_decided",
+    # A question was given to the recipient to design (`note` is the question, `subject_id` the
+    # latest design of it).
+    "design_assigned",
     # A study was run to its conclusion: an execution Run completed (sent to the managers;
     # `note` is its title, `workspace_id` and `subject_id` name the Workspace and the Run).
     "study_finished",

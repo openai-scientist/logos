@@ -5,12 +5,15 @@ import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import pytest
+
+from management.core.errors import APIError
 from management.notifications.service import notify_project_members
-from management.workspace import runs
+from management.workspace import attention, continuity, runs
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import append_record, study_writes
 from tests.helpers.harness import Harness
-from tests.helpers.identity import login
+from tests.helpers.identity import login, mutation_headers
 from tests.helpers.projects import PROJECTS, add_member
 from tests.integration.workspace.helpers import study, workspace
 
@@ -283,3 +286,137 @@ async def test_the_managers_hear_that_a_study_was_run_to_its_conclusion(harness:
         assert notice["actor_user_id"] == str(them)
         others = (await researcher_client.get("/api/v1/notifications")).json()["data"]
         assert "study_finished" not in [item["kind"] for item in others]
+
+
+async def _member(harness: Harness, client, other, s, name: str) -> UUID:
+    session = await login(harness, other, uid=name, email=f"{name}@example.com")
+    await add_member(client, s.session, s.project["id"], f"{name}@example.com", "researcher")
+    other.headers.update(mutation_headers(session["csrf_token"]))
+    return UUID(session["user"]["id"])
+
+
+async def _told(client, kind: str) -> list[dict]:
+    items = (await client.get("/api/v1/notifications")).json()["data"]
+    return [item for item in items if item["kind"] == kind]
+
+
+async def test_a_question_given_to_a_member_reaches_them_until_a_design_is_submitted(
+    harness: Harness,
+):
+    async with harness.client() as client, harness.client() as other:
+        s = await study(harness, client)
+        me, theirs = UUID(s.session["user"]["id"]), await _member(harness, client, other, s, "ana")
+        design = UUID((await workspace(client, s, kind="design", name="Design"))["id"])
+        run_id = await _start(harness, design, me, "Plan it")
+        question = {"object_id": "q", "version": 1, "text": "Do hours help?"}
+        made = {"data": {"title": "Hours", "created_by": str(me), "question": question}}
+        await _step(harness, design, run_id, "d", 1, "draft", me, **made)
+
+        url = f"{s.base}/{design}/design/assignments"
+        body = {"question_key": "q:1", "assignee_user_id": str(theirs), "due": "2027-01-05"}
+        assert (await client.post(url, json=body, headers=s.headers)).status_code == 201
+        (notice,) = await _told(other, "design_assigned")
+        assert (notice["note"], notice["subject_id"]) == ("Do hours help?", "d")
+
+        async def waits() -> list[tuple[str, str]]:
+            items = (await other.get("/api/v1/inbox/platform")).json()["data"]
+            return [(i["title"], i["summary"]) for i in items]
+
+        async def shown() -> dict:
+            return (await client.get(url)).json()["data"][0]
+
+        assert await waits() == [("Do hours help?", "Assigned to you, due 2027-01-05")]
+        assert (await shown())["open"] is True and (await shown())["design_id"] == "d"
+        await _step(harness, design, run_id, "d", 2, "proposed", theirs)
+        assert await waits() == [] and (await shown())["open"] is False
+
+
+async def test_who_started_a_run_hears_that_it_waits_and_that_another_ended_it(harness: Harness):
+    async with harness.client() as client, harness.client() as other:
+        s = await study(harness, client)
+        me, theirs = UUID(s.session["user"]["id"]), await _member(harness, client, other, s, "ana")
+        data = UUID((await workspace(client, s, kind="data", name="Data"))["id"])
+        run_id = await _start(harness, data, theirs, "Clean the survey")
+
+        async def notes() -> list[str]:
+            return [n["note"] for n in await _told(other, "run_awaiting_review")]
+
+        async with harness.app.state.session_factory() as db:
+            turn = AgentSession(workspace_id=data, role="assistant", run_id=run_id,
+                                status="running", created_by=theirs)  # fmt: skip
+            db.add(turn)
+            await db.commit()
+        await attention.tell(harness.app.state, data, run_id)
+        assert await notes() == []  # the agent works
+
+        for status, note in (("idle", "paused"), ("waiting_approval", "asks")):
+            async with harness.app.state.session_factory() as db:
+                (await db.get(AgentSession, turn.id)).status = status
+                await db.commit()
+            async with harness.app.state.notification_hub.subscribe(theirs) as page:
+                await attention.tell(harness.app.state, data, run_id)
+                await asyncio.wait_for(page.get(), 5)  # their open pages hear it at once
+            assert await notes() == [f"{note}: Clean the survey"]  # one notice, the latest
+        assert await _told(client, "run_awaiting_review") == []
+
+        async def ended(status: str) -> None:
+            await _job(harness, data, run_id, "turn.finished", role="assistant", status=status)
+            async with harness.app.state.session_factory() as db:
+                (await db.get(AgentSession, turn.id)).status = "idle"
+                await db.commit()
+            await attention.tell(harness.app.state, data, run_id)
+
+        await ended("interrupted")
+        assert await notes() == ["asks: Clean the survey"]  # it goes on by itself
+        for _ in continuity.DELAYS:
+            await ended("interrupted")
+        assert await notes() == ["failed: Clean the survey"]
+
+        await _finish(harness, data, me, run_id)
+        assert await notes() == []
+        (notice,) = await _told(other, "run_finished")
+        assert notice["note"] == "stopped: Clean the survey"
+        assert notice["actor_user_id"] == str(me)
+
+
+async def test_only_who_started_a_run_and_the_managers_decide_in_it(harness: Harness):
+    async with harness.client() as client, harness.client() as one, harness.client() as two:
+        s = await study(harness, client)
+        ana = await _member(harness, client, one, s, "ana")
+        await _member(harness, client, two, s, "bo")
+        place = (await workspace(client, s, kind="data", name="Data"))["id"]
+        run_id = await _start(harness, UUID(place), ana, "Clean the survey")
+        url = f"{s.base}/{place}"
+
+        async def opens(who) -> int:
+            headers = s.headers if who is client else {}
+            made = await who.post(
+                f"{url}/sessions", params={"run_id": run_id}, json={"role": "assistant"},
+                headers=headers,
+            )  # fmt: skip
+            end = await who.post(
+                f"{url}/runs/{run_id}/finish", json={"status": "stopped"}, headers=headers
+            )
+            assert (made.status_code == 403) == ("RUN_NOT_YOURS" in end.text), end.text
+            return made.status_code
+
+        assert await opens(two) == 403
+        assert (await two.get(f"{url}/sessions", params={"run_id": run_id})).status_code == 200
+        assert await opens(one) == 201 and await opens(client) == 201
+
+
+async def test_a_completed_project_starts_no_run_and_still_lists_what_is_open(harness: Harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        me = UUID(s.session["user"]["id"])
+        design = UUID((await workspace(client, s, kind="design", name="Design"))["id"])
+        data = UUID((await workspace(client, s, kind="data", name="Data"))["id"])
+        await _start(harness, data, me, "Clean the survey")
+        url = f"{PROJECTS}/{s.project['id']}"
+        assert (await client.post(f"{url}/complete", headers=s.headers)).status_code == 200
+        with pytest.raises(APIError, match="completed"):
+            await _start(harness, design, me, "Plan it")
+        items = (await client.get("/api/v1/inbox/platform")).json()["data"]
+        assert [i["title"] for i in items] == ["Data preparation run #001"]
+        assert (await client.post(f"{url}/reopen", headers=s.headers)).status_code == 200
+        await _start(harness, design, me, "Plan it")

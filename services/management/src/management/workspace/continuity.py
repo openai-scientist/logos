@@ -111,7 +111,7 @@ def _spawn(work, what: str) -> None:
 # ---- a turn that was cut off -------------------------------------------------------------------
 
 
-async def _ends(db, workspace_id: UUID) -> list[StudyRecord]:
+async def ends_of(db, workspace_id: UUID) -> list[StudyRecord]:
     """The latest ends of the assistant's turns, the last first."""
     return list(
         await db.scalars(
@@ -136,17 +136,22 @@ def _in_a_row(ends: list[StudyRecord]) -> int:
     return count
 
 
+def gave_up(ends: list[StudyRecord]) -> bool:
+    """Whether the last turn was cut off once more than it is gone on with by itself."""
+    return _in_a_row(ends) > len(DELAYS)
+
+
 async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
     from management.workspace.design.assistant import start
 
     async with study_reads(app_state, workspace_id) as db:
-        ends = await _ends(db, workspace_id)
+        ends = await ends_of(db, workspace_id)
     tries = _in_a_row(ends)
     if not 0 < tries <= len(DELAYS):
         return
     await asyncio.sleep(DELAYS[tries - 1])
     async with study_reads(app_state, workspace_id) as db:
-        latest = await _ends(db, workspace_id)
+        latest = await ends_of(db, workspace_id)
         session = await db.get(AgentSession, session_id)
         workspace = await db.get(Workspace, workspace_id)
         # the researcher may have gone on, or closed the Run, meanwhile
@@ -158,7 +163,14 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
             or await runs.open_run(db, workspace_id) is None
         ):
             return
-    await start(app_state, workspace, session, user_id, RESUME)
+    try:
+        await start(app_state, workspace, session, user_id, RESUME)
+    except APIError:
+        # no model or no budget: it waits for a person now, not for the next try
+        from management.workspace import attention
+
+        attention.watch(app_state, workspace_id, session.run_id, given_up=True)
+        raise
 
 
 def resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:

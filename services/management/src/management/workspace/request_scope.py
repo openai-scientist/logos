@@ -11,6 +11,7 @@ from management.core.sessions import get_principal_without_touch, require_active
 from management.workspace.models import Workspace
 from management.workspace.run_scope import (
     asking_after,
+    ensure_runs_it,
     finished_run,
     outside_read,
     requested_run,
@@ -54,7 +55,7 @@ async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
             principal = await get_principal_without_touch(request, db)
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
                 await require_active_csrf(request, principal)
-            await require_project_access(db, principal, project_id)
+            _, membership = await require_project_access(db, principal, project_id)
             workspace = await db.get(Workspace, workspace_id)
             if workspace is None or workspace.project_id != project_id:
                 raise APIError(404, "NOT_FOUND", "Workspace was not found")
@@ -78,6 +79,8 @@ async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
                         ask_token = asking_after.set((workspace_id, run_id))
                 selected = await selected_run_id(db, workspace_id)
                 requested_run.set((workspace_id, selected or ""))
+                if request.method != "GET" and selected and not asks:
+                    await ensure_runs_it(db, workspace, selected, principal.user.id, membership)
         yield
     finally:
         if outside_token is not None:

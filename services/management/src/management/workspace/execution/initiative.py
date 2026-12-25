@@ -30,7 +30,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import phases
+from management.workspace import attention, phases
 from management.workspace.execution import service
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
@@ -331,6 +331,7 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
                 by = _again.pop(key, None)
         finally:
             _running.pop(key, None)
+        attention.watch(app_state, workspace_id, key[1])
 
     task = _running[key] = asyncio.create_task(steps())
     tasks.add(task)

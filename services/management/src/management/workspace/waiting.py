@@ -16,7 +16,7 @@ from management.core.roles import ProjectRole
 from management.identity.models import User, UserStatus
 from management.inbox.service import InboxItem, register_inbox_provider
 from management.projects.models import Project, ProjectMembership
-from management.workspace import pending
+from management.workspace import assigned, pending
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 
 RUN_NAMES = {"data": "Data preparation", "question": "Hypothesis", "execution": "Execution"}
@@ -36,7 +36,8 @@ class _Mine:
 
 
 async def _projects(db: AsyncSession, user_id: UUID) -> dict[UUID, _Mine]:
-    """The member's projects that still take work."""
+    """The member's projects that take changes. What was open when a project was completed can
+    still be finished, so it stays listed."""
     rows = (
         await db.execute(
             select(Project, ProjectMembership.role_code)
@@ -45,7 +46,6 @@ async def _projects(db: AsyncSession, user_id: UUID) -> dict[UUID, _Mine]:
                 ProjectMembership.user_id == user_id,
                 ProjectMembership.status == "active",
                 Project.archived_at.is_(None),
-                Project.status != "completed",
             )
         )
     ).all()
@@ -90,7 +90,7 @@ def _item(
     )
 
 
-async def _working(db: AsyncSession, runs: list[tuple[StudyRecord, Workspace]]) -> set[str]:
+async def working(db: AsyncSession, runs: list[tuple[StudyRecord, Workspace]]) -> set[str]:
     """The Runs something works in: a turn of an agent (a question to the tutor changes nothing
     of the research), or an experiment started and not ended within its time."""
     ids = [str(row.object_id) for row, _ in runs]
@@ -137,10 +137,10 @@ async def stage_runs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
         # a design Run stays open as the place its designs live in: the designs wait, not the Run
         if row.actor_user_id == user_id and workspace.kind in RUN_NAMES
     ]
-    working = await _working(db, runs)
+    busy = await working(db, runs)
     items = []
     for row, workspace in runs:
-        if str(row.object_id) in working:
+        if str(row.object_id) in busy:
             continue
         started = row.payload.get("data") or {}
         number = int(started["number"])
@@ -192,6 +192,28 @@ async def handoffs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
                 step=step,
             )  # fmt: skip
         )
+    return items
+
+
+async def assignments(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
+    """The questions a Project Manager gave the member to design, until a design is submitted."""
+    projects = await _projects(db, user_id)
+    items = []
+    for row, workspace, work in await assigned.open_work(db, list(projects), user_id):
+        due = row.payload.get("due")
+        item = _item(
+            "design",
+            projects[row.study_id],
+            row,
+            workspace,
+            work.question or "A question to design",
+            f"Assigned to you, due {due}" if due else "Assigned to you",
+            step="assigned",
+            design_id=work.design_id,
+            run_id=work.run_id,
+        )
+        item.id = str(row.id)  # an assignment is no object of its own
+        items.append(item)
     return items
 
 
@@ -249,3 +271,4 @@ async def designs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
 register_inbox_provider("stage_run", stage_runs)
 register_inbox_provider("handoff", handoffs)
 register_inbox_provider("design", designs)
+register_inbox_provider("assignment", assignments)

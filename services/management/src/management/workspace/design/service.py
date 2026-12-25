@@ -33,6 +33,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core import ablation
+from management.workspace.assigned import ASSIGNED
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record
 
@@ -50,7 +51,6 @@ DRY_RUN_STARTED = "design.dry_run_started"
 AGGREGATES = "design.aggregates"
 STEP_REVIEW = "design.step_review"
 DRAFTED = "design.answer_drafted"
-ASSIGNED = "design.assigned"
 #: How the hypotheses of one input document are read together, as the researcher set it: an event
 #: of the family (``object_kind`` ``design.family``, ``object_id`` the family's key).
 FAMILY = "design.family"

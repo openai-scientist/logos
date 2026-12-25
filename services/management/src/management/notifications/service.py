@@ -104,13 +104,15 @@ async def notify_project_members(
     note: str | None = None,
     workspace_id: UUID | None = None,
     subject_id: str | None = None,
+    email: bool = True,
 ) -> None:
     """Notify the project's active members, in the caller's transaction.
 
     ``workspace_id`` and ``subject_id`` name what a Workspace notice is about (a link between
     Workspaces: the source Workspace and the link's id), so the client opens it.
 
-    A dataset notice (``dataset_id``) is in-app only: it has no email.
+    A dataset notice (``dataset_id``) is in-app only: it has no email. ``email=False`` keeps any
+    other notice in the app as well.
 
     People removed from the project and suspended users get nothing, also when
     ``only_user_id`` names them. Members who turned this kind of notice off get no in-app
@@ -136,7 +138,7 @@ async def notify_project_members(
     if not recipients:
         return
     muted = await muted_users(db, project_id, kind, recipients)
-    email = emails_kind(await project_email_groups(db, project_id), kind)
+    email = email and emails_kind(await project_email_groups(db, project_id), kind)
     for user_id in recipients:
         if user_id not in muted:
             _add(

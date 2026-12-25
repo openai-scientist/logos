@@ -50,8 +50,8 @@ from sqlalchemy import or_, select
 from management.core.errors import APIError
 from management.core.responses import request_id_context
 from management.core.telemetry import emit
-from management.workspace import context as context_engine
 from management.workspace import (
+    attention,
     continuity,
     evidence,
     intake,
@@ -61,6 +61,7 @@ from management.workspace import (
     products,
     tutor,
 )
+from management.workspace import context as context_engine
 from management.workspace import phases as phase_service
 from management.workspace.ask import blocked_of, with_asked_back
 from management.workspace.configuration import EXPLAIN, agent_model, in_use
@@ -1298,6 +1299,7 @@ class Turns:
                         ended(app_state, workspace_id, session.created_by)
                     if main and not stopped:
                         continuity.deliver(app_state, workspace_id)
+                        attention.watch(app_state, workspace_id, run_id)
 
     async def _continue_literature(
         self,

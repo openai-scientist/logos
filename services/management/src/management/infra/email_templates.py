@@ -173,9 +173,9 @@ def project_invite(
 # work and a link. The app shows the rest after sign-in, where access is checked again.
 _NOTICES = {
     "run_awaiting_review": (
-        "Review needed",
-        "A research run in one of your projects is waiting for a review decision.",
-        "Open the run and approve it or send it back.",
+        "Your run waits for you",
+        "A research run you started stopped and waits for you: it asks a question or broke off.",
+        "Open the run to answer it or to go on.",
     ),
     "run_finished": (
         "Run ended",
@@ -226,6 +226,11 @@ _NOTICES = {
         "Study finished",
         "A study in one of your projects was run to its conclusion.",
         "Open the project's research report to read the result.",
+    ),
+    "design_assigned": (
+        "Question to design",
+        "A project manager gave you a question to design an experiment for.",
+        "Open Needs you in the project to see the question and its designs.",
     ),
     "link_requested": (
         "Link to review",

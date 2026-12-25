@@ -7,6 +7,7 @@ from sqlalchemy import event, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, with_loader_criteria
 
+from management.access.service import manages
 from management.core.errors import APIError
 from management.workspace.models import (
     AgentSession,
@@ -38,6 +39,33 @@ async def finished_run(db: AsyncSession, workspace_id: UUID, run_id: str) -> boo
             StudyRecord.kind == "run.finished",
         ).execution_options(include_all_runs=True)
     ) is not None
+
+
+async def ensure_runs_it(
+    db: AsyncSession, workspace: Workspace, run_id: str, user_id: UUID, membership
+) -> None:
+    """Only who started a Run and the Project Managers decide in it and end it; every member
+    reads it. A design has its own rule (its designer and the member it is assigned to), and an
+    Explore conversation belongs to the project."""
+    if workspace.kind not in ("data", "question", "execution") or manages(membership):
+        return
+    starter = await db.scalar(
+        select(StudyRecord.actor_user_id)
+        .where(
+            StudyRecord.workspace_id == workspace.id,
+            StudyRecord.object_kind == "workspace.run",
+            StudyRecord.object_id == run_id,
+            StudyRecord.kind == "run.started",
+        )
+        .execution_options(include_all_runs=True)
+    )
+    if starter is not None and starter != user_id:
+        raise APIError(
+            403,
+            "RUN_NOT_YOURS",
+            "Only the member who started this run or a Project Manager can answer in it",
+            reason="NOT_YOUR_RUN",
+        )
 
 
 async def _select_start(

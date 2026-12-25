@@ -50,7 +50,7 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.db.session import get_db
 from management.notifications.service import notify_project_members
 from management.projects.settings_service import effective_section
-from management.workspace import objects, plain, runs, skill_context
+from management.workspace import assigned, objects, plain, runs, skill_context
 from management.workspace.access import workspace_in
 from management.workspace.configuration import in_use
 from management.workspace.data.store import Actor
@@ -1591,14 +1591,14 @@ async def assign_question(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The Project Manager assigns a question to a member to design (a new
-    assignment replaces the last one)."""
+    assignment replaces the last one). The member is told of it."""
     workspace, _ = await _workspace(db, principal, project_id, workspace_id, manage=True)
     await db.commit()
     async with study_writes(request.app.state, workspace.id) as writes:
         row = await append_record(
             writes,
             workspace.id,
-            kind=service.ASSIGNED,
+            kind=assigned.ASSIGNED,
             payload={
                 "summary": "A question was given to design.",
                 "question_key": body.question_key,
@@ -1608,6 +1608,20 @@ async def assign_question(
             },
             actor_kind="user",
             actor_user_id=principal.user.id,
+        )
+        work = (await assigned.designs_by_question(writes, [workspace.id])).get(
+            (workspace.id, body.question_key), assigned.Work()
+        )
+        await notify_project_members(
+            writes,
+            project_id,
+            "design_assigned",
+            actor_user_id=principal.user.id,
+            only_user_id=body.assignee_user_id,
+            exclude_user_id=principal.user.id,
+            note=work.question,
+            workspace_id=workspace.id,
+            subject_id=work.design_id,
         )
         return ok({**row.payload, "seq": row.seq})
 
@@ -1621,8 +1635,19 @@ async def list_assignments(
 ) -> ApiResponse[list[dict[str, Any]]]:
     workspace, _ = await _workspace(db, principal, project_id, workspace_id)
     found = await service.assignments_of(db, workspace.id)
+    works = await assigned.designs_by_question(db, [workspace.id])
     await db.commit()
-    return ok(found)
+    return ok(
+        [
+            {
+                **item,
+                **works.get((workspace.id, item["question_key"]), assigned.Work()).view(
+                    item["seq"]
+                ),
+            }
+            for item in found
+        ]
+    )
 
 
 # --- the run function and the dry run -----------------------------------------------------

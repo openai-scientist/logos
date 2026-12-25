@@ -29,6 +29,7 @@ from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.datasets.models import Dataset, DatasetVersion
 from management.db.session import get_db
+from management.projects.models import ProjectMembership
 from management.workspace import final_review, kinds, links, results, runs
 from management.workspace import intake as question_intake
 from management.workspace.access import workspace_in
@@ -42,6 +43,7 @@ from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
 from management.workspace.run_scope import (
     data_floor,
+    ensure_runs_it,
     expected_data_floor,
     guard_write,
     requested_run,
@@ -126,9 +128,12 @@ class RunFinish(BaseModel):
     restatement: str | None = Field(default=None, max_length=4000)
 
 
-async def _contributes(db: AsyncSession, principal: Principal, project_id: UUID) -> None:
-    project, _ = await require_project_access(db, principal, project_id, contribute=True)
+async def _contributes(
+    db: AsyncSession, principal: Principal, project_id: UUID
+) -> ProjectMembership | None:
+    project, membership = await require_project_access(db, principal, project_id, contribute=True)
     ensure_writable_project(project)
+    return membership
 
 
 @router.get(
@@ -470,8 +475,9 @@ async def resolve_goal(
     token = requested_run.set((workspace_id, run_id))
     try:
         async with study_writes(request.app.state, workspace_id) as db:
-            await _contributes(db, principal, project_id)
+            membership = await _contributes(db, principal, project_id)
             workspace = await workspace_in(db, project_id, workspace_id)
+            await ensure_runs_it(db, workspace, run_id, principal.user.id, membership)
             if workspace.kind != "data":
                 raise APIError(409, "RUN_MISMATCH", "Select a data run.")
             run = await runs.run_of(db, workspace_id, run_id)
@@ -520,8 +526,9 @@ async def finish_run(
     Run that does not end completed (422 ``REASON_REQUIRED``)."""
     token = requested_run.set((workspace_id, run_id))
     try:
-        await _contributes(db, principal, project_id)
+        membership = await _contributes(db, principal, project_id)
         workspace = await workspace_in(db, project_id, workspace_id)
+        await ensure_runs_it(db, workspace, run_id, principal.user.id, membership)
         # a kind whose review gates its completion hands on once, through the review and handoff
         gated = kinds.kind_of(workspace.kind).review_gates_completion
         if body.handoff or body.revision is not None or (body.status == "completed" and gated):

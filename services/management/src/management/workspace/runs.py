@@ -51,6 +51,7 @@ from management.workspace import configuration
 from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.objects import active_inputs, creation, ref
+from management.workspace.pending import STAGE_KINDS
 from management.workspace.record import append_record, record_item
 from management.workspace.run_scope import requested_run, selected_run_id
 
@@ -393,6 +394,14 @@ async def start_run(
     phase the work stops after, the aim and the outcome)."""
     if trigger not in TRIGGERS:
         raise ValueError(f"no trigger {trigger}")
+    project = await db.get(Project, workspace.project_id)
+    if workspace.kind in STAGE_KINDS and project is not None and project.status == "completed":
+        # what was open may still be finished
+        raise APIError(
+            409,
+            "PROJECT_COMPLETED",
+            "This project is completed. A Project Manager can reopen it to start a new run",
+        )
     # Serialize run numbering across processes with the Workspace row lock.
     await db.scalar(select(Workspace).where(Workspace.id == workspace.id).with_for_update())
     runs = await runs_of(db, workspace.id)
@@ -791,7 +800,25 @@ async def finish_run(
         status=status,
     )  # fmt: skip
     await refresh_status(db, workspace)
-    if workspace.kind == "execution" and status == "completed":
+    from management.workspace.attention import drop_notice
+
+    await drop_notice(db, run.id)
+    starter = run.started.actor_user_id
+    studied = workspace.kind == "execution" and status == "completed"
+    if starter is not None and starter != actor_user_id:
+        await notify_project_members(
+            db,
+            workspace.project_id,
+            "run_finished",
+            actor_user_id=actor_user_id,
+            only_user_id=starter,
+            # a manager hears of the finished study below
+            roles=(ProjectRole.RESEARCHER,) if studied else None,
+            note=f"{status}: {title}",
+            workspace_id=workspace.id,
+            subject_id=run.id,
+        )
+    if studied:
         # the last stage is done: whoever decides what the project does next hears of it
         await notify_project_members(
             db,
