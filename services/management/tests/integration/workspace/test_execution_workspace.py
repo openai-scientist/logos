@@ -566,7 +566,8 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             # it answers without reading: not a review, so the next package asks again
             [assistant_message("All good.")],
             [function_call("review_read", {}, call_id="rv")],
-            [function_call("review_point", {"on": "H1", "text": "The draft leans on one fork.",
+            [function_call("review_point", {"on": "H1", "short": "It rests on one extra check.",
+                                            "text": "The draft leans on one fork.",
                                             "evidence": ["forks"]}, call_id="pt")],
             [assistant_message("One point.")],
         ])  # fmt: skip
@@ -781,7 +782,8 @@ async def test_the_workspace_goes_on_by_itself_up_to_what_is_the_researchers(
         harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
         reviewer = ScriptedModel([
             [function_call("review_read", {}, call_id="r1")],
-            [function_call("review_point", {"on": "H1", "text": "The draft leaves out the time.",
+            [function_call("review_point", {"on": "H1", "short": "The time is not named.",
+                                            "text": "The draft leaves out the time.",
                                             "evidence": ["drafts"]}, call_id="p1")],
             # the model provider goes away mid-review: the point stands and the review goes on
             _provider_down(),

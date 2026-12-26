@@ -325,8 +325,11 @@ class State:
         return {p["id"]: p for r in self.reviews for p in r.get("points") or []}
 
     def open_points(self) -> list[dict[str, Any]]:
-        taken = {a["point"] for a in self.answers}
-        return [p for k, p in self.points().items() if k not in taken]
+        """The points nothing took up; one a later review says again is open there only."""
+        points = self.points()
+        settled = {a["point"] for a in self.answers}
+        settled |= {p["repeats"] for p in points.values() if p.get("repeats")}
+        return [p for k, p in points.items() if k not in settled]
 
     def basis(self) -> str:
         """Identify the scientific work a review read, including edits and new evidence."""

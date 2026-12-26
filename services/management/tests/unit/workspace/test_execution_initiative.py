@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 from logos_execution.contents import review_rounds
 
-from management.workspace.execution import service
+from management.workspace.execution import routes, service
 from management.workspace.execution.initiative import due, readable, review_due
 from management.workspace.execution.service import State
 
@@ -174,3 +174,22 @@ def test_the_out_of_fold_predictions_are_results_and_an_overview_of_runs_shows_t
     assert from_runs(results(found, [run])["overview"])
     only_rows = {**run, "payload": {**run["payload"], "result": {"items": [], "arms": []}}}
     assert not from_runs(results(found, [only_rows])["overview"])
+
+
+def test_a_point_said_again_is_open_once_and_shown_with_its_sentence():
+    first = {"id": "12.1", "on": "H1", "short": "The size was not tested.", "text": "Too strong."}
+    other = {"id": "12.2", "on": "H1", "text": "Recorded before a reviewer gave a sentence."}
+    again = {"id": "20.1", "on": "H1", "short": "Still not tested.", "text": "x", "repeats": "12.1"}
+    rounds = [{"state": "done", "stage": "drafts", "points": [first, other]},
+              {"state": "done", "stage": "conclusions", "points": [again]}]  # fmt: skip
+    state = _state(reading=READING, reviews=rounds)
+    assert [p["id"] for p in state.open_points()] == ["12.2", "20.1"]
+    # what took up its last saying settles the point
+    state.answers = [{"point": "20.1", "by": "draft", "ref": "H1"}]
+    assert [p["id"] for p in state.open_points()] == ["12.2"]
+
+    work = SimpleNamespace(reviews=rounds, review_basis=None, answers=[])
+    shown = [p for r in routes._reviews(state, work) for p in r["points"]]
+    assert [(p["short"], p["repeats"]) for p in shown] == [
+        ("The size was not tested.", None), (None, None), ("Still not tested.", "12.1")
+    ]  # fmt: skip

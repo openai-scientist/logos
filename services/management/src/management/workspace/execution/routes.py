@@ -74,6 +74,22 @@ async def _workspace(
     return row
 
 
+def _reviews(state: service.State, work: Any) -> list[dict[str, Any]]:
+    """The reviews, each point with its one sentence and the earlier point it says again; both
+    are none on the points recorded before a reviewer gave them."""
+    held = state.points()
+    return [
+        {
+            **r,
+            "points": [
+                {**p, **{k: held.get(p["id"], {}).get(k) for k in ("short", "repeats")}}
+                for p in r["points"]
+            ],
+        }
+        for r in review_rounds(work)
+    ]
+
+
 def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
     f = state.family
     work = service.work(state) if f is not None else None
@@ -124,6 +140,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
                         "run_sha256",
                     )
                 }  # fmt: skip
+                | {"statement": f.protocols[m["design_id"]].question.text}
                 for m in f.members
             ],
             "confirms": f.confirms,
@@ -168,7 +185,7 @@ def _view(state: service.State, readable: bool | None) -> dict[str, Any]:
         ],  # fmt: skip
         "requests": state.requests,
         # every independent review; a point's ``taken_up_by`` is empty while it is open
-        "reviews": review_rounds(work),
+        "reviews": _reviews(state, work),
         "asked": [{k: a.get(k) for k in ("moment", "turn_id", "session_id")} for a in state.asked],
         "package": None
         if state.package is None
