@@ -231,7 +231,7 @@ async def test_the_main_flow_from_a_draft_to_a_locked_protocol(harness: Harness)
         assert design["question"]["external"] is True
         assert design["data"]["outcome"] == "y" and design["data"]["outcome_kind"] == "binary"
         assert design["protocol"] is None
-        assert design["stale"] == {"question": False, "data": False}
+        assert design["stale"] == {"question": False, "data": False, "movable": False}
         assert RAW_VALUE not in made.text  # names, counts and states only
         url = f"{_base(s, design_ws)}/{design['id']}"
 
@@ -1352,6 +1352,7 @@ async def test_a_newer_publication_of_the_data_marks_the_design_stale(harness: H
         await _published(harness, client, s, data_ws, revision["number"])
         view = (await client.get(url)).json()["data"]
         assert view["stale"]["data"] is True
+        assert view["stale"]["movable"] is True
         refreshed = await client.post(f"{url}/refresh", headers=s.headers)
         assert refreshed.status_code == 200, refreshed.text
         assert refreshed.json()["data"]["stale"]["data"] is False

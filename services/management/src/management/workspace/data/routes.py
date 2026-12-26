@@ -41,7 +41,7 @@ from management.workspace import plain, runs, skill_context
 from management.workspace.access import open_workspace
 from management.workspace.data import critic, dossier, evidence, formulator, service
 from management.workspace.data.jobs import FINISHED, KNOWN, job_state, jobs_of, refusal
-from management.workspace.data.lifecycle import opening, published_from_recipe
+from management.workspace.data.lifecycle import HANDOFF, opening, published_from_recipe
 from management.workspace.data.tables import (
     TABLE_NAME,
     ParentUnreadable,
@@ -79,6 +79,14 @@ class OutcomeDeclaration(BaseModel):
 class SchemaColumn(BaseModel):
     name: str
     type: Literal["integer", "number", "boolean", "datetime", "text"]
+    #: How many of its cells are empty, as recorded at the publication; null when not known (a
+    #: version not published here, an outcome, whose gaps may tell of sealed rows).
+    missing: int | None = None
+
+
+class PublishedSplit(BaseModel):
+    exploration: int
+    confirmation: int
 
 
 class VersionSchema(BaseModel):
@@ -86,6 +94,9 @@ class VersionSchema(BaseModel):
     columns: list[SchemaColumn]
     rows: int
     column_count: int
+    #: The rows of a published version open for exploration and kept aside, counted on the version
+    #: itself; null when none are kept aside or the version was not published here.
+    split: PublishedSplit | None = None
 
 
 class SealDecision(BaseModel):
@@ -454,9 +465,10 @@ async def read_version_schema(
             data = await cached_parent(request.app.state, db, version)
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
+        facts = await _published_facts(db, workspace_id, dataset_version_id)
         await db.commit()
         frame = pd.read_parquet(io.BytesIO(data))
-        return ok(_schema(dataset_version_id, frame, len(frame)))
+        return ok(_schema(dataset_version_id, frame, len(frame), facts))
     if not version.storage_key:
         raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
     key, rows = version.storage_key, version.row_count
@@ -509,10 +521,42 @@ def _kind(series: pd.Series) -> str:
 _DATE = r"\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?"
 
 
-def _schema(version_id: UUID, frame: pd.DataFrame, rows: int) -> VersionSchema:
-    columns = [SchemaColumn(name=str(c), type=_kind(frame[c])) for c in frame.columns]  # type: ignore[arg-type]
+async def _published_facts(
+    db: AsyncSession, workspace_id: UUID, version_id: UUID
+) -> dict[str, Any]:
+    """What the publication of ``version_id`` recorded of the table it published."""
+    handed = await db.scalar(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.object_kind == HANDOFF,
+            StudyRecord.payload["data"]["dataset_version_id"].as_string() == str(version_id),
+        )
+        .order_by(StudyRecord.seq.desc())
+        .limit(1)
+    )
+    return {} if handed is None else handed.payload["data"].get("facts") or {}
+
+
+def _schema(
+    version_id: UUID, frame: pd.DataFrame, rows: int, facts: dict[str, Any] | None = None
+) -> VersionSchema:
+    gaps, seal = (facts or {}).get("missing") or {}, (facts or {}).get("seal") or {}
+    kept = seal.get("confirmation_rows")
+    columns = [
+        SchemaColumn(
+            name=str(c),
+            type=_kind(frame[c]),  # type: ignore[arg-type]
+            missing=round(gaps[str(c)] * rows) if str(c) in gaps else None,
+        )
+        for c in frame.columns
+    ]
     return VersionSchema(
-        dataset_version_id=str(version_id), columns=columns, rows=rows, column_count=len(columns)
+        dataset_version_id=str(version_id),
+        columns=columns,
+        rows=rows,
+        column_count=len(columns),
+        split=PublishedSplit(exploration=rows - kept, confirmation=kept) if kept else None,
     )
 
 

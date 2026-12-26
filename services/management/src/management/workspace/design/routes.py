@@ -325,6 +325,7 @@ async def _view(
     if design.data.sealed is not None and spent is None:
         limits.append(facts.SPENT_UNKNOWN)
     running = run.running(design)
+    stale_data = await facts.data_stale(db, design)
     return {
         "id": design.object_id,
         "title": design.title,
@@ -363,7 +364,11 @@ async def _view(
         "problems": [p.model_dump() for p in problems],
         "submit_blockers": [p.model_dump() for p in blockers],
         "limits": list(dict.fromkeys(limits)),
-        "stale": {"question": stale_question, "data": await facts.data_stale(db, design)},
+        "stale": {
+            "question": stale_question,
+            "data": stale_data,
+            "movable": stale_data and await facts.data_movable(db, design),
+        },
         "sealed_held_by": held,
         "run_function": {
             "by": design.run_by if design.run_source else "platform",

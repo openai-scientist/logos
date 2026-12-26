@@ -130,6 +130,16 @@ async def data_stale(db: AsyncSession, design) -> bool:
     return newest is not None and newest > pinned
 
 
+async def data_movable(db: AsyncSession, design) -> bool:
+    """Whether the plan can move to the newer version at all: it must split its rows as the pinned
+    one does (``newer_publication`` refuses any other), so nobody is offered a move that fails."""
+    if design.data.publication_id is None:
+        return True
+    version = await db.get(PlatformVersion, UUID(design.data.publication_id))
+    newer = await replacement(db, version) if version is not None else None
+    return newer is not None and _same_split(version, newer)
+
+
 def _outcome_kind(frame: pd.DataFrame, outcome: str | None, positive: Any) -> str:
     if outcome is None:
         return "none"

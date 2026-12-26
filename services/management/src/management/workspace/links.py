@@ -527,8 +527,10 @@ async def decide(
     await notify_project_members(
         db, study_id, "link_decided", actor_user_id=actor_user_id,
         only_user_id=UUID(data["requested_by"]), exclude_user_id=actor_user_id,
-        note=f"{STATUS_TEXT[status]}" + (f": {data['decision']['reason']}"
-                                         if data["decision"]["reason"] else ""),
+        note=f"{STATUS_TEXT[status]}"
+        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else "")
+        + (f". Accept it so {data['target']['workspace_name']} can use it"
+           if status == APPROVED else ""),
         workspace_id=source.id, subject_id=link_id,
     )  # fmt: skip
     return made
