@@ -87,6 +87,9 @@ class SchemaColumn(BaseModel):
 class PublishedSplit(BaseModel):
     exploration: int
     confirmation: int
+    #: the rows kept aside were read already, by an Explore confirmation or by Execution: they open
+    #: once, so no later test can be made on them
+    opened: bool = False
 
 
 class VersionSchema(BaseModel):
@@ -466,9 +469,12 @@ async def read_version_schema(
         except ParentUnreadable as error:
             raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
         facts = await _published_facts(db, workspace_id, dataset_version_id)
+        from management.workspace.design.facts import seal_opened
+
+        opened = await seal_opened(db, project_id, (facts.get("seal") or {}).get("id"))
         await db.commit()
         frame = pd.read_parquet(io.BytesIO(data))
-        return ok(_schema(dataset_version_id, frame, len(frame), facts))
+        return ok(_schema(dataset_version_id, frame, len(frame), facts, opened))
     if not version.storage_key:
         raise APIError(422, "PLATFORM_STORAGE_REQUIRED", "Only a version stored on the platform")
     key, rows = version.storage_key, version.row_count
@@ -539,7 +545,11 @@ async def _published_facts(
 
 
 def _schema(
-    version_id: UUID, frame: pd.DataFrame, rows: int, facts: dict[str, Any] | None = None
+    version_id: UUID,
+    frame: pd.DataFrame,
+    rows: int,
+    facts: dict[str, Any] | None = None,
+    opened: bool = False,
 ) -> VersionSchema:
     gaps, seal = (facts or {}).get("missing") or {}, (facts or {}).get("seal") or {}
     kept = seal.get("confirmation_rows")
@@ -556,7 +566,9 @@ def _schema(
         columns=columns,
         rows=rows,
         column_count=len(columns),
-        split=PublishedSplit(exploration=rows - kept, confirmation=kept) if kept else None,
+        split=PublishedSplit(exploration=rows - kept, confirmation=kept, opened=opened)
+        if kept
+        else None,
     )
 
 

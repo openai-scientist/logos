@@ -278,6 +278,7 @@ async def read_studio_summary(
 ) -> Item:
     """Project the selected run for the read-only studio."""
     from management.workspace import context as context_engine
+    from management.workspace.design.facts import seal_opened
     from management.workspace.question import studio_evidence, studio_review, studio_summary
 
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
@@ -304,6 +305,9 @@ async def read_studio_summary(
     summary["review"]["critique"]["rounds"] = await final_review.rounds_of(
         request.app.state, db, workspace.id
     )
+    # the rows kept aside open once: whether an earlier test of the project read them already
+    holdout = summary["context"]["data"]["holdout"]
+    holdout["opened"] = await seal_opened(db, project_id, (holdout["seal"] or {}).get("id"))
     return ok(summary)
 
 
