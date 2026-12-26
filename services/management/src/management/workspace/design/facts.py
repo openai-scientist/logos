@@ -589,6 +589,24 @@ async def publication_rows(app_state, db, data: DataFacts):
     return await _publication_rows(app_state, db, version, details["research_contract"])
 
 
+async def seal_opened(db: AsyncSession, project_id: UUID, seal_id: str | None) -> bool:
+    """Whether the rows of this seal were opened anywhere in the project: by an Explore
+    confirmation or by an Execution family's confirmation."""
+    if seal_id is None:
+        return False
+    opened = await db.scalar(
+        select(StudyRecord.id)
+        .where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.kind.in_(("explore.confirmation_opened", "execution.seal_opened")),
+            StudyRecord.payload["seal_id"].as_string() == seal_id,
+        )
+        .limit(1)
+        .execution_options(include_all_runs=True)
+    )
+    return opened is not None
+
+
 async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFacts) -> DataFacts:
     """Read downstream exploration looks and the current seal state for the pinned data."""
     if data.sealed is not None and not data.sealed.spent and _seen(data.looks):
@@ -614,17 +632,7 @@ async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFa
             looks.append(look)
     if looks != data.looks:
         data = data.model_copy(update={"looks": looks})
-    opened = await db.scalar(
-        select(StudyRecord.id)
-        .where(
-            StudyRecord.study_id == project_id,
-            # opened by an Explore confirmation or by an Execution family's confirmation
-            StudyRecord.kind.in_(("explore.confirmation_opened", "execution.seal_opened")),
-            StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
-        )
-        .limit(1)
-    )
-    if opened is None or (
+    if not await seal_opened(db, project_id, data.sealed.id) or (
         data.sealed.spent and any(x.part == "sealed" and not x.columns for x in data.looks)
     ):
         return data

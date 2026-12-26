@@ -1,6 +1,47 @@
 """A draft of a Hypothesis handoff's design fields reads the handoff and its Data Card."""
 
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
 from management.workspace.design import draft
+
+
+@pytest.mark.parametrize("opened", [False, True])
+async def test_the_rows_kept_aside_are_counted_as_published_and_known_to_be_opened(
+    monkeypatch, opened
+):
+    version = SimpleNamespace(
+        row_count=480, column_names=[], sha256="a",
+        source_details={"seal_part": {"method": "random", "seal_id": "s", "confirmation_rows": 96}},
+    )  # fmt: skip
+    facts = {"seal": {"id": "s", "method": "random", "confirmation_rows": 97, "rows_seen": 0}}
+    card = SimpleNamespace(
+        payload={"data": {"dataset_version_id": str(uuid4()), "facts": facts}}
+    )  # fmt: skip
+    asked = []
+
+    async def creation(*_):
+        return card
+
+    async def seal_opened(_db, project, seal):
+        asked.append((project, seal))
+        return opened
+
+    async def get(*_):
+        return version
+
+    monkeypatch.setattr(draft.objects, "creation", creation)
+    monkeypatch.setattr(draft.design_facts, "seal_opened", seal_opened)
+    binding = SimpleNamespace(object_id="h", version=1, workspace_id="w")
+    data, _ = await draft._data_part(
+        SimpleNamespace(get=get), SimpleNamespace(project_id="p"),
+        SimpleNamespace(data_handoff=binding), "predict",
+    )  # fmt: skip
+    assert data["rows"] == 480
+    assert data["sealed"] == {"method": "random", "rows": 96, "opened": opened}
+    assert asked == [("p", "s")]
 
 
 def test_a_column_reads_its_role_timing_and_kind():

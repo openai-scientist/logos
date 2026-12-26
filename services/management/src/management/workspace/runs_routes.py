@@ -523,7 +523,8 @@ async def finish_run(
 ) -> ApiResponse[dict[str, Any]]:
     """Its outputs and metrics are frozen with it. Refused for a finished Run (409
     ``RUN_FINISHED``), while a turn runs or waits (409 ``RUN_BUSY``), and without a reason for a
-    Run that does not end completed (422 ``REASON_REQUIRED``)."""
+    Run that does not end completed (422 ``REASON_REQUIRED``). Stopped or abandoned, it ends as
+    it stands: its turn is cancelled and a question of the agent nobody answered is taken back."""
     token = requested_run.set((workspace_id, run_id))
     try:
         membership = await _contributes(db, principal, project_id)
@@ -540,8 +541,25 @@ async def finish_run(
                 raise
             await results.keep_later(request.app.state, workspace, run_id, principal.user.id)
             return ok(done, "Run finished")
+        given_up = body.status in ("stopped", "abandoned") and bool((body.reason or "").strip())
+        if given_up:
+            working = list(
+                await db.scalars(
+                    select(AgentSession.id).where(
+                        AgentSession.workspace_id == workspace_id,
+                        AgentSession.run_id == run_id,
+                        AgentSession.status == "running",
+                        AgentSession.role != "tutor",
+                    )
+                )
+            )
+            await db.commit()  # the turn writes its own end
+            for session_id in working:
+                await turns_of(request.app.state).cancel(session_id)
         async with study_writes(request.app.state, workspace_id) as writes:
             workspace = await workspace_in(writes, project_id, workspace_id)
+            if given_up:
+                await runs.put_down_questions(writes, workspace, run_id, principal.user.id)
             done = await runs.finish_run(
                 writes, workspace, run_id, status=body.status, reason=body.reason,
                 actor_user_id=principal.user.id,

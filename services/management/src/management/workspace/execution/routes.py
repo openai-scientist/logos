@@ -52,6 +52,8 @@ class DeviationIn(BaseModel):
 class ConclusionIn(BaseModel):
     member: str = Field(min_length=1, max_length=200)
     text: str = Field(min_length=10, max_length=8000)
+    #: the text is the assistant's draft as it was shown, not rewritten
+    from_draft: bool = False
 
 
 class RoundTwoIn(BaseModel):
@@ -301,7 +303,12 @@ async def conclude(
     exploration, with what those rows say, and the seal unspent."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     found = await service.conclude(
-        request.app.state, workspace, body.member, body.text, user_id=principal.user.id
+        request.app.state,
+        workspace,
+        body.member,
+        body.text,
+        user_id=principal.user.id,
+        from_draft=body.from_draft,
     )
     initiative.go_on(request.app.state, workspace.id, principal.user.id)
     return ok(found)

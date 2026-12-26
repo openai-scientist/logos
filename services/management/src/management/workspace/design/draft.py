@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.models import DatasetVersion
 from management.workspace import objects
+from management.workspace.design import facts as design_facts
 from management.workspace.design import intake
 from management.workspace.models import Workspace
 
@@ -236,11 +237,17 @@ async def _data_part(
         "time_order_column": time_order,
         "dictionary": dictionary,
     }
-    if seal.get("method"):
+    # the split of the published rows; the frozen facts count the rows before cleaning
+    part = (version.source_details or {}).get("seal_part") or {}
+    if method := part.get("method") or seal.get("method"):
+        kept = part.get("confirmation_rows")
         data["sealed"] = {
-            "method": str(seal["method"]),
-            "rows": int(seal.get("confirmation_rows") or 0),
-            "opened": bool(seal.get("rows_seen")),
+            "method": str(method),
+            "rows": int((seal.get("confirmation_rows") if kept is None else kept) or 0),
+            "opened": bool(seal.get("rows_seen"))
+            or await design_facts.seal_opened(
+                db, workspace.project_id, part.get("seal_id") or seal.get("id")
+            ),
         }
     return data, contract
 

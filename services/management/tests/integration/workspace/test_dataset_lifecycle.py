@@ -958,7 +958,7 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
         late = await _published(harness, client, s, late_ws, 1)
         codes = {item["code"] for item in late["quality_label"]["limitations"]}
         assert {"late_seal", "parent_superseded"} <= codes and "no_holdout" not in codes
-        assert "late seal" in late["quality_label"]["text"]
+        assert "no longer count as held out" in late["quality_label"]["text"]
         assert "the parent has a replacement" in late["quality_label"]["text"]
 
 

@@ -540,10 +540,12 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert len(after) == before + 1 and after[-1]["after_results"] is True
         assert after[-1]["why"].startswith("The team asked")
 
+        # H1 keeps the assistant's draft as it is, H2 is written by the researcher
+        said = {"H1": view["drafts"]["H1"]["text"], "H2": "My reading of H2, in my own words."}
         for member in ("H1", "H2"):
             wrote = await client.post(
                 f"{base}/conclusions",
-                json={"member": member, "text": f"My reading of {member}, in my own words."},
+                json={"member": member, "text": said[member]},
                 headers=s.headers,
             )  # fmt: skip
             assert wrote.status_code == 201, wrote.text
@@ -615,7 +617,8 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         report = archive.read("research-package/report.md").decode()
         assert "## 3. Results, read by the rules" in report and "STROBE" in report
         assert "Rows in this part" in report and "Whole data version" in report
-        assert "(the researcher's own words)" in report
+        assert "**H1** (the assistant's draft, accepted by the researcher unchanged): " in report
+        assert "**H2** (the researcher's own words): " in report
         assert "| H1 on the sealed rows |" in report and "H1: H1:" not in report
         assert "Read the bootstrap seed from the standard" in report
         # a locked analysis the main one already is says so, and nobody is asked for it

@@ -60,10 +60,25 @@ async def test_a_turn_cut_by_a_restart_is_ended(harness: Harness, state, status)
         assert [(r.run_id, r.payload["turn_id"], r.payload["status"]) for r in ends] == (
             [(run, "dead", "interrupted")] if state is None else []
         )
-        if state is None:  # the Run can be closed again, where it was RUN_BUSY
-            closed = await client.post(
-                f"{url}/{run}/finish",
-                json={"status": "stopped", "reason": "done"},
-                headers=s.headers,
-            )
-            assert closed.status_code == 200, closed.text
+        # the Run can be closed again, where it was RUN_BUSY, with a question nobody answered
+        closed = await client.post(
+            f"{url}/{run}/finish",
+            json={"status": "stopped", "reason": "done"},
+            headers=s.headers,
+        )
+        assert closed.status_code == 200, closed.text
+        async with harness.factory() as db:
+            ended = await db.get(AgentSession, session_id)
+            assert (ended.status, ended.run_state) == ("idle", None)
+            last = (
+                await db.scalars(
+                    select(StudyRecord)
+                    .where(StudyRecord.kind == "turn.finished")
+                    .order_by(StudyRecord.seq.desc())
+                )
+            ).first()
+        assert (last.run_id, last.payload["turn_id"], last.payload["status"]) == (
+            run,
+            "dead",
+            "interrupted" if state is None else "cancelled",
+        )

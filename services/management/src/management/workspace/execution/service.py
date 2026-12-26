@@ -1315,11 +1315,14 @@ UNOPENED = (
 
 
 async def conclude(
-    app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID
-) -> dict[str, Any]:
+    app_state, workspace: Workspace, member: str, text: str, *, user_id: UUID,
+    from_draft: bool = False,
+) -> dict[str, Any]:  # fmt: skip
+    """``from_draft``: the text is the assistant's draft as the researcher read it, unchanged."""
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
+        kept = {"from_draft": True} if from_draft and member in state.drafts else {}
         first = lead(state)
         if state.reading is None and not first:
             raise APIError(409, "NOT_READ", "Read the results before writing a conclusion")
@@ -1336,7 +1339,7 @@ async def conclude(
                 "family": state.family.ref, "member": member, "text": text.strip(),
                 "by": str(user_id), "level": "exploration",
                 "readings": [r for r in first if r["design"] in own],
-                "limitation": UNOPENED,
+                "limitation": UNOPENED, **kept,
                 "summary": "The researcher's initial conclusion on "
                 f"{state.family.hypothesis(member)}. The rows kept aside stay closed.",
             }  # fmt: skip
@@ -1348,6 +1351,7 @@ async def conclude(
             "member": member,
             "text": text.strip(),
             "by": str(user_id),
+            **kept,
             "summary": f"The researcher's conclusion on {state.family.hypothesis(member)}.",
         }
         await append_record(
@@ -1527,6 +1531,15 @@ def render(
             for a in (done.get("result") or {}).get("arms") or []
         ],
     )
+    # the words of the assistant's draft, kept as they were, are not the researcher's own
+    for member, body in (state.initial if unopened else state.conclusions).items():
+        draft = ((state.drafts.get(member) or {}).get("text") or "").strip()
+        if body.get("from_draft") or (draft and draft == body["text"].strip()):
+            text = text.replace(
+                f"**{member}** (the researcher's own words): ",
+                f"**{member}** (the assistant's draft, accepted by the researcher unchanged): ",
+                1,
+            )
     if unopened:  # the first thing read of it
         head, rest = text.split("\n", 1)
         text = f"{head}\n\n> **A first answer, not confirmed.** {UNOPENED}\n{rest}"

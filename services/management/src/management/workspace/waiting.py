@@ -22,6 +22,8 @@ from management.workspace.models import AgentSession, StudyRecord, Workspace
 RUN_NAMES = {"data": "Data preparation", "question": "Hypothesis", "execution": "Execution"}
 #: a run of an experiment, from the record that starts it to the one that ends it
 JOB_STARTED, JOB_DONE = "execution.run_started", "execution.run_done"
+#: what comes after the development runs: once one of them is there, the opening is decided
+OPENING_DECIDED = ("execution.seal_opened", "execution.read", "execution.initial_conclusion")
 
 
 @dataclass(frozen=True)
@@ -92,7 +94,9 @@ def _item(
 
 async def working(db: AsyncSession, runs: list[tuple[StudyRecord, Workspace]]) -> set[str]:
     """The Runs something works in: a turn of an agent (a question to the tutor changes nothing
-    of the research), or an experiment started and not ended within its time."""
+    of the research), or an experiment started and not ended within its time. An Execution Run whose
+    development runs are in waits for a person to open the sealed rows or to conclude without them,
+    also while its assistant still writes about them."""
     ids = [str(row.object_id) for row, _ in runs]
     busy = set(
         await db.scalars(
@@ -106,23 +110,33 @@ async def working(db: AsyncSession, runs: list[tuple[StudyRecord, Workspace]]) -
         )
     )
     jobs: dict[str, tuple[str, str]] = {}
+    developed: dict[str, dict[str, bool]] = {}
+    decided: set[str] = set()
     for row in await db.scalars(
         select(StudyRecord)
         .where(
             StudyRecord.workspace_id.in_([w.id for _, w in runs if w.kind == "execution"]),
             StudyRecord.run_id.in_(ids),
-            StudyRecord.kind.in_((JOB_STARTED, JOB_DONE)),
+            StudyRecord.kind.in_((JOB_STARTED, JOB_DONE, *OPENING_DECIDED)),
         )
         .order_by(StudyRecord.seq)
         .execution_options(include_all_runs=True)
     ):
+        if row.kind in OPENING_DECIDED:
+            decided.add(str(row.run_id))
+            continue
         job = str(row.payload.get("job_id"))
+        if row.kind == JOB_DONE and row.payload.get("part") == "development":
+            ended = developed.setdefault(str(row.run_id), {})
+            if not row.payload.get("fork"):
+                ended[str(row.payload.get("design"))] = "failure" not in row.payload
         if row.kind == JOB_STARTED:
             jobs[job] = (str(row.run_id), str(row.payload.get("deadline") or ""))
         else:
             jobs.pop(job, None)
     now = datetime.now(UTC)
-    return busy | {
+    asks = {r for r, ended in developed.items() if ended and all(ended.values())} - decided
+    return (busy - asks) | {
         run_id
         for run_id, deadline in jobs.values()
         if deadline and as_utc(datetime.fromisoformat(deadline)) > now

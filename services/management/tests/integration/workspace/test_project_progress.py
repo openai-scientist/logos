@@ -221,6 +221,25 @@ async def test_the_inbox_lists_what_waits_for_each_member(harness: Harness):
         await _job(harness, execution, tested, "execution.run_done", **job)
         assert await waits(other) == waiting
 
+        # the opening of the sealed rows waits for a person while the assistant still writes
+        async with harness.app.state.session_factory() as db:
+            writing = AgentSession(workspace_id=execution, role="assistant", run_id=tested,
+                                   status="running", created_by=theirs)  # fmt: skip
+            db.add(writing)
+            await db.commit()
+        assert await waits(other) == waiting[:1]
+        built = {"job_id": "two", "design": "d", "part": "development"}
+        await _job(harness, execution, tested, "execution.run_started", **built, deadline=soon)
+        assert await waits(other) == waiting[:1]
+        await _job(harness, execution, tested, "execution.run_done", **built, result={})
+        assert await waits(other) == waiting
+        await _job(harness, execution, tested, "execution.seal_opened", reason="The plan is final")
+        assert await waits(other) == waiting[:1]
+        async with harness.app.state.session_factory() as db:
+            (await db.get(AgentSession, writing.id)).status = "idle"
+            await db.commit()
+        assert await waits(other) == waiting
+
         made = {"data": {"title": "Hours", "created_by": str(theirs)}}
         await _step(harness, design, drawn, "d", 1, "draft", theirs, **made)
         assert await waits(client) == [] and await status() == "researching"
