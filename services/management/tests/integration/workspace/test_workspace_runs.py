@@ -1412,6 +1412,17 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
         exported = await send(endpoint, {"sha256": snapshot["sha256"], "fields": fields}, 200)
         assert exported["schema"] == "logos.design-input/1.0"
         assert exported["hypotheses"][0]["statement"] == hypothesis["statement"]
+        # asked before a Run is opened for the designs: nothing is made
+        check_url = f"{s.base}/{design['id']}/design/designs/check"
+        check = {
+            "hypothesis_ids": [hypothesis["id"]], "link_id": accepted["id"],
+            "sha256": snapshot["sha256"], "fields": fields,
+        }  # fmt: skip
+        checked_input = await send(check_url, check, 200)
+        assert checked_input == {"ready": [hypothesis["id"]], "refused": []}
+        assert (await client.get(f"{s.base}/{design['id']}/design/designs")).json()["data"] == []
+        (offered,) = (await client.get(f"{receipt_url}/draft")).json()["data"]
+        assert offered["current"] is True
         create = f"{s.base}/{design['id']}/design/designs/from-input"
         plan = await send(
             create,
@@ -1577,10 +1588,26 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
                 "reason": "tighten the inclusion rule",
             },
         )
+        # a study is read by its own Run: the rule is one of the Run that handed it on
+        async with harness.factory() as db:
+            rule = await db.scalar(
+                select(StudyRecord).where(
+                    StudyRecord.workspace_id == UUID(question_ws["id"]),
+                    StudyRecord.object_kind == "question.protocol",
+                    StudyRecord.run_id.is_(None),
+                ).order_by(StudyRecord.seq.desc()).limit(1)
+            )  # fmt: skip
+            rule.run_id = run_id
+            await db.commit()
         stale = await _post(client, endpoint, {"sha256": snapshot["sha256"], "fields": fields},
                             s.headers)  # fmt: skip
         assert stale.status_code == 409, stale.text
         assert stale.json()["error"]["code"] == "HANDOFF_STALE"
+        unchecked = await _post(client, check_url, check, s.headers)
+        assert unchecked.status_code == 409, unchecked.text
+        assert unchecked.json()["error"]["code"] == "HANDOFF_STALE"
+        (offered,) = (await client.get(f"{receipt_url}/draft")).json()["data"]
+        assert offered["current"] is False
         design_response = await client.get(design_url)
         assert design_response.status_code == 200
         assert design_response.json()["data"]["stale"]["question"] is True

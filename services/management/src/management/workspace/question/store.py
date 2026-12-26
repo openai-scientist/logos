@@ -24,6 +24,7 @@ from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
 from logos_question import data_view, feasibility
 from logos_question.objects import (
+    Critique,
     DataHandoffRef,
     Decision,
     Handed,
@@ -33,7 +34,7 @@ from logos_question.objects import (
     SearchRun,
     Stopped,
 )
-from logos_question.phases import PLAN, handed_of, publication_basis
+from logos_question.phases import PLAN, critique_state, handed_of, publication_basis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,6 +73,8 @@ class QuestionRecord(MemoryRecord):
 
     data_handoff: DataHandoffRef | None = None
     data_source_run_id: str | None = None
+    #: the data version the pinned package was made of, whatever step the data stage takes next
+    clean_version: str | None = None
     question_intake: dict[str, Any] | None = None
     pin_status: str = "na"
     pin_reason: str | None = None
@@ -295,6 +298,42 @@ async def _product(
     )  # fmt: skip
 
 
+#: Whether a study was judged before ``clean_version`` was carried, by what it was read from.
+_JUDGED_KEPT = 256
+_judged_before: OrderedDict[tuple, bool] = OrderedDict()
+
+
+def _facts_as_judged(
+    record: QuestionRecord, workspace_id: UUID, handoff_id: UUID | None
+) -> dict[str, Any] | None:
+    """The data facts as the study's review and handoff read them. Both keep a hash of the facts,
+    and ``clean_version`` was added to the facts later: read with it, every study judged before
+    looks changed though nothing in it was, and no design can start from its handoff. Such a study
+    is read without it, only while one of its own hashes shows it is otherwise the same."""
+    facts = record.facts
+    if not facts or "clean_version" not in facts:
+        return facts
+    if not any(True for kind in (Handed, Critique) for _ in record.items(kind)):
+        return facts
+    before = {name: value for name, value in facts.items() if name != "clean_version"}
+    key = (workspace_id, record.run_id, record.head, handoff_id)
+    if key not in _judged_before:
+        _judged_before[key] = not _judged(record) and _judged(record, before)
+        while len(_judged_before) > _JUDGED_KEPT:
+            _judged_before.popitem(last=False)
+    return before if _judged_before[key] else facts
+
+
+def _judged(record: QuestionRecord, facts: dict[str, Any] | None = None) -> bool:
+    """Whether the study's handoff or its last review still holds, read with ``facts``."""
+    kept = record.facts
+    try:
+        record.facts = facts if facts is not None else kept
+        return handed_of(record) is not None or critique_state(record) not in (None, "stale")
+    finally:
+        record.facts = kept
+
+
 async def load(
     db: AsyncSession,
     workspace: Workspace,
@@ -334,6 +373,8 @@ async def load(
         for row in scoped
         if CORE in (row.payload or {}) and row.object_id
     }
+    record.clean_version = (facts or {}).get("clean_version")
+    record.facts = _facts_as_judged(record, workspace.id, made.id if made is not None else None)
     record.question_intake = run.data["question_intake"] if run is not None else None
     record.pin_reason = pin_reason
     record.pin_status = "fail" if pin_reason else ("pass" if pinned else "na")

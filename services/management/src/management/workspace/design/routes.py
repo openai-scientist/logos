@@ -35,7 +35,7 @@ from logos_design.fill import Filled
 from logos_design.model import DataLimit, Protocol
 from logos_design.standard import standard_of
 from logos_design.steps import steps
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
@@ -125,6 +125,24 @@ class DesignInputExport(BaseModel):
 class DesignFromHandoff(DesignInputExport):
     title: str = Field(min_length=1, max_length=120)
     hypothesis_id: str = Field(min_length=1, max_length=120)
+
+
+class DesignCheck(BaseModel):
+    """What designs would be made from: a file of the Design Input Standard (``input``), or the
+    reviewed ``fields`` of one snapshot of an accepted link."""
+
+    hypothesis_ids: list[str] = Field(min_length=1, max_length=20)
+    input: dict[str, Any] | None = None
+    link_id: str | None = Field(default=None, max_length=200)
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    fields: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _one_source(self) -> DesignCheck:
+        handed = (self.link_id, self.sha256, self.fields)
+        if (self.input is None) == any(part is None for part in handed):
+            raise ValueError("give either input, or link_id, sha256 and fields")
+        return self
 
 
 class DecisionsPut(BaseModel):
@@ -659,6 +677,70 @@ async def create_design_from_handoff(
     )
 
 
+@router.post("/designs/check", response_model=ApiResponse[dict[str, Any]])
+async def check_design_input(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: DesignCheck,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Whether designs can be made from this, asked before a Run is opened for them so a refusal
+    leaves no empty Run. Nothing is written. Refused with the error that making them would give
+    when none of the hypotheses can be designed; the ones that cannot are named otherwise."""
+    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
+    document = body.input
+    if document is None:
+        approved = await intake.build_input(db, workspace, body.link_id, body.sha256, body.fields)
+        document = approved.document
+    doc = _standard_input(document)
+    gaps = {hid: _gaps(doc, hid) for hid in dict.fromkeys(body.hypothesis_ids)}
+    ready = [hid for hid, missing in gaps.items() if not missing]
+    if not ready:
+        return _incomplete(request, next(iter(gaps.values())))
+    if body.input is not None:
+        # a handoff's data was checked against its publication; a file only says what it read
+        await _input_data(request.app.state, db, project_id, principal.user.id, doc)
+    refused = [
+        {"hypothesis": hid, "message": "; ".join(g.message for g in missing)}
+        for hid, missing in gaps.items()
+        if missing
+    ]
+    return ok({"ready": ready, "refused": refused})
+
+
+def _standard_input(document: dict[str, Any]):
+    try:
+        return inputs.DesignInput.model_validate(document)
+    except ValidationError as error:
+        first = error.errors()[0]
+        where = ".".join(str(x) for x in first["loc"])
+        raise APIError(
+            422, "INPUT_INVALID", f"{where}: {first['msg']}", reason="INPUT_INVALID"
+        ) from error
+
+
+def _gaps(doc, hypothesis_id: str) -> list:
+    if doc.hypothesis(hypothesis_id) is None:
+        raise APIError(
+            422, "INPUT_INVALID", f"No hypothesis {hypothesis_id!r} in the input",
+            reason="INPUT_INVALID",
+        )  # fmt: skip
+    return inputs.required_gaps(doc, hypothesis_id)
+
+
+def _incomplete(request: Request, missing: list):
+    return error_response(
+        409,
+        "INPUT_INCOMPLETE",
+        "The input lacks what the design needs: " + "; ".join(g.message for g in missing),
+        getattr(request.state, "request_id", None),
+        details=[{"field": g.field, "message": g.message} for g in missing],
+        reason="INPUT_INVALID",
+    )
+
+
 @router.post("/designs/from-input", status_code=201, response_model=ApiResponse[dict[str, Any]])
 async def create_design_from_input(
     project_id: UUID,
@@ -681,30 +763,10 @@ async def create_design_from_input(
 async def _create_standard_design(
     request, db, workspace, principal, title, hypothesis_id, document, *, approved=None
 ):
-    try:
-        doc = inputs.DesignInput.model_validate(document)
-    except ValidationError as error:
-        first = error.errors()[0]
-        where = ".".join(str(x) for x in first["loc"])
-        raise APIError(
-            422, "INPUT_INVALID", f"{where}: {first['msg']}", reason="INPUT_INVALID"
-        ) from error
-    hypothesis = doc.hypothesis(hypothesis_id)
-    if hypothesis is None:
-        raise APIError(
-            422, "INPUT_INVALID", f"No hypothesis {hypothesis_id!r} in the input",
-            reason="INPUT_INVALID",
-        )  # fmt: skip
-    missing = inputs.required_gaps(doc, hypothesis_id)
+    doc = _standard_input(document)
+    missing = _gaps(doc, hypothesis_id)
     if missing:
-        return error_response(
-            409,
-            "INPUT_INCOMPLETE",
-            "The input lacks what the design needs: " + "; ".join(g.message for g in missing),
-            getattr(request.state, "request_id", None),
-            details=[{"field": g.field, "message": g.message} for g in missing],
-            reason="INPUT_INVALID",
-        )
+        return _incomplete(request, missing)
     data = await _input_data(request.app.state, db, workspace.project_id, principal.user.id, doc)
     if approved is not None:
         conditions = [
@@ -749,14 +811,7 @@ async def create_family_from_input(
     """A design for each hypothesis of a document of the Design Input Standard, read together as
     one family. A hypothesis the input cannot design yet is refused by name; the others are
     made. Refused as a whole only when none can be made."""
-    try:
-        doc = inputs.DesignInput.model_validate(body.input)
-    except ValidationError as error:
-        first = error.errors()[0]
-        where = ".".join(str(x) for x in first["loc"])
-        raise APIError(
-            422, "INPUT_INVALID", f"{where}: {first['msg']}", reason="INPUT_INVALID"
-        ) from error
+    doc = _standard_input(body.input)
     wanted = body.hypothesis_ids or [h.id for h in doc.hypotheses]
     unknown = [h for h in wanted if doc.hypothesis(h) is None]
     if unknown:

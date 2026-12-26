@@ -48,7 +48,7 @@ DATA_ROLE = {
 
 async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[dict[str, Any]]:
     """For each snapshot of an accepted link: its hash, its hypotheses and a draft of the fields."""
-    _, snapshots = await intake.received(db, workspace, link_id)
+    link, snapshots = await intake.received(db, workspace, link_id)
     out = []
     for snapshot in snapshots:
         document = read_snapshot(snapshot)
@@ -56,6 +56,8 @@ async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[d
         out.append(
             {
                 "sha256": snapshot.document_sha256,
+                # false: the study changed since, and a design from this one is refused
+                "current": await intake.snapshot_current(db, link, snapshot),
                 "hypotheses": [
                     {
                         "id": h["id"],

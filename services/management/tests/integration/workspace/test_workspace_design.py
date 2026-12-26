@@ -772,6 +772,26 @@ async def test_a_design_is_made_from_a_standard_input(harness: Harness):
         )
         assert bad.status_code == 422 and bad.json()["error"]["code"] == "INPUT_INVALID"
 
+        # the same refusals before a Run is opened for the design
+        check_url = f"{_base(s, design_ws)}/check"
+        for document, code in (
+            (_design_input(data_ws["id"], clean, sha), None),
+            (missing, "INPUT_INCOMPLETE"),
+            (_design_input(data_ws["id"], clean, "b" * 64), "INPUT_DATA_MISMATCH"),
+        ):
+            got = await client.post(
+                check_url, json={"hypothesis_ids": ["H1"], "input": document}, headers=s.headers
+            )
+            if code is None:
+                assert got.status_code == 200, got.text
+                assert got.json()["data"] == {"ready": ["H1"], "refused": []}
+            else:
+                assert got.status_code == 409 and got.json()["error"]["code"] == code
+        neither = await client.post(
+            check_url, json={"hypothesis_ids": ["H1"]}, headers=s.headers
+        )
+        assert neither.status_code == 422
+
         # the results of the Workspace: both designs, neither locked, each named in its rows
         results_url = f"{s.base}/{design_ws['id']}/results"
         made = (await client.get(results_url)).json()["data"]

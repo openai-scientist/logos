@@ -802,7 +802,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         mine = kinds.kind_of(source.kind).mine
         if mine is None:
             raise Refused(f"A {source.kind} Workspace has no rows to analyse.")
-        clean = held.facts.get("clean_version") or version
+        clean = held.clean_version or version
         with _pinned_data_scope(source.id, held.data_source_run_id):
             found, lines = await mine(context.app_state, source.id, clean, method, columns, actor)
         kept = [item for item in map(parse, lines) if isinstance(item, Run | Look)]
@@ -868,7 +868,7 @@ def question_toolkit(context) -> list[ToolSpec]:
             workspace = await db.get(Workspace, context.workspace_id)
             held = await store.load(db, workspace)
             source, version = held.data_workspace, (held.facts or {}).get("version")
-            clean = (held.facts or {}).get("clean_version") or version
+            clean = held.clean_version or version
             if source is None or not held.pinned or version is None:
                 raise Refused("No data handoff is pinned: there are no rows to analyse.")
             # the output answers to the data's own exposure, not to this Workspace's

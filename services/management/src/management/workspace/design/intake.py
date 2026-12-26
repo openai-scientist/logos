@@ -192,6 +192,11 @@ async def _current(db: AsyncSession, source: Workspace | None, snapshot: Handed)
     return check is not None and await check(db, source, snapshot)
 
 
+async def snapshot_current(db: AsyncSession, link: StudyRecord, snapshot: Handed) -> bool:
+    """Whether the study still is what ``snapshot`` describes, so a design can be made from it."""
+    return await _current(db, await db.get(Workspace, link.workspace_id), snapshot)
+
+
 async def still_current(
     db: AsyncSession, workspace: Workspace, provenance: dict, *, lock_source: bool = False
 ) -> bool:

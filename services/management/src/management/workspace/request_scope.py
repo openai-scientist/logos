@@ -34,6 +34,8 @@ async def bind_workspace_run(request: Request) -> AsyncIterator[None]:
             or (request.method == "GET" and parts[index + 2:] == ["data", "schema"])
             # an assignment is of a question, whatever the Run: kept outside Runs, read across them
             or parts[index + 2:] == ["design", "assignments"]
+            # asked before the Run of the designs is opened
+            or parts[index + 2:] == ["design", "designs", "check"]
             # what was submitted is listed across Runs
             or (request.method == "GET" and parts[index + 2:] == ["design", "reviews"])):
         yield
