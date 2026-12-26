@@ -110,6 +110,14 @@ GRACE_SECONDS = 300
 #: this process: a run it started and no longer runs was cut short by a crash
 WORKER = uuid4().hex
 _tasks: dict[str, asyncio.Task] = {}
+#: the stage each run of this process is at (``rows``, ``sandbox``, ``harness``, ``scorer``), for
+#: whoever watches: no part of the Study Record, and gone with the run
+_stages: dict[str, str] = {}
+
+
+def stage_of(job_id: str | None) -> str | None:
+    """The stage a run at work is at; None when it has not reported one, or runs elsewhere."""
+    return _stages.get(job_id or "")
 
 
 #: how much of the runs' predictions this process keeps, over every Workspace
@@ -756,6 +764,9 @@ async def _execute(
     started = datetime.now(UTC)
     from management.workspace.data.jobs import min_cell_of
 
+    async def step(kind: str, _summary: str, _detail: dict[str, Any]) -> None:
+        _stages[job_id] = kind
+
     try:
         async with _semaphore(app_state):
             actor = Actor("user", user_id, "execution")
@@ -767,6 +778,7 @@ async def _execute(
             table, train_rows, read_facts = await run_in_threadpool(
                 _table, protocol, part, whole, development, variant.reads if variant else ()
             )
+            _stages[job_id] = "rows"
             split = _split(whole, development)
             s = standard_of(protocol)
             plan = run_plan(protocol, part, train_rows=train_rows, standard=s)
@@ -791,7 +803,7 @@ async def _execute(
             kept: dict[str, bytes | None] = {
                 f"pred_{c['id']}.parquet": None for c in plan.get("configs") or []
             }
-            got = await _sandbox(app_state, files, timeout, more=more, kept=kept)
+            got = await _sandbox(app_state, files, timeout, step, more=more, kept=kept)
             if not isinstance(got, str) and fork is None:
                 keep_predictions(
                     app_state,
@@ -981,6 +993,7 @@ async def start_runs(
 
         def ended(_: asyncio.Task, job_id: str = job["job_id"]) -> None:
             _tasks.pop(job_id, None)
+            _stages.pop(job_id, None)
             initiative.go_on(app_state, workspace.id, user_id)
 
         task.add_done_callback(ended)

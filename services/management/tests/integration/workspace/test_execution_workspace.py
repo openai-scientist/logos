@@ -328,11 +328,23 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert await other_worker("before-the-restart", now - timedelta(seconds=1)) == [
             "interrupted"
         ]
+        stages: dict[str, list[str]] = {}
+
+        class Told(dict):
+            def __setitem__(self, job, stage):
+                stages.setdefault(job, []).append(stage)
+                super().__setitem__(job, stage)
+
+        monkeypatch.setattr(execution, "_stages", Told())
         started = await client.post(f"{base}/runs", json={"part": "development"},
                                     headers=s.headers)  # fmt: skip
         assert started.status_code == 202, started.text
         assert len(started.json()["data"]["started"]) == 2  # the two designs, in parallel
         await execution.settle()
+        # each says where it is while it works, and nothing of it is left once it ended
+        assert set(stages) == {r["job_id"] for r in started.json()["data"]["started"]}
+        assert all(x == ["rows", "sandbox", "harness", "scorer"] for x in stages.values()), stages
+        assert not execution._stages
         state = (await client.get(base)).json()["data"]
         dev = [r for r in state["runs"] if r["part"] == "development" and not r.get("fork")]
         assert [r["status"] for r in dev] == ["done", "done"], dev
