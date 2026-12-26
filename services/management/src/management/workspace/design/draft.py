@@ -93,28 +93,56 @@ _AGAINST = re.compile(
     r"|\badd(?:ing|s|ed)?\b.+?\bto\s+(.+)",
     re.IGNORECASE,
 )
-#: where that part of the statement ends
+#: "a model with age" names age: the words between are not where the part ends
+_MODEL_OF = re.compile(
+    r"\b(model|baseline|regression)\s+(?:with|using|containing|of|on)\b", re.IGNORECASE
+)
+#: where that part of the statement ends; a comma may only go on to the next of a list
 _ENDS = re.compile(
-    r"[,;:.](?:\s|$)|\b(?:by|predicts?|improves?|raises?|lowers?|reduces?|with|in|on|for|because)\b",
+    r"[;:.](?:\s|$)|\b(?:by|predicts?|improves?|raises?|lowers?|reduces?|with|in|on|for|because)\b",
     re.IGNORECASE,
 )
-#: parts of a column name that say nothing of what the column is
-_COMMON = frozenset("last next days type rate count total number score value flag level".split())
+#: parts of a column name that say nothing of what the column is: general words, units, and the
+#: small words a sentence has anyway
+_COMMON = frozenset(
+    "last next days type rate count total number score value flag level "
+    "avg mean min max sum num pct per day week month year hour hours mins sec "
+    "ms cm mm km kg mg ml dl kwh usd vnd "
+    "a an and any at be each id if is it its no not of or so the up was".split()
+)
+
+
+def _listed(text: str) -> str:
+    """``text`` up to its first comma, or the whole list when the commas are those of one ("age,
+    sex and caffeine"): one more clause after a comma names nothing that is compared with."""
+    parts = re.split(r",\s", text)
+    for i, part in enumerate(parts[1:], start=1):
+        if len(part.split()) > 6:
+            break
+        opens = re.match(r"\s*(?:and|or)\b", part, re.IGNORECASE)
+        if (opens and i > 1) or (not opens and re.search(r"\b(?:and|or)\b", part, re.IGNORECASE)):
+            return " ".join(parts[: i + 1])
+    return parts[0]
 
 
 def _named_baseline(h: dict[str, Any]) -> list[str]:
     """The predictors the statement names as already there ("... over contract alone"), so the
     researcher starts from the comparison the hypothesis makes. Empty when it names none, or all."""
     predictors = _predictors(h)
-    found = _AGAINST.search(str(h.get("statement") or ""))
+    # the smaller models the study says it must do better than: the largest is the closest one
+    if against := (h.get("test") or {}).get("against"):
+        known = [column for column in predictors if column in set(against[-1].get("columns") or [])]
+        if known:
+            return known if len(known) < len(predictors) else []
+    found = _AGAINST.search(_MODEL_OF.sub(r"\1", str(h.get("statement") or "")))
     if not found:
         return []
-    words = set(re.findall(r"[a-z]+", _ENDS.split(found[1] or found[2])[0].lower()))
+    words = set(re.findall(r"[a-z]+", _listed(_ENDS.split(found[1] or found[2])[0]).lower()))
     named = [
         column
         for column in predictors
         if any(
-            len(part) >= 4 and part not in _COMMON and part in words
+            len(part) >= 2 and part not in _COMMON and part in words
             for part in re.findall(r"[a-z]+", column.lower())
         )
     ]

@@ -93,6 +93,43 @@ def test_the_baseline_is_read_from_what_the_statement_compares_with():
     assert draft._named_baseline(_handed("h", churn, ["contract_type"])) == []
 
 
+def test_a_short_column_name_is_read_like_any_other():
+    columns = ["age", "caffeine_cups", "sleep_hours"]
+    known = ["age", "caffeine_cups"]
+    for statement in (
+        "Adding recorded sleep duration to age and caffeine will reduce RMSE by more than 3 ms.",
+        "Sleep improves prediction beyond a model with age and caffeine.",
+        "Sleep improves prediction over age plus caffeine, because it carries recovery.",
+    ):
+        assert draft._named_baseline(_handed("h", statement, columns)) == known
+    # a unit or a small word of the sentence is not a column
+    gain = _handed("h", "Sleep lowers the error by more than 3 ms.", ["reaction_ms", "sleep_hours"])
+    assert draft._named_baseline(gain) == []
+
+
+def test_a_list_with_commas_is_read_to_its_end():
+    columns = ["age", "sex", "caffeine_cups", "sleep_hours"]
+    known = ["age", "sex", "caffeine_cups"]
+    for listed in ("age, sex and caffeine", "age, sex, and caffeine"):
+        statement = f"Sleep improves prediction beyond {listed} in unseen people."
+        assert draft._named_baseline(_handed("h", statement, columns)) == known
+    # what follows the comma is another clause
+    for clause in ("and sleep helps most at night", "so sleep adds something of its own"):
+        statement = f"The full model improves prediction over age alone, {clause}."
+        assert draft._named_baseline(_handed("h", statement, columns)) == ["age"]
+
+
+def test_the_smaller_models_the_study_names_come_before_its_words():
+    h = _handed("h", "Sleep improves prediction over age alone.", ["age", "sex", "sleep_hours"])
+    h["test"] = {
+        "against": [
+            {"id": "a", "label": "Age", "columns": ["age"]},
+            {"id": "b", "label": "Age and sex", "columns": ["age", "sex"]},
+        ]
+    }
+    assert draft._named_baseline(h) == ["age", "sex"]
+
+
 def test_a_rival_hypothesis_takes_the_baseline_of_the_one_that_names_it():
     columns = ["contract_type", "sessions"]
     named = _handed("a", "Sessions improve ranking over contract alone.", columns)
