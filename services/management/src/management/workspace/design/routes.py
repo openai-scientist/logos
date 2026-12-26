@@ -160,6 +160,8 @@ class DeviationsPut(BaseModel):
 
 class StatementPut(BaseModel):
     statement: str = Field(min_length=1, max_length=8000)
+    #: ``plan``: the sentence was written from the plan's own rule and signed as it was
+    drafted_by: Literal["plan"] | None = None
     base_seq: int = Field(ge=0)
 
 
@@ -1271,7 +1273,8 @@ async def put_statement(
     principal: Principal = Depends(require_active_csrf),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
-    """The researcher's statement in their own words; the assistant goes on with it."""
+    """The researcher's statement: their own words, or the sentence written from the plan that they
+    signed as it was, marked as such; the assistant goes on with it."""
     made = await _record_event(
         request,
         project_id,
@@ -1281,8 +1284,11 @@ async def put_statement(
         db,
         kind="design.statement",
         payload={
-            "summary": "Explained in the researcher's own words.",
+            "summary": "Signed the sentence written from the plan's rule."
+            if body.drafted_by
+            else "Explained in the researcher's own words.",
             "statement": body.statement,
+            **({"drafted_by": body.drafted_by} if body.drafted_by else {}),
         },
         base_seq=body.base_seq,
     )

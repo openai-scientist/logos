@@ -344,7 +344,7 @@ def _hypothesis(
             )
         },
         "contrast": contrast,
-        "direction": _direction(prediction, question_type),
+        "direction": _direction(prediction, question_type, h.get("statement")),
         "origin": origin,
     }
     if outcome and question_type not in ("explore", "cluster"):
@@ -365,7 +365,21 @@ def _horizon(column: str) -> str | None:
     return f"Within {found[1]} {_UNITS[found[2]]} of the snapshot" if found else None
 
 
-def _direction(prediction: Any, question_type: str) -> str:
+#: "study hours add less than one point of improvement": a claim of a small change, whatever
+#: words of a direction stand beside it
+_SMALL = re.compile(
+    r"\b(?:adds?|gains?|improves?|reduces?|lowers?|raises?|increases?|decreases?|changes?|differs?|by)"
+    r"\s+(?:less|no more|not more|fewer)\s+than\b",
+    re.IGNORECASE,
+)
+
+
+def _direction(prediction: Any, question_type: str, statement: Any = None) -> str:
+    # read before the words of a direction: guessed as "increase", it was answered as if it
+    # claimed the improvement it denies. "no_difference" is read on both sides of the size that
+    # matters, so it holds whichever way the measure runs
+    if question_type == "predict" and _SMALL.search(str(statement or "")):
+        return "no_difference"
     # "the lower confidence bound" names an end of an interval, not a direction
     text = re.sub(
         r"\b(?:lower|upper)\b(?=(?:\W+\w+){0,4}?\W+(?:bound|limit|end)\b)",

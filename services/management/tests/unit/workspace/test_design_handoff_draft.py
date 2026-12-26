@@ -117,6 +117,19 @@ def test_the_lower_end_of_an_interval_is_not_a_direction():
     assert draft._direction("The upper bound stays below; the error is lower", "x") == "decrease"
 
 
+def test_a_claim_of_a_small_gain_is_not_read_as_the_gain():
+    supports = "Interval for gain minus one entirely below zero"
+    small = "Study hours add less than one point of RMSE improvement because they overlap"
+    assert draft._direction(supports, "predict", small) == "no_difference"
+    assert draft._direction(None, "predict", "Screen time changes the error by less than 1 ms") == (
+        "no_difference"
+    )
+    large = "Adding hours reduces the error by more than one point"
+    assert draft._direction("Interval above 1", "predict", large) == "increase"
+    rows = "Reaction time is slower for people sleeping less than 6 hours"
+    assert draft._direction("the gain exceeds 1", "predict", rows) == "increase"
+
+
 def _handed(hid, statement, predictors):
     return {"id": hid, "statement": statement, "columns": {"predictors": predictors}}
 
