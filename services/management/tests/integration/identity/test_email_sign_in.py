@@ -36,7 +36,7 @@ async def test_a_new_address_gets_an_account_and_signs_in_with_the_code(harness:
         (message,) = harness.emails.sent
         code = emailed_code(harness, EMAIL, keep=True)
         token = emailed_link_token(harness, EMAIL, keep=True)
-        assert message["subject"] == "Your AI Research Platform sign-in code"
+        assert message["subject"] == "Your BeyondAI Scientist sign-in code"
         assert code not in message["subject"] and token not in message["subject"]
         assert f"\nSign-in code: {code}\n" in message["text"]
         assert (

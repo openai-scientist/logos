@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, timezone
 from html import escape
 
-PRODUCT = "AI Research Platform"
+PRODUCT = "BeyondAI Scientist"
 
 # Vietnam has no daylight saving time, so a fixed offset is exact.
 VIETNAM_TIME = timezone(timedelta(hours=7))
@@ -82,7 +82,7 @@ def _render(message: _Message) -> tuple[str, str]:
 
 
 def _sign_in_step(app_url: str | None, how: str = "") -> str:
-    return f"Open {app_url or f'the {PRODUCT}'} and sign in{how}."
+    return f"Open {app_url or f'{PRODUCT}'} and sign in{how}."
 
 
 def account_invite(email: str, display_name: str, app_url: str | None) -> tuple[str, str, str]:
@@ -92,7 +92,7 @@ def account_invite(email: str, display_name: str, app_url: str | None) -> tuple[
     text, html = _render(
         _Message(
             greeting_name=display_name,
-            intro=f"An administrator created an account for you on the {PRODUCT}.",
+            intro=f"An administrator created an account for you on {PRODUCT}.",
             details=details,
             steps=[
                 _sign_in_step(app_url, " with this email"),
@@ -139,7 +139,7 @@ def project_invite(
     text, html = _render(
         _Message(
             greeting_name=recipient_name,
-            intro=f"You were invited to a project on the {PRODUCT}.",
+            intro=f"You were invited to a project on {PRODUCT}.",
             details=details,
             steps=[
                 *(
@@ -165,7 +165,7 @@ def project_invite(
             ),
         )
     )
-    return f"Invitation to a project on the {PRODUCT}", text, html
+    return f"Invitation to a project on {PRODUCT}", text, html
 
 
 # Project notice emails: (subject, what happened, what to do next) per notice kind.

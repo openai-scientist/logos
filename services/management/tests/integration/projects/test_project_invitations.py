@@ -98,7 +98,7 @@ async def test_an_invitation_gives_access_only_once_accepted(harness: Harness) -
         assert local_time(datetime(2026, 10, 5, 9, 0, tzinfo=UTC)) == (
             "05 Oct 2026, 16:00 (Vietnam time, GMT+7)"
         )
-        assert "1. Open the AI Research Platform and sign in.\n" in mail["text"]
+        assert "1. Open BeyondAI Scientist and sign in.\n" in mail["text"]
         assert "2. Open your invitations and choose Accept or Decline.\n" in mail["text"]
 
         # Invited is not a member: the project does not exist for them yet.
