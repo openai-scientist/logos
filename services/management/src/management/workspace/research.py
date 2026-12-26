@@ -251,9 +251,10 @@ async def _pinned_now(db: AsyncSession, joined: dict) -> None:
                 )
 
 
-#: built pages kept a short while, by project (or study), keyed by what each stage's Workspace holds
+#: built pages by project (or study), keyed by what each stage's Workspace holds: anything recorded
+#: since makes the page anew, so one nothing was added to is kept for long (reading it takes ~15 s)
 _CACHE: dict[str, tuple[tuple, float, tuple]] = {}
-TTL = 60.0
+TTL = 6 * 3600.0
 KEPT = 32
 #: how many points open the page; every other importance-5 point stands right below them
 LEAD = 5
@@ -317,7 +318,7 @@ async def _read(
     app_state, db: AsyncSession, name: str, actor: Actor, wait: float | None,
     chosen: dict, joined: dict, others: list, runs: dict, items: list,
 ) -> tuple[dict, dict, dict]:  # fmt: skip
-    """The results of the chosen Runs, kept a short while under ``name``."""
+    """The results of the chosen Runs, kept under ``name`` while nothing new is recorded."""
     await _pinned_now(db, joined)
     joined["others"] = others
     held = tuple((k, str(w.id), runs[w.id], int(w.last_seq or 0))
@@ -1372,8 +1373,21 @@ def _theme(text: str) -> str:
 
 
 def _scrub(text: str) -> str:
-    """A limitation without the ids one stage spells out and the next leaves off."""
-    return " ".join(re.sub(r"\b[a-z_]+-[0-9a-f]{8,}|[,#:]", " ", text.lower()).split())
+    """A limitation without the ids one stage spells out and the next leaves off, or gives as the
+    number of the hypothesis ("hypothesis 1")."""
+    text = re.sub(r"\bhypothesis(?:-[0-9a-f]{8,}| \d+)", "hypothesis", text.lower())
+    text = re.sub(r"\b[a-z_]+-[0-9a-f]{8,}|[,#:]", " ", text)
+    return " ".join(re.sub(r"\(\s*\)", " ", text).split()).replace(" )", ")")
+
+
+#: ids of the record: in brackets they only point at an item, before a word they stand for it
+_IDS = r"[a-z_]+-[0-9a-f]{8,}"
+
+
+def _readable(text: Any) -> str:
+    """A sentence of the report as a person reads it: no id of the record."""
+    said = re.sub(rf" ?\((?:{_IDS}(?:, )?)+\)", "", str(text or ""))
+    return re.sub(r"\b([a-z_]{3,})-[0-9a-f]{8,}", lambda m: f"the {m[1].replace('_', ' ')}", said)
 
 
 def _limitations(made: dict) -> dict[str, Any]:
@@ -1703,6 +1717,10 @@ def _csv(rows: list[dict[str, Any]]) -> bytes:
     return out.getvalue().encode()
 
 
+#: a sentence on what a handover carried
+_HANDED = re.compile(r"(Dataset|Question|Design) → ")
+
+
 def _md(page: dict[str, Any]) -> bytes:
     fs = page.get("first_screen") or {}
     out = ["# Research package", ""]
@@ -1711,8 +1729,12 @@ def _md(page: dict[str, Any]) -> bytes:
     if fs.get("question"):
         out += [f"**Question.** {fs['question']}", ""]
     if fs.get("answered"):
+        # the level of the answers themselves: the stage's own is the weakest of all its results
+        levels = {a.get("level") for a in fs.get("answer") or []
+                  if a.get("answer") != "not_answerable"}  # fmt: skip
+        level = levels.pop() if len(levels) == 1 else fs.get("level")
         for w in fs.get("in_words") or []:
-            out.append(f"**Answer.** {w} (level of evidence: {fs.get('level') or 'not set'})")
+            out.append(f"**Answer.** {w} (level of evidence: {level or 'not set'})")
         out.append("")
         out += [f"- Not usable for: {x}" for x in fs.get("not_usable_for") or []]
     else:
@@ -1722,8 +1744,8 @@ def _md(page: dict[str, Any]) -> bytes:
     if page.get("breaks"):
         out += ["", "## What does not carry", ""]
         for b in page["breaks"]:
-            out.append(f"- ({b.get('importance')}) {b['text']}")
-            out += [f"  - also said by {NAMES.get(x['stage'], x['stage'])}: {x['text']}"
+            out.append(f"- ({b.get('importance')}) {_readable(b['text'])}")
+            out += [f"  - also said by {NAMES.get(x['stage'], x['stage'])}: {_readable(x['text'])}"
                     for x in b.get("said_by") or [] if x["text"] != b["text"]]  # fmt: skip
     for h in page.get("handovers") or []:
         out += ["", f"## Handover: {h['name']}", ""]
@@ -1732,8 +1754,9 @@ def _md(page: dict[str, Any]) -> bytes:
         if h.get("note"):
             out.append(f"_{h['note']}_")
         out += ["| what | given | received | state | why |", "|---|---|---|---|---|"]
-        out += [f"| {_cell_md(r['what'])} | {_cell_md(r['given'])} | {_cell_md(r['received'])} "
-                f"| {r['state']} | {_cell_md(r.get('why'))} |" for r in h["rows"]]  # fmt: skip
+        out += [f"| {_readable(_cell_md(r['what']))} | {_readable(_cell_md(r['given']))} "
+                f"| {_readable(_cell_md(r['received']))} | {r['state']} "
+                f"| {_readable(_cell_md(r.get('why')))} |" for r in h["rows"]]  # fmt: skip
     cols = (page.get("columns") or {}).get("rows") or []
     if cols:
         out += ["", "## Columns", "", "| column | strength | forbidden | in the plan | entered |",
@@ -1745,22 +1768,26 @@ def _md(page: dict[str, Any]) -> bytes:
         ]
     if page.get("hypotheses"):
         out += ["", "## Hypotheses", ""]
-        out += [f"- {h.get('statement')}: {h.get('fate')}" for h in page["hypotheses"]]
+        out += [
+            f"- {_readable(h.get('statement'))}: {_readable(h.get('fate'))}"
+            for h in page["hypotheses"]
+        ]
     lims = (page.get("limitations") or {}).get("rows") or []
     if lims:
         out += ["", f"## Limitations ({len(lims)})", ""]
-        out += [f"- [{x['theme']}] {x['text']}" for x in lims]
+        out += [f"- [{x['theme']}] {_readable(x['text'])}" for x in lims]
     report = page.get("report") or {}
     for section, parts in (report.get("sections") or {}).items():
         out += ["", f"## {section.capitalize()}"]
         for p in parts:
             out += ["", f"### {p['title']}", ""]
             for s in p["sentences"]:
+                if _HANDED.match(s["text"]):  # it has its row in the table of its handover
+                    continue
                 src = s.get("source") or {}
-                tag = (
-                    "unsourced" if s.get("unsourced") else json.dumps(src.get("basis"), default=str)
-                )
-                out.append(f"- {s['text']} [{src.get('stage')}: {tag}]")
+                where = NAMES.get(src.get("stage"), src.get("stage"))
+                tag = f"{where}, source not recorded" if s.get("unsourced") else where
+                out.append(f"- {_readable(s['text'])} [{tag}]")
             if not p["sentences"]:
                 out.append(f"_{p['empty']}_")
     return "\n".join(out).encode()

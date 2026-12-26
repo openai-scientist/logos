@@ -336,6 +336,29 @@ async def test_a_stage_file_that_holds_rows_or_does_not_say_never_goes_in_the_zi
     assert all(f["available"] is False for f in offered if f.get("inside"))
 
 
+def test_a_point_on_a_hypothesis_named_by_its_id_and_by_its_number_is_one():
+    ending = "not resolved: the split is unverified"
+    papers = "2 kept papers rest on their abstract only (p-4d32a767f871, p-a2ca8994c499): as said"
+    made = {"question": _made(use={"limits": [
+                f"Challenge point 2 on hypothesis-dc1eb83aa4b28fc5, {ending}", papers]}),
+            "execution": _made(use={"limits": [
+                {"source": "question", "text": f"Challenge point 2 on hypothesis 1, {ending}"},
+                {"source": "question",
+                 "text": "2 kept papers rest on their abstract only: as said"}]})}  # fmt: skip
+    chosen = {"data": None, "question": _ws("question"), "design": None,
+              "execution": _ws("execution", 2)}  # fmt: skip
+    lim = research.build(chosen, {}, made)["limitations"]
+    assert [r["held_by"] for r in lim["rows"]] == [["question", "execution"]] * 2
+
+
+def test_the_report_to_read_names_no_id_of_the_record():
+    said = research._readable
+    assert said("point on hypothesis-dc1eb83aa4b28fc5, open") == "point on the hypothesis, open"
+    assert said("sesoi (question-e4567d3ededf5f16): 1") == "sesoi: 1"
+    assert said("abstract only (p-4d32a767f871, p-a2ca8994c499): as") == "abstract only: as"
+    assert said("sleep-related cross-validated 5-fold") == "sleep-related cross-validated 5-fold"
+
+
 def test_the_cache_keeps_a_bounded_number_of_projects(monkeypatch):
     monkeypatch.setattr(research, "_CACHE", {})
     for n in range(research.KEPT + 5):
