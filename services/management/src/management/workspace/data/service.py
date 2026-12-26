@@ -25,6 +25,7 @@ from logos_data.objects import (
     DatasetVersion,
     Document,
     Finding,
+    Look,
     Multiverse,
     ParamsChange,
     Run,
@@ -66,14 +67,14 @@ from logos_dataset.layers import frame_sha256, ingest
 from logos_dataset.multiverse import multiverse as run_multiverse
 from logos_dataset.numbers import unknown
 from logos_dataset.profile import Profile, profile
-from logos_dataset.seal import SealGate, seed_of
+from logos_dataset.seal import UNSEALED, SealGate, seed_of
 from logos_dataset.steps import StepRefused
 from logos_dataset.study import SealSpec, check, recheck
 from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
 from management.workspace import objects, plain
-from management.workspace.data import store
+from management.workspace.data import shapes, store
 from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
@@ -1217,6 +1218,33 @@ def outcome(
         forbidden=forbidden,
     )
     return view.as_dict()
+
+
+def outcome_shapes(record: WorkspaceRecord) -> dict[str, Any] | None:
+    """How the outcome changes along each column its chart compared: counts and middle halves of
+    groups of the exploration rows, never a row (``shapes``). None until a prediction opened that
+    chart: the look recorded then read these same columns beside the outcome on these same rows,
+    so this draws what it read and is no new comparison."""
+    work = cleaning(record)
+    if work.outcome is None or not handoff_core.outcome_open(work):
+        return None
+    key = UNSEALED if work.seal is None else work.seal.id
+    looks = [k for k in record.items(Look) if k.check == eda_core.OUTCOME_LOOK and k.seal == key]
+    read = {c for k in looks for c in k.columns}
+    view = _profiled(record)[1].view
+    rows = work.exploration(view.typed)
+    target, numeric = eda_core._target(view, rows, work.p)
+    level = None if numeric else shapes.level_shown(target, work.positive_raw())
+    drawn = []
+    if numeric or level is not None:
+        for column in [c for c in eda_core.outcome_columns(view, work.p) if c in read]:
+            found = shapes.shape(
+                rows[column], target, numeric=column in view.numeric, level=level,
+                fewest=max(work.p.min_cell, shapes.FEWEST),
+            )  # fmt: skip
+            if found is not None:
+                drawn.append({"column": column, **found})
+    return {"outcome": work.outcome, "level": level, "rows": len(rows), "columns": drawn}
 
 
 def chart(record: WorkspaceRecord, run_id: str, spec: dict[str, Any]) -> dict[str, Any]:

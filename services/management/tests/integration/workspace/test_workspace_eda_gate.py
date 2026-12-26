@@ -18,7 +18,7 @@ from management.workspace.data.jobs import jobs_of
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import phases_url, records, study, workspace
-from tests.integration.workspace.test_workspace_eda import table
+from tests.integration.workspace.test_workspace_eda import RAW_VALUE, table
 
 ROUTES = ("findings", "handoff/questions", "handoff", "progress")
 
@@ -111,10 +111,23 @@ async def test_no_route_names_a_relation_to_the_outcome_before_a_prediction(harn
         assert [x["rows"] for x in closed] == [[]] and "closed" in closed[0]["empty"]
         assert all(c.get("strength") is None for c in overview["columns"])
 
+        closed_shapes = await client.get(f"{base}/eda/outcome/shapes")
+        assert closed_shapes.status_code == 200 and closed_shapes.json()["data"] is None
+
         opened = await client.post(
             f"{base}/eda/outcome", json={"expected": ["duration"]}, headers=s.headers
         )
         assert opened.status_code == 200, opened.text
+        lines = len(await records(harness, ws["id"]))
+        drawn = (await client.get(f"{base}/eda/outcome/shapes")).json()["data"]
+        assert len(await records(harness, ws["id"])) == lines  # a read: no new look
+        assert (drawn["outcome"], drawn["level"], drawn["rows"]) == ("y", "yes", 960)
+        shapes = {c["column"]: c for c in drawn["columns"]}
+        groups = shapes["duration"]["groups"]
+        assert groups[-1]["middle"] > groups[0]["middle"]
+        assert sum(g["n"] for g in groups) == 960
+        # one row's own value is no level that is shown
+        assert shapes["job"]["left_out"] >= 1 and RAW_VALUE not in json.dumps(drawn)
         bodies = await _bodies(client, base)
         after = {route: json.loads(body)["data"] for route, body in bodies.items()}
         assert "duration" in [

@@ -1210,6 +1210,22 @@ async def show_outcome(
     )
 
 
+@router.get("/eda/outcome/shapes", response_model=ApiResponse[dict[str, Any] | None])
+async def read_outcome_shapes(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: Request,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any] | None]:
+    """How the outcome changes along each column its chart compared, as groups of rows (a count
+    and the middle half of the outcome, or the share of one level): null until a prediction opened
+    that chart (``eda/outcome``). Only a read: it records nothing."""
+    workspace = await _data_workspace(db, principal, project_id, workspace_id, write=False)
+    await db.commit()
+    return ok(await _run(request, workspace, principal, service.outcome_shapes))
+
+
 # ---- a side branch: questions in plain words, answered by Data Formulator ---------------------
 
 
