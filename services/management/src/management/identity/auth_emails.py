@@ -10,7 +10,7 @@ from html import escape
 
 from management.infra.email_templates import PRODUCT, _Message, _render, local_time
 
-DO_NOT_SHARE = f"Do not share this code with anyone. The {PRODUCT} never asks for it."
+DO_NOT_SHARE = f"Do not share this code with anyone. {PRODUCT} never asks for it."
 DO_NOT_SHARE_ANY = DO_NOT_SHARE.replace("this code", "this code or link")
 
 
@@ -43,12 +43,12 @@ def sign_in_code(
         )
         reason = (
             f"You received this email because someone signed in as {email} asked to confirm a "
-            "sensitive action. If that was not you, sign out of every session and tell your "
-            "Project Manager."
+            "sensitive action. If that was not you, sign out of every session and tell "
+            "an administrator."
         )
     else:
         heading, label, subject = (
-            f"Sign in to the {PRODUCT}",
+            f"Sign in to {PRODUCT}",
             "Sign-in code",
             f"Your {PRODUCT} sign-in code",
         )
@@ -74,7 +74,7 @@ def sign_in_code(
             '<tr><td align="center" style="padding:8px 0 28px">'
             f'<a href="{href}" style="display:inline-block;background:#1f1f1f;color:#ffffff;'
             "text-decoration:none;font-weight:600;font-size:15px;padding:12px 28px;"
-            f'border-radius:8px">Sign in to the {PRODUCT}</a></td></tr>'
+            f'border-radius:8px">Sign in to {PRODUCT}</a></td></tr>'
             f'<tr><td align="center" style="{muted};padding-bottom:12px">'
             "Or enter this code</td></tr>"
         )
