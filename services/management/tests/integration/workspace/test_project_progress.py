@@ -253,6 +253,20 @@ async def test_the_inbox_lists_what_waits_for_each_member(harness: Harness):
         assert await waits(other) == [("design", "revise", "Hours"), *waiting]
         await _refresh(harness, design)
         assert await status() == "researching"
+
+        # locked, the plan waits for who sent it to hand it off, with the others of its Run
+        await _step(harness, design, drawn, "d", 3, "proposed", theirs)
+        await _step(harness, design, drawn, "d", 4, "committed", me)
+        assert await waits(client) == []
+        assert await waits(other) == [("design", "hand_on", "Hours"), *waiting]
+        second = {"data": {"title": "Sleep", "created_by": str(theirs)}}
+        await _step(harness, design, drawn, "e", 1, "draft", theirs, **second)
+        assert await waits(other) == [("design", "hand_on", "Hours"), *waiting]
+        await _step(harness, design, drawn, "e", 2, "proposed", theirs)
+        assert await waits(other) == waiting
+        await _step(harness, design, drawn, "e", 3, "committed", me)
+        assert [w[:2] for w in await waits(other)][:1] == [("design", "hand_on")]
+        assert len(await waits(other)) == len(waiting) + 1
         await _finish(harness, design, theirs, drawn)
         assert await waits(other) == waiting  # a finished Run takes no change
 

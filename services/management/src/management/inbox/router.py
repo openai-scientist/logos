@@ -16,7 +16,8 @@ router = APIRouter(prefix="/inbox/platform", tags=["inbox"])
     description=(
         "My open items: project invitations (`project_invitation`), Runs I started that wait for "
         "me (`stage_run`), and handoffs and designs I can approve, or have to accept or change "
-        "(`handoff`, `design`). `data.step` says what to do: continue, decide, accept or revise. "
+        "(`handoff`, `design`). `data.step` says what to do: continue, decide, accept, revise "
+        "or hand_on (a locked design to hand off). "
         "Newest first; `meta.pagination.total` is the count for a badge."
     ),
 )

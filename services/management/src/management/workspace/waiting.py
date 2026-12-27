@@ -1,6 +1,7 @@
 """What of the stages waits for one member, across their projects: the kinds the Platform's inbox
 lists besides invitations. A Run waits for whoever started it once nothing works in it; a handoff
-or a design waits for the managers who can approve it, then for whoever sent it."""
+or a design waits for the managers who can approve it, then for whoever sent it: to change what
+was returned, or to hand off what was locked."""
 
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -233,7 +234,11 @@ async def assignments(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
 
 async def designs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
     projects, me = await _projects(db, user_id), str(user_id)
-    rows = (await db.execute(pending.designs(list(projects), ["proposed", "rejected"]))).all()
+    rows = (
+        await db.execute(
+            pending.designs(list(projects), ["draft", "proposed", "rejected", "committed"])
+        )
+    ).all()
     named: dict[str, tuple[str | None, str | None]] = {}
     sent: dict[str, str | None] = {}
     for made in await db.execute(
@@ -255,11 +260,24 @@ async def designs(db: AsyncSession, user_id: UUID) -> list[InboxItem]:
         named.setdefault(made.object_id, (made.title, made.created_by))
         if made.status == "proposed":
             sent[made.object_id] = made.actor_user_id and str(made.actor_user_id)
+    # the designs of one Run are handed on together, once each one ever sent is locked; handing on
+    # finishes the Run, so what is locked in an open one still waits for whoever sent it
+    unlocked = {
+        row.run_id for row, _ in rows if row.status != "committed" and str(row.object_id) in sent
+    }
+    listed: set[str | None] = set()
     items = []
     for row, workspace in rows:
         mine, (title, author) = projects[row.study_id], named[str(row.object_id)]
         sender = sent.get(str(row.object_id))
-        if row.status == "proposed":
+        if row.status == "draft":
+            continue
+        if row.status == "committed":
+            if row.run_id in unlocked or row.run_id in listed or sender != me:
+                continue
+            listed.add(row.run_id)
+            step, summary = "hand_on", "Locked: hand it off to Execution"
+        elif row.status == "proposed":
             if not mine.approves([author, sender], me):
                 continue
             step, summary = "decide", "Waiting for your approval"
