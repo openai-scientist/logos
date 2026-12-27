@@ -221,26 +221,22 @@ async def suggestions(
     )
     prompts = []
     held = await service.holdings(db, project_id)
-    for version, dataset in versions:
+    names = await service.dataset_names(db, session) if len(versions) > 1 else []
+    for index, (version, _) in enumerate(versions):
         holding = held.get(str(version.id), service.Holding())
         columns = (
             []
             if holding.sealed
             else [name for name in (version.column_names or []) if name not in holding.outcomes]
         )
-        where = f" in {dataset.name}" if len(versions) + len(chosen) > 1 else ""
+        # The name the screen shows, and only when there is more than one table to tell apart.
+        where = f" in {names[index]}" if len(names) > 1 else ""
         prompts += suggested_questions.for_table(columns, where)
     for _, file in chosen:
         profile = await db.get(PaperProfile, file.id)
         topics = profile.profile.get("topics", []) if profile else []
-        if topics:
-            prompts.append(f"What does {file.original_filename} report about {topics[0]}?")
-            prompts.append(f"What methods does {file.original_filename} use?")
-            prompts.append(f"What limitations does {file.original_filename} describe?")
-        else:
-            prompts.append(f"What are the main findings of {file.original_filename}?")
-            prompts.append(f"What methods does {file.original_filename} use?")
-            prompts.append(f"What limitations does {file.original_filename} describe?")
+        name = file.original_filename if len(chosen) > 1 else None
+        prompts += suggested_questions.for_document(name, topics[0] if topics else None)
     return ok(prompts[:4])
 
 
@@ -524,7 +520,7 @@ async def ask_in_session(
                 for v, d in versions
             }.values()
         )
-        ask_progress.emit("retrieve", "Loaded authorized dataset tables", actual_sources)
+        ask_progress.emit("retrieve", "Opened the dataset", actual_sources)
         tables = await service.snapshot_tables(
             db, project_id, selected_versions, reads, session.dataset_resources
         )

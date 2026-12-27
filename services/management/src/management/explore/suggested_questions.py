@@ -53,3 +53,17 @@ def for_table(columns: Sequence[str], where: str = "") -> list[str]:
     rest = [c for c in useful if c not in {*dates, *groups, *measures}]
     asked += [f"How is {c} distributed{where}?" for c in rest[: MOST - len(asked)]]
     return asked[:MOST]
+
+
+def for_document(filename: str | None, topic: str | None) -> list[str]:
+    """Openings for a chosen document, named only when there is more than one to tell apart."""
+    name = f"“{filename.rsplit('.', 1)[0]}”" if filename else "this document"
+    if topic and topic[1:2].islower():
+        # A topic is a label; in a sentence only an acronym or a symbol keeps its capital.
+        topic = topic[0].lower() + topic[1:]
+    first = (
+        f"What does {name} report about {topic}?"
+        if topic
+        else f"What are the main findings of {name}?"
+    )
+    return [first, f"What methods does {name} use?", f"What limitations does {name} describe?"]

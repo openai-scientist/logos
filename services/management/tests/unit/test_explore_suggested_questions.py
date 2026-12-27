@@ -1,4 +1,4 @@
-from management.explore.suggested_questions import for_table
+from management.explore.suggested_questions import for_document, for_table
 
 ORDERS = [
     "order_id",
@@ -32,3 +32,18 @@ def test_plain_columns_are_still_asked_about_and_identifiers_alone_are_not():
         "How is mood distributed in Survey?",
     ]
     assert for_table(["order_id", "customer_id"]) == []
+
+
+def test_a_single_document_is_not_named_and_its_topic_reads_as_a_sentence():
+    assert for_document(None, "Sleep duration")[0] == (
+        "What does this document report about sleep duration?"
+    )
+    assert for_document(None, "RNA folding")[0].endswith("RNA folding?")
+
+
+def test_documents_are_told_apart_by_name_without_the_extension():
+    assert for_document("Sleep v1.2.pdf", None) == [
+        "What are the main findings of “Sleep v1.2”?",
+        "What methods does “Sleep v1.2” use?",
+        "What limitations does “Sleep v1.2” describe?",
+    ]

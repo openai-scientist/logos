@@ -230,6 +230,36 @@ class _SafeClient:
         return call
 
 
+def _box_spec(chart: dict[str, Any]) -> dict[str, Any]:
+    """The Vega-Lite picture of a box plot that is summed up already (see ``_box_summary``)."""
+    x = {"field": _field(chart["encodings"]["x"]), "type": "nominal"}
+    measure = chart["config"].get("measure") or "value"
+
+    def between(low: str, high: str) -> dict[str, Any]:
+        return {
+            "x": x,
+            "y": {"field": low, "type": "quantitative", "title": measure, "scale": {"zero": False}},
+            "y2": {"field": high},
+        }
+
+    median = {"field": "median", "type": "quantitative"}
+    return {
+        "encoding": {"x": x, "y": {"field": "median", "type": "quantitative"}},
+        "width": {"step": 60},
+        "layer": [
+            {"mark": "rule", "encoding": between("lowest", "highest")},
+            {
+                "mark": {"type": "bar", "size": 34, "color": "#9ecae9"},
+                "encoding": between("lower_quarter", "upper_quarter"),
+            },
+            {
+                "mark": {"type": "tick", "size": 34, "thickness": 3, "color": "black"},
+                "encoding": {"x": x, "y": median},
+            },
+        ],
+    }
+
+
 @app.post("/insight")
 def insight(req: InsightRequest) -> dict[str, Any]:
     """Render the supplied result and ask the image-capable model for an insight."""
@@ -239,7 +269,9 @@ def insight(req: InsightRequest) -> dict[str, Any]:
 
     try:
         spec = dict(req.chart)
-        if "chart_type" in spec:
+        if (spec.get("config") or {}).get("whiskers"):
+            spec = _box_spec(spec)
+        elif "chart_type" in spec:
             block, _ = _chart_result(
                 {"content": {"rows": req.rows}, "refined_goal": {"chart": spec}}, 1
             )
@@ -254,7 +286,7 @@ def insight(req: InsightRequest) -> dict[str, Any]:
         for value in encoding.values()
         if isinstance(value, dict) and isinstance(value.get("field"), str)
     ]
-    mark = spec.get("mark", "chart")
+    mark = spec.get("mark", "boxplot" if "layer" in spec else "chart")
     chart_type = str(mark.get("type", "chart") if isinstance(mark, dict) else mark)
     try:
         client = _SafeClient(Client("openai", req.model, req.lease, req.gateway_base))
@@ -282,7 +314,8 @@ DETAIL_SYSTEM = (
     "of strings. Method is a list of objects with title, detail, formula (string or null), "
     "and code_lines (two line numbers or null). Explain filters, grouping, aggregation and "
     "derived formulas from the code and concepts. Use only numbers present in result rows, "
-    "row_count or facts for claims about data; code line references and formulas may use code. "
+    "row_count, facts or the chart's config (its trends are fitted over every row) for claims "
+    "about data; code line references and formulas may use code. "
     "Do not infer causes; explicitly mark any hypothesis. Mention relevant limitations: "
     "rows read, missing or excluded rows when known, exploration-only data and hidden "
     "outcomes when the facts say so; do not treat correlation as causation. "
@@ -496,6 +529,31 @@ def _tidy(text: str, limit: int) -> str:
     return "\n".join(kept) if kept else (lines and next((x for x in lines if x), ""))[:limit]
 
 
+def _chart_facts(chart: Any) -> str:
+    """What the chart shows that its rows do not say, for the one who explains it."""
+    if not isinstance(chart, dict) or not isinstance(chart.get("config"), dict):
+        return ""
+    encodings, config = chart.get("encodings") or {}, chart["config"]
+    x, y = _field(encodings.get("x")), _field(encodings.get("y"))
+    facts = []
+    for trend in config.get("trends") or []:
+        of = f" for {trend['label']}" if trend.get("label") else ""
+        slope, share = trend.get("slope"), trend.get("explained")
+        change = f"{y} changes by {slope:.3g} for each 1 more of {x}" if slope is not None else ""
+        spread = f"it accounts for {share:.0%} of the spread of {y}" if share is not None else ""
+        said = "; ".join(part for part in (change, spread) if part)
+        facts.append(f"The chart draws a trend line{of} fitted over {trend['count']} rows: {said}.")
+    if config.get("averaged"):
+        facts.append("Each result row is the average of rows_averaged neighbouring table rows.")
+    if config.get("whiskers"):
+        facts.append(
+            f"Each result row sums up every {config.get('measure')} of one {x} for a box plot, "
+            f"whose whiskers go {config['whiskers']}. unusual_rows counts the "
+            f"{config.get('unusual_rows')}, a common rule of thumb."
+        )
+    return f"Chart: {' '.join(facts)}\n" if facts else ""
+
+
 def _explain_messages(
     question: str, refined: dict[str, Any], rows: list[dict]
 ) -> list[dict[str, str]] | None:
@@ -508,6 +566,7 @@ def _explain_messages(
         f"Question: {question}\n"
         f"Refined goal: {str(goal)[:500]}\n"
         f"Columns: {', '.join(str(c) for c in shown[0])}\n"
+        f"{_chart_facts(refined.get('chart'))}"
         f"Result rows (first {len(shown)} of {len(rows)} returned):\n"
         f"{json.dumps(shown, default=str, ensure_ascii=False)}"
     )
@@ -701,6 +760,234 @@ def _bin_histogram(frame: pd.DataFrame, chart: dict[str, Any]) -> dict[str, Any]
     }
 
 
+#: The most categories a box plot answer gets, and the most groups with a trend line each.
+BOXES = 24
+TREND_GROUPS = 8
+#: The category of a box plot that has none.
+ONE_BOX = "group"
+#: How many box heights beyond the box a value counts as unusual (Tukey's rule).
+OUTLIER_REACH = 1.5
+#: The points a scatter of the whole table is averaged down to, and the fewest rows behind each.
+AVERAGED_POINTS = 15
+AVERAGED_ROWS = 5
+#: The points a curved trend line is drawn with.
+TREND_POINTS = 21
+
+
+def _measured_axes(
+    frame: pd.DataFrame, encodings: dict[str, Any], *, category: bool
+) -> tuple[str, str] | None:
+    """The x and y of a chart whose y (and, without ``category``, x) is a numeric column; a chart
+    lying on its side is turned upright. None when the fields do not fit."""
+    x, y = _field(encodings.get("x")), _field(encodings.get("y"))
+    if x is None or y is None or x == y or not {x, y} <= set(frame.columns):
+        return None
+
+    def numeric(name: str) -> bool:
+        given = frame[name].dropna()
+        return not given.empty and bool(pd.to_numeric(given, errors="coerce").notna().all())
+
+    if category and numeric(x) and not numeric(y):
+        x, y = y, x
+    return (x, y) if numeric(y) and (category or numeric(x)) else None
+
+
+def _box_summary(frame: pd.DataFrame, chart: dict[str, Any]) -> dict[str, Any] | None:
+    """A box plot answer as five numbers per category over every row of ``frame``; None when the
+    chart is not a box plot it can draw. The rows of an answer are cut to MAX_ROWS, so a box drawn
+    from them would describe only the first of them."""
+    if not re.search(r"box ?plot|strip", str(chart.get("chart_type") or ""), re.IGNORECASE):
+        return None
+    encodings = chart.get("encodings") or {}
+    given = [name for name in (_field(encodings.get("x")), _field(encodings.get("y"))) if name]
+    if len(given) == 1:
+        # one column on its own is one box over the whole table
+        frame = frame.assign(**{ONE_BOX: "All rows"})
+        encodings = {"x": ONE_BOX, "y": given[0]}
+    axes = _measured_axes(frame, encodings, category=True)
+    if axes is None:
+        return None
+    x, y = axes
+    values = pd.DataFrame(
+        {
+            "name": frame[x].astype(object).where(frame[x].notna(), "(empty)").astype(str),
+            "value": pd.to_numeric(frame[y], errors="coerce"),
+        }
+    ).dropna()
+    groups = values.groupby("name", sort=True)["value"]
+    if not 0 < groups.ngroups <= BOXES:
+        return None
+    rows = []
+    for name, group in groups:
+        low, q1, middle, q3, high = (float(group.quantile(at)) for at in (0, 0.25, 0.5, 0.75, 1))
+        reach = OUTLIER_REACH * (q3 - q1)
+        rows.append(
+            {
+                x: name,
+                "lowest": round(low, 6),
+                "lower_quarter": round(q1, 6),
+                "median": round(middle, 6),
+                "upper_quarter": round(q3, 6),
+                "highest": round(high, 6),
+                "rows": len(group),
+                "unusual_rows": int((~group.between(q1 - reach, q3 + reach)).sum()),
+            }
+        )
+    encoded = {"x": x, "y": "median"}
+    return {
+        "rows": rows,
+        "chart": {
+            "chart_type": "Boxplot",
+            "encodings": encoded,
+            "config": {
+                "measure": y,
+                **({"title": f"Spread of {y}"} if x == ONE_BOX else {}),
+                "whiskers": "from the lowest to the highest value, no outliers left out",
+                "unusual_rows": f"values more than {OUTLIER_REACH} box heights outside the box",
+            },
+        },
+    }
+
+
+def _trend(x: np.ndarray, y: np.ndarray, config: dict[str, Any]) -> dict[str, Any] | None:
+    """The trend line through every point: its method, slope (a straight line only), the share of
+    y's spread it accounts for, and the points to draw it with. None when it cannot be fitted."""
+    method = str(config.get("regressionMethod") or "linear").lower()
+    if method in ("log", "pow") and (x <= 0).any():
+        return None
+    if method in ("exp", "pow") and (y <= 0).any():
+        return None
+    try:
+        order = {"quad": 2, "poly": min(6, max(1, int(config.get("polyOrder") or 3)))}.get(
+            method, 1
+        )
+    except (TypeError, ValueError):
+        order = 3
+    if len(x) < order + 2 or len(np.unique(x)) <= order:
+        return None
+    on_x = np.log if method in ("log", "pow") else (lambda v: v)
+    on_y = np.log if method in ("exp", "pow") else (lambda v: v)
+    back = np.exp if method in ("exp", "pow") else (lambda v: v)
+    fitted = np.polynomial.Polynomial.fit(on_x(x), on_y(y), order)
+
+    def at(v: np.ndarray) -> np.ndarray:
+        return back(fitted(on_x(v)))
+
+    straight = order == 1 and method not in ("log", "exp", "pow")
+    drawn = np.linspace(x.min(), x.max(), 2 if straight else TREND_POINTS)
+    heights = at(drawn)
+    spread = float(((y - y.mean()) ** 2).sum())
+    if not np.isfinite(heights).all():
+        return None
+    share = 1 - float(((y - at(x)) ** 2).sum()) / spread if spread > 0 else None
+    return {
+        "slope": float((heights[1] - heights[0]) / (drawn[1] - drawn[0])) if straight else None,
+        "explained": None if share is None else min(1.0, max(0.0, share)),
+        "count": len(x),
+        "line": [{"x": float(a), "y": float(b)} for a, b in zip(drawn, heights, strict=True)],
+    }
+
+
+def _point_summary(
+    frame: pd.DataFrame, chart: dict[str, Any], *, whole_table: bool
+) -> dict[str, Any] | None:
+    """What a scatter or regression answer says over every row of ``frame``. Its trend lines are
+    fitted here, because the rows shown are only the first MAX_ROWS. When the points are the
+    table's own rows (``whole_table``), which are never shown, each point becomes the average of
+    neighbouring rows instead. None when there is nothing to add."""
+    chart_type = str(chart.get("chart_type") or "")
+    trended = bool(re.search(r"regress", chart_type, re.IGNORECASE))
+    if not trended and not (whole_table and re.search(r"scatter", chart_type, re.IGNORECASE)):
+        return None
+    encodings, config = chart.get("encodings") or {}, dict(chart.get("config") or {})
+    axes = _measured_axes(frame, encodings, category=False)
+    if axes is None:
+        return None
+    x, y = axes
+    color = _field(encodings.get("color"))
+    if color not in frame.columns or color in axes or frame[color].nunique() > TREND_GROUPS:
+        color = None
+    points = pd.DataFrame(
+        {
+            "x": pd.to_numeric(frame[x], errors="coerce").astype(float),
+            "y": pd.to_numeric(frame[y], errors="coerce").astype(float),
+            "group": frame[color].astype(str) if color else "",
+        }
+    ).dropna()
+    if points.empty:
+        return None
+    groups = [(str(name), group) for name, group in points.groupby("group", sort=True)]
+    out: dict[str, Any] = {}
+    if trended:
+        fits = [
+            (name, _trend(group["x"].to_numpy(), group["y"].to_numpy(), config))
+            for name, group in groups
+        ]
+        config["trends"] = [{"label": name or None, **fit} for name, fit in fits if fit]
+    if whole_table:
+        rows = []
+        for name, group in groups:
+            parts = min(AVERAGED_POINTS, len(group) // AVERAGED_ROWS)
+            if parts < 2:
+                continue
+            part = pd.qcut(group["x"].rank(method="first"), parts, labels=False)
+            for _, near in group.groupby(part):
+                row: dict[str, Any] = {
+                    x: round(float(near["x"].mean()), 3),
+                    y: round(float(near["y"].mean()), 3),
+                    "rows_averaged": len(near),
+                }
+                rows.append({**row, color: name} if color else row)
+        if not rows:
+            return None
+        config["averaged"] = True
+        out["rows"] = rows
+    encoded = {"x": x, "y": y, **({"color": color} if color else {})}
+    out["chart"] = {"chart_type": chart_type, "encodings": encoded, "config": config}
+    return out
+
+
+def _over_every_row(
+    workspace: Any, content: dict[str, Any], chart: dict[str, Any], sources: list[pd.DataFrame]
+) -> dict[str, Any] | None:
+    """The chart of an answer counted, summed up or fitted over all its rows, when it needs them."""
+    if not re.search(
+        r"histogram|box ?plot|strip|regress|scatter",
+        str(chart.get("chart_type") or ""),
+        re.IGNORECASE,
+    ):
+        return None
+    table = (content.get("virtual") or {}).get("table_name")
+    if not table:
+        return None
+    frame = workspace.read_data_as_df(table)
+    whole = any(
+        _passes_through(source, len(frame), [str(c) for c in frame.columns]) for source in sources
+    )
+    try:
+        return (
+            _bin_histogram(frame, chart)
+            or _box_summary(frame, chart)
+            or _point_summary(frame, chart, whole_table=whole)
+        )
+    except (ValueError, TypeError, np.linalg.LinAlgError) as exc:
+        # the answer still stands without it, drawn from the rows it shows
+        log.warning("chart over every row failed: %s", type(exc).__name__)
+        return None
+
+
+def _put_summary(result: dict[str, Any], summed: dict[str, Any]) -> None:
+    """The answer with its rows and chart replaced by what they come to over every row."""
+    refined_goal = result.get("refined_goal") or {}
+    if "rows" in summed:
+        result["content"]["rows"] = summed["rows"]
+        result["content"]["virtual"]["row_count"] = len(summed["rows"])
+    refined_goal["chart"] = summed["chart"]
+    if "binned" in summed:
+        refined_goal["binned"] = summed["binned"]
+    result["refined_goal"] = refined_goal
+
+
 def _run_agent(req: ExploreRequest, root: str, on_text: Any = None) -> dict[str, Any]:
     from data_formulator.agents.agent_data_transform import DataTransformationAgent
     from data_formulator.agents.client_utils import Client
@@ -742,22 +1029,9 @@ def _run_agent(req: ExploreRequest, root: str, on_text: Any = None) -> dict[str,
                 refined_goal = result.get("refined_goal") or {}
                 chart = refined_goal.get("chart")
                 chart = chart if isinstance(chart, dict) else {}
-                binned = (
-                    _bin_histogram(
-                        workspace.read_data_as_df(result["content"]["virtual"]["table_name"]),
-                        chart,
-                    )
-                    if _is_histogram(chart)
-                    else None
-                )
-                if binned is not None:
-                    result["content"]["rows"] = binned["rows"]
-                    result["content"]["virtual"]["row_count"] = len(binned["rows"])
-                    refined_goal["chart"], refined_goal["binned"] = (
-                        binned["chart"],
-                        binned["binned"],
-                    )
-                    result["refined_goal"] = refined_goal
+                summed = _over_every_row(workspace, result["content"], chart, frames)
+                if summed is not None:
+                    _put_summary(result, summed)
                 got = result["content"]
                 got_rows = got["rows"][:MAX_ROWS]
                 got_columns = list(got_rows[0]) if got_rows else []
@@ -878,7 +1152,11 @@ class _UnsupportedChartType(ValueError):
     pass
 
 
-def _chart_result(result: dict[str, Any], number: int) -> tuple[dict, dict]:
+def _chart_result(
+    result: dict[str, Any], number: int, *, summed: bool = False
+) -> tuple[dict, dict]:
+    """One chart of a report. ``summed``: the chart was counted or fitted over every row already
+    and is passed on as it is named, for the page to draw."""
     from data_formulator.workflows.create_vl_plots import (
         assemble_vegailte_chart,
         coerce_field_type,
@@ -902,8 +1180,11 @@ def _chart_result(result: dict[str, Any], number: int) -> tuple[dict, dict]:
         for channel, field in encodings.items()
         if field and field in frame.columns
     }
-    spec = assemble_vegailte_chart(frame, chart_type, channels, config=chart.get("config"))
-    spec.pop("data", None)
+    if summed:
+        spec = chart
+    else:
+        spec = assemble_vegailte_chart(frame, chart_type, channels, config=chart.get("config"))
+        spec.pop("data", None)
     identifier = f"chart-{number}"
     title = (result.get("refined_goal") or {}).get("display_instruction") or identifier
     block = {
@@ -1001,8 +1282,9 @@ def _analyze(req: AnalyzeRequest, state: dict):
         root = tempfile.mkdtemp(prefix="explorer_report_")
         workspace = Workspace("local:explorer", root_dir=root)
         inputs = req.inputs()
-        for item in inputs:
-            workspace.write_parquet(_frame(item.table), item.name)
+        frames = [_frame(item.table) for item in inputs]
+        for item, frame in zip(inputs, frames, strict=True):
+            workspace.write_parquet(frame, item.name)
         tables = [{"name": item.name} for item in inputs]
         client = _SafeClient(
             Client("openai", req.model, req.lease, req.gateway_base),
@@ -1051,8 +1333,14 @@ def _analyze(req: AnalyzeRequest, state: dict):
                 last_error = False
                 stage = "chart"
                 result = event["content"]["result"]
+                named = (result.get("refined_goal") or {}).get("chart") or {}
+                summed = _over_every_row(workspace, result["content"], named, frames)
+                if summed is not None:
+                    _put_summary(result, summed)
                 try:
-                    block, descriptor = _chart_result(result, len(charts) + 1)
+                    block, descriptor = _chart_result(
+                        result, len(charts) + 1, summed=summed is not None
+                    )
                 except _UnsupportedChartType:
                     fallback_tables.append(_table_result(result, len(fallback_tables) + 1))
                     stage = "exploration"
