@@ -38,6 +38,10 @@ class Deviation(BaseModel):
     changes_test: bool
     by: str
     at: str
+    #: when the researcher last reworded it: the record keeps the earlier words, the package
+    #: reports these (I16: the why of a deviation named the platform's internals, and Methods
+    #: printed them)
+    revised_at: str | None = None
 
 
 class Label(BaseModel):

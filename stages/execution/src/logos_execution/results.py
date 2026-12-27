@@ -20,6 +20,7 @@ import json
 from typing import Any, Literal
 
 from logos_design import comparisons
+from logos_design.fill import CONSTANT
 from logos_design.model import Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -29,6 +30,9 @@ from logos_execution.plan import Part, pairs
 Kind = Literal["comparison", "estimate", "stability"]
 #: the arm of a guess: what average precision a model with no skill scores on the same rows
 GUESS = "guess"
+
+#: How a result says that a configuration stopped with an error and has no score.
+STOPPED = "stopped with an error."
 
 
 class _M(BaseModel):
@@ -62,6 +66,33 @@ class Arm(_M):
     by_fold: list[float] = Field(default=[], exclude_if=lambda v: not v)
 
 
+class Skill(_M):
+    """One model's primary metric read against the constant prediction scored on the same rows
+    (the mean of the outcome of the training rows, which reads no column): whether the model
+    predicts at all here. A difference between two models that do not is no finding."""
+
+    config: str
+    name: str
+    metric: str
+    #: the model's score and the constant prediction's, each the mean over the folds
+    value: float
+    floor: float
+    #: the model's score minus the constant's, turned so that above zero is better
+    gain: float
+    #: the 95% interval of the gain over the folds (the corrected resampled t that reads the
+    #: fold comparisons); none where the rows were scored once
+    low: float | None = None
+    high: float | None = None
+    #: in how many folds the model scored better than the constant, of how many
+    better: int
+    folds: int
+
+    @property
+    def shown(self) -> bool:
+        """Whether the model is shown to beat the constant prediction on these rows."""
+        return self.low > 0 if self.low is not None else self.gain > 0
+
+
 class Result(_M):
     """What one run of one design found: frozen once written."""
 
@@ -71,6 +102,13 @@ class Result(_M):
     question_type: str
     items: list[Item]
     arms: list[Arm] = []
+    #: the constant prediction the platform scores on every split beside the plan's models, by
+    #: metric, and each model's primary metric read against it
+    floor: list[Arm] = Field(default=[], exclude_if=lambda v: not v)
+    skill: list[Skill] = Field(default=[], exclude_if=lambda v: not v)
+    #: the hyperparameters each configuration's search chose, one per fit (each fold, or the one
+    #: fit scored on the sealed rows): what a reader needs to know of a tuned model
+    chosen: dict[str, list[dict[str, Any]]] = Field(default={}, exclude_if=lambda v: not v)
     #: what could not be computed, in words (never a row or a cell)
     not_computed: list[str] = []
     rows: int
@@ -131,6 +169,59 @@ def _arms(scores: dict[str, Any], metrics: list[str], names: dict[str, str]) -> 
                 config=GUESS, name="a guess (the share of positives)", metric="prevalence",
                 value=sum(shares) / len(shares), folds=len(shares),
                 by_fold=shares if len(shares) > 1 else [],
+            )
+        )  # fmt: skip
+    return out
+
+
+#: the constant prediction of every run (``floor.parquet``, written by the harness)
+FLOOR = "floor"
+FLOOR_NAME = "a constant prediction (the mean of the outcome of the training rows)"
+
+
+def _floor(scores: dict[str, Any], metrics: list[str]) -> list[Arm]:
+    """The constant prediction's score in each metric it has one in."""
+    out = []
+    for metric in metrics:
+        got = [float(f[metric]) for f in scores.get("floor") or [] if f.get(metric) is not None]
+        if got:
+            out.append(
+                Arm(
+                    config=FLOOR, name=FLOOR_NAME, metric=metric,
+                    value=sum(got) / len(got), folds=len(got),
+                    by_fold=got if len(got) > 1 else [],
+                )
+            )  # fmt: skip
+    return out
+
+
+def _skill(
+    protocol: Protocol, scores: dict[str, Any], names: dict[str, str], ratio: float
+) -> list[Skill]:
+    """Each model's primary metric against the constant prediction, fold by fold."""
+    metric = protocol.analysis.primary_metric
+    if not metric or not scores.get("floor"):
+        return []
+    sign = 1.0 if protocol.analysis.rule.higher_is_better else -1.0
+    folds = {**(scores.get("configs") or {}), FLOOR: scores["floor"]}
+    constant = [float(f[metric]) for f in folds[FLOOR] if f.get(metric) is not None]
+    out = []
+    for c in protocol.matrix:
+        if c.model in CONSTANT:
+            continue  # the plan's own constant baseline is the floor itself
+        mine = [float(f[metric]) for f in folds.get(c.id) or [] if f.get(metric) is not None]
+        gains = [sign * d for d in _differences(folds, c.id, FLOOR, metric)]
+        if not gains or not constant:
+            continue
+        low = high = None
+        if len(gains) > 1:
+            low, high = corrected_t(gains, ratio).interval()
+        out.append(
+            Skill(
+                config=c.id, name=names.get(c.id, c.id), metric=metric,
+                value=sum(mine) / len(mine), floor=sum(constant) / len(constant),
+                gain=sum(gains) / len(gains), low=low, high=high,
+                better=sum(1 for g in gains if g > 0), folds=len(gains),
             )
         )  # fmt: skip
     return out
@@ -230,7 +321,7 @@ def read(
             items.append(_comparison(c, r, metric, names, evidence, f"over {len(diffs)} folds"))
     failed = [c.get("id") for c in facts.get("configs") or [] if c.get("error")]
     for config in failed:
-        missing.append(f"{config} ({names.get(config, config)}) stopped with an error.")
+        missing.append(f"{config} ({names.get(config, config)}) {STOPPED}")
     return Result(
         design=design,
         member=member,
@@ -238,6 +329,13 @@ def read(
         question_type=qtype,
         items=items,
         arms=_arms(scores, [m for m in (metric, *protocol.analysis.secondary_metrics) if m], names),
+        floor=_floor(scores, [m for m in (metric, *protocol.analysis.secondary_metrics) if m]),
+        chosen={
+            str(c["id"]): list(c["chosen"]) for c in facts.get("configs") or [] if c.get("chosen")
+        },
+        skill=_skill(protocol, scores, names, _ratio(facts))
+        if comparisons.reads(qtype, sealed) in ("folds", "sealed")
+        else [],
         not_computed=missing,
         rows=int(facts.get("rows") or 0),
         environment=(scores.get("environment") or {}).get("id"),

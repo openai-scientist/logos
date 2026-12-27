@@ -256,6 +256,16 @@ def question_section(sources: Sources, r: Reader) -> dict[str, Any]:
             ],
         },
         "ethics": r.texts((doc.get("ethics") or {}).get("warnings")),
+        # the researcher's own answers to the question's ethics check, by its key
+        "ethics_answers": [
+            {
+                "key": str(i.get("key")),
+                "question": r.text(i.get("question")),
+                "answer": r.text(i.get("answer")),
+            }
+            for i in (doc.get("ethics") or {}).get("items") or []
+            if i.get("answered") and i.get("answer")
+        ],  # fmt: skip
         "limitations": r.texts(doc.get("limitations")),
         "ready_for_design": doc.get("ready_for_design"),
     }
@@ -276,7 +286,14 @@ def data_section(protocol: Protocol, sources: Sources, r: Reader) -> dict[str, A
         "readiness": d.readiness,
         "sealed": None if d.sealed is None else d.sealed.model_dump(mode="json"),
         "columns": [c.model_dump(mode="json") for c in d.columns],
-        "limitations": [{"kind": x.kind, "text": r.text(x.text)} for x in d.limitations],
+        "limitations": [
+            {
+                "kind": x.kind,
+                "text": r.text(x.text),
+                **({"columns": x.columns} if x.columns else {}),
+            }
+            for x in d.limitations
+        ],
     }
     handed = sources.data
     if handed is None:
@@ -539,6 +556,7 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "units": x.units,
                 "fragile": list(x.fragile),
                 "notes": list(x.notes),
+                "no_skill": x.no_skill,
                 "sensitivity": None
                 if x.sensitivity is None
                 else x.sensitivity.model_dump(mode="json", exclude={"note"}),
@@ -692,8 +710,13 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
         else:
             row |= {"not_carried_out": f.why}
         rows.append(row)
+    # a secondary analysis the researcher locked is no other way to run the main one: what it
+    # found is among the assistant's analyses (``explorations``), said planned
+    secondary = {f.id for f in p.forks if f.source == "researcher"}
     for a in work.analyses:
         if a["design"] == design and a.get("fork") and a.get("result"):
+            if a["fork"] in secondary:
+                continue
             for item in a["result"]["items"]:
                 rows.append(
                     {
@@ -910,7 +933,8 @@ def _characteristics(work: Work, design: str, p: Protocol) -> tuple[list, list]:
 def _main(work: Work, design: str, p: Protocol) -> tuple[list, list]:
     rows = []
     for part, run in _parts(work, design):
-        for a in run.result.arms:
+        # the constant prediction scored on the same rows stands beside the plan's models
+        for a in (*run.result.arms, *run.result.floor):
             rows.append(
                 {
                     "part": part,
@@ -1143,6 +1167,8 @@ def explorations(work: Work) -> dict[str, Any]:
                 "tables": (a.get("result") or {}).get("tables") or [],
                 "notes": (a.get("result") or {}).get("notes") or None,
                 "failure": a.get("failure"),
+                # found invalid after it ran: kept, and its results are not reported
+                "withdrawn": a.get("withdrawn"),
                 "same_on_a_rerun": a.get("reproduced"),
                 "level": "exploration",
             }
@@ -1160,6 +1186,25 @@ def explorations(work: Work) -> dict[str, Any]:
 
 
 # ---- what limits the study ----------------------------------------------------------------------
+
+
+def review_limits(work: Work) -> list[dict[str, Any]]:
+    """The reviewers' points that stand as limits: the last review's all, an earlier one's only
+    while nothing took it up, and none the researcher answered with why (the person decides
+    what the work claims; the point and the answer both stay in the review rounds)."""
+    out: list[dict[str, Any]] = []
+    rounds = review_rounds(work)
+    for i, x in enumerate(rounds):
+        out += [
+            {"source": "review", "on": pt["on"], "text": pt["text"]}
+            for pt in x["points"]
+            if not any(t["kind"] == "researcher" for t in pt["taken_up_by"])
+            and (i == len(rounds) - 1 or not pt["taken_up_by"])
+        ]
+    if rounds and rounds[-1]["state"] != "done":
+        last = rounds[-1]
+        out.append({"source": "review", "kind": last["state"], "text": last["reason"]})
+    return out
 
 
 def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]:
@@ -1192,6 +1237,11 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
                     "member": member,
                     "kind": "too_weak_for_its_margin",
                     "power_at_the_margin": dg.power_at_sesoi,
+                    **(
+                        {"power_at_the_margin_low": dg.power_at_sesoi_low}
+                        if dg.power_at_sesoi_low is not None
+                        else {}
+                    ),
                 }
             )
         size = p.sample_size
@@ -1215,17 +1265,7 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
         {"source": "request", "to": q.get("to"), "text": q.get("what"), "why": q.get("why")}
         for q in work.requests
     ]
-    rounds = review_rounds(work)
-    for i, x in enumerate(rounds):
-        # the last review's points all stand; an earlier one's only while nothing took it up
-        out += [
-            {"source": "review", "on": pt["on"], "text": pt["text"]}
-            for pt in x["points"]
-            if i == len(rounds) - 1 or not pt["taken_up_by"]
-        ]
-    if rounds and rounds[-1]["state"] != "done":
-        last = rounds[-1]
-        out.append({"source": "review", "kind": last["state"], "text": last["reason"]})
+    out += review_limits(work)
     doc = sources.question or {}
     out += [{"source": "question", "text": t} for t in r.texts(doc.get("limitations"))]
     return out

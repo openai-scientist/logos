@@ -72,7 +72,7 @@ def carried(protocol: Protocol) -> list[str]:
         ]
     d = protocol.diagnosis
     if d is not None and d.adequate is False:
-        power = "" if d.power_at_sesoi is None else f" (power at the margin {d.power_at_sesoi:.0%})"
+        power = f" (power at the margin {d.power_words})" if d.power_words else ""
         out.append(
             f"Before the run, the diagnosis found the design too weak for its margin{power}: "
             "a confirmation from it rests on few rows. That figure comes from the widest spread "
@@ -238,7 +238,6 @@ def render(
                 if p.ceiling.basis == "sealed_part"
                 else []
             ),
-            f"- Design: `{design}`",
             "",
         ]
     out += ["## 3. Results, read by the rules", ""]
@@ -482,16 +481,15 @@ def render(
     if deviations:
         out.append(
             _table(
-                ["Design", "What changed", "Why", "After a result", "Changes a test", "By", "When"],
+                ["Hypothesis", "What changed", "Why", "After a result", "Changes a test", "When"],
                 (
                     [
-                        d.design,
+                        member_of.get(d.design, d.design),
                         d.what,
                         d.why,
                         "yes" if d.after_results else "no",
                         "yes" if d.changes_test else "no",
-                        d.by,
-                        d.at,
+                        _when(d.at),
                     ]
                     for d in deviations
                 ),
@@ -565,3 +563,8 @@ def render(
         "",
     ]
     return "\n".join(out)
+
+
+def _when(at: str) -> str:
+    """A recorded time as a reader reads it: the date and the minute, in UTC."""
+    return at[:16].replace("T", " ") + " UTC" if len(at) >= 16 else at

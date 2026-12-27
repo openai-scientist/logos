@@ -626,7 +626,8 @@ class Exploration:
                 "no_correction",
                 "the run reports no p_value: the correction is computed from the p values of "
                 "the run, over every test counted since the seal. Print them as the last line, "
-                'in JSON: {"tests": [{"column": "...", "p_value": 0.01}, ...]}',
+                "in JSON, each test with the rows behind it, or its values are held back: "
+                '{"tests": [{"column": "...", "p_value": 0.01, "n": 500}, ...]}',
             )
         return self._append(_next(target, claim="corrected", correction=reported, _also=[run]))
 

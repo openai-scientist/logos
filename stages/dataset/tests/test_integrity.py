@@ -407,6 +407,27 @@ def test_not_knowing_about_one_column_lowers_only_that_column(tmp_path):
         cleaning.add_limitation("unanswered_question", "x", ["nope"])
 
 
+def test_a_decision_taken_knowingly_lowers_no_column(tmp_path):
+    """A finding kept as it is with its reason, and how a class outcome is scored, go with the
+    handoff as limitations but are not unknowns: the columns keep the handoff's level."""
+    from logos_dataset.cleaning import KEPT_AS_IS
+    from logos_dataset.decisions import CLASS_METRIC
+
+    _, cleaning = _checked(tmp_path, _table(), seal="tail_by_order:0.2")
+    for q in handoff.timing_questions(cleaning):
+        handoff.answer_timing(cleaning, q["column"], True, "known before", "ana")
+    head = _clean_verdict(cleaning)
+    cleaning.add_limitation(
+        KEPT_AS_IS, "mixed_types on income kept as it is: a known code", ["income"]
+    )
+    cleaning.add_limitation(CLASS_METRIC, "score y with balanced accuracy", ["y"])
+    after = handoff.readiness(cleaning, head)
+    assert after["level"] == "confirmation"
+    assert after["scoped"] == []
+    kinds = {x["kind"] for x in handoff.handoff(cleaning)["limitations"]}
+    assert {KEPT_AS_IS, CLASS_METRIC} <= kinds  # still handed on, for the next stage to read
+
+
 # ---- to_missing keeps what it empties -----------------------------------------------------------
 
 

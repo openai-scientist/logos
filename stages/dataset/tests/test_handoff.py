@@ -208,6 +208,8 @@ def test_a_step_on_an_assumption_carries_it_to_the_handoff_and_one_on_evidence_d
     assert handoff.schema_errors(document) == []
     limited = [x for x in document["limitations"] if x["kind"] == handoff.TREATED_ON_ASSUMPTION]
     assert [x["columns"] for x in limited] == [["pdays"]]
+    # said in words, never by the kind's code
+    assert limited[0]["text"].startswith("the cleaning step on pdays rests on an assumption")
     assert "looks like a code" in limited[0]["text"]
     # the same step on evidence carries no such limitation
     cleaning = Cleaning(record, version, steps=[])

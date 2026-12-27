@@ -144,11 +144,30 @@ def _own_methods_from(text: str, main: str) -> str:
         if isinstance(node, ast.FunctionDef) and node.name.startswith("make_")
     }
     target = ast.parse(text)
+    # what the declared methods need besides ``make_<id>``: the classes, helpers and constants
+    # of ``main`` the generated text does not define, kept in their order, before the methods
+    defined = {name for node in target.body for name in _names(node)}
+    needed = [
+        ast.get_source_segment(main, node)
+        for node in tree.body
+        if not isinstance(node, (ast.Import, ast.ImportFrom, ast.Expr))
+        and _names(node)
+        and not any(n.startswith("make_") or n in defined for n in _names(node))
+    ]
+    first = True
     for node in reversed(target.body):
         if isinstance(node, ast.FunctionDef) and node.name in found:
             old = ast.get_source_segment(text, node)
             if old and found[node.name]:
                 text = text.replace(old, found[node.name], 1)
+    for node in target.body:
+        if first and isinstance(node, ast.FunctionDef) and node.name in found and needed:
+            new = found[node.name] or ""
+            at = text.find(new)
+            if at >= 0:
+                block = "\n\n".join(n for n in needed if n) + "\n\n\n"
+                text = text[:at] + block + text[at:]
+            first = False
     imports = [
         ast.get_source_segment(main, n)
         for n in tree.body
@@ -167,6 +186,19 @@ def _own_methods_from(text: str, main: str) -> str:
         at = n.end_lineno or at
     lines = text.splitlines(keepends=True)
     return "".join([*lines[:at], *(i + "\n" for i in imports if i), *lines[at:]])
+
+
+def _names(node: Any) -> list[str]:
+    """The names a top-level statement defines: a function, a class, or plain assignments."""
+    import ast
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, ast.Assign):
+        return [t.id for t in node.targets if isinstance(t, ast.Name)]
+    if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+        return [node.target.id]
+    return []
 
 
 class ForkReading(_M):

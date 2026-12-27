@@ -6,6 +6,8 @@ requires-python = ">=3.12"
 dependencies = [
     "logos-data",
     "logos-design",
+    # the package draws each delivered figure beside its rows (layout.py)
+    "matplotlib>=3.9",
     "pydantic>=2.6",
     "scipy>=1.11",
 ]

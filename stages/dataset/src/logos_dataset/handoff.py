@@ -59,7 +59,7 @@ from logos_data.objects import (
 from logos_data.phase_plan import still_carried
 from logos_data.reads import current as newest
 from logos_data.reads import lineage
-from logos_dataset.cleaning import LATE_OUTCOME, Cleaning, CleaningError
+from logos_dataset.cleaning import KEPT_AS_IS, LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
 from logos_dataset.decisions import CLASS_METRIC, decisions, same_code
 from logos_dataset.dictionary import (
@@ -77,6 +77,11 @@ from logos_dataset.seal import UNITS_SPLIT, UNSEALED
 from logos_dataset.steps import apply_recipe
 from logos_dataset.suite import strengths
 
+#: Limitations that record a decision taken knowingly, not an unknown: they go with the handoff
+#: for the next stage to read, and lower no column (the readiness, above). A finding kept as it
+#: is with its reason, how a class outcome is scored, and the units a random seal split (a level
+#: condition of its own).
+DECIDED = frozenset({KEPT_AS_IS, CLASS_METRIC, UNITS_SPLIT})
 HANDOFF_VERSION = "1.3"  # 1.1: candidate_questions; 1.2: readiness.scoped; 1.3: limitations
 #: The images a mining run is recorded under: the data core's methods and the harness of the
 #: agent's own mining code, under the module names they had before and after the move to
@@ -747,7 +752,8 @@ def recipe_limitations(cleaning: Cleaning, version: CleanVersion) -> list[dict[s
         {
             "id": f"{TREATED_ON_ASSUMPTION}-{entry['step']}",
             "kind": TREATED_ON_ASSUMPTION,
-            "text": f"{entry['kind']} on {', '.join(entry['columns'])} rests on an assumption, "
+            # in words, never by the kind's code: a paper prints it ("code on moshoofd rests …")
+            "text": f"the cleaning step on {', '.join(entry['columns'])} rests on an assumption, "
             f"not on evidence: {steps[entry['step']].reason}",
             "columns": list(entry["columns"]),
         }
@@ -1048,8 +1054,9 @@ def readiness(cleaning: Cleaning, version: CleanVersion, purpose: str = PREDICT)
             "why": x.text,
         }
         for x in cleaning.limitations()
-        # how the outcome is scored is a choice of analysis, not a flaw of its values
-        if x.columns and x.kind not in (UNITS_SPLIT, CLASS_METRIC)
+        # how the outcome is scored, how units split and a value kept as it was are decisions
+        # recorded, not flaws of the values: they lower no column's level
+        if x.columns and x.kind not in DECIDED
     ] + [
         {
             "columns": x["columns"],

@@ -305,14 +305,15 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
     family_run, tmp_path
 ):
     """The recheck on unseen seeds runs through the same harness with seeds development never
-    used; the Bayesian correlated t is read from the main folds; no tuning is the main analysis
-    when nothing is tuned. Each is read by the locked rule, unadjusted, beside the main one."""
+    used; the Bayesian correlated t is read from the main folds; a plan that tunes nothing lists
+    no check without tuning, and an older plan that does is told it is the main analysis. Each is
+    read by the locked rule, unadjusted, beside the main one."""
     from logos_execution.forks import SEED_SHIFT, plan_of, read_forks, variants
 
     protocols, members = family_run
     p = protocols["D-H1"]
     kinds = {v.id: v.kind for v in variants(p)}
-    assert kinds["unseen_seeds_recheck"] == "run" and kinds["no_tuning"] == "same"
+    assert kinds["unseen_seeds_recheck"] == "run" and "no_tuning" not in kinds
     readings = read_family(members)
     main = {r.key.rsplit("/", 1)[1]: r.decision.conclusion for r in readings
             if r.design == "D-H1" and r.part == "sealed"}  # fmt: skip
@@ -352,7 +353,9 @@ def test_the_forks_a_design_locked_run_beside_it_and_say_whether_the_conclusion_
 
     with_bayes = p.model_copy(update={"forks": [*p.forks, Fork(
         id="bayesian_correlated_t", name="bayesian correlated t", change="Benavoli et al.",
-        why="Beside the main analysis.", source="standard")]})  # fmt: skip
+        why="Beside the main analysis.", source="standard"), Fork(
+        id="no_tuning", name="no tuning", change="Library defaults.",
+        why="Another way.", source="standard")]})  # fmt: skip
     bayes = read_forks(with_bayes, design="D-H1", member="H1", part="development",
                        main=dev.result, main_conclusions={}, runs={}, alpha=0.05)  # fmt: skip
     posterior = next(f for f in bayes if f.fork == "bayesian_correlated_t" and f.key)
