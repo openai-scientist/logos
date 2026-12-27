@@ -7370,6 +7370,24 @@
         "title": "Choice",
         "type": "object"
       },
+      "ChosenIn": {
+        "properties": {
+          "studies": {
+            "items": {
+              "$ref": "#/components/schemas/NamedStudy"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Studies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "studies"
+        ],
+        "title": "ChosenIn",
+        "type": "object"
+      },
       "Claim": {
         "properties": {
           "claim_id": {
@@ -10034,7 +10052,7 @@
                 "type": "null"
               }
             ],
-            "description": "Hash of the table; null for `raw`.",
+            "description": "Hash of the table; null for `original`.",
             "title": "Output Sha256"
           },
           "parent_version_id": {
@@ -10046,7 +10064,7 @@
                 "type": "null"
               }
             ],
-            "description": "The direct parent; null for `raw`.",
+            "description": "The direct parent; null for `original`.",
             "title": "Parent Version Id"
           },
           "quality_label": {
@@ -10801,6 +10819,18 @@
             "minLength": 1,
             "title": "Design",
             "type": "string"
+          },
+          "revises": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revises"
           },
           "what": {
             "maxLength": 2000,
@@ -12852,6 +12882,28 @@
           "state"
         ],
         "title": "Feature",
+        "type": "object"
+      },
+      "FeedbackIn": {
+        "properties": {
+          "section": {
+            "maxLength": 40,
+            "minLength": 3,
+            "title": "Section",
+            "type": "string"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 5,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "section",
+          "text"
+        ],
+        "title": "FeedbackIn",
         "type": "object"
       },
       "FindingAcross": {
@@ -16117,6 +16169,34 @@
         "title": "LedgerItem",
         "type": "object"
       },
+      "LeftOut": {
+        "properties": {
+          "object_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Object Id",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 400,
+            "minLength": 5,
+            "title": "Reason",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "object_id",
+          "version",
+          "reason"
+        ],
+        "title": "LeftOut",
+        "type": "object"
+      },
       "Levels": {
         "properties": {
           "paragraph": {
@@ -16312,6 +16392,11 @@
               }
             ],
             "title": "Note"
+          },
+          "start_assistant": {
+            "default": true,
+            "title": "Start Assistant",
+            "type": "boolean"
           }
         },
         "required": [
@@ -18013,6 +18098,34 @@
         "title": "NameSuggestion",
         "type": "object"
       },
+      "NamedStudy": {
+        "properties": {
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "object_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Object Id",
+            "type": "string"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "object_id",
+          "version",
+          "name"
+        ],
+        "title": "NamedStudy",
+        "type": "object"
+      },
       "NegativeControl": {
         "properties": {
           "k": {
@@ -18312,7 +18425,8 @@
               "dataset_rejected",
               "link_requested",
               "link_decided",
-              "link_answered"
+              "link_answered",
+              "workspace_assigned"
             ],
             "title": "Kind",
             "type": "string"
@@ -18715,6 +18829,41 @@
           "outcome"
         ],
         "title": "OutcomeDeclaration",
+        "type": "object"
+      },
+      "OutlineIn": {
+        "properties": {
+          "sections": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Sections",
+            "type": "object"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "warrants": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Warrants",
+            "type": "object"
+          }
+        },
+        "title": "OutlineIn",
         "type": "object"
       },
       "PIAction": {
@@ -22018,7 +22167,7 @@
                 "type": "null"
               }
             ],
-            "description": "In the researcher's own words: what this version did and what limits it still has. Required when the Workspace works in guided mode.",
+            "description": "In the researcher's own words: what this version did and what limits it still has. Optional.",
             "title": "Restatement"
           }
         },
@@ -24114,8 +24263,8 @@
             "anyOf": [
               {
                 "enum": [
-                  "confirmatory",
-                  "exploratory"
+                  "exploratory",
+                  "confirmatory"
                 ],
                 "type": "string"
               },
@@ -28412,6 +28561,53 @@
         "title": "StoryTableView",
         "type": "object"
       },
+      "StudiesIn": {
+        "properties": {
+          "left_out": {
+            "items": {
+              "$ref": "#/components/schemas/LeftOut"
+            },
+            "maxItems": 20,
+            "title": "Left Out",
+            "type": "array"
+          },
+          "purpose": {
+            "maxLength": 500,
+            "minLength": 10,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 600,
+            "minLength": 10,
+            "title": "Question",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 600,
+            "minLength": 10,
+            "title": "Reason",
+            "type": "string"
+          },
+          "studies": {
+            "items": {
+              "$ref": "#/components/schemas/NamedStudy"
+            },
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Studies",
+            "type": "array"
+          }
+        },
+        "required": [
+          "studies",
+          "question",
+          "purpose",
+          "reason"
+        ],
+        "title": "StudiesIn",
+        "type": "object"
+      },
       "StudyRead": {
         "description": "A study the researcher read themselves: its full text checks the quote and is not kept.",
         "properties": {
@@ -31069,24 +31265,6 @@
         "title": "Window",
         "type": "object"
       },
-      "WithdrawIn": {
-        "properties": {
-          "reason": {
-            "anyOf": [
-              {
-                "maxLength": 2000,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Reason"
-          }
-        },
-        "title": "WithdrawIn",
-        "type": "object"
-      },
       "Withdrawal": {
         "properties": {
           "reason": {
@@ -31102,6 +31280,40 @@
         "title": "Withdrawal",
         "type": "object"
       },
+      "WorkspaceAssign": {
+        "properties": {
+          "assignee_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The member, or null to take it back",
+            "title": "Assignee User Id"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Due"
+          }
+        },
+        "required": [
+          "assignee_user_id"
+        ],
+        "title": "WorkspaceAssign",
+        "type": "object"
+      },
       "WorkspaceCreate": {
         "properties": {
           "kind": {
@@ -31110,7 +31322,8 @@
               "question",
               "design",
               "execution",
-              "explore"
+              "explore",
+              "writing"
             ],
             "title": "Kind",
             "type": "string"
@@ -31131,6 +31344,32 @@
       },
       "WorkspaceItem": {
         "properties": {
+          "assignee_user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The member the Project Manager gave this Workspace to",
+            "title": "Assignee User Id"
+          },
+          "due": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the member's work is due",
+            "title": "Due"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -31354,6 +31593,24 @@
           "since"
         ],
         "title": "InboxItem",
+        "type": "object"
+      },
+      "management__authority__router__WithdrawIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "WithdrawIn",
         "type": "object"
       },
       "management__core__responses__ApiResponse_list_InboxItem____1": {
@@ -31732,6 +31989,21 @@
           "reason"
         ],
         "title": "RowFilter",
+        "type": "object"
+      },
+      "management__workspace__execution__routes__WithdrawIn": {
+        "properties": {
+          "reason": {
+            "maxLength": 2000,
+            "minLength": 20,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "WithdrawIn",
         "type": "object"
       },
       "management__workspace__router__Decision": {
@@ -37514,7 +37786,8 @@
                     "dataset_rejected",
                     "link_requested",
                     "link_decided",
-                    "link_answered"
+                    "link_answered",
+                    "workspace_assigned"
                   ],
                   "type": "string"
                 },
@@ -38818,7 +39091,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/WithdrawIn"
+                "$ref": "#/components/schemas/management__authority__router__WithdrawIn"
               }
             }
           },
@@ -54831,6 +55104,70 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/assignee": {
+      "put": {
+        "description": "The Project Manager gives the Workspace, and the dataset it studies, to the member who runs it. A new assignment replaces the last one. The member is told.",
+        "operationId": "assign_workspace_api_v1_projects__project_id__workspaces__workspace_id__assignee_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceAssign"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_WorkspaceItem_"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Give a Workspace to a member",
+        "tags": [
+          "workspaces"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/configuration": {
       "get": {
         "operationId": "read_workspace_api_v1_projects__project_id__workspaces__workspace_id__configuration_get",
@@ -57512,7 +57849,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/revisions/{number}/publish": {
       "post": {
-        "description": "In guided mode the researcher first says in their own words what this version did and\nwhat limits it still has (`restatement`, 422 `RESTATEMENT_REQUIRED` without it; optional in\nthe other modes, never graded); it goes into the Study Record for the instructor.\nThe Platform reads the parent again, applies the recipe in a new process and lists the\nintegrity errors: any of them refuses the publication (409). Without one: a `published`\nversion with its direct parent, recipe, `output_sha256`, frozen table and quality label; the\nolder published versions of the same line become `superseded` and the Workspaces on them are\ntold their input is stale. Every publication belongs to a Run: with none open, one is opened\nfor it alone and completed with it, so what it published can be linked at once.",
+        "description": "The researcher may say in their own words what this version did and what limits it still\nhas (`restatement`, optional, never graded); it goes into the Study Record.\nThe Platform reads the parent again, applies the recipe in a new process and lists the\nintegrity errors: any of them refuses the publication (409). Without one: a `published`\nversion with its direct parent, recipe, `output_sha256`, frozen table and quality label; the\nolder published versions of the same line become `superseded` and the Workspaces on them are\ntold their input is stale. Every publication belongs to a Run: with none open, one is opened\nfor it alone and completed with it, so what it published can be linked at once.",
         "operationId": "publish_revision_api_v1_projects__project_id__workspaces__workspace_id__data_revisions__number__publish_post",
         "parameters": [
           {
@@ -61142,6 +61479,80 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/withdraw": {
+      "post": {
+        "description": "The Project Manager withdraws the lock of a design never handed on to Execution, with a\nreason: its locked version is superseded and holds the sealed rows no longer (BR-ED-13), as\nnothing ran on them. A design handed on keeps its lock (409 ``HANDED_ON``). I16: a design\nlocked alone at confirmation kept the family of its own hypotheses off the seal, and could\nbe neither returned nor locked again.",
+        "operationId": "withdraw_lock_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "design_id",
+            "required": true,
+            "schema": {
+              "title": "Design Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReturnBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Withdraw Lock",
+        "tags": [
+          "workspaces",
+          "workspace design"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/families/{family_key}/hand-on": {
       "post": {
         "description": "Hand a family of locked designs on to Execution (``hand_on``): one object, every member's\nlocked Protocol and run function, the one data version they read. ``family_key``: the\nfamily's key, or the id of a design made alone. The link to Execution then goes through the\nProject Manager like every link, from the Run that made it.",
@@ -61920,6 +62331,80 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/analyses/{analysis}/withdraw": {
+      "post": {
+        "description": "Withdraw an analysis found invalid after it ran, with why: it stays in the record and the\npackage, and its results are not reported. Again on a withdrawn analysis, reword its why.",
+        "operationId": "withdraw_analysis_api_v1_projects__project_id__workspaces__workspace_id__execution_analyses__analysis__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "analysis",
+            "required": true,
+            "schema": {
+              "title": "Analysis",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/management__workspace__execution__routes__WithdrawIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Withdraw Analysis",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/conclusions": {
       "post": {
         "description": "The researcher's own conclusion for one hypothesis, after the reading.",
@@ -61987,7 +62472,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/deviations": {
       "post": {
-        "description": "Record a change from a locked Protocol: what, why, and whether it changes a test. Whether\na result had been seen is read from the record, not asked.",
+        "description": "Record a change from a locked Protocol: what, why, and whether it changes a test. Whether\na result had been seen is read from the record, not asked. With ``revises``, reword an\nearlier one: the record keeps its first words and when it was declared.",
         "operationId": "add_deviation_api_v1_projects__project_id__workspaces__workspace_id__execution_deviations_post",
         "parameters": [
           {
@@ -62222,6 +62707,80 @@
         ]
       }
     },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/points/{point}/answer": {
+      "post": {
+        "description": "Answer a reviewer's point with why: it stays in the record and the package beside the\nanswer, and no longer stands among the open limits.",
+        "operationId": "answer_point_api_v1_projects__project_id__workspaces__workspace_id__execution_points__point__answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "point",
+            "required": true,
+            "schema": {
+              "title": "Point",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/management__workspace__execution__routes__WithdrawIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Answer Point",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/read": {
       "post": {
         "description": "Read the family together once every result is in: frozen.",
@@ -62271,6 +62830,80 @@
           }
         },
         "summary": "Read Results",
+        "tags": [
+          "workspaces",
+          "workspace execution"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/execution/requests/{request}/withdraw": {
+      "post": {
+        "description": "Close a request to an earlier Workspace whose concern is settled, with why: it stays in\nthe record, and the package no longer lists it among the open limits.",
+        "operationId": "withdraw_request_api_v1_projects__project_id__workspaces__workspace_id__execution_requests__request__withdraw_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "request",
+            "required": true,
+            "schema": {
+              "title": "Request",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/management__workspace__execution__routes__WithdrawIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Withdraw Request",
         "tags": [
           "workspaces",
           "workspace execution"
@@ -66032,6 +66665,1560 @@
         "summary": "Upgrade Skill",
         "tags": [
           "workspaces"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing": {
+      "get": {
+        "operationId": "read_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Read Writing",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/feedback": {
+      "post": {
+        "description": "Revise one section on the researcher's words, then humanize and check it again.",
+        "operationId": "give_feedback_api_v1_projects__project_id__workspaces__workspace_id__writing_feedback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FeedbackIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Give Feedback",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/manuscript": {
+      "post": {
+        "description": "Write the paper with the writing engine: the pinned research package is turned into the\nengine's three inputs (``bridge``) and a manuscript run starts on them. With ``body``, the\npaper is written from the approved studies it names (``writing_studies``).",
+        "operationId": "start_manuscript_api_v1_projects__project_id__workspaces__workspace_id__writing_manuscript_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StudiesIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Start Manuscript",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/outline": {
+      "post": {
+        "description": "Accept the outline, with the researcher's edits; the paper is then written.",
+        "operationId": "accept_outline_api_v1_projects__project_id__workspaces__workspace_id__writing_outline_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OutlineIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Accept Outline",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/paper.{fmt}": {
+      "get": {
+        "operationId": "paper_file_api_v1_projects__project_id__workspaces__workspace_id__writing_paper__fmt__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "fmt",
+            "required": true,
+            "schema": {
+              "title": "Fmt",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Paper File",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run": {
+      "get": {
+        "operationId": "get_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_run_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The writing of the Workspace, as a run item",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/artifacts": {
+      "get": {
+        "operationId": "list_writing_files_api_v1_projects__project_id__workspaces__workspace_id__writing_run_artifacts_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage_run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stage Run Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "schema",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Schema"
+            }
+          },
+          {
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The files the writing published",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/artifacts/bundle": {
+      "get": {
+        "description": "What the studio reads when it opens a writing, at once: the newest version of each text\nfile (every version of the names in ``every``, which each hold one part of the paper), with\nits content. Opening a writing that has run for an hour then reads one answer, not a hundred\ndownloads, and draws where the writing is instead of replaying it.",
+        "operationId": "writing_files_bundle_api_v1_projects__project_id__workspaces__workspace_id__writing_run_artifacts_bundle_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "File names, comma-separated, of which every version is sent",
+            "in": "query",
+            "name": "every",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "File names, comma-separated, of which every version is sent",
+              "title": "Every",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The text files of the writing, in one answer",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/artifacts/{artifact_id}/download": {
+      "get": {
+        "operationId": "download_writing_file_api_v1_projects__project_id__workspaces__workspace_id__writing_run_artifacts__artifact_id__download_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "original",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Original",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "One file the writing published",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/events": {
+      "get": {
+        "operationId": "list_writing_events_api_v1_projects__project_id__workspaces__workspace_id__writing_run_events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage_run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stage Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The writing's events, by page",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/events/stream": {
+      "get": {
+        "operationId": "stream_writing_events_api_v1_projects__project_id__workspaces__workspace_id__writing_run_events_stream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stage_run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Stage Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The writing's events, live",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/pause": {
+      "post": {
+        "operationId": "pause_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_run_pause_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Pause the writing",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/pi/consultations": {
+      "get": {
+        "operationId": "writing_consultations_api_v1_projects__project_id__workspaces__workspace_id__writing_run_pi_consultations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The PI's consultations during the writing",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/resume": {
+      "post": {
+        "operationId": "resume_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_run_resume_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Resume the writing",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/stages": {
+      "get": {
+        "operationId": "list_writing_stages_api_v1_projects__project_id__workspaces__workspace_id__writing_run_stages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "iteration",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Iteration"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The steps of the writing, as stage runs",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/stages/{stage_run_id}/accept": {
+      "post": {
+        "description": "The researcher takes the paper the writing finished: the writing ends, and the Workspace\nmay start another on a newer package (a finished writing left unaccepted kept the project's\nrun open, so no other could start).",
+        "operationId": "accept_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_run_stages__stage_run_id__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stage_run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Stage Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Accept the finished paper",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/stages/{stage_run_id}/gates/{gate_id}": {
+      "post": {
+        "operationId": "answer_writing_question_api_v1_projects__project_id__workspaces__workspace_id__writing_run_stages__stage_run_id__gates__gate_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "stage_run_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Stage Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "gate_id",
+            "required": true,
+            "schema": {
+              "title": "Gate Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GateAnswerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Answer the question the writing asks",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/stop": {
+      "post": {
+        "operationId": "stop_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_run_stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/StopIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Stop the writing",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/sync": {
+      "post": {
+        "operationId": "sync_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_run_sync_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Ask the writing engine for the writing's current state",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/run/writing-frame": {
+      "get": {
+        "operationId": "get_writing_journal_api_v1_projects__project_id__workspaces__workspace_id__writing_run_writing_frame_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "The journal the paper is written for",
+        "tags": [
+          "workspace writing"
+        ]
+      },
+      "put": {
+        "operationId": "put_writing_journal_api_v1_projects__project_id__workspaces__workspace_id__writing_run_writing_frame_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FrameIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Choose the journal the paper is written for",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/start": {
+      "post": {
+        "description": "Read the pinned package and plan the paper; the outline then waits for the researcher.",
+        "operationId": "start_writing_api_v1_projects__project_id__workspaces__workspace_id__writing_start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Start Writing",
+        "tags": [
+          "workspaces",
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/studies": {
+      "get": {
+        "description": "The approved studies a paper of this Workspace may be written from.",
+        "operationId": "list_studies_api_v1_projects__project_id__workspaces__workspace_id__writing_studies_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_list_dict_str__Any___"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "List Studies",
+        "tags": [
+          "workspace writing"
+        ]
+      }
+    },
+    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/writing/studies/check": {
+      "post": {
+        "description": "Whether the studies chosen make one paper, what they share, and which approved study of\nthe same comparison is not among them. Nothing is started.",
+        "operationId": "check_studies_api_v1_projects__project_id__workspaces__workspace_id__writing_studies_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "workspace_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Workspace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChosenIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request validation failed"
+          }
+        },
+        "summary": "Check Studies",
+        "tags": [
+          "workspace writing"
         ]
       }
     },

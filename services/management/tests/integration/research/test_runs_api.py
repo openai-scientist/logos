@@ -218,3 +218,46 @@ async def test_a_project_manager_can_abandon_a_run_that_cannot_finish(harness: H
         assert audit.json()["meta"]["pagination"]["total"] == 1
         next_run = await start_run(manager_client, manager, project["id"], version["id"])
         assert next_run.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_a_writing_workspace_run_is_not_listed_with_the_research_runs(
+    harness: Harness,
+) -> None:
+    """A manuscript run a Writing workspace started is shown by the workspace, not by this list;
+    it stays readable by its id."""
+    from management.research.models import WORKSPACE_PACKAGE_ORIGIN
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        runs = f"{PROJECTS}/{project['id']}/runs"
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        assert [r["id"] for r in (await client.get(runs)).json()["data"]] == [run["id"]]
+
+        await seed_artifact(harness, run["id"], metadata={"origin": WORKSPACE_PACKAGE_ORIGIN})
+        assert (await client.get(runs)).json()["data"] == []
+        assert (await client.get(f"{runs}/{run['id']}")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_a_writing_workspace_runs_notices_open_the_workspace(harness: Harness) -> None:
+    """A notice of a run a Writing Workspace started names that Workspace, so it opens there."""
+    from uuid import UUID, uuid4
+
+    from management.notifications.service import _writing_workspace
+    from management.research.models import WORKSPACE_PACKAGE_ORIGIN
+
+    async with harness.client() as client:
+        session = await login(harness, client, uid="owner", email="owner@example.com")
+        project, version = await ready_project(client, session)
+        run = (await start_run(client, session, project["id"], version["id"])).json()["data"]
+        async with harness.factory() as db:
+            assert await _writing_workspace(db, UUID(run["id"])) is None
+        workspace = uuid4()
+        await seed_artifact(
+            harness, run["id"],
+            metadata={"origin": WORKSPACE_PACKAGE_ORIGIN, "workspace_id": str(workspace)},
+        )  # fmt: skip
+        async with harness.factory() as db:
+            assert await _writing_workspace(db, UUID(run["id"])) == workspace

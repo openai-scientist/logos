@@ -76,6 +76,9 @@ async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) ->
         "primary": True if me is None else me.primary,
         "level": protocol.level,
         "lock_hash": stored["lock_hash"],
+        # when it was approved and locked, and whether by a second person (four eyes)
+        "locked_at": committed.get("created_at"),
+        "self_approved": bool(committed.get("self_approved")),
         "protocol": stored["protocol"],
         "run_source": code,
         "run_sha256": sha256(code),

@@ -80,6 +80,8 @@ SUGGESTIBLE = (
     # why values are missing, and subgroups declared before any result
     "missing_mechanism",
     "subgroups",
+    # secondary analyses locked with the plan: reported whatever they show, deciding nothing
+    "planned_analyses",
 )
 
 
@@ -262,7 +264,11 @@ def design_toolkit(context) -> list[ToolSpec]:
         that number is the researcher's alone. When the question compares what columns add (a
         reduced model against one that reads more), propose ``feature_sets``: a list of
         ``{"id", "label", "columns"}``, smallest first, each holding the one before; one model
-        reads each set and the smallest is compared with the constant baseline."""
+        reads each set and the smallest is compared with the constant baseline. When the
+        researcher wants a secondary analysis fixed before the results (a mechanism's share, a
+        calibration, the comparison on other rows), propose ``planned_analyses``: a list of
+        ``{"id", "name", "what", "why"}`` holding every one of them; each is carried out in
+        Execution, reported whatever it shows, and decides no hypothesis."""
         if field not in SUGGESTIBLE:
             raise Refused("propose one of: " + ", ".join(SUGGESTIBLE))
         try:

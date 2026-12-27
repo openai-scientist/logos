@@ -52,6 +52,8 @@ KIND_GROUP = {
     "link_requested": "review",
     "link_decided": "review",
     "link_answered": "review",
+    # a Workspace, with the dataset it studies, given to the member who runs it
+    "workspace_assigned": "members",
 }
 # Notices about the member's own access. They always arrive.
 MANDATORY_KINDS = frozenset({"project_invited", "removed_from_project", "release_shared"})

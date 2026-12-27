@@ -29,6 +29,7 @@ import logging
 from dataclasses import dataclass
 from uuid import UUID
 
+from logos_execution.family import no_skill
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -81,6 +82,32 @@ REVIEWED = (
 )
 
 
+NO_SKILL = (
+    "\n\nFirst of all: for {where}, neither model of a comparison is shown to beat a constant "
+    "prediction on these rows (the notes of the results give the numbers). Until that is "
+    "explained, the difference between the models answers nothing. Find the cause as the skill "
+    "beyond-the-locked-result says under 'When no model beats a constant prediction', then tell "
+    "the researcher plainly that the models do not predict here, what the cause is, and that "
+    "the choice is theirs: take the design back to Experimental Design, record a deviation, or "
+    "go on and report that the question could not be answered on these rows."
+)
+
+
+def _flat(state: service.State) -> str:
+    """The addition to a moment when models that do not predict were compared, or nothing."""
+    f = state.family
+    assert f is not None
+    where = [
+        f"{f.member(design)['member']} on the {part} rows"
+        for (design, part), done in sorted(state.done.items())
+        # only a result scored beside the constant prediction can say so
+        if (done.get("result") or {}).get("skill")
+        and (result := state.result(design, part)) is not None
+        and no_skill(result)
+    ]
+    return NO_SKILL.format(where=", ".join(where)) if where else ""
+
+
 def _results(state: service.State, part: str) -> bool:
     f = state.family
     assert f is not None
@@ -117,7 +144,7 @@ def due(state: service.State) -> Moment | None:
     first = next((r for r in state.reviews if r["stage"] == "drafts" and r.get("points")), None)
     if state.reading is not None:
         on = str(state.reading["seq"])
-        found = Moment("read", on, READ)
+        found = Moment("read", on, READ + _flat(state))
         if first is not None and not state.conclusions:
             points = "\n".join(f"- {p['id']}, on {p['on']}: {p['text']}" for p in first["points"])
             found = Moment("reviewed", on, REVIEWED + points)
@@ -130,7 +157,7 @@ def due(state: service.State) -> Moment | None:
             "to do (a deviation, or a request to the Workspace that can change it).",
         )  # fmt: skip
     elif f.confirms and state.seal is None and _results(state, "development"):
-        found = Moment("developed", f.object_id + f":{f.version}", DEVELOPED)
+        found = Moment("developed", f.object_id + f":{f.version}", DEVELOPED + _flat(state))
     if found is None or any(a["moment"] == found.key and a["on"] == found.on for a in state.asked):
         return None
     return found

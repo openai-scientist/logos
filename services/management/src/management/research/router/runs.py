@@ -14,7 +14,7 @@ from logos_contract import (
     ResearchCase,
 )
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.run_scope import assigned_runs
@@ -51,7 +51,9 @@ from management.research.healing import recoveries_for, recovery_for
 from management.research.models import (
     ACTIVE_RUN_STATUSES,
     FINISHED_RUN_STATUSES,
+    WORKSPACE_PACKAGE_ORIGIN,
     ResearchRun,
+    RunArtifact,
     RunEvent,
     RunGate,
     StageRun,
@@ -135,6 +137,14 @@ class BudgetIn(BaseModel):
     token_budget: int = Field(gt=0, description="The run's new total token budget.")
 
 
+def _workspace_writing():
+    """A manuscript run a Writing workspace started: the workspace shows it, not this list."""
+    return exists().where(
+        RunArtifact.run_id == ResearchRun.id,
+        RunArtifact.artifact_metadata["origin"].as_string() == WORKSPACE_PACKAGE_ORIGIN,
+    )
+
+
 @router.get(
     "",
     response_model=ApiResponse[list[RunItem]],
@@ -150,7 +160,7 @@ async def list_runs(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[RunItem]]:
     _, membership = await require_project_access(db, principal, project_id)
-    filters = [ResearchRun.project_id == project_id]
+    filters = [ResearchRun.project_id == project_id, ~_workspace_writing()]
     if membership.role_code == ProjectRole.REVIEWER:  # a Reviewer sees only assigned runs
         filters.append(ResearchRun.id.in_(assigned_runs(principal.user.id)))
     if status is not None:

@@ -64,3 +64,32 @@ def test_the_drafts_and_the_conclusions_are_reviewed_once_each():
     assert review_due(read)
     read.reviews.append({"stage": "conclusions", "seq": 20, "points": [point]})
     assert not review_due(read) and due(read) is None  # the words are the researcher's to change
+
+
+def test_models_that_do_not_beat_a_constant_are_the_first_thing_the_assistant_is_told():
+    """I08: both models ranked at chance on the development rows, and the assistant went on to
+    read the difference between them."""
+
+    def skill(config: str, low: float) -> dict:
+        return {"config": config, "name": config, "metric": "roc_auc", "value": 0.51,
+                "floor": 0.5, "gain": 0.01, "low": low, "high": 0.2, "better": 3,
+                "folds": 5}  # fmt: skip
+
+    def result(low: float) -> dict:
+        evidence = {"method": "corrected_resampled_t", "estimate": 0.0, "se": 0.01, "df": 4,
+                    "n": 5, "values": [0.0] * 5}  # fmt: skip
+        return {
+            "design": "d", "member": "H1", "part": "development", "question_type": "predict",
+            "items": [{"key": "C2-C1", "kind": "comparison", "metric": "roc_auc",
+                       "compared": "C2", "reference": "C1", "label": "x", "evidence": evidence}],
+            "skill": [skill("C1", low), skill("C2", low)], "rows": 100,
+        }  # fmt: skip
+
+    def state(low: float) -> State:
+        made = _state(done={("d", "development"): {"result": result(low), "job_id": "1"}})
+        made.family.member = lambda d: {"member": "H1"}
+        return made
+
+    told = due(state(-0.05)).text
+    assert "H1 on the development rows" in told and "do not predict here" in told
+    assert "First of all" not in due(state(0.02)).text  # both beat it: nothing to add

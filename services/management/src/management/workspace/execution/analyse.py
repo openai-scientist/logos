@@ -94,7 +94,18 @@ def predictions(config, seed=None, without=()):
     if plan.get("kind") == "binary":
         target = target.astype(int)
     model = runfn.build(config, plan["seed_base"] if seed is None else seed)
-    model.fit(x.iloc[:n][seen], target)
+    # a tuned configuration searches over folds that keep each unit whole, as the harness fits
+    # it: the search reads the units of the rows (I16: a GroupKFold search fitted without them
+    # stopped with a ValueError, and no prediction of the locked model reached the analysis)
+    # with the harness's own unit keys (``harness.unit_key``: the unit columns as text joined
+    # by "|"): GroupKFold places units by their labels, so other labels make other inner folds
+    # and the search may pick another setting than the locked model did (I16: codes 0..n-1
+    # chose C = 1 where the locked search, on the text keys, chose C = 10)
+    if hasattr(model, "cv") and plan.get("group_by"):
+        keys = table[plan["group_by"]].astype(str).agg("|".join, axis=1)
+        model.fit(x.iloc[:n][seen], target, groups=keys.iloc[:n][seen].to_numpy())
+    else:
+        model.fit(x.iloc[:n][seen], target)
     rest = x.iloc[n:]
     p = model.predict_proba(rest)[:, 1] if hasattr(model, "predict_proba") else model.predict(rest)
     return pd.DataFrame({"y": y.iloc[n:].to_numpy(), "p": p}, index=rest.index)

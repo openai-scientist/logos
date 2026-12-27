@@ -43,6 +43,7 @@ FEATURES = "features"  # every row, the outcome kept out
 EXPLORATION = "exploration"  # the exploration rows, with the outcome, after the seal
 UNSEALED = "unsealed"  # every row, with the outcome, before any seal
 DATA_VERSION = "data.datasetversion"  # the data core's ``DatasetVersion`` in the record
+DATA_CONTEXT = "data.datacontext"  # the data core's ``DataContext`` in the record
 
 
 async def scope_of(db: AsyncSession, workspace: Workspace) -> str:

@@ -1430,6 +1430,46 @@ async def return_design(
         return ok(await _view(writes, workspace, design, principal.user.id, membership))
 
 
+@router.post("/designs/{design_id}/withdraw", response_model=ApiResponse[dict[str, Any]])
+async def withdraw_lock(
+    project_id: UUID,
+    workspace_id: UUID,
+    design_id: str,
+    body: ReturnBody,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """The Project Manager withdraws the lock of a design never handed on to Execution, with a
+    reason: its locked version is superseded and holds the sealed rows no longer (BR-ED-13), as
+    nothing ran on them. A design handed on keeps its lock (409 ``HANDED_ON``). I16: a design
+    locked alone at confirmation kept the family of its own hypotheses off the seal, and could
+    be neither returned nor locked again."""
+    workspace, membership = await _workspace(db, principal, project_id, workspace_id, manage=True)
+    await db.commit()
+    async with study_writes(request.app.state, workspace.id) as writes:
+        design = await _design(writes, workspace, design_id)
+        committed = design.committed
+        if committed is None or design.status != "committed":
+            raise APIError(409, "NOT_LOCKED", f"This design is {design.status}, not locked")
+        if await service.handed_on(writes, project_id, design_id):
+            raise APIError(
+                409, "HANDED_ON", "This design was handed on to Execution: its lock stays"
+            )
+        await objects.transition(
+            writes,
+            project_id,
+            design_id,
+            committed["version"],
+            "superseded",
+            actor_kind="user",
+            actor_user_id=principal.user.id,
+            payload={"reason": body.reason, "withdrawn": True},
+        )
+        design = await _design(writes, workspace, design_id)
+        return ok(await _view(writes, workspace, design, principal.user.id, membership))
+
+
 @router.get("/designs/{a}/compare/{b}", response_model=ApiResponse[dict[str, Any]])
 async def compare_designs(
     project_id: UUID,

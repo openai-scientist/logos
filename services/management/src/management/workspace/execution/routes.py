@@ -39,11 +39,18 @@ class SealOpening(BaseModel):
     reason: str = Field(min_length=10, max_length=4000)
 
 
+class WithdrawIn(BaseModel):
+    reason: str = Field(min_length=20, max_length=2000)
+
+
 class DeviationIn(BaseModel):
     design: str = Field(min_length=1, max_length=200)
     what: str = Field(min_length=5, max_length=2000)
     why: str = Field(min_length=20, max_length=4000)
     changes_test: bool
+    #: the number of an earlier deviation of the same design (1 for the first recorded) whose
+    #: words these replace; the record keeps both
+    revises: int | None = Field(default=None, ge=1)
 
 
 class ConclusionIn(BaseModel):
@@ -226,13 +233,78 @@ async def add_deviation(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """Record a change from a locked Protocol: what, why, and whether it changes a test. Whether
-    a result had been seen is read from the record, not asked."""
+    a result had been seen is read from the record, not asked. With ``revises``, reword an
+    earlier one: the record keeps its first words and when it was declared."""
     workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
     found = await service.add_deviation(
         request.app.state, workspace, body.design, body.what, body.why, body.changes_test,
-        user_id=principal.user.id,
+        user_id=principal.user.id, revises=body.revises,
     )  # fmt: skip
     return ok(found.model_dump(mode="json"))
+
+
+@router.post(
+    "/analyses/{analysis}/withdraw", status_code=201, response_model=ApiResponse[dict[str, Any]]
+)
+async def withdraw_analysis(
+    project_id: UUID,
+    workspace_id: UUID,
+    analysis: int,
+    body: WithdrawIn,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Withdraw an analysis found invalid after it ran, with why: it stays in the record and the
+    package, and its results are not reported. Again on a withdrawn analysis, reword its why."""
+    workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await service.withdraw_analysis(
+            request.app.state, workspace, analysis, body.reason, user_id=principal.user.id
+        )
+    )
+
+
+@router.post(
+    "/requests/{request}/withdraw", status_code=201, response_model=ApiResponse[dict[str, Any]]
+)
+async def withdraw_request(
+    project_id: UUID,
+    workspace_id: UUID,
+    request: int,
+    body: WithdrawIn,
+    http: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Close a request to an earlier Workspace whose concern is settled, with why: it stays in
+    the record, and the package no longer lists it among the open limits."""
+    workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await service.withdraw_request(
+            http.app.state, workspace, request, body.reason, user_id=principal.user.id
+        )
+    )
+
+
+@router.post("/points/{point}/answer", status_code=201, response_model=ApiResponse[dict[str, Any]])
+async def answer_point(
+    project_id: UUID,
+    workspace_id: UUID,
+    point: str,
+    body: WithdrawIn,
+    http: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[dict[str, Any]]:
+    """Answer a reviewer's point with why: it stays in the record and the package beside the
+    answer, and no longer stands among the open limits."""
+    workspace = await _workspace(db, principal, project_id, workspace_id, write=True)
+    return ok(
+        await service.answer_point(
+            http.app.state, workspace, point, body.reason, user_id=principal.user.id
+        )
+    )
 
 
 @router.post("/read", response_model=ApiResponse[dict[str, Any]])
@@ -324,7 +396,7 @@ async def download_package(
     if state.package is None:
         raise APIError(404, "NOT_FOUND", "No package was assembled yet")
     return Response(
-        service.zipped(state.package["files"]),
+        service.zipped(state.package["files"], state.package.get("binary") or ()),
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="research-package.zip"'},
     )

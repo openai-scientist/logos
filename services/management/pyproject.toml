@@ -27,6 +27,7 @@ dependencies = [
     "logos-design",
     # The Execution core: runs a locked family as planned, reads it by its rules, packs it.
     "logos-execution",
+    "logos-paper",
     # The same split and table reading as the pipeline, so an exploration reads only its rows.
     "logos-tables",
     # Shipped as source in a research package: the second computation a reader runs outside LOGOS.
@@ -62,6 +63,7 @@ logos-dataset = { workspace = true }
 logos-question = { workspace = true }
 logos-design = { workspace = true }
 logos-execution = { workspace = true }
+logos-paper = { workspace = true }
 logos-tables = { workspace = true }
 logos-recompute = { workspace = true }
 
@@ -116,6 +118,8 @@ root_package = "management"
 name = "Feature layering"
 type = "layers"
 layers = [
+    # Where features meet: the Writing Workspace's writing, run by Research.
+    "management.composition",
     "management.research | management.monitoring | management.workspace",
     # The Skill Registry: the Workspaces' agents read it.
     "management.skills",

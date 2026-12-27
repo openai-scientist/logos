@@ -97,7 +97,8 @@ services:
          "manuscript":[{"stage_key":"writing","engine":"writing"}],
          "writing_outline":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"contracts"}}],
          "writing_draft":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft"}}],
-         "writing_guided":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft","stage_reviews":true}}]}
+         "writing_guided":[{"stage_key":"writing","engine":"writing","settings":{"stop_after":"draft","stage_reviews":true}}],
+         "writing_workspace":[{"stage_key":"writing","engine":"writing","settings":{"section_writing":"free","free_fallback":false,"planned_alternatives":false,"lay_summary":false,"export_docx":false,"line_numbers":false,"review_passes":1,"review_rounds":1}}]}
       # The lead scientist (the PI) is on: it advises in light mode and decides in auto mode, never
       # the lock. Set PI_SERVICE=null to run without it, as the with/without measure does.
       PI_SERVICE: >-

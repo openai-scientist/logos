@@ -56,7 +56,7 @@ from logos_execution.measured import CURVES
 from logos_execution.measured import describe as describe_rows
 from logos_execution.phases import Progress
 from logos_execution.plan import Part, run_plan
-from logos_execution.results import Arm, Result, read
+from logos_execution.results import STOPPED, Arm, Result, read
 from logos_question.handoff import HandoffRefused, read_snapshot
 from logos_question.objects import Handed
 from sqlalchemy import or_, select
@@ -80,9 +80,19 @@ CONCLUSION = "execution.conclusion"
 PACKAGE = "execution.package"
 #: an analysis the assistant wrote beside the locked one (``analyse``)
 ANALYSIS = "execution.analysis"
+#: an analysis found invalid after it ran (fitted on rows it should not have read): it stays in
+#: the record, its results are not reported, and the reason travels with it
+WITHDRAWN = "execution.analysis_withdrawn"
 #: the assistant's draft of a conclusion, for the researcher; a request to an earlier Workspace
 DRAFTED = "execution.conclusion_drafted"
 REQUEST = "execution.request"
+#: a request to an earlier Workspace the researcher closed, with why (its concern settled):
+#: it stays in the record and leaves the package's open limits (I16: a request about a code
+#: check misapplied by the platform, settled by a passed rerun, reached the paper as an
+#: "unresolved implementation concern")
+REQUEST_WITHDRAWN = "execution.request_withdrawn"
+#: the researcher's answer to a reviewer's point: the point is taken up, with why
+POINT_ANSWERED = "execution.point_answered"
 #: the independent reviewer's reading of the work, before the package (``critic``)
 CRITIQUE = "execution.critique"
 #: a turn the platform asked of the assistant, with what for (``initiative``)
@@ -309,6 +319,7 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         .order_by(StudyRecord.seq)
     )
     late: dict[str, int] = {}
+    withdrawn: dict[int, str] = {}  # analysis seq: why it was withdrawn
     for row in rows:
         body = row.payload or {}
         if row.object_kind == PACKAGE:
@@ -339,6 +350,18 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
         if row.kind == REQUEST:
             state.requests.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
             continue
+        if row.kind == WITHDRAWN:
+            withdrawn[int(body["analysis"])] = str(body["reason"])
+            continue
+        if row.kind == REQUEST_WITHDRAWN:
+            state.requests = [q for q in state.requests if q["seq"] != int(body["request"])]
+            continue
+        if row.kind == POINT_ANSWERED:
+            state.answers.append(
+                {"point": body["point"], "by": "researcher", "ref": row.seq,
+                 "reason": str(body.get("reason") or "")}
+            )  # fmt: skip
+            continue
         if row.kind == ANALYSIS:
             state.analyses.append({**body, "seq": row.seq, "at": row.created_at.isoformat()})
             if body.get("answers") and body.get("result"):
@@ -349,7 +372,9 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             if row.kind == STARTED:
                 state.forks[fork_key] = {**body, "status": "running"}
             elif row.kind == DONE:
-                state.forks[fork_key] = {**body, "status": "done", "at": row.created_at.isoformat()}
+                state.forks[fork_key] = {
+                    **body, "status": "done", "at": row.created_at.isoformat(), "seq": row.seq,
+                }  # fmt: skip
             continue
         key = (body.get("design"), body.get("part"))
         if row.kind == STARTED:
@@ -363,13 +388,24 @@ async def state_of(db: AsyncSession, workspace: Workspace) -> State:
             state.seal = {**body, "seq": row.seq, "at": row.created_at.isoformat()}
         elif row.kind == DEVIATION:
             deviation = Deviation.model_validate(body["deviation"])
-            state.deviations.append(deviation)
-            if state.reading is not None and deviation.changes_test:
+            # a rewording takes the place of the deviation it revises; it counts as a late
+            # change of a test only if the earlier words did not already change one
+            if (n := body.get("revises")) and 0 < int(n) <= len(state.deviations):
+                was = state.deviations[int(n) - 1]
+                state.deviations[int(n) - 1] = deviation
+                counts = deviation.changes_test and not was.changes_test
+            else:
+                state.deviations.append(deviation)
+                counts = deviation.changes_test
+            if state.reading is not None and counts:
                 late[deviation.design] = late.get(deviation.design, 0) + 1
         elif row.kind == READ:
             state.reading = {**body, "seq": row.seq}
         elif row.kind == CONCLUSION:
             state.conclusions[body["member"]] = {**body, "seq": row.seq}
+    for a in state.analyses:
+        if a["seq"] in withdrawn:
+            a["withdrawn"] = withdrawn[a["seq"]]
     if state.reading is not None and late:
         # a test changed after the reading: the numbers stay as read, the claim comes down
         was = [Reading.model_validate(r) for r in state.reading["readings"]]
@@ -664,7 +700,10 @@ async def _execute(
     result = read(
         protocol, design=design, member=member["member"], part=part, facts=facts, scores=scores
     )
-    checked = check.report(protocol, facts, scores, run_source=run_source, sent=sent, attempt=1)
+    # the real outcome, not the dry run's shuffled twin: no chance comparison of own methods
+    checked = check.report(
+        protocol, facts, scores, run_source=run_source, sent=sent, attempt=1, twin=False
+    )
     payload = {
         **base,
         "summary": f"{design} ran on the {part} rows: {len(result.items)} result(s) frozen.",
@@ -744,12 +783,31 @@ async def start_runs(
         for design in wanted:
             family.member(design)
             done = state.done.get((design, part))
-            if (design, part) not in state.running and (done is None or "failure" in done):
+            # a development run whose code check did not pass runs again once the code is
+            # fixed: it reads no sealed row, and the seal opens only on passed checks (I16: a
+            # check misapplied to the real outcome left the seal closed for good)
+            unchecked = (
+                part == "development"
+                and done is not None
+                and (done.get("check") or {}).get("status") != "passed"
+            )
+            if (design, part) not in state.running and (
+                done is None or "failure" in done or unchecked
+            ):
                 jobs.append((design, None))
         for design, at, fork in state.forks_needed():
             if design in wanted and at == part:
                 had = state.forks.get((design, part, fork))
-                if had is None or had["status"] == "interrupted" or "failure" in had:
+                # a fork one of whose configurations stopped with an error has no result for
+                # it: it runs again, as a failed run does, once the code is fixed (I16: the
+                # untuned fork lost the declared method's class, a platform fault; the rerun
+                # stays in the record after the first, and its deviation says why)
+                if (
+                    had is None
+                    or had["status"] == "interrupted"
+                    or "failure" in had
+                    or (config_stopped(had))
+                ):
                     jobs.append((design, fork))
         for design, fork in jobs:
             job_id = str(uuid4())
@@ -790,6 +848,12 @@ async def start_runs(
 
         task.add_done_callback(ended)
     return started
+
+
+def config_stopped(run: dict[str, Any] | None) -> bool:
+    """Whether a run's result says one of its configurations stopped with an error."""
+    missing = ((run or {}).get("result") or {}).get("not_computed") or []
+    return any(str(m).endswith(STOPPED) for m in missing)
 
 
 async def settle() -> None:
@@ -881,23 +945,41 @@ async def add_deviation(
     changes_test: bool,
     *,
     user_id: UUID,
+    revises: int | None = None,
 ) -> Deviation:
+    """Record a deviation; with ``revises`` (its number, 1 for the first recorded), reword an
+    earlier one of the same design. A reworded deviation keeps when it was declared and whether a
+    result had been seen then: only its words change, and the record keeps the first ones."""
     async with study_writes(app_state, workspace.id) as db:
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
         if state.family is None:
             raise APIError(409, "NO_FAMILY", "Accept a link from Experimental Design first")
         state.family.member(design)
-        seen = any(k[0] == design and "result" in v for k, v in state.done.items())
-        deviation = Deviation(
-            design=design,
-            what=what,
-            why=why,
-            after_results=seen,
-            changes_test=changes_test,
-            by=str(user_id),
-            at=datetime.now(UTC).isoformat(),
-        )
+        now = datetime.now(UTC).isoformat()
+        if revises is not None:
+            if revises > len(state.deviations):
+                raise APIError(404, "NOT_FOUND", f"No deviation {revises} in this Workspace")
+            earlier = state.deviations[revises - 1]
+            if earlier.design != design:
+                raise APIError(
+                    409, "OTHER_DESIGN", f"Deviation {revises} is of design {earlier.design}"
+                )
+            deviation = earlier.model_copy(
+                update={"what": what, "why": why, "changes_test": changes_test, "by": str(user_id),
+                        "revised_at": now}
+            )  # fmt: skip
+        else:
+            seen = any(k[0] == design and "result" in v for k, v in state.done.items())
+            deviation = Deviation(
+                design=design,
+                what=what,
+                why=why,
+                after_results=seen,
+                changes_test=changes_test,
+                by=str(user_id),
+                at=now,
+            )
         await append_record(
             db,
             workspace.id,
@@ -907,10 +989,98 @@ async def add_deviation(
             payload={
                 "family": state.family.ref,
                 "deviation": deviation.model_dump(mode="json"),
-                "summary": f"Deviation from {design}: {what}",
+                **({"revises": revises} if revises is not None else {}),
+                "summary": (
+                    f"Deviation {revises} reworded: {what}"
+                    if revises is not None
+                    else f"Deviation from {design}: {what}"
+                ),
             },
         )
         return deviation
+
+
+async def withdraw_analysis(
+    app_state, workspace: Workspace, analysis: int, reason: str, *, user_id: UUID
+) -> dict[str, Any]:
+    """Withdraw an analysis found invalid after it ran: nothing is deleted, the record says it
+    was withdrawn and why, and its results are not reported (I05: a sealed analysis fitted a
+    recalibration on the sealed rows by mistake, and its numbers would have reached the paper)."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        found = next((a for a in state.analyses if a["seq"] == analysis), None)
+        if found is None:
+            raise APIError(404, "NOT_FOUND", f"No analysis {analysis} in this Workspace")
+        # again on a withdrawn analysis: the researcher rewords why (I16: a why named the
+        # assistant's own labels for its checks, which the paper cannot resolve); the record keeps
+        # the earlier words, the package the last
+        again = bool(found.get("withdrawn"))
+        body = {
+            "family": state.family.ref if state.family else None,
+            "analysis": analysis,
+            "reason": reason,
+            **({"revises": True} if again else {}),
+            "summary": (
+                f"Why analysis {analysis} was withdrawn, reworded: {reason[:120]}"
+                if again
+                else f"Analysis {analysis} withdrawn: {reason[:120]}"
+            ),
+        }
+        await append_record(
+            db, workspace.id, kind=WITHDRAWN, actor_kind="user", actor_user_id=user_id,
+            payload=body,
+        )  # fmt: skip
+        return body
+
+
+async def withdraw_request(
+    app_state, workspace: Workspace, request: int, reason: str, *, user_id: UUID
+) -> dict[str, Any]:
+    """Close a request to an earlier Workspace whose concern is settled, with why: nothing is
+    deleted, the record says it was closed and why, and the package no longer lists it among the
+    limits left open."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        if not any(q["seq"] == request for q in state.requests):
+            raise APIError(404, "NOT_FOUND", f"No open request {request} in this Workspace")
+        body = {
+            "family": state.family.ref if state.family else None,
+            "request": request,
+            "reason": reason,
+            "summary": f"Request {request} closed: {reason[:120]}",
+        }
+        await append_record(
+            db, workspace.id, kind=REQUEST_WITHDRAWN, actor_kind="user", actor_user_id=user_id,
+            payload=body,
+        )  # fmt: skip
+        return body
+
+
+async def answer_point(
+    app_state, workspace: Workspace, point: str, reason: str, *, user_id: UUID
+) -> dict[str, Any]:
+    """The researcher's answer to a reviewer's point, with why (I16: a point said the untuned
+    fork had no result after it had run again, and nothing could take it up): the point stays in
+    the record and the package with the answer that took it up, and leaves the open limits. The
+    person decides what the work claims; the reviewer's words and the reason both remain."""
+    async with study_writes(app_state, workspace.id) as db:
+        held = await db.get(Workspace, workspace.id, with_for_update=True)
+        state = await state_of(db, held)
+        if point not in state.points():
+            raise APIError(404, "NOT_FOUND", f"No point {point} in a review of this work")
+        body = {
+            "family": state.family.ref if state.family else None,
+            "point": point,
+            "reason": reason,
+            "summary": f"Point {point} answered: {reason[:120]}",
+        }
+        await append_record(
+            db, workspace.id, kind=POINT_ANSWERED, actor_kind="user", actor_user_id=user_id,
+            payload=body,
+        )  # fmt: skip
+        return body
 
 
 def members_of(state: State) -> tuple[list[Member], list[str]]:
@@ -1031,9 +1201,35 @@ def _carried_out(state: State) -> list[ForkReading]:
     done_by = {
         (a["design"], a["fork"]): a for a in state.analyses if a.get("fork") and a.get("result")
     }
-    out = []
+    # a fork run again after the family was read (its code stopped on a platform fault: I16)
+    # is read from its own new run, by the same locked rules; the main readings stay frozen
+    read_at = int((state.reading or {}).get("seq") or 0)
+    rerun = {
+        (d, part, k)
+        for (d, part, k), body in (getattr(state, "forks", None) or {}).items()
+        if body.get("status") == "done" and int(body.get("seq") or 0) > read_at
+    }
+    fresh: dict[tuple[str, str, str], list[ForkReading]] = {}
+    if rerun and state.reading is not None:
+        members, _ = members_of(state)
+        frozen = [Reading.model_validate(r) for r in state.reading.get("readings") or []]
+        designs = {d for d, _, _ in rerun}
+        for f in _fork_readings(state, [m for m in members if m.design in designs], frozen):
+            if (f.design, f.part, f.fork) in rerun:
+                fresh.setdefault((f.design, f.part, f.fork), []).append(f)
+    raws: list[ForkReading] = []
+    replaced: set[tuple[str, str, str]] = set()
     for raw in (state.reading or {}).get("forks") or []:
         f = ForkReading.model_validate(raw)
+        at = (f.design, f.part, f.fork)
+        if f.kind != "agent" and at in fresh:
+            if at not in replaced:
+                raws += fresh[at]
+                replaced.add(at)
+        else:
+            raws.append(f)
+    out = []
+    for f in raws:
         done = done_by.get((f.design, f.fork))
         if f.kind == "agent" and done is not None:
             # the rows it read, not those of the main result it stands beside
@@ -1173,8 +1369,17 @@ def render(
     ]
     review = state.critique
     if review is not None and review["state"] == "done":
+        # a point the researcher answered is no open limit: it is told with the answer, so the
+        # next review reads what took it up (I16: the latest review's answered points stayed
+        # among the limits, and the next review raised them again as found)
+        answers = {a["point"]: a for a in state.answers}
         limitations += [
             f"An independent reviewer ({review['model']}) noted, on {p['on']}: {p['text']}"
+            + (
+                f" The researcher answered: {answers[p['id']].get('reason') or 'see the record'}"
+                if p["id"] in answers
+                else ""
+            )
             for p in review["points"]
         ]
         # an earlier review's point stands while nothing took it up
@@ -1210,6 +1415,20 @@ def render(
             for a in (done.get("result") or {}).get("arms") or []
         ],
     )
+
+
+def _libraries(state: State) -> dict[str, str]:
+    """The versions of the libraries every run read, as the sandbox recorded them (and Python's);
+    empty when the runs disagree or did not record them."""
+    seen = [(done.get("environment") or {}) for done in state.done.values() if "result" in done]
+    found = [
+        {**{k: v for k, v in (e.get("libraries") or {}).items() if v}, "python": e.get("python")}
+        for e in seen
+        if isinstance(e, dict) and e.get("libraries")
+    ]
+    if not found or any(x != found[0] for x in found):
+        return {}
+    return {k: str(v) for k, v in found[0].items() if v}
 
 
 def _splits(state: State) -> dict[str, Any] | None:
@@ -1263,9 +1482,19 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         products = await _products(db, held, state)
         held_in = await contents_of(db, held, state, title)
         text = render(state, products, title, held_in["reporting"])
+        from logos_execution import layout
+
+        # the figures and tables are laid out by hypothesis (H1, H2), drawn beside their rows
+        exported = {
+            k: v
+            for k, v in contents.exported(held_in).items()
+            if not k.startswith(("figures/", "tables/"))
+        }
         files: dict[str, bytes] = {
-            **contents.exported(held_in),
-            "report.md": text.encode("utf-8"),
+            **exported,
+            **layout.layout(held_in, f.members, versions=_libraries(state)),
+            # the report names each hypothesis as a reader does (H1), the machine files by id
+            **layout.relabel({"report.md": text.encode("utf-8")}, layout.labels(f.members)),
             "readings.json": json.dumps(state.reading["readings"], indent=2).encode("utf-8"),
             "deviations.json": json.dumps(
                 [d.model_dump(mode="json") for d in state.deviations], indent=2
@@ -1349,7 +1578,9 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
                 "family": f.ref,
                 "title": title,
                 "stale": stale,
-                "files": {k: v.decode("utf-8") for k, v in assembled.items()},
+                # text as written; a drawn figure (binary) as base64, named in ``binary``
+                "files": {k: _stored(v) for k, v in assembled.items()},
+                "binary": sorted(k for k, v in assembled.items() if not _is_text(v)),
                 "sha256": package.sha256(assembled["SHA256SUMS"]),
             },
             summary=f"Research package: {len(assembled)} files"
@@ -1460,12 +1691,29 @@ async def contents_of(
     return await run_in_threadpool(contents.build, work(state), found, title=title, trace=trace)
 
 
-def zipped(files: dict[str, str]) -> bytes:
+def _is_text(body: bytes) -> bool:
+    try:
+        body.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _stored(body: bytes) -> str:
+    import base64
+
+    return body.decode("utf-8") if _is_text(body) else base64.b64encode(body).decode("ascii")
+
+
+def zipped(files: dict[str, str], binary: Iterable[str] = ()) -> bytes:
+    import base64
     import zipfile
 
+    raw = set(binary)
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         for name in sorted(files):
             info = zipfile.ZipInfo(f"research-package/{name}", date_time=(2026, 1, 1, 0, 0, 0))
-            archive.writestr(info, files[name])
+            body = base64.b64decode(files[name]) if name in raw else files[name]
+            archive.writestr(info, body)
     return buffer.getvalue()

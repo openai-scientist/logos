@@ -104,6 +104,7 @@ async def seed_artifact(
     kind: str = "other",
     filename: str = "results.json",
     body: bytes = b"{}",
+    metadata: dict | None = None,
 ) -> dict:
     """Store a result file for a run, as an engine delivery would leave it."""
     key = f"projects/test/runs/{run_id}/artifacts/{uuid4().hex}/{filename}"
@@ -121,6 +122,7 @@ async def seed_artifact(
             storage_key=key,
             size_bytes=stored.size_bytes,
             sha256=hashlib.sha256(body).hexdigest(),
+            artifact_metadata=metadata or {},
         )
         db.add(artifact)
         await db.commit()

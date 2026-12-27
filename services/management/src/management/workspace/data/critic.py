@@ -262,11 +262,16 @@ async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
     }
 
 
+#: How a reproduced difference not yet decided is handed on as a limitation: the Writing bridge
+#: reads the reviewer's point back out of it, to state it as a limit of the study.
+OPEN_PREFIX, OPEN_SUFFIX = "critique: ", " (both sides reproduced; waiting for your decision)"
+
+
 def limitations(data: dict[str, Any]) -> list[str]:
     if data["state"] == "not_independent":
         return [NOT_INDEPENDENT]
     return [
-        f"critique: {d['text']} (both sides reproduced; waiting for your decision)"
+        f"{OPEN_PREFIX}{d['text']}{OPEN_SUFFIX}"
         + (
             f" [numbers not in the evidence: {', '.join(d['unsourced_numbers'])}]"
             if d.get("unsourced_numbers")

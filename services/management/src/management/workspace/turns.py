@@ -87,7 +87,9 @@ INSTRUCTIONS = (
     "and give a tool that takes a list every item you have ready. Every word you write takes "
     "time: give `why` in one short line, a reason in at most two sentences, a plan step in one "
     "line; cite evidence by its id or ref and never quote again what the record already holds. "
-    + OUTSIDE_TEXT
+    "Write what you record (objects, statements, reasons) in English, whatever language the "
+    "researcher writes in: the paper and every later stage read it; answer the researcher in "
+    "their own language. " + OUTSIDE_TEXT
 )
 SEAL = "seal.decided"
 

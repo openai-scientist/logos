@@ -25,6 +25,7 @@ import pandas as pd
 from fastapi.concurrency import run_in_threadpool
 from logos_data.objects import Look
 from logos_dataset.dictionary import confirmed_roles
+from logos_dataset.handoff import DECIDED
 from logos_dataset.seal import NotSealed, PartGate, SealBroken
 from logos_design.model import (
     ColumnFact,
@@ -167,11 +168,7 @@ def _read(record, workspace_id: str, published: bool, revision: int | None) -> d
     ]
     forbidden = {col for c in constraints if c.kind == "forbidden_column" for col in c.columns}
     open_timing = {q["column"] for q in document.get("open_questions", [])}
-    scoped = {
-        col: part["level"]
-        for part in document["readiness"].get("scoped", [])
-        for col in part.get("columns", [])
-    }
+    scoped = _scoped(document)
     roles = confirmed_roles(work.record, work.version.id)
     names = [str(n) for n in work.frame.columns]
     forbidden = _inherited(names, forbidden)
@@ -354,11 +351,7 @@ async def published_input(
         col for rule in constraints if rule.kind == "forbidden_column" for col in rule.columns
     }
     timing = {q["column"] for q in document.get("open_questions", [])}
-    scoped = {
-        col: part["level"]
-        for part in document["readiness"].get("scoped", [])
-        for col in part.get("columns", [])
-    }
+    scoped = _scoped(document)
     forbidden = _inherited(version.column_names, forbidden)
     timing = _inherited(version.column_names, timing)
     scoped = _levels(version.column_names, scoped)
@@ -550,3 +543,19 @@ def with_outcome(data: DataFacts, outcome, *, declared_binary: bool = False) -> 
             ],
         }
     )
+
+
+def _scoped(document: dict[str, Any]) -> dict[str, str]:
+    """The level each column a limitation scopes lower is held to. A limitation that records a
+    decision taken knowingly (``DECIDED``: a finding kept as it is with its reason, how a class
+    outcome is scored) lowers no column; a handoff published before the data stage read it so
+    still lists one, and is read here as it is read now."""
+    decided = {
+        x["id"] for x in document.get("limitations", []) if x.get("kind") in DECIDED and x.get("id")
+    }
+    return {
+        col: part["level"]
+        for part in document["readiness"].get("scoped", [])
+        if part.get("limitation") not in decided
+        for col in part.get("columns", [])
+    }

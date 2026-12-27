@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     # The pipeline a manuscript asked for on a completed run starts, from that run's research
     # package. Not in `pipelines`: no manuscript can be asked for.
     manuscript_pipeline: str = "manuscript"
+    # The pipeline a Writing Workspace writes its paper with: the manuscript's stage with the
+    # settings of a workspace's writing (one review round, one reader, the sections taken when
+    # code recommends them). Falls back to ``manuscript_pipeline`` where it is not configured.
+    writing_workspace_pipeline: str = "writing_workspace"
     # The writing bank (a Cloudflare Worker) is the source of truth for journals, their paper
     # templates and writing content; the Platform reads it server to server. Without a URL or a
     # key the admin pages for it answer "not configured".

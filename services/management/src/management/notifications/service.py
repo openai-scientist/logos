@@ -21,7 +21,7 @@ from management.projects.models import (
     NotificationPreference,
     ProjectMembership,
 )
-from management.research.models import ReviewAssignment
+from management.research.models import WORKSPACE_PACKAGE_ORIGIN, ReviewAssignment, RunArtifact
 
 
 def notify_user(
@@ -104,6 +104,22 @@ async def drop_invitation_notices(
 DUPLICATE_WINDOW = timedelta(seconds=10)
 
 
+async def _writing_workspace(db: AsyncSession, run_id: UUID) -> UUID | None:
+    """The Writing Workspace that started the run, when one did: its inputs name it."""
+    named = await db.scalar(
+        select(RunArtifact.artifact_metadata["workspace_id"].as_string())
+        .where(
+            RunArtifact.run_id == run_id,
+            RunArtifact.artifact_metadata["origin"].as_string() == WORKSPACE_PACKAGE_ORIGIN,
+        )
+        .limit(1)
+    )
+    try:
+        return UUID(str(named)) if named else None
+    except ValueError:
+        return None
+
+
 async def notify_project_members(
     db: AsyncSession,
     project_id: UUID,
@@ -157,6 +173,9 @@ async def notify_project_members(
     if only_user_id is not None:
         query = query.where(ProjectMembership.user_id == only_user_id)
     recipients = list((await db.scalars(query)).all())
+    if run_id is not None and workspace_id is None:
+        # a run a Writing Workspace started is that Workspace's writing: its notices open it
+        workspace_id = await _writing_workspace(db, run_id)
     if recipients and run_id is not None:
         already = set(
             (

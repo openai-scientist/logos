@@ -4,6 +4,7 @@ one live event stream each."""
 import asyncio
 import json
 import logging
+from datetime import date
 from typing import Any, Literal
 from uuid import UUID
 
@@ -26,7 +27,7 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import exposure, objects, ready, runs, skill_context, tutor
+from management.workspace import assignment, exposure, objects, ready, runs, skill_context, tutor
 from management.workspace.configuration import agent_model, choose_mode, follow_mode, mode_of
 from management.workspace.configuration_routes import router as configuration_router
 from management.workspace.data.lifecycle_routes import router as lifecycle_router
@@ -61,6 +62,7 @@ from management.workspace.turns import (
     set_running,
     turns_of,
 )
+from management.workspace.writing.routes import router as writing_router
 
 logger = logging.getLogger("management.workspace")
 
@@ -72,6 +74,7 @@ router.include_router(runs_router)
 router.include_router(phases_router)
 router.include_router(links_router)
 router.include_router(execution_router)
+router.include_router(writing_router)
 router.include_router(explore_router)
 router.include_router(question_router)
 router.include_router(design_router)
@@ -92,6 +95,15 @@ class WorkspaceItem(BaseModel):
     kind: str
     name: str
     last_seq: int
+    assignee_user_id: UUID | None = Field(
+        default=None, description="The member the Project Manager gave this Workspace to"
+    )
+    due: date | None = Field(default=None, description="When the member's work is due")
+
+
+class WorkspaceAssign(BaseModel):
+    assignee_user_id: UUID | None = Field(description="The member, or null to take it back")
+    due: date | None = None
 
 
 class ExternalSource(BaseModel):
@@ -235,9 +247,17 @@ class Graph(BaseModel):
     requests: list[GraphRequest]
 
 
-def workspace_item(row: Workspace) -> WorkspaceItem:
+def workspace_item(row: Workspace, given: dict[str, Any] | None = None) -> WorkspaceItem:
+    """``given``: the assignment the Workspace stands under, if any (``assignment.assigned``)."""
+    given = given or {}
     return WorkspaceItem(
-        id=row.id, project_id=row.project_id, kind=row.kind, name=row.name, last_seq=row.last_seq
+        id=row.id,
+        project_id=row.project_id,
+        kind=row.kind,
+        name=row.name,
+        last_seq=row.last_seq,
+        assignee_user_id=given.get("assignee_user_id"),
+        due=given.get("due"),
     )
 
 
@@ -333,7 +353,40 @@ async def list_workspaces(
     rows = await db.scalars(
         select(Workspace).where(Workspace.project_id == project_id).order_by(Workspace.created_at)
     )
-    return ok([workspace_item(row) for row in rows])
+    given = await assignment.assigned(db, project_id)
+    return ok([workspace_item(row, given.get(row.id)) for row in rows])
+
+
+@router.put(
+    "/{project_id}/workspaces/{workspace_id}/assignee",
+    response_model=ApiResponse[WorkspaceItem],
+    summary="Give a Workspace to a member",
+    description=(
+        "The Project Manager gives the Workspace, and the dataset it studies, to the member who "
+        "runs it. A new assignment replaces the last one. The member is told."
+    ),
+)
+async def assign_workspace(
+    project_id: UUID,
+    workspace_id: UUID,
+    body: WorkspaceAssign,
+    request: Request,
+    principal: Principal = Depends(require_active_csrf),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[WorkspaceItem]:
+    project, _ = await require_project_access(db, principal, project_id, manage=True)
+    ensure_writable_project(project)
+    row = await _workspace(db, project_id, workspace_id)
+    await db.commit()
+    async with study_writes(request.app.state, workspace_id) as writes:
+        given = await assignment.assign(
+            writes,
+            row,
+            assignee_user_id=body.assignee_user_id,
+            due=body.due,
+            actor_user_id=principal.user.id,
+        )
+    return ok(workspace_item(row, given))
 
 
 @router.get(
@@ -425,7 +478,7 @@ async def list_sessions(
             session_item(row, mode)
             for row in rows
             if (row.design_id is None and row.role != Role.TUTOR)
-            or row.created_by == principal.user_id
+            or row.created_by == principal.user.id
         ]
     )
 

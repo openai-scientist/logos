@@ -52,6 +52,11 @@ class ResearchContext(Base):
     )
 
 
+#: The origin a Writing Workspace's writing gives its inputs: such a run is the Workspace's, so the
+#: project's list of research runs leaves it out and its notices open the Workspace.
+WORKSPACE_PACKAGE_ORIGIN = "execution_workspace_package"
+
+
 class ResearchRun(Base):
     """One execution of Popper on a fixed dataset version or research topic."""
 

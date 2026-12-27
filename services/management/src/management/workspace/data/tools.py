@@ -55,6 +55,13 @@ AFTER_TEST = {
 }
 
 
+def reasoned(reason: str, alternative: str, why_not: str) -> str:
+    """A step's reason with the other way considered and why not that one, each ended by one full
+    stop: written as sentences, the three gave the paper's record "one main type.. Alternative"."""
+    why, other, against = (x.strip().rstrip(".") for x in (reason, alternative, why_not))
+    return f"{why}. Alternative: {other}. Not chosen because: {against}."
+
+
 def data_toolkit(context) -> list[ToolSpec]:
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
 
@@ -215,7 +222,7 @@ def data_toolkit(context) -> list[ToolSpec]:
             params = json.loads(params_json or "{}")
         except json.JSONDecodeError as error:
             raise Refused("params_json is not JSON") from error
-        why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
+        why = reasoned(reason, alternative, why_not)
         who = proposer()
         made = await run(
             lambda r: service.propose(
@@ -297,7 +304,7 @@ def data_toolkit(context) -> list[ToolSpec]:
         else ``value``. Name one other reasonable step and why not that one. The answer holds the
         step's id and what it changes on the exploration rows. For a code, a spelling, a type or a
         unit use the catalogue (``data_propose_step``): its steps can be replayed anywhere."""
-        why = f"{reason} Alternative: {alternative}. Not chosen because: {why_not}."
+        why = reasoned(reason, alternative, why_not)
         who = proposer()
         made = await run(
             lambda r: service.propose_code(
@@ -655,9 +662,10 @@ def data_toolkit(context) -> list[ToolSpec]:
     )
     async def data_correct(object_id: str, run_id: str) -> Result:
         """Label a pattern or an approved feature "corrected" with the run that reports its
-        p values (a last line in JSON, {"tests": [{"column": ..., "p_value": ...}]}): the
-        correction is computed here, over at least every test the
-        record counts since the seal; a method or m the run prints is information only."""
+        p values (a last line in JSON, {"tests": [{"column": ..., "p_value": ..., "n": rows}]};
+        a test printed without its ``n`` is held back as a raw value): the correction is computed
+        here, over at least every test the record counts since the seal; a method or m the run
+        prints is information only."""
         made = await run(lambda r: service.correct(r, object_id, run_id))
         kind = "feature" if made["type"] == "Feature" else "pattern"
         return Result(

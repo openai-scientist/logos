@@ -320,6 +320,13 @@ def execution_toolkit(context) -> list[ToolSpec]:
         """Run your own Python analysis beside the locked one, in the sandbox (network off): a
         fork of the plan that code does not run (name it in ``fork``), a check of a review's
         point (its id in ``answers``), or whatever would change how the result is understood.
+        Anything fitted or chosen for a sealed look (a recalibration, a threshold) is fitted in
+        a development analysis first: save its numbers there, then write them as constants in
+        the sealed analysis's code, so no sealed outcome chooses them.
+        ``purpose``: what the analysis finds out, in words a reader of the paper reads; it never
+        names a review's point (that is what ``answers`` is for). An item's ``label`` says what
+        its estimate is and in what it is counted (a number of rows, a share, a difference in
+        the metric).
         ``part``: development, as often as you like; or sealed, once the family is read and
         only for a design that confirms there: the forks, and a few looks beside them
         (``sealed_looks_left``). The code starts as in a
@@ -329,7 +336,8 @@ def execution_toolkit(context) -> list[ToolSpec]:
         class), ``folds(config_id)`` (the run's own predictions of the part, as the platform made
         them: on the development rows each row's out-of-fold prediction, with ``repeat``,
         ``fold``, ``y`` and ``p``, indexed as ``table``; every configuration has the same
-        rows in the same order, so compare two by position, never by a merge),
+        rows in the same order, so compare two by position, never by a merge; in a sealed
+        analysis it gives the sealed rows' predictions, never the development ones),
         ``predictions(config_id)`` (on the sealed part: the locked model fitted on the
         development rows, a frame with ``y`` and ``p`` for each sealed row, indexed as
         ``table``; ``without=[...]`` refits it without some columns),

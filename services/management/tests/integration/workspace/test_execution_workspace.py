@@ -349,6 +349,24 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         )  # fmt: skip
         assert deviated.status_code == 201, deviated.text
         assert deviated.json()["data"]["after_results"] is True  # read from the record
+        # the researcher rewords it (I16: its why named the platform's internals): the record
+        # keeps both, the state and the package the new words, with when it was declared
+        reworded = await client.post(
+            f"{base}/deviations",
+            json={"design": first, "what": "Read the bootstrap seed from the standard",
+                  "why": "The seed was written down after the run rather than before it.",
+                  "changes_test": False, "revises": 1}, headers=s.headers,
+        )  # fmt: skip
+        assert reworded.status_code == 201, reworded.text
+        now = (await client.get(base)).json()["data"]["deviations"]
+        assert len(now) == 1 and now[0]["why"].startswith("The seed was written down")
+        assert now[0]["at"] == deviated.json()["data"]["at"] and now[0]["revised_at"]
+        missing = await client.post(
+            f"{base}/deviations",
+            json={"design": first, "what": "Nothing to reword", "why": "There is no second one.",
+                  "changes_test": False, "revises": 2}, headers=s.headers,
+        )  # fmt: skip
+        assert missing.status_code == 404
 
         no_words = await client.post(f"{base}/conclusions",
                                      json={"member": "H1", "text": "Older clients say yes."},
@@ -546,8 +564,23 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         # no row of data is in the package: the data are named by their hash; a CSV holds a
         # figure's or a table's aggregates
         assert all(not name.endswith(".parquet") for name in archive.namelist())
-        assert all(n.split("/")[1] in ("figures", "tables", "promises.csv", "reporting.csv")
+        # (the dictionary, the evidence table, the decisions and the estimates are not rows)
+        assert all(n.split("/")[1] in ("figures", "tables", "data", "literature", "methods",
+                                       "results", "promises.csv", "reporting.csv")
                    for n in archive.namelist() if n.endswith(".csv"))  # fmt: skip
+        assert not any(n.endswith("data/rows.csv") for n in archive.namelist())
+        # laid out for a reader by the standards a reviewer knows, hypotheses named H1, H2
+        names = set(archive.namelist())
+        for need in ("README.md", "report/reporting_checklist.md", "data/datasheet.md",
+                     "data/data_dictionary.csv", "methods/H1-analysis-plan.md",
+                     "methods/H2-analysis-plan.md", "methods/decisions.csv",
+                     "results/estimates.csv", "code/requirements.txt"):  # fmt: skip
+            assert f"research-package/{need}" in names, need
+        drawn = [n for n in names if n.endswith(".png")]
+        assert drawn and all(archive.read(n)[:4] == b"\x89PNG" for n in drawn)
+        assert not any(n.count("-") > 6 and "/figures/" in n for n in names)  # no ids in names
+        readme = archive.read("research-package/README.md").decode()
+        assert "Instructions to replicators" in readme and "rerun.py" in readme
         stored = json.loads(archive.read("research-package/contents.json"))
         assert stored["schema"] == "logos.research-package.contents/1"
         frozen = (await client.get(f"{base}/package/contents")).json()["data"]

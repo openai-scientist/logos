@@ -747,7 +747,7 @@ async def test_assignment_is_the_project_managers(harness: Harness):
         listed = await client.get(f"{s.base}/{design_ws['id']}/design/assignments")
         assert [a["question_key"] for a in listed.json()["data"]] == ["q-1:1"]
         standard = await client.get(f"{s.base}/{design_ws['id']}/design/standard")
-        assert standard.json()["data"]["id"] == "ed-1.2"
+        assert standard.json()["data"]["id"] == "ed-1.3"
 
 
 async def test_only_the_designer_the_assignee_or_the_manager_change_a_design(harness: Harness):

@@ -14,7 +14,7 @@ from functools import cache
 from typing import Any, Literal, get_args
 
 #: Every kind of Workspace a project may hold.
-Kind = Literal["data", "question", "design", "execution", "explore"]
+Kind = Literal["data", "question", "design", "execution", "explore", "writing"]
 NAMES: tuple[str, ...] = get_args(Kind)
 
 
@@ -207,6 +207,7 @@ def registry() -> dict[str, WorkspaceKind]:
         WorkspaceKind(
             "execution",
             execution_toolkit,
+            {"writing": "execution.package"},
             plan=EXECUTION_PLAN,
             phases=execution_phases,
             received=execution_goes_on,
@@ -214,6 +215,8 @@ def registry() -> dict[str, WorkspaceKind]:
             instructions=EXECUTION_INSTRUCTIONS,
         ),
         WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),
+        # the paper is written from the package Execution froze (``workspace/writing``)
+        WorkspaceKind("writing"),
     ]
     assert [k.name for k in kinds] == list(NAMES)
     return {k.name: k for k in kinds}

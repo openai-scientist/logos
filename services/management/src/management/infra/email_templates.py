@@ -221,6 +221,11 @@ _NOTICES = {
         "A requester accepted or declined a link you decided on.",
         "Open the project's link requests to see what runs now.",
     ),
+    "workspace_assigned": (
+        "Workspace assigned to you",
+        "A project manager gave you a workspace, and the dataset it studies, to run.",
+        "Open the workspace to see the dataset and when the work is due.",
+    ),
     "integration_failed": (
         "Integration failed",
         "A connected chat channel of one of your projects can no longer receive updates.",

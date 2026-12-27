@@ -60,6 +60,8 @@ NotificationKind = Literal[
     "link_requested",
     "link_decided",
     "link_answered",
+    # A Workspace given to the recipient to run (`note` names it and when it is due).
+    "workspace_assigned",
 ]
 NOT_FOUND = {404: {"model": ErrorResponse, "description": "The notification is not yours"}}
 KEEP_ALIVE_SECONDS = 15

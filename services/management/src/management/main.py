@@ -24,6 +24,7 @@ from management.audit.secrets import refuse_secrets
 from management.audit.service import record_audit
 from management.authority.router import inbox_router
 from management.authority.router import router as authority_router
+from management.composition.writing_runs import router as workspace_writing_router
 from management.configuration.agent_models import seed_profiles
 from management.connections.connectors import build_connector_executor, build_connector_factory
 from management.connections.connectors.gate import ConnectionGate
@@ -218,6 +219,7 @@ v1_router.include_router(run_ledger_router)
 v1_router.include_router(system_router)
 v1_router.include_router(model_gateway_router)
 v1_router.include_router(workspaces_router)
+v1_router.include_router(workspace_writing_router)
 v1_router.include_router(admin_configuration_router)
 v1_router.include_router(explore_router)
 v1_router.include_router(content_names_router)

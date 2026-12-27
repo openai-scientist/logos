@@ -293,18 +293,34 @@ async def sealed_held_by_other(db: AsyncSession, project_id: UUID, design: Desig
     """The id of another design whose locked version holds the same sealed rows for its
     confirmation (BR-ED-13), if one does. A design of the same family is not another holder:
     the hypotheses of one input are confirmed together on the sealed rows, opened once, with
-    the family's correction for their number (Holm 1979), so they share the seal."""
+    the family's correction for their number (Holm 1979), so they share the seal. Only the
+    latest locked version of each design holds it: a design locked again at another level no
+    longer claims the rows its earlier lock did (I16: a design locked alone at confirmation and
+    then locked as an exploration still kept the family of its own hypotheses off the seal)."""
     rows = await db.scalars(
-        select(StudyRecord).where(
+        select(StudyRecord)
+        .where(
             StudyRecord.study_id == project_id,
             StudyRecord.object_kind == KIND,
             StudyRecord.kind == "object.committed",
         )
+        .order_by(StudyRecord.seq)
     )
+    from management.workspace import objects
+
+    latest: dict[str, StudyRecord] = {}
+    for row in rows:
+        latest[str(row.object_id)] = row
     hashes = {design.data.clean_sha256, design.data.source_clean_sha256} - {None}
     seal_id = design.data.sealed.id if design.data.sealed is not None else None
-    for row in rows:
+    for row in latest.values():
         if row.object_id == design.object_id:
+            continue
+        # a lock withdrawn before it was handed on (``withdraw``) holds nothing
+        if (
+            await objects.status_of(db, project_id, str(row.object_id), int(row.version or 0))
+            == "superseded"
+        ):
             continue
         protocol = (row.payload.get("data") or {}).get("protocol") or {}
         if design.family_key is not None and design.family_key == locked_family(protocol):
@@ -320,6 +336,25 @@ async def sealed_held_by_other(db: AsyncSession, project_id: UUID, design: Desig
         ):
             return row.object_id
     return None
+
+
+async def handed_on(db: AsyncSession, project_id: UUID, design_id: str) -> bool:
+    """Whether a locked version of the design was handed on to Execution (``hand_on``): from
+    then on its lock stays, as Execution may have opened the sealed rows with it."""
+    from management.workspace.design.hand_on import HANDED
+
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.object_kind == HANDED,
+            StudyRecord.kind == "object.committed",
+        )
+    )
+    return any(
+        str(m.get("design_id")) == design_id
+        for row in rows
+        for m in ((row.payload or {}).get("data") or {}).get("members") or []
+    )
 
 
 def platform_run(made: Filled) -> str:
@@ -416,10 +451,14 @@ def filled(design: Design, *, held_by: str | None = None) -> Filled | None:
                         Problem(
                             code="EX-ED-29",
                             field="diagnosis",
-                            message=f"Power at the smallest difference is "
-                            f"{found.power_at_sesoi:.0%}: a 'no difference' result would mean "
-                            "little. Keep it and state the low power as a limit, compare fewer "
-                            "arms, or move to exploration.",
+                            message=f"Power at the smallest difference is {found.power_words}"
+                            + (
+                                ", judged on the lower figure"
+                                if " to " in found.power_words
+                                else ""
+                            )
+                            + ": a 'no difference' result would mean little. Keep it and state "
+                            "the low power as a limit, compare fewer arms, or move to exploration.",
                             blocking=False,
                         )
                     )
