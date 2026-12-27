@@ -18,9 +18,9 @@ from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.notifications.service import notify_project_members
-from management.projects.schemas.spending import SpendingUsage, TokenRequest
+from management.projects.schemas.spending import SpendingUsage, TokenAllowance, TokenRequest
 from management.projects.settings_service import get_snapshot
-from management.projects.spending_service import read_usage
+from management.projects.spending_service import read_allowance, read_usage
 
 TOKENS_REQUESTED = "project.tokens_requested"
 #: One member asks the Project Managers for more tokens at most this often.
@@ -58,6 +58,27 @@ async def read_spending_usage(
 ) -> ApiResponse[SpendingUsage]:
     project, _ = await require_project_access(db, principal, project_id, manage=True)
     return ok(await read_usage(db, project.id, month))
+
+
+@router.get(
+    "/{project_id}/spending/allowance",
+    response_model=ApiResponse[TokenAllowance],
+    summary="How many tokens are left this month",
+    description=(
+        "For every member. Only the project's total against its limit: which models were used "
+        "stays with the Project Manager (`/spending/usage`)."
+    ),
+    responses={
+        404: {"model": ErrorResponse, "description": "The project does not exist or is not yours"},
+    },
+)
+async def read_token_allowance(
+    project_id: UUID,
+    principal: Principal = Depends(require_active_principal),
+    db: AsyncSession = Depends(get_db, scope="function"),
+) -> ApiResponse[TokenAllowance]:
+    project, _ = await require_project_access(db, principal, project_id)
+    return ok(await read_allowance(db, project.id))
 
 
 @router.post(

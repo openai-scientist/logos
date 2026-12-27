@@ -40,6 +40,8 @@ CATALOGUE: dict[str, EventSpec] = {
     "api.validation_failed": _spec(
         "warning", "request validation failed", "api", "error_count", "error_type"
     ),
+    # A screen of the web app broke for someone. Never its message: it can quote their work.
+    "web.error": _spec("error", "screen error", "web", "error_class", "page", "frame", "version"),
     "auth.session_rejected": _spec("warning", "session rejected", "api", "error_code"),
     "auth.access_denied": _spec("warning", "access denied", "api", "error_code"),
     "auth.csrf_rejected": _spec("warning", "CSRF check failed", "api", "error_code"),

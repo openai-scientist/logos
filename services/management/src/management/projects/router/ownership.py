@@ -54,8 +54,8 @@ async def _owned_project(
     response_model=ApiResponse[ProjectItem],
     summary="Make another member the project owner",
     description=(
-        "The new owner becomes the Project Manager; the current owner stays in the project "
-        "as a Researcher. Owner only, and the new owner must be an active member."
+        "The new owner becomes a Project Manager; the current owner stays one too, until the "
+        "new owner changes that. Owner only, and the new owner must be an active member."
     ),
     responses=OWNER_ERRORS,
 )
@@ -93,7 +93,6 @@ async def transfer_project_ownership(
     previous_role = target.role_code
     target.role_code = ProjectRole.MANAGER
     project.owner_user_id = target.user_id
-    membership.role_code = ProjectRole.RESEARCHER
     record_audit(
         db,
         actor_user_id=principal.user.id,

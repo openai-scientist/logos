@@ -141,6 +141,26 @@ async def test_only_managers_and_admins_read_usage(harness: Harness) -> None:
         assert code(await researcher_client.get(url)) == (403, "ROLE_REQUIRED")
         assert (await outsider_client.get(url)).status_code == 404
 
+        # What is left is for every member, without the models that used it.
+        allowance = f"{PROJECTS}/{project['id']}/spending/allowance"
+        left = (await researcher_client.get(allowance)).json()["data"]
+        assert (left["status"], left["tokens_used"], left["stops"]) == (
+            "within_budget",
+            0,
+            True,
+        )
+        assert "by_model" not in left
+        assert (await outsider_client.get(allowance)).status_code == 404
+        assert (await admin_client.get(allowance)).status_code == 404
+
+        details = f"/api/v1/admin/projects/{project['id']}"
+        seen = (await admin_client.get(details)).json()["data"]
+        assert seen["owner"]["email"] == "manager@example.com"
+        counts = ("managers", "researchers", "invited", "datasets", "runs", "storage_bytes")
+        assert [seen[k] for k in counts] == [1, 1, 0, 0, 0, 0]
+        assert seen["tokens"] == left
+        assert (await manager_client.get(details)).status_code == 403
+
         assert (await manager_client.get(url, params={"month": "2026-13"})).status_code == 422
         future = await manager_client.get(url, params={"month": "2999-01"})
         assert code(future) == (422, "INVALID_TIME_RANGE")

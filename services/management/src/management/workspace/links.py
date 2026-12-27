@@ -9,6 +9,8 @@
 3. The requester is told: the decision, its reason and comments, what was approved, the
    conditions.
 4. The requester answers an approval: accept (run what was approved) or decline (nothing runs).
+   The Project Manager may pass it on in the same step (``decide`` then ``respond`` with
+   ``passed_on_by``): asking was already the requester's yes.
    Asked for changes, they revise the request (a new submission the PM decides again) or
    withdraw it.
 5. Only an accepted link reaches the target: the approved versions are pinned there and the
@@ -465,10 +467,12 @@ async def decide(
     approved: list[dict] | None,
     conditions: list[str],
     actor_user_id: UUID,
+    tell: bool = True,
 ) -> StudyRecord:
     """A Project Manager's decision on the version ``version`` they read (refused when the link
     moved on since). Approving names the items approved (all by default, never one that was not
-    asked for) and the conditions that go with them."""
+    asked for) and the conditions that go with them. With ``tell`` off the caller tells the
+    requester (``tell_decided``), once it knows whether the approval was passed on."""
     row = await current(db, study_id, link_id)
     if row.version != version:
         raise APIError(
@@ -524,16 +528,27 @@ async def decide(
         + (" The manager approved their own request."
            if data["decision"]["self_approved"] else ""),
     )  # fmt: skip
-    await notify_project_members(
-        db, study_id, "link_decided", actor_user_id=actor_user_id,
-        only_user_id=UUID(data["requested_by"]), exclude_user_id=actor_user_id,
-        note=f"{STATUS_TEXT[status]}"
-        + (f": {data['decision']['reason']}" if data["decision"]["reason"] else "")
-        + (f". Accept it so {data['target']['workspace_name']} can use it"
-           if status == APPROVED else ""),
-        workspace_id=source.id, subject_id=link_id,
-    )  # fmt: skip
+    if tell:
+        await tell_decided(db, study_id, made)
     return made
+
+
+async def tell_decided(
+    db: AsyncSession, study_id: UUID, row: StudyRecord, *, passed_on: bool = False
+) -> None:
+    """Tell the requester the decision, and what is left for them to do."""
+    data = row.payload.get("data") or {}
+    decision, target = data["decision"], data["target"]["workspace_name"]
+    status = DECISIONS[decision["decision"]]
+    left = f". {target} has it now" if passed_on else f". Accept it so {target} can use it"
+    await notify_project_members(
+        db, study_id, "link_decided", actor_user_id=UUID(decision["by"]),
+        only_user_id=UUID(data["requested_by"]), exclude_user_id=UUID(decision["by"]),
+        note=STATUS_TEXT[status]
+        + (f": {decision['reason']}" if decision["reason"] else "")
+        + (left if status == APPROVED else ""),
+        workspace_id=row.workspace_id, subject_id=str(row.object_id),
+    )  # fmt: skip
 
 
 def _requester(row: StudyRecord, actor_user_id: UUID) -> dict[str, Any]:
@@ -637,11 +652,14 @@ async def respond(
     accept: bool,
     note: str | None,
     actor_user_id: UUID,
+    passed_on_by: UUID | None = None,
 ) -> StudyRecord:
     """The requester's answer to an approval. Accepting pins the approved versions in the target;
-    a researcher starts any subsequent Run explicitly."""
+    a researcher starts any subsequent Run explicitly. ``passed_on_by``: the Project Manager who
+    accepts it for the requester while approving; the record names them, not the requester."""
     row = await current(db, study_id, link_id)
     data = _requester(row, actor_user_id)
+    actor_user_id = passed_on_by or actor_user_id
     if row.status == ACCEPTED and accept:
         return row
     if row.status != APPROVED:
@@ -731,6 +749,9 @@ async def respond(
             summary = f"{target.name} received the approved question handoff."
         else:
             summary = f"{target.name} received the approved inputs; start a Run to use them."
+        if passed_on_by is not None:
+            response["for_requester"] = True
+            summary += " The Project Manager passed it on with the approval."
     data["response"] = response
     status = ACCEPTED if accept else DECLINED
     made = await _write(
@@ -738,6 +759,8 @@ async def respond(
         actor_user_id=actor_user_id,
         summary=summary,
     )  # fmt: skip
+    if passed_on_by is not None:
+        return made
     await notify_project_members(
         db, study_id, "link_answered", actor_user_id=actor_user_id,
         roles=[ProjectRole.MANAGER], exclude_user_id=actor_user_id,

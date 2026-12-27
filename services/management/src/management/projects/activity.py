@@ -112,6 +112,26 @@ ACTIONS: dict[str, Entry] = {
         "project",
         _fixed("project.ownership_transferred", "transferred project ownership"),
     ),
+    "project.owner_assigned": Entry(
+        "members",
+        "project",
+        _fixed("project.owner_assigned", "gave the project a new owner as a Platform Admin"),
+    ),
+    # the report of a study
+    "report.commented": Entry(
+        "research", "project", _fixed("report.commented", "commented on a report")
+    ),
+    "report.comment_deleted": Entry(
+        "research", "project", _fixed("report.comment_deleted", "deleted a comment on a report")
+    ),
+    "report.approved": Entry(
+        "research", "project", _fixed("report.approved", "approved a report as final")
+    ),
+    "report.approval_withdrawn": Entry(
+        "research",
+        "project",
+        _fixed("report.approval_withdrawn", "withdrew the approval of a report"),
+    ),
     # settings
     "project.settings_updated": Entry(
         "settings", "project", _fixed("settings.updated", "changed project settings")

@@ -12,6 +12,7 @@ from management.core.errors import APIError
 from management.projects.schemas.spending import (
     ModelUsage,
     SpendingUsage,
+    TokenAllowance,
     UsageBudget,
     UsageCoverage,
     UsageTotals,
@@ -194,4 +195,20 @@ async def read_usage(
         totals=totals,
         budget=budget_status(sections["spending"], used, complete=complete) if current else None,
         by_model=models,
+    )
+
+
+async def read_allowance(db: AsyncSession, project_id: UUID) -> TokenAllowance:
+    """What is left of this month's tokens, without who or what used them."""
+    usage = await read_usage(db, project_id, None, by_model=False)
+    budget = usage.budget
+    return TokenAllowance(
+        month=usage.month,
+        resets_at=usage.end_at,
+        tokens_used=usage.totals.tokens,
+        token_limit=budget.token_limit,
+        remaining=budget.remaining,
+        used_percent=budget.used_percent,
+        status=budget.status,
+        stops=budget.enforced,
     )

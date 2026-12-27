@@ -316,3 +316,58 @@ class LegalHold(Base):
     placed_by_user_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     release_request_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+
+
+class ReportComment(Base):
+    """What a member wrote about the report of a study (`workspace.studies`)."""
+
+    __tablename__ = "report_comments"
+    __table_args__ = (Index("ix_report_comments_study", "project_id", "study_id", "created_at"),)
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    study_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    author_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ReportApproval(Base):
+    """A Project Manager's word that one line of a study is the final report. It is a label: it
+    opens and blocks nothing. ``fingerprint`` is of the Runs it was given for, so a report that
+    changed since says so. A withdrawn or replaced one stays, for the history."""
+
+    __tablename__ = "report_approvals"
+    __table_args__ = (
+        Index(
+            "uq_report_approvals_standing",
+            "project_id",
+            "study_id",
+            "line_id",
+            unique=True,
+            postgresql_where=text("withdrawn_at IS NULL"),
+            sqlite_where=text("withdrawn_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
+    project_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    study_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    line_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    approved_by_user_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    approved_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    withdrawn_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
