@@ -56,6 +56,7 @@ from management.workspace.record import (
     study_reads,
     study_writes,
 )
+from management.workspace.report_feedback import router as report_feedback_router
 from management.workspace.request_scope import bind_workspace_run
 from management.workspace.research_routes import router as research_router
 from management.workspace.run_scope import selected_run_id
@@ -83,6 +84,7 @@ router.include_router(runs_router)
 router.include_router(phases_router)
 router.include_router(results_router)
 router.include_router(research_router)
+router.include_router(report_feedback_router)
 router.include_router(links_router)
 router.include_router(execution_router)
 router.include_router(explore_router)

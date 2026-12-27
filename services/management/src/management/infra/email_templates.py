@@ -184,8 +184,8 @@ _NOTICES = {
     ),
     "run_commented": (
         "New comment",
-        "A project member commented on one of your research runs.",
-        "Open the run to read the comment and reply.",
+        "A project member commented on a research report.",
+        "Open the report to read the comment and reply.",
     ),
     "added_to_project": (
         "Added to project",

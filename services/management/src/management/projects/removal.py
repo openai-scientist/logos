@@ -30,6 +30,8 @@ from management.projects.models import (
     Project,
     ProjectFile,
     ProjectMembership,
+    ReportApproval,
+    ReportComment,
     SpendingAlert,
 )
 from management.research.release.models import ShareGrant
@@ -69,6 +71,8 @@ async def delete_project_rows(db: AsyncSession, project_id: UUID) -> list[str]:
         await db.execute(text("SET LOCAL logos.study_removal = 'on'"))
     for statement in (
         delete(Notification).where(Notification.project_id == project_id),
+        delete(ReportComment).where(ReportComment.project_id == project_id),
+        delete(ReportApproval).where(ReportApproval.project_id == project_id),
         delete(DatasetVersion).where(DatasetVersion.dataset_id.in_(datasets)),
         delete(Dataset).where(Dataset.project_id == project_id),
         delete(DataConnection).where(DataConnection.project_id == project_id),

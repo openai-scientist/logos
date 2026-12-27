@@ -38,6 +38,7 @@ NotificationKind = Literal[
     "run_finished",
     # No longer created: joining a project now follows the user's own acceptance.
     "added_to_project",
+    # Someone commented on the report of a study (`subject_id` is the study).
     "run_commented",
     "project_invited",
     "invite_accepted",

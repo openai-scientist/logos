@@ -79,6 +79,7 @@ from management.monitoring.router.admin_provider_metrics import (
     router as admin_provider_metrics_router,
 )
 from management.monitoring.router.admin_usage import router as admin_usage_router
+from management.monitoring.router.client_errors import router as client_errors_router
 from management.monitoring.stream import MonitoringHub
 from management.monitoring.webhook import AlertWebhook
 from management.notifications.email_dispatch import dispatch_forever
@@ -95,6 +96,7 @@ from management.projects.classification import poll_forever as poll_document_cla
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
+from management.projects.router.admin_ownership import router as admin_ownership_router
 from management.projects.router.invitations import router as invitations_router
 from management.projects.router.ownership import router as project_ownership_router
 from management.projects.router.project_files import router as project_files_router
@@ -148,6 +150,7 @@ v1_router.include_router(project_activity_router)
 v1_router.include_router(project_spending_router)
 v1_router.include_router(notification_preferences_router)
 v1_router.include_router(project_ownership_router)
+v1_router.include_router(admin_ownership_router)
 v1_router.include_router(invitations_router)
 v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)
@@ -167,6 +170,7 @@ v1_router.include_router(admin_overview_router)
 v1_router.include_router(admin_provider_metrics_router)
 v1_router.include_router(admin_log_monitoring_router)
 v1_router.include_router(outbox_router)
+v1_router.include_router(client_errors_router)
 v1_router.include_router(ledger_router)
 v1_router.include_router(admin_models_router)
 v1_router.include_router(admin_writing_bank_router)

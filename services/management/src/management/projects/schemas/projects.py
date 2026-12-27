@@ -86,6 +86,12 @@ class ProjectOwnershipTransfer(BaseModel):
     new_owner_user_id: UUID = Field(description="User id of an active member of the project.")
 
 
+class AdminOwnerChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID = Field(description="The person who becomes the owner and a Project Manager.")
+
+
 class ProjectMemberRoleUpdate(BaseModel):
     role: GrantableRole
 
