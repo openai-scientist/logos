@@ -66,6 +66,8 @@ async def drafts(db: AsyncSession, workspace: Workspace, link_id: str) -> list[d
                         "look": h.get("look"),
                         "prediction": _prediction(h),
                         "refuted_if": h.get("refuted_if"),
+                        # the explanation the others are tested against, shown as such
+                        "rival": bool(h.get("rival")),
                         "predictors": _predictors(h),
                         "baseline": baselines.get(h["id"], []),
                     }

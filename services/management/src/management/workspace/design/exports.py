@@ -70,9 +70,8 @@ async def _admin(
     db: AsyncSession, project_id: UUID, design: Design, status: str, version: int, lock: str | None
 ) -> dict[str, Any]:
     project = await db.get(Project, project_id)
-    approver = next(
-        (v.get("by") for v in design.versions if v["status"] in ("approved", "superseded")), None
-    )
+    # the locked version is written by who approved it; the approved one is by who submitted it
+    approver = (design.committed or {}).get("by") if status == "committed" else None
 
     async def name(user_id: str | None) -> str | None:
         """A person's display name, never their email: the plan is shared beyond the project."""
