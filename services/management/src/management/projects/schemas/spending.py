@@ -47,6 +47,19 @@ class ModelUsage(BaseModel):
     tokens: int
 
 
+class TokenAllowance(BaseModel):
+    """The month's tokens against the project's limit, for every member."""
+
+    month: str
+    resets_at: datetime = Field(description="When the next month starts for the project")
+    tokens_used: int | None = Field(description="Null when the month is not counted")
+    token_limit: int | None = Field(description="Null when the project has no limit")
+    remaining: int | None
+    used_percent: float | None = Field(description="Not clamped at 100")
+    status: Literal["within_budget", "warning", "exceeded", "uncapped", "unknown"]
+    stops: bool = Field(description="Whether the agents stop at the limit")
+
+
 class SpendingUsage(BaseModel):
     project_id: str
     month: str

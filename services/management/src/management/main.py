@@ -96,6 +96,7 @@ from management.projects.classification import poll_forever as poll_document_cla
 from management.projects.invite_candidates_stream import InviteCandidatesHub
 from management.projects.legal_holds import router as legal_holds_router
 from management.projects.router.activity import router as project_activity_router
+from management.projects.router.admin_details import router as admin_project_details_router
 from management.projects.router.admin_ownership import router as admin_ownership_router
 from management.projects.router.invitations import router as invitations_router
 from management.projects.router.ownership import router as project_ownership_router
@@ -151,6 +152,7 @@ v1_router.include_router(project_spending_router)
 v1_router.include_router(notification_preferences_router)
 v1_router.include_router(project_ownership_router)
 v1_router.include_router(admin_ownership_router)
+v1_router.include_router(admin_project_details_router)
 v1_router.include_router(invitations_router)
 v1_router.include_router(legal_holds_router)
 v1_router.include_router(connections_google_router)

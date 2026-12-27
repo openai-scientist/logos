@@ -9,6 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import (
@@ -20,6 +21,8 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
+from management.identity.models import User, UserStatus
+from management.projects.models import ProjectMembership
 from management.workspace import kinds, links
 from management.workspace.access import workspace_in
 from management.workspace.intake import QuestionIntake
@@ -50,6 +53,12 @@ class LinkDecision(BaseModel):
     comments: str | None = Field(default=None, max_length=4000)
     approved: list[Item] = Field(default_factory=list, max_length=20)
     conditions: list[str] = Field(default_factory=list, max_length=20)
+    pass_on: bool = Field(
+        default=False,
+        description="With an approval: the next stage receives it at once, without the requester "
+        "accepting it first. When it cannot (the study changed since), it stays approved and "
+        "waits for the requester.",
+    )
 
 
 class LinkRevision(BaseModel):
@@ -189,15 +198,57 @@ async def decide_link(
     request changes or reject."""
     await _member(db, principal, project_id, manage=True)
     source_id = await _source_id(request.app.state, project_id, link_id)
+    passing_on = body.pass_on and body.decision == "approve"
     async with study_writes(request.app.state, source_id) as writes:
         row = await links.decide(
             writes, project_id, link_id, version=body.version, decision=body.decision,
             reason=body.reason, comments=body.comments,
             approved=[i.model_dump() for i in body.approved], conditions=body.conditions,
-            actor_user_id=principal.user.id,
+            actor_user_id=principal.user.id, tell=not passing_on,
         )  # fmt: skip
         made = links.item(row)
+    if passing_on:
+        passed = await _pass_on(request.app.state, project_id, link_id, principal.user.id)
+        async with study_writes(request.app.state, source_id) as writes:
+            now = await links.current(writes, project_id, link_id)
+            await links.tell_decided(writes, project_id, now, passed_on=passed is not None)
+        made = passed or made
     return ok(made, "Link decided")
+
+
+async def _pass_on(app_state, project_id: UUID, link_id: str, manager: UUID) -> dict | None:
+    """Accept the approved link for its requester; None when it has to wait for them."""
+    source_id = await _source_id(app_state, project_id, link_id)
+    target_id = await _target_id(app_state, project_id, link_id)
+    try:
+        async with (
+            hub_of(app_state).lock_of(target_id),
+            study_writes(app_state, source_id) as writes,
+        ):
+            requester = UUID(links.item(await links.current(writes, project_id, link_id))
+                             ["requested_by"])  # fmt: skip
+            row = await links.respond(
+                writes, app_state, project_id, link_id, accept=True, note=None,
+                actor_user_id=requester, passed_on_by=manager,
+            )  # fmt: skip
+            made = links.item(row)
+            target = await writes.get(Workspace, target_id)
+            stays = await writes.scalar(
+                select(ProjectMembership.id)
+                .join(User, User.id == ProjectMembership.user_id)
+                .where(
+                    ProjectMembership.project_id == project_id,
+                    ProjectMembership.user_id == requester,
+                    ProjectMembership.status == "active",
+                    User.status == UserStatus.ACTIVE,
+                )
+            )
+    except APIError:
+        return None
+    received = kinds.kind_of(target.kind).received
+    if received is not None:
+        received(app_state, target_id, requester if stays else manager)
+    return made
 
 
 @router.post(
