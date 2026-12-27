@@ -127,6 +127,7 @@ class RunRecord(BaseModel):
     loops: dict[str, int] = Field(default_factory=dict)
     provider_pauses: int = 0  # consecutive provider pauses on the current step
     provider_step: str | None = None  # the step that paused; its completion resets the count
+    provider_waited: float = 0.0  # seconds waited on this step for the times the provider named
     #: Engine restarts while the run was in progress since a step last completed.
     restarts: int = 0
     #: ``shutdown`` stopped the runner on purpose; the next startup does not count a restart.

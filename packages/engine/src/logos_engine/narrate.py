@@ -66,6 +66,8 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "step_retry": "A step failed and is being tried once more.",
         "provider_unavailable": "The model service is not answering; waiting {wait} s, then the "
         "run goes on (pause {pauses} of {limit}).",
+        "provider_reopens": "The model service is closed for now (most often a usage limit) and "
+        "opens again in about {minutes} min; the run waits, then goes on by itself.",
         "run_reused": "Continuing from the earlier run: {count} finished step(s) are reused.",
         "run_reused_checkpoint": "Continuing from the earlier run's saved workspace ({step}).",
         "run_revising": "Revising from the earlier run: {count} finished step(s) are reused and "
@@ -151,6 +153,8 @@ _TEMPLATES: dict[str, dict[str, str]] = {
         "step_retry": "Một bước bị lỗi, đang thử lại một lần.",
         "provider_unavailable": "Dịch vụ mô hình tạm không phản hồi; chờ {wait} giây rồi chạy "
         "tiếp (lần chờ {pauses}/{limit}).",
+        "provider_reopens": "Dịch vụ mô hình đang tạm đóng (thường do hết hạn mức), khoảng "
+        "{minutes} phút nữa mở lại; lần chạy tự chờ rồi chạy tiếp.",
         "run_reused": "Tiếp tục từ lần chạy trước: dùng lại {count} bước đã xong.",
         "run_reused_checkpoint": "Tiếp tục từ workspace đã lưu của lần chạy trước ({step}).",
         "run_revising": "Sửa lại từ lần chạy trước: dùng lại {count} bước đã xong, còn {findings} "

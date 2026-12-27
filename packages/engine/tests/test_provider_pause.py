@@ -91,6 +91,46 @@ async def test_third_consecutive_pause_fails_provider_unavailable(tmp_path):
     assert len(calls) == MAX_PROVIDER_PAUSES
 
 
+async def test_a_wait_the_provider_named_is_no_failed_try(tmp_path, monkeypatch):
+    """COIL run 1a157f9b (24 December 2026): the account said it opened again in 22 minutes; the
+    engine guessed seven waits, failed the run, and the rerun began from the first step."""
+    monkeypatch.setattr(runner, "REOPEN_MARGIN", 0.0)
+    calls = []
+
+    def closed(ctx):
+        calls.append(1)
+        if len(calls) <= MAX_PROVIDER_PAUSES + 2:
+            raise ProviderUnavailable("closed", opens_in=0.01)
+        return StepResult(outputs={"out.md": "done"})
+
+    async with EngineHarness(_spec(closed), tmp_path / "runs") as h:
+        run_id = await h.create("auto")
+        for n in range(1, MAX_PROVIDER_PAUSES + 3):
+            await _paused_times(h, run_id, n)
+            assert (await h.resume(run_id, keys())).status_code == 200
+        await h.wait_phase(run_id, "published")
+        await h.wait_delivered(run_id)
+        event = h.platform.of_type("pp.provider_unavailable")[-1]
+    assert event.payload == {"step": "s0", "pauses": 0, "rerun_from": None, "opens_in": 0.01}
+
+
+async def test_named_waits_past_their_limit_count_as_failed_tries(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "MAX_NAMED_WAIT", 0.0)
+    calls = []
+
+    def closed(ctx):
+        calls.append(1)
+        raise ProviderUnavailable("closed", opens_in=600)
+
+    async with EngineHarness(_spec(closed), tmp_path / "runs") as h:
+        run_id = await h.create("auto")
+        for n in range(1, MAX_PROVIDER_PAUSES):
+            await _paused_times(h, run_id, n)
+            assert (await h.resume(run_id, keys())).status_code == 200
+        state = await h.wait_phase(run_id, "failed")
+    assert state["failure"]["code"] == "PROVIDER_UNAVAILABLE"
+
+
 async def test_usage_is_reported_within_a_long_step(tmp_path):
     """Live: the PI and a stage spent the same tokens at once; the Platform saw the stage's
     spending only at step ends, too late to pause the run."""

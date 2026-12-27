@@ -11,11 +11,17 @@ class ServiceUnavailable(RuntimeError):
     The runner waits, pauses the run (reason ``interrupted``) and the Platform resumes it.
 
     ``rerun_from``: the step whose output holds the outage (a search that a source failed);
-    the resume runs again from there, not only the step that noticed it."""
+    the resume runs again from there, not only the step that noticed it.
 
-    def __init__(self, message: str = "", *, rerun_from: str | None = None):
+    ``opens_in``: seconds until the service says it opens again (a usage limit that resets). The
+    runner waits that long, and the wait is no failed try."""
+
+    def __init__(
+        self, message: str = "", *, rerun_from: str | None = None, opens_in: float | None = None
+    ):
         super().__init__(message)
         self.rerun_from = rerun_from
+        self.opens_in = opens_in
 
 
 class ProviderError(RuntimeError):

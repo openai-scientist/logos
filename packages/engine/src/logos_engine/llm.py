@@ -51,8 +51,9 @@ class LLMConfig(BaseModel):
     #: One deadline for a call: its requests and its waits. None: ``retry_budget_sec`` plus one
     #: ``timeout_sec``.
     deadline_sec: float | None = Field(default=None, gt=0)
-    #: Model calls of one process (all its runs) in flight at once; see ``CallLimiter``.
-    max_concurrent_model_calls: int = Field(default=8, ge=1)
+    #: Model calls of one process (all its runs) in flight at once; see ``CallLimiter``: a gateway
+    #: that takes fewer answers 429, and every call then waits out its pause.
+    max_concurrent_model_calls: int = Field(default=24, ge=1)
 
     @property
     def call_deadline(self) -> float:
@@ -178,6 +179,28 @@ def _retry_after(response: httpx.Response | None) -> float | None:
     except ValueError:
         return None
     return min(max(value, 0.0), _RETRY_AFTER_CAP)
+
+
+#: A provider that says when its usage limit resets: "reset after 25m 41s", "resets in 1h 3m".
+_RESETS = re.compile(
+    r"\bresets? (?:after|in) (?=\d)"
+    r"(?:(?P<d>\d+)\s*d)?\s*(?:(?P<h>\d+)\s*h)?\s*(?:(?P<m>\d+)\s*m)?\s*(?:(?P<s>\d+)\s*s)?",
+    re.I,
+)
+
+
+def _opens_in(response: httpx.Response | None) -> float | None:
+    """Seconds until the provider says it answers again, uncapped. None: it does not say."""
+    if response is None:
+        return None
+    said = _RESETS.search(response.text)
+    if said and any(said.groupdict().values()):
+        d, h, m, s = (int(said[unit] or 0) for unit in "dhms")
+        return float(((d * 24 + h) * 60 + m) * 60 + s)
+    try:
+        return max(float(response.headers.get("retry-after", "")), 0.0)
+    except ValueError:
+        return None
 
 
 def _parse_sse(text: str) -> dict:
@@ -543,7 +566,8 @@ class OpenAIClient:
             max_output_tokens=max_output_tokens,
         )
         request_max = (
-            request["max_completion_tokens"] if "max_completion_tokens" in request
+            request["max_completion_tokens"]
+            if "max_completion_tokens" in request
             else request["max_tokens"]
         )
         if response_format is not None:
@@ -672,6 +696,13 @@ class OpenAIClient:
                 delay = self._delay(attempt, response)
                 if caller_deadline_passed(0.0 if attempt == tries - 1 else delay):
                     raise out_of_time() from failure
+                opens_in = _opens_in(response)
+                if opens_in is not None and slept + opens_in > self.cfg.retry_budget_sec:
+                    # Asking again before then gets the same refusal: the runner waits it out.
+                    raise ProviderUnavailable(
+                        f"the model provider opens again in {opens_in:.0f} s: {failure}",
+                        opens_in=opens_in,
+                    ) from failure
                 if attempt == tries - 1:
                     raise ProviderUnavailable(f"model request failed: {failure}") from failure
                 if time.monotonic() - began + delay >= deadline:

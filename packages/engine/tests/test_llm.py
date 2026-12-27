@@ -98,6 +98,36 @@ def test_outage_past_retry_budget_raises_provider_unavailable():
     assert len(calls) == c.max_attempts
 
 
+@pytest.mark.parametrize(
+    ("body", "headers", "seconds"),
+    [
+        ("[429]: The usage limit has been reached (reset after 25m 41s)", {}, 1541),
+        ("quota used up, resets in 1h 3m", {}, 3780),
+        ("quota used up, resets in 2d", {}, 172800),
+        ("busy", {"retry-after": "900"}, 900),
+    ],
+)
+def test_a_provider_that_says_when_it_opens_is_not_asked_again_before(body, headers, seconds):
+    calls = []
+
+    def handler(request):
+        calls.append(1)
+        return httpx.Response(503, text=body, headers=headers)
+
+    with pytest.raises(ProviderUnavailable) as error:
+        client(handler).complete(MESSAGES, [TOOL])
+    assert error.value.opens_in == seconds
+    assert len(calls) == 1
+
+
+def test_a_reset_within_the_retry_budget_is_retried_as_before():
+    answers = [
+        httpx.Response(429, text="limit reached (reset after 3s)"),
+        httpx.Response(200, json=OK_BODY),
+    ]
+    assert client(lambda request: answers.pop(0)).complete(MESSAGES, [TOOL])
+
+
 def test_401_raises_rejected_without_retry():
     calls = []
 

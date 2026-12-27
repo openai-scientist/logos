@@ -12,6 +12,7 @@ import asyncio
 import inspect
 import json
 import logging
+import math
 import re
 import time
 import traceback
@@ -67,6 +68,11 @@ logger = logging.getLogger("logos_engine.runner")
 # the engine waits first: about 25 minutes plus the client's retries ride out a long outage (an
 # `ag/` backend once returned 503 for 30+ minutes). The pause after the last wait fails the run.
 PROVIDER_WAITS: tuple[float, ...] = (30, 60, 120, 240, 480, 600)
+# When the provider says when it opens again (a usage limit that resets), the engine waits until
+# then, plus a margin, and the wait is no failed try: a run on 24 December 2026 guessed seven
+# times inside one closed hour, failed, and began again from its first step.
+REOPEN_MARGIN = 15.0
+MAX_NAMED_WAIT = 12 * 3600.0  # of such waits on one step; past it the ordinary count applies
 ASK_GATE_KEY = "ask_user"  # the question gate a step opens with ``ctx.ask``
 USAGE_REPORT_TOKENS = 10_000  # a run.cost event at least this often within a step
 MAX_PROVIDER_PAUSES = len(PROVIDER_WAITS) + 1  # consecutive provider pauses before the run fails
@@ -230,9 +236,13 @@ class Runner:
 
     async def _provider_pause(self, exc: ServiceUnavailable) -> None:
         """The provider stayed down past the client's retries: pause so the Platform resumes the
-        run, or fail it after MAX_PROVIDER_PAUSES in a row on this step."""
+        run, or fail it after MAX_PROVIDER_PAUSES in a row on this step. A provider that said when
+        it opens again (``exc.opens_in``) is waited for until then, outside that count."""
         store = self.store
-        pauses = store.record.provider_pauses + 1
+        opens_in = getattr(exc, "opens_in", None)
+        waited = store.record.provider_waited + (opens_in or 0.0)
+        named = opens_in is not None and waited <= MAX_NAMED_WAIT
+        pauses = store.record.provider_pauses + (0 if named else 1)
         if pauses >= MAX_PROVIDER_PAUSES:
             store.update(provider_pauses=pauses)
             self._end(
@@ -261,31 +271,48 @@ class Runner:
             step_key_for_reset = paused_step
         else:
             step_key_for_reset = step_key
-        store.update(provider_pauses=pauses, provider_step=step_key_for_reset)
+        store.update(
+            provider_pauses=pauses,
+            provider_step=step_key_for_reset,
+            provider_waited=waited if named else store.record.provider_waited,
+        )
         if rerun_from and step_key:
             steps = self.spec.steps[self.spec.index(rerun_from) : self.spec.index(step_key) + 1]
             record = store.record
             store.archive([s.key for s in steps], record.attempt)
             store.update(attempt=record.attempt + 1)  # the next pause archives apart
+        payload = {"step": step_key, "pauses": pauses, "rerun_from": rerun_from}
+        if named:
+            wait = opens_in + REOPEN_MARGIN
+            minutes = max(1, math.ceil(wait / 60))
+            payload["opens_in"] = opens_in
+            summary = narrate(
+                store.request.language,
+                "provider_reopens",
+                f"The service opens again in about {minutes} min; the run waits, then resumes",
+                minutes=minutes,
+            )
+        else:
+            wait = PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]
+            summary = narrate(
+                store.request.language,
+                "provider_unavailable",
+                f"Service unavailable ({scrub(str(exc))[:120]}); waiting {wait:.0f} s, then the "
+                f"run resumes ({pauses}/{MAX_PROVIDER_PAUSES})",
+                wait=f"{wait:.0f}",
+                pauses=pauses,
+                limit=MAX_PROVIDER_PAUSES,
+            )
         store.append_event(
             f"{self.spec.engine_key}.provider_unavailable",
             klass=EventClass.activity,
-            payload={"step": step_key, "pauses": pauses, "rerun_from": rerun_from},
+            payload=payload,
             phase=store.record.phase,
             step_key=step_key,
             actor=self.spec.engine_key,
-            summary=narrate(
-                store.request.language,
-                "provider_unavailable",
-                f"Service unavailable ({scrub(str(exc))[:120]}); waiting "
-                f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f} s, then the run "
-                f"resumes ({pauses}/{MAX_PROVIDER_PAUSES})",
-                wait=f"{PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]:.0f}",
-                pauses=pauses,
-                limit=MAX_PROVIDER_PAUSES,
-            ),
+            summary=summary,
         )
-        if not await self._wait(PROVIDER_WAITS[min(pauses, len(PROVIDER_WAITS)) - 1]):
+        if not await self._wait(wait):
             return
         set_phase(store, Phase.paused, PauseReason.interrupted)
 
@@ -524,8 +551,12 @@ class Runner:
         )
         self._flush_usage()
         store.write_manifest(manifest)
-        if store.record.provider_pauses and store.record.provider_step in (None, step.key):
-            store.update(provider_pauses=0, provider_step=None)
+        record = store.record
+        if (record.provider_pauses or record.provider_waited) and record.provider_step in (
+            None,
+            step.key,
+        ):
+            store.update(provider_pauses=0, provider_step=None, provider_waited=0.0)
         self._add_gaps(result.gaps)
         return manifest
 
