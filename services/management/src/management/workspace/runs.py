@@ -28,7 +28,7 @@ import os
 import platform
 import uuid as uuid_module
 from collections import Counter
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import metadata
@@ -916,6 +916,15 @@ async def detail(
     }
 
 
+def whole_title(title: Any, texts: Iterable[str]) -> Any:
+    """A title stored cut ("Adding sleep to…") as the text it was cut from, when that is among
+    ``texts``."""
+    if not isinstance(title, str) or not title.endswith(("…", "...")):
+        return title
+    start = title.rstrip("….").rstrip()
+    return next((t for t in texts if len(start) >= 20 and t.startswith(start)), title)
+
+
 async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, Any]]:
     """Every Run of every Workspace of the project, the latest first."""
     workspaces = {
@@ -950,6 +959,24 @@ async def project_history(db: AsyncSession, project_id: UUID) -> list[dict[str, 
                                              "primary": w is not None
                                              and primary[w.kind] == workspace_id}}
             )  # fmt: skip
+    if any(str(i.get("title") or "").endswith(("…", "...")) for i in items):
+        # runs of a design were once named by the first words of its hypothesis
+        question = StudyRecord.payload["data"]["question"]["text"].as_string()
+        texts = [
+            t
+            for t in await db.scalars(
+                select(question)
+                .where(
+                    StudyRecord.study_id == project_id,
+                    StudyRecord.object_kind == "design.protocol",
+                    question.is_not(None),
+                )
+                .distinct()
+                .execution_options(include_all_runs=True)
+            )
+            if t
+        ]
+        items = [{**i, "title": whole_title(i.get("title"), texts)} for i in items]
     return sorted(items, key=lambda i: i["started_at"], reverse=True)
 
 
