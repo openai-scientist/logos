@@ -617,6 +617,27 @@ async def seal_opened(db: AsyncSession, project_id: UUID, seal_id: str | None) -
     return opened is not None
 
 
+async def opened_for(
+    db: AsyncSession, project_id: UUID, data: DataFacts, design_id: str
+) -> bool:
+    """Whether the sealed rows were first opened by the Execution run of this very design: they
+    were unseen when its own test read them, so its result stays a confirmation."""
+    if data.sealed is None or data.sealed.id is None:
+        return False
+    openings = await db.scalars(
+        select(StudyRecord.payload)
+        .where(
+            StudyRecord.study_id == project_id,
+            StudyRecord.kind == "execution.seal_opened",
+            StudyRecord.payload["seal_id"].as_string() == data.sealed.id,
+        )
+        .execution_options(include_all_runs=True)
+    )
+    return any(
+        design_id in (p.get("designs") or []) and not p.get("opened_before") for p in openings
+    )
+
+
 async def with_current_exposure(db: AsyncSession, project_id: UUID, data: DataFacts) -> DataFacts:
     """Read downstream exploration looks and the current seal state for the pinned data."""
     if data.sealed is not None and not data.sealed.spent and _seen(data.looks):

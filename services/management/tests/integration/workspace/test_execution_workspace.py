@@ -404,6 +404,14 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         kinds = [r.kind for r in await records(harness, exec_ws["id"])]
         assert kinds.count("execution.seal_opened") == 1
 
+        # the plan that was tested on them says so itself: for it they were unseen
+        own = await client.get(
+            f"{_base(s, design_ws)}/{sealed[0]['design']}", params={"run_id": run["id"]}
+        )
+        assert own.status_code == 200, own.text
+        assert own.json()["data"]["data"]["sealed_spent"] is True
+        assert own.json()["data"]["data"]["sealed_opened_here"] is True
+
         # a later design on the same data sees the seal spent: it can only explore
         handed = state["family"]["data"]
         doc = _design_input(data_ws["id"], handed["clean_version_id"], handed["clean_sha256"],
@@ -415,6 +423,7 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
         assert later.status_code == 201, later.text
         later = later.json()["data"]
         assert later["protocol"]["ceiling"]["level"] == "exploration"
+        assert later["data"]["sealed_spent"] and not later["data"]["sealed_opened_here"]
         # lowered to what the data allow, never recorded as the researcher's choice
         assert (later["protocol"]["level_asked"], later["protocol"]["level"]) == (
             "confirmation", "exploration")  # fmt: skip

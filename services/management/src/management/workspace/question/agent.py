@@ -2590,7 +2590,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         changes_data=False,
         decision=True,
         words=["published"],
-        title="Hand the study on",
+        title="Hand off the study to Design",
         preview=preview_handoff_card,
     )
     async def question_request_handoff(summary: str, basis: str) -> Result:

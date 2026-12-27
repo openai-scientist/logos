@@ -345,6 +345,8 @@ async def _view(
             "readiness": design.data.readiness,
             "sealed_rows": None if design.data.sealed is None else design.data.sealed.rows,
             "sealed_spent": spent,
+            "sealed_opened_here": bool(spent)
+            and await facts.opened_for(db, workspace.project_id, design.data, design.object_id),
             "constraints": [c.model_dump(mode="json") for c in design.data.constraints],
             "columns": [c.model_dump(mode="json") for c in design.data.columns],
         },
