@@ -155,7 +155,7 @@ def readings(
         if diagnosis.method == "pending":
             add("power_pending", "The interval crosses zero")
         elif diagnosis.adequate is False and diagnosis.power_at_sesoi is not None:
-            add("low_power", "The interval crosses zero", power=f"{diagnosis.power_at_sesoi:.0%}")
+            add("low_power", "The interval crosses zero", power=diagnosis.power_words)
     kept = [f for f in forks if f.kept]
     if kept and comparison:
         add("fragile", "The main result and the other analyses disagree", n=len(kept))

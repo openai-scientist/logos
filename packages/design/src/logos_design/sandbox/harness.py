@@ -192,11 +192,16 @@ def splits(y):
             units = unit_key()
             first = pd.Series(key.to_numpy()).groupby(units.to_numpy()).min().sort_values()
             blocks = np.array_split(first.index.to_numpy(), origins + 1)
+            order = key.to_numpy()
             for f in range(1, origins + 1):
                 before = set(np.concatenate(blocks[:f]))
                 now = set(blocks[f])
-                train = np.flatnonzero(units.isin(before).to_numpy())
                 test = np.flatnonzero(units.isin(now).to_numpy())
+                # forward chaining: a unit seen earlier trains only on its rows before the first
+                # scoring row, so no row after the origin is learned from (L3.1) and no unit is on
+                # both sides (L3.2)
+                cut = np.nanmin(order[test]) if len(test) else np.inf
+                train = np.flatnonzero(units.isin(before).to_numpy() & (order < cut))
                 out.append((0, f - 1, base, train, test))
     elif scheme == "sealed_part":
         # Execution's confirmation: the models learn on every development row (the first
@@ -288,6 +293,38 @@ def own_pipeline(runfn, config, estimator, seed):
     return checks
 
 
+def constant_floor(y, every):
+    """What any model of the run must beat: on each split, the mean of the outcome of the
+    training rows (the share of positives of a binary outcome) predicted for every scoring row.
+    Platform code writes it for every design, whatever configurations the plan names, and the
+    scorer scores it beside them; it reads no column and is no configuration of the plan."""
+    if PLAN["question_type"] == "cluster":
+        return
+    rows = []
+    for repeat, fold, _seed, train, test in every:
+        known = y[train][~np.isnan(y[train])]
+        test = test[~np.isnan(y[test])]
+        if not len(known) or not len(test):
+            continue
+        rows.append(
+            pd.DataFrame(
+                {"row": test, "repeat": repeat, "fold": fold, "value": float(known.mean())}
+            )
+        )
+    if rows:
+        pd.concat(rows, ignore_index=True).to_parquet("floor.parquet")
+
+
+def chosen(est):
+    """The hyperparameters a fitted search chose (``best_params_``), on the estimator or a step
+    of its pipeline, by their own names; None when nothing was searched. Settings, never data."""
+    for part in [est, *[step for _, step in getattr(est, "steps", [])]]:
+        found = getattr(part, "best_params_", None)
+        if isinstance(found, dict):
+            return {str(k).split("__")[-1]: _plain(v) for k, v in found.items()}
+    return None
+
+
 def _fit(estimator, X, y, units):
     if units is not None and hasattr(estimator, "cv"):
         estimator.fit(X, y, groups=units)
@@ -312,6 +349,7 @@ def run_models(y, frame, out):
     hashes = pd.util.hash_pandas_object(frame, index=False).to_numpy()
     out["splits"] = [leakage_facts(train, test, hashes) for _, _, _, train, test in every]
     out["features"] = list(frame.columns)
+    constant_floor(y, every)
     for config in PLAN["configs"]:
         record = {"id": config["id"], "folds": 0, "seconds": 0.0}
         # a configuration of a comparison of sets of columns reads its own set only
@@ -352,6 +390,9 @@ def run_models(y, frame, out):
                         fit_y = fit_y.astype(int)
                     fit_units = units.iloc[train[keep]].to_numpy() if units is not None else None
                     _fit(est, fit_x, fit_y, fit_units)
+                    picked = chosen(est)
+                    if picked is not None:
+                        record.setdefault("chosen", []).append(picked)
                     test = test[~np.isnan(y[test])]
                     value = predicted(est, X.iloc[test])
                     rows.append(

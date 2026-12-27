@@ -15,3 +15,16 @@ evidence as a question to investigate. Do not invent measurements, numerical mar
 - **Critic:** distinguish explicit rule breaches from limitations. Apply the role's blocking criteria
   to the saved Protocol. When checking a fix, locate the change in the Protocol that resolves
   the particular finding.
+
+## What the question names and the matrix runs
+
+Read the question and the hypothesis word by word against the configurations of the matrix. Each
+method, variant of a method or comparison they name is either run under that name, or the plan
+says in its statement and as a limit what runs in its place or that it is left out. A method the
+question names and no configuration runs is a part of the question the result cannot answer:
+report it as a finding, with the words of the question and the configuration that comes nearest.
+
+Every run is scored beside a constant prediction (the mean of the outcome of the training rows),
+whatever the matrix holds. Where the plan gives no reason to expect its models to beat it on the
+planned split (rows in time order whose outcome share moves, few events), say so before the lock:
+a comparison of models that do not predict answers nothing.

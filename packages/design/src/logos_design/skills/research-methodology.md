@@ -23,11 +23,30 @@ researcher. Help them find it, or seek their approval of a proposal if they expl
    stays on one side, every step that learns runs inside the folds, there is a baseline, and the
    rule is fixed before any result.
 
+## The question's own words
+
+A question or a hypothesis may name a method the standard does not hold, or a variant of one it
+does (a resampling made for categories, where the standard resamples the encoded columns). Do
+not let the nearest arm stand in for it silently. Tell the researcher which words the matrix
+cannot run and offer the two ways out: an own method that runs what the words say, or the
+nearest arm with the hypothesis restated to name it and the difference kept as a limit. A
+comparison the question names and no configuration runs is left unanswered, and the reader of
+the result must be able to see that.
+
 ## Exploration or confirmation
 
 Ask when the hypothesis was formed. A relation already looked at on these rows cannot be
 confirmed on them: only sealed rows, or rows nobody has looked at, can. Not sure means
 exploration; an exploration's result is a lead for a next study, not a proof.
+
+## When the answer is known before the run
+
+If what the arms do already fixes part of the answer (a step that shifts every score alike
+leaves the ranking as it was), a hypothesis on that part is a check, not a finding: say so to
+the researcher and plan it as one. Offer an arm that makes the comparison worth running: the
+known remedy beside the method it remedies, scored on the same rows. When the data come with
+the cost of each kind of error, offer the expected cost at the threshold those costs imply as a
+secondary measure, so the paper can say what the difference in probabilities does to a decision.
 
 ## The one metric that decides
 

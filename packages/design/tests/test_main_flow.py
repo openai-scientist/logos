@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from logos_design import fill, lock_hash, submit_problems
 from logos_design.fill import Aggregates
+from logos_design.model import ColumnFact
 from logos_design.rules import apply
 from tests.fixtures import (
     bank_data,
@@ -126,3 +127,19 @@ def test_execution_contract_from_what_scientisttwo_taught():
     gpa = fill(gpa_question(), gpa_data(), gpa_decisions()).protocol
     assert gpa.execution.run_returns == "platform_method"
     assert gpa.execution.unseen_seeds_recheck is False
+
+
+def test_categories_are_encoded_only_when_a_column_may_hold_them():
+    """The data stage recorded every predictor as a number: no step encodes categories, so the
+    plan (and the paper read from it) does not claim one. A column of unknown kind keeps it."""
+    numbers = [
+        ColumnFact(name="y", role="outcome"),
+        ColumnFact(name="duration", forbidden=True),
+        ColumnFact(name="age", kind="continuous"),
+        ColumnFact(name="contact_date", role="time", kind="continuous"),
+    ]
+    plain = fill(bank_question(), bank_data(columns=numbers), bank_decisions()).protocol
+    assert all("encode_categories" not in c.steps for c in plain.matrix)
+    assert "encode_categories" not in plain.validation.learned_in_fold
+    unknown = fill(bank_question(), bank_data(), bank_decisions()).protocol
+    assert any("encode_categories" in c.steps for c in unknown.matrix)

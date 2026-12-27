@@ -533,6 +533,7 @@ def tightened(data: Any, doc: DesignInput) -> Any:
                     "forbidden": c.forbidden or spec.forbidden_reason is not None,
                     "timing_open": c.timing_open
                     or (spec.measured == "unknown" and spec.role not in ("id", "other")),
+                    "sensitive": c.sensitive or spec.sensitive,
                 }
             )
         )

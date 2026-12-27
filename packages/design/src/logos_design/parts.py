@@ -444,6 +444,15 @@ def forks(
     ]
 
 
+def planned(d: Decisions) -> list[Fork]:
+    """The secondary analyses the researcher locks with the plan, each carried out by the
+    assistant as written (``PlannedAnalysis``)."""
+    return [
+        Fork(id=f"planned:{a.id}", name=a.name, change=a.what, why=a.why, source="researcher")
+        for a in d.planned_analyses
+    ]
+
+
 def _filter_text(f: dict[str, Any]) -> str:
     return f"{f.get('column')} {f.get('op')} {f.get('value')}"
 

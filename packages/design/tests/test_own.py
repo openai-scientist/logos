@@ -116,3 +116,23 @@ def test_own_twin_and_budget_fail_closed():
     result = report(protocol, facts, scores, run_source=source(protocol), sent={}, attempt=1)
     assert any(p.blocking and p.code == "EX-ED-13" for p in result.problems)
     assert any(p.blocking and p.code == "BR-ED-08" for p in result.problems)
+
+
+def test_a_run_on_the_real_outcome_is_not_held_to_chance():
+    """I16: Execution's development run of a prior-corrected model that predicted the outcome
+    well was read as a leak by the check meant for the dry run's shuffled twin."""
+    protocol = _made().protocol
+    facts = _facts(protocol)
+    scores = {
+        "configs": {
+            c.id: [{"n": 1000, "repeat": 0, "fold": 0, "average_precision": 0.95,
+                    "prevalence": 0.1}]
+            for c in protocol.matrix
+        }
+    }  # fmt: skip
+    twin = report(protocol, facts, scores, run_source=source(protocol), sent={}, attempt=1)
+    real = report(
+        protocol, facts, scores, run_source=source(protocol), sent={}, attempt=1, twin=False
+    )
+    assert any(p.code == "BR-ED-08" for p in twin.problems)
+    assert not any(p.code == "BR-ED-08" for p in real.problems)

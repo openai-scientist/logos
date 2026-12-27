@@ -53,6 +53,32 @@ def _logit(p):
     return np.log(p / (1 - p))
 
 
+class Separated(ValueError):
+    """The logistic recalibration of the outcome on the logit of the prediction has no finite
+    answer: every positive is scored above every negative (or the fit does not converge), so the
+    slope runs off towards infinity (Albert & Anderson 1984). No number is the honest reading."""
+
+
+def _recalibration(name, y, p):
+    import warnings
+
+    import statsmodels.api as sm
+    from statsmodels.tools.sm_exceptions import PerfectSeparationWarning
+
+    z = _logit(p)
+    if z[y == 1].min() > z[y == 0].max():
+        raise Separated(name)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", PerfectSeparationWarning)
+        try:
+            fit = sm.GLM(y, sm.add_constant(z), family=sm.families.Binomial()).fit()
+        except PerfectSeparationWarning as error:
+            raise Separated(name) from error
+    if not fit.converged or not np.all(np.isfinite(fit.bse)):
+        raise Separated(name)
+    return float(fit.params[1] if name == "calibration_slope" else fit.params[0])
+
+
 def metric(name, y, p, other=None):
     from sklearn import metrics as m
 
@@ -64,12 +90,8 @@ def metric(name, y, p, other=None):
         return m.brier_score_loss(y, p)
     if name == "log_loss":
         return m.log_loss(y, np.clip(p, 1e-15, 1 - 1e-15), labels=[0, 1])
-    if name in ("calibration_slope", "calibration_intercept"):
-        import statsmodels.api as sm
-
-        x = sm.add_constant(_logit(p))
-        fit = sm.GLM(y, x, family=sm.families.Binomial()).fit()
-        return float(fit.params[1] if name == "calibration_slope" else fit.params[0])
+    if name in RECALIBRATION:
+        return _recalibration(name, np.asarray(y, dtype=float), np.asarray(p, dtype=float))
     if name == "mae":
         return m.mean_absolute_error(y, p)
     if name == "rmse":
@@ -83,8 +105,12 @@ def metric(name, y, p, other=None):
     raise KeyError(name)
 
 
-def score_config(config, truth):
-    path = f"pred_{config['id']}.parquet"
+#: read from a fitted recalibration: a constant prediction has no slope to fit
+RECALIBRATION = ("calibration_slope", "calibration_intercept")
+
+
+def score_config(config, truth, path=None, skip=()):
+    path = path or f"pred_{config['id']}.parquet"
     if not os.path.exists(path):
         return None
     pred = pd.read_parquet(path)
@@ -99,7 +125,7 @@ def score_config(config, truth):
             if PLAN.get("own_methods") and PLAN["kind"] == "binary":
                 names = list(dict.fromkeys([*names, "average_precision", "roc_auc"]))
             y = truth.loc[part["row"].to_numpy(), "y"].to_numpy(dtype=float)
-        for name in names:
+        for name in (n for n in names if n not in skip):
             try:
                 if PLAN["question_type"] == "cluster":
                     got = metric(name, None, part["value"].to_numpy(), part["other"].to_numpy())
@@ -185,6 +211,10 @@ def main():
         truth = pd.read_parquet("truth.parquet").set_index("row")
         for config in PLAN["configs"]:
             out["configs"][config["id"]] = score_config(config, truth)
+        # the constant prediction the harness wrote for every split: what any model must beat
+        floor = score_config({"id": "floor"}, truth, "floor.parquet", skip=RECALIBRATION)
+        if floor:
+            out["floor"] = floor
         if PLAN.get("mode") == "full" and PLAN.get("paired"):
             out["paired"] = [paired(p, truth) for p in PLAN["paired"]["pairs"]]
     with open("scores.json", "w") as handle:

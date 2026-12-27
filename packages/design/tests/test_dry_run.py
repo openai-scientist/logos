@@ -280,3 +280,15 @@ def make_unstable(seed):
     dry, _ = _run(tmp_path, protocol, _bank_table(), text)
     assert dry.status == "mismatch"
     assert any("same seed did not reproduce" in issue.message for issue in dry.problems)
+
+
+def test_a_model_against_the_no_skill_baseline_passes_the_dry_run(tmp_path):
+    """ed-1.3: the constant prediction is built, checked and scored like any model; its ROC AUC
+    is 0.5 on every fold."""
+    protocol = _bank_protocol(
+        arms=["model:logistic_regression", "model:no_skill"], primary_metric="roc_auc"
+    )
+    dry, scores = _run(tmp_path, protocol, _bank_table(), source(protocol))
+    assert dry.status == "passed", [p.message for p in dry.problems]
+    ids = {c.model: c.id for c in protocol.matrix}
+    assert {f["roc_auc"] for f in scores["configs"][ids["no_skill"]]} == {0.5}

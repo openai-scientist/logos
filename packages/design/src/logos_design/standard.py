@@ -14,7 +14,7 @@ from functools import cache
 from importlib import resources
 from typing import Any
 
-CURRENT = "ed-1.2"
+CURRENT = "ed-1.3"
 
 
 @dataclass(frozen=True)
@@ -91,10 +91,32 @@ class Standard:
     def sensitivity_why(self, key: str) -> str:
         return self.data["sensitivity"]["why"][key]
 
+    def sensitivity_as_method(self, key: str) -> str | None:
+        """The check as the method of a result, a noun phrase ("a rerun with seeds never used
+        during development"); None when the standard names none."""
+        return self.data["sensitivity"].get("as_method", {}).get(key)
+
     @property
     def execution(self) -> dict[str, Any]:
         """How the run function is built, run and checked (B5, Execution)."""
         return {k: v for k, v in self.data["execution"].items() if k != "classes"}
+
+    def best_at(self, metric: str) -> float | None:
+        """The best value of a metric with no better side (a calibration slope is best at 1);
+        None for a metric read as higher or lower is better."""
+        value = self.data["metrics"].get("best_at", {}).get(metric)
+        return None if value is None else float(value)
+
+    def arm_in_treatment(self, arm_id: str) -> str | None:
+        """How an arm's level is said after a model's name ("Logistic regression with balanced
+        class weights"); None when the standard gives no phrase."""
+        raw = self.data["arms"].get(arm_id) or {}
+        return raw.get("in_treatment")
+
+    def metric_name(self, metric: str) -> str:
+        """How a metric is named in prose (ed-1.3 and later name each; earlier, its key)."""
+        names = self.data["metrics"].get("names", {})
+        return str(names.get(metric) or metric.replace("_", " "))
 
     def model_class(self, model: str) -> str | None:
         """The library class name pattern a model of the matrix is built with."""

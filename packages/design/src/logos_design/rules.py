@@ -39,6 +39,10 @@ TEXTS: dict[str, str] = {
 }
 
 
+#: The template of a comparison read against a smallest difference that matters.
+MARGIN_TEMPLATE = "comparison_min_effect_equivalence"
+
+
 def comparison(
     *, sesoi: float | None, higher_is_better: bool, compared: str, reference: str
 ) -> Rule:
@@ -59,10 +63,32 @@ def comparison(
         "is the conclusion."
     )
     return Rule(
-        template="comparison_min_effect_equivalence",
+        template=MARGIN_TEMPLATE,
         sesoi=sesoi,
         higher_is_better=higher_is_better,
         text=text,
+    )
+
+
+def shared_comparison(margins: list[tuple[str, float]]) -> str:
+    """The rule of ``comparison`` for several hypotheses that differ by their pair and margin
+    alone, said once with each one's margin. It is the paper's wording of the rule, not the locked
+    text, so it says what the rule's code reads: "better with unclear size" holds on the better
+    side of zero only. Said without the side, a reader who took the conditions in their order
+    read an interval on the worse side as "better" (the joint paper's Methods, H2 of one study)."""
+    names = [name for name, _ in margins]
+    each = f"{', '.join(names[:-1])} and {names[-1]}"
+    listed = [f"{sesoi:g} for {name}" for name, sesoi in margins]
+    return (
+        f"{each} are each read by one rule, against a margin of their own: "
+        f"{', '.join(listed[:-1])} and {listed[-1]}. The first model of the pair is better by a "
+        "meaningful amount if the 95% interval of the difference lies wholly beyond the margin on "
+        "the better side; practically equivalent if it lies wholly within the margin on both "
+        "sides of zero; better with unclear size if it lies wholly on the better side of zero but "
+        "not wholly beyond the margin; worse if it lies wholly on the other side of zero and "
+        "not wholly within the margin; otherwise "
+        "inconclusive. The conditions are read in this order and the first that holds is the "
+        "conclusion."
     )
 
 

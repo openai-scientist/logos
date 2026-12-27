@@ -183,7 +183,7 @@ def _nine_step_sections(p: Protocol) -> list[dict[str, Any]]:
                         ),
                         (
                             "Power at the smallest difference",
-                            f"{g.power_at_sesoi:.0%}" if g.power_at_sesoi is not None else _DASH,
+                            g.power_words or _DASH,
                         ),
                         ("Alpha per comparison", f"{g.alpha:g}"),
                         *_counts_of(g.inputs),
@@ -207,15 +207,33 @@ def _nine_step_sections(p: Protocol) -> list[dict[str, Any]]:
                     )
                 )
         out.append(_section("diagnosis", "Design diagnosis", *blocks))
-    if p.forks or p.rivals:
+    secondary = [f for f in p.forks if f.source == "researcher" and f.kept]
+    if secondary:
+        out.append(
+            _section(
+                "secondary",
+                "Secondary analyses locked with the plan",
+                {
+                    "type": "text",
+                    "text": "Each is reported whatever it shows, and none decides the hypothesis.",
+                },
+                _grid(
+                    ["Analysis", "What it computes", "Why"],
+                    [[f.name, f.change, f.why] for f in secondary],
+                    "lLL",
+                ),
+            )
+        )
+    checks = [f for f in p.forks if f.source != "researcher"]
+    if checks or p.rivals:
         blocks = []
-        if p.forks:
+        if checks:
             blocks.append(
                 _grid(
                     ["Check", "What changes", "Kept"],
                     [
                         [f.name, f.change, "yes" if f.kept else f"no: {f.reason_off}"]
-                        for f in p.forks
+                        for f in checks
                     ],
                     "lLl",
                 )
@@ -565,7 +583,11 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
         )
     sections.append(_section("question", "Question and estimand", _pairs(estimand)))
 
-    rules = [f"{_plain(c.kind)}: {', '.join(c.columns)}" for c in p.data.constraints if c.columns]
+    rules = [
+        f"{_plain(c.kind)}, on the column{'s' if len(c.columns) > 1 else ''} {', '.join(c.columns)}"
+        for c in p.data.constraints
+        if c.columns
+    ]
     data_blocks: list[Block] = [
         {
             "type": "text",
@@ -639,7 +661,7 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
                         if v.sealed
                         else ("blind analysis of all rows" if v.blind else "not used"),
                     ),
-                    ("Tuning", _plain(v.tuning)),
+                    ("Tuning", _tuning_said(p)),
                     (
                         "Learned inside the folds",
                         ", ".join(x.replace("_", " ") for x in v.learned_in_fold) or _DASH,
@@ -1015,3 +1037,30 @@ def _counts_of(inputs: dict) -> list[tuple[str, str]]:
     if "design_effect" in inputs:
         found.append(("Design effect", f"{inputs['design_effect']:.3g}"))
     return found
+
+
+def _tuning_said(p: Protocol) -> str:
+    """The tuning as the run's code will do it: the plan's word, then the budget of settings, the
+    inner folds and each tuned model's grid from the standard the run function is built from
+    (``runfn``). A plan that said "small random search" only left the critic of C01 unable to
+    reproduce the locked models, and its paper to call two tuned models "fixed"."""
+    s = standard_of(p)
+    grids = [
+        (c.model, s.search_space(c.model))
+        for c in p.matrix
+        if tuned(p, c) and s.search_space(c.model)
+    ]
+    if not grids:
+        return _plain(p.validation.tuning)
+    spaces = "; ".join(
+        f"{_plain(model)}: "
+        + ", ".join(
+            f"{k.replace('_', ' ')} in {{{', '.join(map(str, vs))}}}" for k, vs in g.items()
+        )
+        for model, g in dict(grids).items()
+    )
+    return (
+        f"{_plain(p.validation.tuning)}: at most {s.defaults['tuning_budget']} settings of each "
+        f"grid, each scored over {s.execution['inner_folds']} inner folds of the training rows "
+        f"({spaces})"
+    )

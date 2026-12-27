@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import pytest
 from fixtures import (
     bank_data,
     bank_decisions,
@@ -14,8 +15,9 @@ from fixtures import (
 )
 
 from logos_design import diagnosis, fill
+from logos_design.export import document
 from logos_design.fill import Aggregates
-from logos_design.model import DataLimit, ForkOff, Intercurrent
+from logos_design.model import DataLimit, Deviation, ForkOff, Intercurrent
 from logos_design.standard import load
 
 AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
@@ -158,6 +160,44 @@ def test_forks_come_from_the_standard_and_the_data_limits_and_may_be_left_out_wi
     assert (
         filled.protocol.strategy is not None and filled.protocol.strategy.limitations[0].id == "L1"
     )
+
+
+def test_the_secondary_analyses_the_researcher_locks_are_in_the_plan_as_planned():
+    own = {
+        "id": "calibration",
+        "name": "Calibration of each model",
+        "what": "The intercept and slope of each model on the sealed rows.",
+        "why": "Says how the probabilities are wrong.",
+    }
+    plain = gpa_decisions()
+    assert "planned_analyses" not in plain.model_dump()  # decisions saved before keep their hash
+    p = fill(
+        gpa_question(), gpa_data(), gpa_decisions(planned_analyses=[own]), aggregates=AGG
+    ).protocol
+    fork = next(f for f in p.forks if f.source == "researcher")
+    assert (fork.id, fork.change) == ("planned:calibration", own["what"]) and fork.kept
+    sections = {s["id"]: s for s in document(p, {})["sections"]}
+    assert "Calibration of each model" in str(sections["secondary"])
+    assert "Calibration of each model" not in str(sections.get("robustness"))
+    with pytest.raises(ValueError, match="unique ID"):
+        gpa_decisions(planned_analyses=[own, own])
+
+
+def test_a_plan_that_tunes_nothing_lists_no_rerun_without_tuning():
+    """COIL: with the penalty fixed by a deviation, "the models without tuning" was listed as a
+    check beside a main analysis that is that one."""
+    decisions = bank_decisions(level="confirmation")
+    tuned = fill(bank_question(), bank_data(), decisions).protocol
+    assert "no_tuning" in {f.id for f in tuned.forks} and tuned.validation.tuning != "none"
+    fixed = Deviation(
+        field="validation.tuning",
+        standard_value=tuned.validation.tuning,
+        value="none",
+        reason="The study compares ways of using one model.",
+    )
+    p = fill(bank_question(), bank_data(), decisions, deviations=[fixed]).protocol
+    assert p.validation.tuning == "none"
+    assert "no_tuning" not in {f.id for f in p.forks}
 
 
 def test_rivals_are_stated_as_limits_until_a_check_tells_them_apart():

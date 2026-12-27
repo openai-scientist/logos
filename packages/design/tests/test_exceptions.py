@@ -216,6 +216,25 @@ def test_br06_a_model_comparison_without_the_baseline_gets_it_added():
     assert filled.protocol.analysis.comparisons == 1
 
 
+def test_a_model_is_read_against_the_no_skill_baseline_when_it_is_an_arm():
+    """ed-1.3: a plan asking whether a model predicts at all compares it with a constant
+    prediction; the constant is the baseline, and the run function builds it."""
+    from logos_design.runfn import source
+
+    filled = fill(
+        bank_question(),
+        bank_data(),
+        bank_decisions(
+            arms=["model:logistic_regression", "model:no_skill"], primary_metric="roc_auc"
+        ),
+    )
+    assert not [p for p in filled.problems if p.field == "arms"], filled.problems
+    roles = {c.model: c.role for c in filled.protocol.matrix}
+    assert roles == {"no_skill": "baseline", "logistic_regression": "compared"}
+    assert filled.protocol.standard == "ed-1.3"
+    assert 'DummyClassifier(strategy="prior", random_state=seed)' in source(filled.protocol)
+
+
 def test_a_data_column_scoped_lower_lowers_the_ceiling():
     data = gpa_data(
         columns=[

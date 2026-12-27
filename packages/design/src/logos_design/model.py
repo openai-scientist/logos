@@ -77,6 +77,10 @@ class ColumnFact(_Strict):
     timing_open: bool = False
     level: DataLevel = "confirmation"
     kind: Literal["continuous", "categorical"] | None = Field(default=None, exclude_if=_none)
+    #: a column about a person that the law or fairness may forbid a decision to use (sex,
+    #: age, nationality), as the hand-on's dictionary marks it; left out of the canonical JSON
+    #: when false, so plans locked before it keep their hash
+    sensitive: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class HandedRule(_Strict):
@@ -266,6 +270,17 @@ class OwnMethod(_Strict):
     why: str = Field(min_length=3, max_length=2000)
 
 
+class PlannedAnalysis(_Strict):
+    """A secondary analysis the researcher locks with the plan: what it computes and on which
+    rows, and why. It is run after the family is read, reported whatever it shows, and decides no
+    hypothesis; locked before the outcome is read, it is no analysis added after the results."""
+
+    id: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
+    name: str = Field(min_length=3, max_length=160)
+    what: str = Field(min_length=10, max_length=1200)
+    why: str = Field(min_length=3, max_length=600)
+
+
 class Decisions(_Strict):
     """The researcher's decisions (step B1). ``sesoi`` is ``None`` with ``sesoi_unknown`` when the
     researcher answered "I don't know"; ``target`` is the precision a description needs, or the
@@ -304,6 +319,8 @@ class Decisions(_Strict):
 
     own_methods: list[OwnMethod] = Field(default=[], exclude_if=_empty)
     own_method_confirmations: dict[str, str] = Field(default={}, exclude_if=_empty)
+    #: Secondary analyses locked beside the main one (at most six), each reported, none deciding.
+    planned_analyses: list[PlannedAnalysis] = Field(default=[], max_length=6, exclude_if=_empty)
 
     @model_validator(mode="after")
     def _sesoi_or_unknown(self) -> Decisions:
@@ -311,6 +328,8 @@ class Decisions(_Strict):
             raise ValueError("a smallest difference and 'I don't know' cannot both be given")
         if len({m.id for m in self.own_methods}) != len(self.own_methods):
             raise ValueError("each own method needs a unique ID")
+        if len({a.id for a in self.planned_analyses}) != len(self.planned_analyses):
+            raise ValueError("each planned analysis needs a unique ID")
         return self
 
 
@@ -619,6 +638,16 @@ class Diagnosis(_Strict):
     detectable_high: float | None = Field(default=None, exclude_if=_none)
     inflation: float | None = Field(default=None, exclude_if=_none)
 
+    @property
+    def power_words(self) -> str:
+        """The power at the smallest difference as it is judged: a band when the spread was read
+        as one ("60% to 95%"), since ``adequate`` reads the lower edge. The upper edge alone said
+        "power is 95%: a 'no difference' result would mean little"."""
+        if self.power_at_sesoi is None:
+            return ""
+        high, low = f"{self.power_at_sesoi:.0%}", self.power_at_sesoi_low
+        return high if low is None or f"{low:.0%}" == high else f"{low:.0%} to {high}"
+
 
 class Fork(_Strict):
     """Step 7: another reasonable way to analyse, run beside the planned one."""
@@ -627,7 +656,7 @@ class Fork(_Strict):
     name: str
     change: str
     why: str
-    source: Literal["standard", "limitation", "rival", "data_stage"]
+    source: Literal["standard", "limitation", "rival", "data_stage", "researcher"]
     kept: bool = True
     reason_off: str | None = None
 
