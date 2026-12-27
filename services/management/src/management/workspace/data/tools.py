@@ -416,13 +416,16 @@ def data_toolkit(context) -> list[ToolSpec]:
             for one in dict.fromkeys([step_id, *also]):
                 seen = await run(lambda r, one=one: service.preview(r, one))
                 step = made.get(core_id(one), {})
+                label = STEP_WORDS.get(str(step.get("kind")), str(step.get("kind") or ""))
+                column = ", ".join(step.get("columns") or [])
+                # the words stand in a cell: a group of a strict result holds cells only, and a
+                # text beside them withholds the whole card
                 rows[one] = {
-                    "label": STEP_WORDS.get(str(step.get("kind")), str(step.get("kind") or "")),
-                    "column": ", ".join(step.get("columns") or []),
-                    **{k: {"n": seen[k]} for k in ("rows_changed", "rows_dropped",
-                                                   "cells_changed")},
-                }  # fmt: skip
-                words += [one, rows[one]["label"], rows[one]["column"]]
+                    "rows_changed": {"n": seen["rows_changed"], "label": label, "column": column},
+                    "rows_dropped": {"n": seen["rows_dropped"]},
+                    "cells_changed": {"n": seen["cells_changed"]},
+                }
+                words += [one, label, column]
             return Result({"steps": rows}, words=words)
         seen = await run(lambda r: service.preview(r, step_id))
         codes, named = code_cells(seen["code_rows"])

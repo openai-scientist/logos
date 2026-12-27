@@ -7,6 +7,7 @@ from uuid import UUID
 
 from agents.testing import assistant_message, function_call
 from logos_agent import Role
+from logos_agent.disclosure import CellDisclosure
 from logos_data.objects import Run
 
 from management.workspace.data import service
@@ -29,6 +30,13 @@ from tests.integration.workspace.helpers import (
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import _job, table
+
+
+def _texts(shown) -> frozenset[str]:
+    """Every key and text of what a card shows."""
+    if isinstance(shown, dict):
+        return frozenset(shown).union(*(_texts(value) for value in shown.values()))
+    return frozenset([shown]) if isinstance(shown, str) else frozenset()
 
 
 async def _prepared(harness, client, *, sealed=True, critic=False, content=None):
@@ -327,6 +335,8 @@ async def test_several_steps_wait_on_one_card_and_each_can_be_left_out(
         shown, left = await card("no", False)
         assert set(shown["preview"]["steps"]) == set(ids)
         assert shown["preview"]["steps"][ids[1]]["cells_changed"]["n"] > 0
+        # the words stand in a cell, so the check of a strict Workspace lets the card through
+        CellDisclosure().check(shown["preview"], allowed=_texts(shown["preview"]))
         assert left == ["proposed", "proposed"]
         # the first of the two would not have waited alone: on their card, it is theirs too
         monkeypatch.setattr(service, "researcher_approves", lambda _record, step, _policy=None: step == ids[1])
