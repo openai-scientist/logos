@@ -45,7 +45,7 @@ from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.core.roles import ProjectRole
 from management.datasets.models import Dataset, DatasetVersion
-from management.notifications.service import notify_project_members
+from management.notifications.service import notify_project_members, tell_project_changed
 from management.projects.models import Project
 from management.projects.project_status import refresh_project_status
 from management.research.models import CostEntry
@@ -495,10 +495,12 @@ async def start_run(
 
 
 async def refresh_status(db: AsyncSession, workspace: Workspace) -> None:
-    """A Run opening or ending moves the project's own status."""
+    """A Run opening or ending, or a step of a handoff or a design, moves the project's own
+    status; the members' open pages follow."""
     project = await db.get(Project, workspace.project_id)
     if project is not None:
         await refresh_project_status(db, project)
+        await tell_project_changed(db, project.id)
 
 
 async def ensure_open(

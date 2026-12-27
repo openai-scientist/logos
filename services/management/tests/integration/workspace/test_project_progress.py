@@ -284,6 +284,24 @@ async def test_a_notice_written_with_a_record_reaches_the_live_stream(harness: H
             await asyncio.wait_for(signals.get(), 2)
 
 
+async def test_every_member_s_pages_follow_a_step_without_a_notice(harness: Harness):
+    async with harness.client() as client, harness.client() as other:
+        s = await study(harness, client)
+        member = await login(harness, other, uid="member", email="member@example.com")
+        await add_member(client, s.session, s.project["id"], "member@example.com", "researcher")
+        me, theirs = UUID(s.session["user"]["id"]), UUID(member["user"]["id"])
+        design = UUID((await workspace(client, s, kind="design", name="Design"))["id"])
+        before = (await client.get("/api/v1/notifications")).json()["data"]
+        hub = harness.app.state.notification_hub
+        async with hub.subscribe(me) as mine, hub.subscribe(theirs) as page:
+            await _start(harness, design, theirs, "Plan it")
+            for signals in (mine, page):
+                await asyncio.wait_for(signals.get(), 2)
+                assert hub.take_projects(signals) == {UUID(s.project["id"])}
+                assert hub.take_projects(signals) == set()  # told once
+        assert (await client.get("/api/v1/notifications")).json()["data"] == before
+
+
 async def test_the_managers_hear_that_a_study_was_run_to_its_conclusion(harness: Harness):
     async with harness.client() as client, harness.client() as researcher_client:
         s = await study(harness, client)

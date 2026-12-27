@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.roles import ProjectRole
 from management.identity.models import User, UserStatus
-from management.notifications.notification_stream import notifications_changed
+from management.notifications.notification_stream import notifications_changed, project_changed
 from management.notifications.preferences import (
     MANDATORY_KINDS,
     emails_kind,
@@ -69,6 +69,18 @@ def _add(
         )
     )
     notifications_changed(db, recipient_user_id)
+
+
+async def tell_project_changed(db: AsyncSession, project_id: UUID) -> None:
+    """The open pages of every active member read the project's work again once this commits: a
+    request sent, decided or withdrawn, a Run opened or ended. No notice and no email, so it also
+    reaches who has nothing to do about it and who turned the notices off."""
+    for user_id in await db.scalars(
+        select(ProjectMembership.user_id).where(
+            ProjectMembership.project_id == project_id, ProjectMembership.status == "active"
+        )
+    ):
+        project_changed(db, user_id, project_id)
 
 
 async def drop_invitation_notices(

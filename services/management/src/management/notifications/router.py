@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -227,6 +228,8 @@ async def list_notifications(
         "(newest first, using the same fields as the list API) and `unread_count`. "
         "A snapshot arrives immediately, then after committed changes, including read "
         "actions and membership removal. Reconnect to receive current state. "
+        "A `projects-changed` event names the projects (`project_ids`) whose handoffs, designs "
+        "or Runs moved on, for every member, also where no notification is due. "
         "A `session-ended` event means the client must close the stream and sign in again."
     ),
     responses={
@@ -262,6 +265,7 @@ async def stream_notifications(
     async def events():
         async with hub.subscribe(user_id) as changes:
             refresh = True
+            moved: set[UUID] = set()
             while True:
                 try:
                     async with factory() as db:
@@ -297,12 +301,16 @@ async def stream_notifications(
                     return
                 if refresh:
                     yield f"event: notifications\ndata: {snapshot.model_dump_json()}\n\n"
+                    if moved:
+                        changed = json.dumps({"project_ids": sorted(map(str, moved))})
+                        yield f"event: projects-changed\ndata: {changed}\n\n"
                 else:
                     yield ": keep-alive\n\n"
                 try:
                     if not await asyncio.wait_for(changes.get(), timeout=KEEP_ALIVE_SECONDS):
                         return
                     refresh = True
+                    moved = hub.take_projects(changes)
                 except TimeoutError:
                     refresh = False
 
