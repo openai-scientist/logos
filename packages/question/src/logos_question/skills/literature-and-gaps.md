@@ -64,6 +64,35 @@ shows it is unresolved, and how this research could contribute. Tie the gap to t
 and current evidence matrix. If the evidence does not support a gap, record the review scope
 and its limits. Ask the researcher which defensible gap is worth pursuing.
 
+## A question already answered, and data with nothing left to tell
+
+Before a question goes on, check these things and tell the researcher plainly what you found:
+
+- **Already answered on these data.** When a study you kept answers the same question on the
+  same dataset (the same comparison, the same measure), say so with its card, and say what is
+  left: a context, a design or a measure that study did not cover. "Nobody tested this margin on
+  this block" is true of every study and is no gap. If nothing is left, propose how the question
+  must change, or that the data be changed, and let the researcher decide.
+- **Data at their ceiling.** When what the data stage showed, or the studies you read, put every
+  reasonable model near the best score the measure allows (an AUC near 1, an error near 0), a
+  comparison of models on that measure cannot tell them apart: say so, and propose a measure that
+  still can (calibration, errors at a decision threshold, net benefit) or other data.
+
+- **A result the method's own mechanism already gives.** When how a method works, or a study
+  you kept, already says how the comparison will come out (a change that only moves every score
+  by the same amount cannot change how cases are ranked), the study would confirm what is known.
+  Say so, and propose the comparison a reader cannot predict: the known remedy set against the
+  problem it remedies, or the conditions under which the mechanism may not hold.
+- **The cost of a decision is known.** When the data's documentation or the researcher gives
+  what a wrong decision costs (each kind of error, or a decision threshold in use), and the
+  question is about the probabilities a decision rests on, propose that the study also reads
+  the decision: the expected cost at the threshold the costs imply, beside the measure that
+  decides.
+
+None of these stops the work: the researcher may go on, and the limit is then written into the question
+(`question_propose`) so the design and the paper carry it. A study that goes on without this
+check can end in a paper whose result a reader already knew.
+
 ## Studies from another context
 
 Use them to frame the question and choose rivals, not to inherit a number: published effects

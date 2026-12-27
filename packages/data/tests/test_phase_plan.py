@@ -188,7 +188,8 @@ def test_a_plan_that_allows_it_leaves_a_minimum_open_with_a_reason_never_an_inte
     moved = lenient.change(out, "b", {"x": "the source is closed"})
     assert moved["carried"] == ["First: x holds (left open: the source is closed)"]
     rows["a"] = Row({"x": NO, "v": NO}, True)
-    with pytest.raises(ValueError, match="integrity condition cannot be left open, so do its work on the current version first: v"):
+    needed = "integrity condition cannot be left open, so do its work on the current version"
+    with pytest.raises(ValueError, match=f"{needed} first: v"):
         lenient.change(lenient.progress(rows, "a"), "b", {"x": "a", "v": "b"})
 
 
@@ -213,3 +214,15 @@ def test_a_plan_with_no_empty_leaves_no_phase_forward_until_it_added_something()
     with pytest.raises(ValueError, match="added nothing"):  # the next phase starts empty
         strict.change(strict.progress(_rows(x=passed("ok"), y=passed("ok")), "b"), "c",
                       added=strict.added(record))  # fmt: skip
+
+
+def test_an_open_condition_names_the_ids_it_waits_on():
+    """Live run C01: the agent knew two patterns were still pending but not which, and stopped:
+    the condition now names them."""
+    pending = Criterion(
+        "unknown", "2 patterns still pending", {"patterns": ["pattern-a", "pattern-b"]}
+    )
+    text = PLAN.now_text(PLAN.progress(_rows(y=pending), "b"))
+    assert "next: make y; ids: pattern-a, pattern-b" in text
+    done = PLAN.now_text(PLAN.progress(_rows(y=passed("ok")), "b"))
+    assert "ids:" not in done.split("y holds")[1].split("\n")[0]

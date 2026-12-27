@@ -229,6 +229,22 @@ def still_carried(
     return list(dict.fromkeys(t for k in keys for t in last.get(k, [])))
 
 
+def _ids(criterion: Mapping[str, Any]) -> str:
+    """The ids an open condition rests on (the patterns still pending, the steps waiting), so the
+    agent can act on each one: without them it knows how many are open but not which."""
+    found = [
+        str(x)
+        for v in (criterion.get("evidence") or {}).values()
+        if isinstance(v, (list, tuple))
+        for x in v
+        if isinstance(x, (str, int))
+    ]
+    if not found:
+        return ""
+    shown = ", ".join(found[:20])
+    return f"; ids: {shown}" + (f" and {len(found) - 20} more" if len(found) > 20 else "")
+
+
 def work_text(items: Sequence[Mapping[str, Any]]) -> str:
     """The work items as lines for the agent's instructions, the rest counted."""
     lines = []
@@ -520,7 +536,7 @@ class PhasePlan:
         outputs = [f"- {o['name']} ({_made(o)}): {o['what']}" for o in now["outputs"]]
         criteria = [
             f"- {c['state']}{' (minimum)' if c['minimum'] else ''}: {c['text']} "
-            f"({c['why']})" + ("" if c["met"] else f"; next: {c['hint']}")
+            f"({c['why']})" + ("" if c["met"] else f"; next: {c['hint']}{_ids(c)}")
             for c in now["exit"]
         ]
         lines = [

@@ -205,3 +205,14 @@ def test_a_repeated_warning_is_told_once_and_a_long_print_keeps_its_start_and_en
     cut = shown(rows)
     assert cut.startswith("row 0\n") and cut.endswith("row 49999\n")
     assert "characters left out" in cut and len(cut) < PRINTED_START + PRINTED_END + 200
+
+
+def test_the_tests_a_correction_reads_pass_only_with_the_rows_behind_each():
+    """The line ``data_correct`` asks for ({"tests": [{"column", "p_value", "n"}]}) comes back as
+    printed; the same line without ``n`` is held back, so a tool must never ask for it."""
+    policy = ExecDisclosure(min_cell=MIN_CELL)
+    words = frozenset({"tests", "age"})
+    told = {"tests": [{"column": "age", "p_value": 0.01, "n": 500}]}
+    assert policy.sift(told, allowed=words) == (told, [])
+    bare = {"tests": [{"column": "age", "p_value": 0.01}]}
+    assert policy.sift(bare, allowed=words) == ({"tests": {"withheld": "rows"}}, ["rows"])
