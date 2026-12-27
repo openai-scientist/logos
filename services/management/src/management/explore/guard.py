@@ -124,6 +124,39 @@ def engine_question(question, constraints, tables):
     return question
 
 
+def held_back(versions, reads, tables):
+    """The columns of the data this read leaves out, noted on each table; all of them, sorted."""
+    left_out = set()
+    for (version, _), read, table in zip(versions, reads, tables, strict=True):
+        hidden = (
+            sorted(set(version.column_names or []) - set(read.columns))
+            if version.layout != "package"
+            else []
+        )
+        if hidden:
+            table["hidden_columns"] = hidden
+            left_out.update(hidden)
+    return sorted(left_out)
+
+
+def held_back_words(columns):
+    """What the writer of a report must know about the columns it cannot read: they exist."""
+    if not columns:
+        return ""
+    one = len(columns) == 1
+    return (
+        f"\n\nThe data also has {'the column' if one else 'the columns'} {', '.join(columns)}, "
+        f"which {'is' if one else 'are'} held back from reports: Data preparation set "
+        f"{'it' if one else 'them'} as the result to test later, and a report that searches many "
+        "patterns at once must not choose among them by that result. Never write that "
+        f"{'this column is' if one else 'these columns are'} missing or not recorded. When the "
+        f"question is about {'it' if one else 'them'}, say in the first sentence that "
+        f"{'it is' if one else 'they are'} kept out of reports, describe what the other columns "
+        "show, and say that a single question in this session can look at "
+        f"{'it' if one else 'them'}."
+    )
+
+
 def follow_up(question, parent_question):
     """A follow-up as the engine reads it: what the earlier question settled stays settled."""
     return (

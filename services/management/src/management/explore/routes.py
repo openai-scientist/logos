@@ -572,14 +572,7 @@ async def ask_in_session(
             ask_progress.emit("code", "Analysis returned executable code")
         elif answer.get("status") != "ok":
             ask_progress.emit("error", "Data analysis did not complete")
-        for (version, _), read, table in zip(versions, reads, tables, strict=True):
-            hidden = (
-                sorted(set(version.column_names or []) - set(read.columns))
-                if version.layout != "package"
-                else []
-            )
-            if hidden:
-                table["hidden_columns"] = hidden
+        guard.held_back(versions, reads, tables)
         if answer.get("status") == "ok":
             checked = guard.verify(question, frames, answer, preflight.constraints)
             if before is not None and checked.status != "blocked":
@@ -905,6 +898,7 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
             preflight, tables, outcome=outcome if preflight.status == "blocked" else "running"
         ),
     )
+    held_back = guard.held_back(versions, reads, tables)
     tables[0]["_explore"]["reference_documents"] = references
     tables[0]["_explore"]["reference_provenance"] = reference_provenance
     if body.request_id:
@@ -942,7 +936,8 @@ async def _analyze_session(project_id, session_id, body, request, principal, db)
                 names,
                 reads,
                 reference_documents.apply(
-                    guard.engine_question(question, preflight.constraints, tables),
+                    guard.engine_question(question, preflight.constraints, tables)
+                    + guard.held_back_words(held_back),
                     reference_context,
                 ),
                 body.max_steps,

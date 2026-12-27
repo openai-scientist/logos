@@ -113,6 +113,9 @@ async def run(state, step_id, request, frames, constraints, question):
                             )
                         elif kind == "report":
                             report = event.get("report")
+                            if report is not None:
+                                # the engine titles it with all it was told, not only the question
+                                report["title"] = question
                         elif kind == "final":
                             if event.get("status") == "ok" and report is not None:
                                 status, message = "ok", None
