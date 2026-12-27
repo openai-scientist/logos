@@ -473,9 +473,9 @@ def _limitations(
             {
                 "code": "unknown_findings",
                 "text": (
-                    "1 finding is not settled yet"
+                    "The cause of 1 finding is still unknown"
                     if len(unknown) == 1
-                    else f"{len(unknown)} findings are not settled yet"
+                    else f"The cause of {len(unknown)} findings is still unknown"
                 ),
                 "findings": [f.id for f in unknown],
             }

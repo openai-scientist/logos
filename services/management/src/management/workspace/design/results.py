@@ -147,6 +147,28 @@ def _pct(x: Any) -> str:
 _MORE: ContextVar[list[dict[str, Any]] | None] = ContextVar("more", default=None)
 
 
+#: what the question can leave open, in words
+_INPUTS = {
+    "hypotheses": "the hypothesis",
+    "hypotheses.outcome": "the outcome",
+    "hypotheses.outcome.horizon": "when the outcome is measured",
+    "hypotheses.contrast": "what is compared",
+    "hypotheses.contrast.groups": "the groups compared",
+    "hypotheses.confounders": "what else could explain the result",
+    "hypotheses.diagram": "the sketch of causes",
+    "hypotheses.prior_evidence": "what earlier studies found",
+    "hypotheses.sesoi_suggestion": "the smallest difference that matters",
+    "hypotheses.rivals": "other explanations",
+    "hypotheses.rivals.check": "how to test the other explanations",
+    "hypotheses.origin.looks": "what was already seen in the data",
+    "data.unit_keys": "what one row stands for",
+    "data.dictionary.measured": "when each column was measured",
+    "data.time_zero": "when a unit enters the study",
+    "data.sealed": "the rows kept aside",
+    "researcher.intended_use": "what the answer is for",
+}
+
+
 def _list(items: list[Any], n: int = 3, sep: str = "; ") -> str:
     """Every item when they are few, else the first ``n`` and how many more: never cut. The count
     of those not listed is a cell of the takeaway's basis."""
@@ -1320,7 +1342,7 @@ def _t_estimand(h: Held, d: One, say, n) -> None:
             "estimand",
             "estimand",
             f"The question left {_count(len(gaps), 'input')} for the design to settle: "
-            + _list([g.get("field") for g in gaps], 10)
+            + _list([_INPUTS.get(str(g.get("field")), g.get("field")) for g in gaps], 10)
             + ".",
             basis=[
                 n(f"{d.id}:input gaps", len(gaps), "inputs the question left open"),
@@ -1697,7 +1719,7 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
     if not h.designs:
         out.append(_takeaway(5, "warning", "summary", "estimand", "No design is made yet."))
     if h.designs and not h.handed:
-        out.append(_takeaway(3, "open", "next", "lock", "Nothing is handed on to Execution yet."))
+        out.append(_takeaway(3, "open", "next", "lock", "Nothing is handed off to Execution yet."))
     if h.withheld:
         out.append(
             _takeaway(
@@ -1935,7 +1957,7 @@ def overview(h: Held) -> dict[str, Any]:
                 {
                     "level": "execution",
                     "reached": bool(h.handed),
-                    "missing": [] if h.handed else ["the locked design is not handed on"],
+                    "missing": [] if h.handed else ["the locked design is not handed off"],
                 },
             ],
             "limits": [] if m is None else list(m.view.get("limits") or []),

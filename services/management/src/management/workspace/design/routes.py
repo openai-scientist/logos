@@ -2503,7 +2503,7 @@ async def read_family_handoff(
         raise APIError(
             409,
             "NOT_LOCKED",
-            "The plans are handed on together, once each is locked. Not locked yet: "
+            "The plans are handed off together, once each is locked. Not locked yet: "
             + ", ".join(waiting),
             reason="LOCK_REFUSED",
         )

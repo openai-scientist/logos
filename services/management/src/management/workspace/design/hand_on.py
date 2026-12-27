@@ -133,7 +133,7 @@ async def hand_on(
         },
     }
     await runs.ensure_open(
-        db, app_state, workspace, actor_user_id=actor_user_id, title="Hand on to Execution"
+        db, app_state, workspace, actor_user_id=actor_user_id, title="Hand off to Execution"
     )
     existing = await db.scalar(
         select(StudyRecord.object_id)
