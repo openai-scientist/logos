@@ -52,3 +52,27 @@ def test_projection_preserves_originals_and_uncertainty():
     assert hypotheses[0]["claim"] == text and hypotheses[0]["looked"] == ["look-1"]
     assert hypotheses[0]["sesoi"] is None and hypotheses[0]["test"] is None
     assert record.lines == before
+
+
+def _data(domain):
+    return DataView(
+        version=None,
+        columns=frozenset(),
+        roles={},
+        confirmed={},
+        domain=domain,
+        certainty="uncertain",
+        domain_by_person=True,
+    )
+
+
+def test_a_yes_to_the_guessed_subject_keeps_the_subject():
+    record = QuestionRecord([], facts={"context": {"domain": "Sleep and reaction time"}})
+    assert studio_summary.shown_domain(record, _data("Yes")) == "Sleep and reaction time"
+    assert studio_summary.shown_domain(record, _data("Driver safety")) == "Driver safety"
+    context = studio_summary.context_summary(record, _data("Yes"))
+    assert context["domain"] == "Sleep and reaction time" and context["domain_known"] is True
+
+
+def test_a_yes_with_nothing_guessed_shows_no_subject():
+    assert studio_summary.shown_domain(QuestionRecord([]), _data("Yes")) is None

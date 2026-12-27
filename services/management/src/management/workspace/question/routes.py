@@ -10,6 +10,7 @@ The question stage writes to its own Workspace. No route returns a row of data."
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, Literal
 from uuid import UUID
 
@@ -58,7 +59,7 @@ from management.db.session import get_db
 from management.workspace import evidence, final_review, intake, runs
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
-from management.workspace.question import critic, store
+from management.workspace.question import critic, store, studio_summary
 from management.workspace.question import evidence as question_evidence
 from management.workspace.question.phase_hooks import CHOSEN, go_on
 from management.workspace.record import Actor, RecordMoved, study_reads, study_writes
@@ -279,7 +280,7 @@ async def read_studio_summary(
     """Project the selected run for the read-only studio."""
     from management.workspace import context as context_engine
     from management.workspace.design.facts import seal_opened
-    from management.workspace.question import studio_evidence, studio_review, studio_summary
+    from management.workspace.question import studio_evidence, studio_review
 
     workspace = await _question_workspace(db, principal, project_id, workspace_id, write=False)
     mapped = await context_engine.view(request.app.state, workspace.id)
@@ -334,7 +335,7 @@ async def read_progress(
                 if record.data_workspace is None
                 else str(record.data_workspace.id),
                 "version": data.version,
-                "domain": data.domain,
+                "domain": studio_summary.shown_domain(record, data),
                 "domain_known": data.domain_known,
                 "roles": data.roles,
                 "readiness": data.readiness,
@@ -429,7 +430,9 @@ async def read_canvas(
             for g in synthesis.gaps(record)
         ]
         return {
-            **canvas.canvas(record, data),
+            **canvas.canvas(
+                record, replace(data, domain=studio_summary.shown_domain(record, data))
+            ),
             "intake": record.question_intake,
             "research_intake": research_intake,
             "purpose": purpose,

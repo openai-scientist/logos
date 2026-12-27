@@ -16,11 +16,25 @@ def _title(text):
     return text if len(text) <= 100 else text[:97].rstrip() + "..."
 
 
+#: An answer that says yes to the subject the agent guessed, and names none of its own.
+_BARE_YES = {"yes", "yes, confirmed", "confirmed", "confirm", "correct", "ok", "okay"}
+
+
+def shown_domain(record, data):
+    """The subject of the study as screens show it. A researcher who answers "Yes" to the agent's
+    guess has confirmed the guess, so the guess of the data stage is shown, not the word "Yes"."""
+    domain = data.domain
+    if domain and domain.strip().strip(".!").casefold() in _BARE_YES:
+        facts = getattr(record, "facts", None) or {}
+        return (facts.get("context") or {}).get("domain")
+    return domain
+
+
 def context_summary(record, data):
     intake = phases.intake_of(record)
     purpose = framing.purpose(record)
     chosen = next((q for q in proposals.questions(record) if q.main and q.chosen_by), None)
-    domain = data.domain
+    domain = shown_domain(record, data)
     if domain and domain.strip().casefold() in {
         "unknown",
         "unsure",
