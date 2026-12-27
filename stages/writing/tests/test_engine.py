@@ -370,7 +370,12 @@ async def test_a_new_claim_found_by_the_read_back_is_rewritten_from_its_contract
         files = await _published(h, await _create(h, "auto"))
         delta = json.loads(files["GraphDelta.json"][1])
         assert len(delta["new"]) == 1 and delta["rewritten"]
-        assert [c["sentence_id"] for c in delta["record"]] == ["methods-1.s1"]  # kept as written
+        assert [c["sentence_id"] for c in delta["record"]] == ["results-1.s1"]  # kept as written
+        # each section holding a sentence the model wrote is read by its own call
+        progress = h.platform.of_type("writing.step_progress")
+        read = {e.payload["task"] for e in progress if e.payload["task"].startswith("readback-")}
+        # (a long one by a call a part of it: "readback-discussion-1")
+        assert {"discussion", "results"} <= {name.split("-")[1] for name in read}
         assert "stage:rewrite" in script.calls
     finally:
         await h.stop()
@@ -540,6 +545,36 @@ async def test_a_comment_after_the_last_send_back_is_kept_and_shown_at_the_lock_
         await h.stop()
 
 
+async def test_a_paper_sent_back_at_sign_off_is_revised_from_the_words_read_there(tmp_path):
+    h = await _start(tmp_path, Script())
+    read: list[bytes] = []
+
+    def decide(gate: dict) -> dict:
+        answer = _recommended(gate)
+        if gate["kind"] == "artifact_review" and gate["step_key"] == "signoff":
+            if not read:
+                read.append(next(tmp_path.rglob("*-signoff/paper.json")).read_bytes())
+                finding = {
+                    "finding_id": "u1",
+                    "anchor": {"locator": "discussion-1"},
+                    "severity": "blocking",
+                    "issue": "say what the result means for the reader",
+                    "author": "researcher",
+                }
+                return {"action": "comment", "findings": [finding]}
+            listed = gate["prompt"].split("Decide each open major review issue", 1)
+            ids = re.findall(r"^- (\S+) at ", listed[-1], re.M) if len(listed) > 1 else []
+            answer["params"] = {"issues": {i: {"decision": "open"} for i in ids}}
+        return answer
+
+    try:
+        await _drive(h, await _create(h, "light"), decide)
+        last = json.loads(next(tmp_path.rglob("writing/last.json")).read_text())
+        assert read and last["signed"]["sections"] == json.loads(read[0])["sections"]
+    finally:
+        await h.stop()
+
+
 async def test_decisions_on_the_argument_plan_are_applied_and_shown_before_the_lock(tmp_path):
     h = await _start(tmp_path)
     decided = []
@@ -579,10 +614,86 @@ async def test_decisions_on_the_argument_plan_are_applied_and_shown_before_the_l
         placement = json.loads(files["PlacementMap.json"][1])["placement"]
         assert placement["LIB-use-1"] == placement["LIB-harm-1"] == "limitations"
         assert "### Your changes that were not applied" in lock
+        # and the gate itself says so, where the researcher answers it
+        assert "Your decisions the plan did not take" in locks[1]["prompt"]
+        assert "stronger than this claim may be worded" in locks[1]["prompt"]
+        assert "Your decisions the plan did not take" not in locks[0]["prompt"]
         # The decisions correctness overrode are listed with the rule that won.
         issues = files["OpenIssues.md"][1].decode()
         assert "## Rule conflicts settled" in issues
         assert "correctness wins: reason:F1: the record states it" in issues
+    finally:
+        await h.stop()
+
+
+async def test_a_claim_reworded_at_the_lock_is_argued_again_in_its_new_words(tmp_path):
+    """I16 run 5: C1, reworded at the lock, kept the debate held on its old words, and the
+    replies written for them became the hedges of three sections. A rewording the plan takes
+    sends the claim back to the debate once before it is locked."""
+    h = await _start(tmp_path)
+    words = (
+        "The findings suggest that first-semester records add to early warning at this "
+        "polytechnic within the population the data cover, mainly through second-semester grades."
+    )
+    decided = []
+
+    def decide(gate: dict) -> dict:
+        if gate["kind"] == "artifact_review" and gate["step_key"] == "evaluate" and not decided:
+            decided.append(gate["gate_id"])
+            return {"action": "approve", "params": {"plan": {"claim:C1": {"text": words}}}}
+        return _recommended(gate)
+
+    try:
+        seen = await _drive(h, await _create(h, "light"), decide)
+        locks = [g for g in seen if g["kind"] == "artifact_review" and g["step_key"] == "evaluate"]
+        files = _artifacts(h)
+        plan = json.loads(files["ArgumentPlan.json"][1])
+        status = {i["item_id"]: i["status"] for i in plan["items"]}
+        assert status["claim:C1"] == "edited", plan["refused"]
+        # argued again at once, then shown with the rewording and locked
+        assert len(locks) == 2 and words in locks[1]["prompt"]
+        debate = json.loads(files["DebateRecord.json"][1])
+        assert debate["argued"]["C1"] == words
+        frozen = json.loads(files["FrozenGraph_v1.json"][1])
+        c1 = next(x for x in frozen["statements"] if x["statement_id"] == "C1")
+        assert c1["text"] == c1["approved_text"] == words
+    finally:
+        await h.stop()
+
+
+async def test_words_the_researcher_gave_stand_when_the_new_debate_adds_a_qualifier(tmp_path):
+    """COIL run 31aa998e: C1, reworded at the lock and taken, was argued again; the debate then
+    conceded another qualifier, the words were refused for not saying it, and the claim was
+    locked in its old wording, which said the opposite of a finding."""
+    words = (
+        "The findings suggest that first-semester records add to early warning at this "
+        "polytechnic within the population the data cover, mainly through second-semester grades."
+    )
+
+    def qualifier(claim: dict) -> str:
+        if claim["text"] == words:
+            return "assuming enrolment rules stay unchanged"
+        return "within the population the data cover"
+
+    h = await _start(tmp_path, Script(qualifier_of=qualifier))
+    decided = []
+
+    def decide(gate: dict) -> dict:
+        if gate["kind"] == "artifact_review" and gate["step_key"] == "evaluate" and not decided:
+            decided.append(gate["gate_id"])
+            return {"action": "approve", "params": {"plan": {"claim:C1": {"text": words}}}}
+        return _recommended(gate)
+
+    try:
+        await _drive(h, await _create(h, "light"), decide)
+        files = _artifacts(h)
+        plan = json.loads(files["ArgumentPlan.json"][1])
+        assert plan["refused"] == []
+        frozen = json.loads(files["FrozenGraph_v1.json"][1])
+        c1 = next(x for x in frozen["statements"] if x["statement_id"] == "C1")
+        assert c1["approved_text"] == words and c1["approved_by"] == "researcher"
+        card = next(x for x in frozen["cards"] if x["claim_id"] == "C1")
+        assert card["main_qualifier"] == "within the population the data cover"
     finally:
         await h.stop()
 
@@ -634,8 +745,8 @@ async def test_a_verifier_that_passes_a_planted_false_sentence_makes_the_run_unr
 
 async def test_an_unsupported_sentence_is_rewritten_until_it_follows(tmp_path):
     # Planted in a sentence the writer writes: the result's own sentence is code's, which the
-    # verifier trusts and never asks to fix.
-    script = Script(unsupported=("analysis gives {{A3-course}}",))
+    # verifier trusts and never asks to fix. The verifier reads the sentence as it is printed.
+    script = Script(unsupported=("analysis gives +0.004",))
     h = await _start(tmp_path, script)
     try:
         files = await _published(h, await _create(h, "auto"))
@@ -649,7 +760,7 @@ async def test_an_unsupported_sentence_is_rewritten_until_it_follows(tmp_path):
 
 
 async def test_a_rewrite_that_still_prints_a_new_value_after_its_last_try_is_not_taken(tmp_path):
-    script = Script(unsupported=("analysis gives {{A3-course}}",), fix_adds=" ({{A2}})")
+    script = Script(unsupported=("analysis gives +0.004",), fix_adds=" ({{A2}})")
     h = await _start(tmp_path, script)
     try:
         files = await _published(h, await _create(h, "auto"))
@@ -724,7 +835,7 @@ async def test_a_run_set_to_stop_after_the_contracts_publishes_the_manuscript_tr
         # Each call names the agent its prompt makes of the model, in the prompt's words.
         agents = {e.payload["task"]: e.payload["agent"] for e in progress}
         labels = {e.payload["task"]: e.payload["label"] for e in progress}
-        assert agents["data-report"] == "Data Steward" and agents["toulmin"] == "Graph Builder"
+        assert agents["data-report-1"] == "Data Steward" and agents["toulmin"] == "Graph Builder"
         assert agents["contracts-introduction"] == "Planner" and agents["approve"] is None
         assert labels["contracts-introduction"] == "Paragraph plan: Introduction"
         steps = {e.step_key for e in h.platform.of_type("run.step_changed")}
@@ -814,7 +925,8 @@ async def test_the_debate_goes_up_as_each_agent_speaks(contracts_run):
     assert not any(m.primary or d["done"] for m, d in drafts)
     # What the record settles goes up first; then each call, once it is done. The critics run
     # at once, so their drafts go up in the critics' order, each once it and those before it
-    # are done; the replies and the rulings wait for every critic.
+    # are done; the replies and the rulings wait for every critic. The exchanges of a round are
+    # dealt out by claim: its draft goes up once every claim's part is done.
     calls = ("critic-", "reply-", "judge-")
     seen = _calls_and_drafts(h, calls, "writing.debate_record_draft/v1")
     done = [x.removeprefix("done ") for x in seen if x.startswith("done ")]
@@ -822,12 +934,29 @@ async def test_the_debate_goes_up_as_each_agent_speaks(contracts_run):
     critics = [t for t in through if t.startswith("critic-")]
     order = ("critic-method", "critic-statistics", "critic-scope", "critic-sources")
     assert critics == [c for c in order if c in critics]
-    assert through[0] == "record" and sorted(through[1:]) == sorted(done)
+
+    def calls_of(phase: str) -> list[str]:
+        """The calls a draft waited for: a critic's own, or a round's one a claim."""
+        return [d for d in done if d == phase or d.startswith(f"{phase}-")]
+
+    assert through[0] == "record"
+    assert sorted(done) == sorted(x for t in through[1:] for x in calls_of(t))
+    asked = {x["claim_id"] for x in final["exchanges"] if x["by"] == "judge" and x["reply"]}
+    assert {x.removeprefix("reply-1-") for x in calls_of("reply-1")} == asked and len(asked) > 1
     ups = [i for i, x in enumerate(seen) if x == "draft"]
     assert ups[0] == 0 and len(ups) == len(through)
-    assert all(seen.index(f"done {t}") < i for i, t in zip(ups[1:], through[1:], strict=True))
+    assert all(
+        seen.index(f"done {x}") < i
+        for i, t in zip(ups[1:], through[1:], strict=True)
+        for x in calls_of(t)
+    )
     last_critic = max(seen.index(f"done {c}") for c in critics)
-    assert all(seen.index(f"started {t}") > last_critic for t in through if t.startswith(calls[1:]))
+    assert all(
+        seen.index(f"started {x}") > last_critic
+        for t in through
+        if t.startswith(calls[1:])
+        for x in calls_of(t)
+    )
     assert [d["round"] for _, d in drafts] == [
         int(t.split("-")[1]) if t.startswith(("reply-", "judge-")) else 0 for t in through
     ]
@@ -864,10 +993,12 @@ async def test_the_story_and_its_options_go_up_as_each_is_planned(tmp_path):
         drafts = _drafts(h, "StoryPlanDraft.json")
         assert [m.version for m, _ in drafts] == list(range(1, len(drafts) + 1))
         seen = _calls_and_drafts(h, ("story",), "writing.story_plan_draft/v1")
-        done = [x.removeprefix("done ") for x in seen if x.startswith("done ")]
-        assert done == ["story", "story-option-1", "story-option-2"]
-        assert [d["through"] for _, d in drafts] == done
-        assert seen == [x for c in done for x in (f"started {c}", f"done {c}", "draft")]
+        # The options are planned at once, each from the same story; their drafts go up in order.
+        options = ["story-option-1", "story-option-2"]
+        assert seen[:3] == ["started story", "done story", "draft"]
+        assert sorted(seen[3:5]) == [f"started {x}" for x in options]
+        assert sorted(x for x in seen[5:] if x != "draft") == [f"done {x}" for x in options]
+        assert [d["through"] for _, d in drafts] == ["story", *options]
         # The story as StoryPlan.json holds it, with each option beside it in the same shape.
         assert [sorted(d["options"]) for _, d in drafts] == [[], ["A"], ["A", "B"]]
         last = drafts[-1][1]
@@ -1420,22 +1551,22 @@ async def test_a_paper_moved_about_is_told_what_its_new_order_breaks(tmp_path):
         await h.stop()
 
 
-async def test_the_paper_is_read_whole_and_mended_before_its_title_is_written(tmp_path):
-    rounds: list[str] = []
+async def test_the_paper_is_read_whole_beside_its_title_and_both_are_verified_after(tmp_path):
+    reads: list[tuple[str, tuple[str, ...]]] = []
 
     def found(task):
-        rounds.append(task["paper"])
-        if len(rounds) > 1:
-            return []
+        reads.append((task["paper"], tuple(task["report_on"])))
+        if task["paper"] != reads[0][0]:
+            return []  # the second reading
         out = []
         for line in task["paper"].splitlines():
-            m = re.match(r"<(results-\d+\.s[2-9])> (\S+ \S+ \S+)", line)
-            if m:
+            m = re.match(r"<((results-\d+)\.s[2-9])> (\S+ \S+ \S+)", line)
+            if m and m[2] in task["report_on"]:
                 out.append(
                     {
                         "sentence_id": m[1],
                         "fault": "restates",
-                        "words": m[2],
+                        "words": m[3],
                         "why": "It says again what the paragraph said.",
                         "action": "cut",
                     }
@@ -1447,12 +1578,14 @@ async def test_the_paper_is_read_whole_and_mended_before_its_title_is_written(tm
     try:
         files = await _published(h, await _create(h, "auto"))
         calls = script.calls
-        # The body is read whole, then verified, before the title and abstract are written;
-        # those are then verified in their turn.
-        front = calls.index("stage:front")
+        # The body is read whole while the title and abstract are written, at once and not one
+        # after the other; what was mended in the body, and then the title and abstract, are
+        # each verified after their last change.
         follows = [i for i, c in enumerate(calls) if c.endswith(":verify_follows")]
-        assert calls.index("review:whole_read") < max(i for i in follows if i < front)
-        assert max(follows) > max(i for i, c in enumerate(calls) if c.endswith(":front"))
+        whole_reads = [i for i, c in enumerate(calls) if c == "review:whole_read"]
+        fronts = [i for i, c in enumerate(calls) if c.endswith(":front")]
+        assert fronts and max(follows) > max(whole_reads + fronts)
+        assert len([i for i in follows if i > min(whole_reads)]) > 1
         whole = json.loads(files["WholeRead.json"][1])
         assert whole["rounds"][0] and {r["done"] for r in whole["rounds"][0]} <= {
             "cut",
@@ -1460,8 +1593,19 @@ async def test_the_paper_is_read_whole_and_mended_before_its_title_is_written(tm
             "kept",
         }
         assert "cut" in {r["done"] for r in whole["rounds"][0]}
-        # The second reading saw the paper as it stood after the first was acted on.
-        assert rounds[0] != rounds[1] and len(rounds) == 2
+        # The first reading has one reader a section, each given the whole paper; the second saw
+        # the paper as it stood after the first was acted on, and read only what it changed.
+        first = [on for paper, on in reads if paper == reads[0][0]]
+        second = [(paper, on) for paper, on in reads if paper != reads[0][0]]
+        assert len(first) > 1 and all(len({p.rsplit("-", 1)[0] for p in on}) == 1 for on in first)
+        changed = {
+            r["paragraph_id"] for r in whole["rounds"][0] if r["done"] in ("cut", "rewritten")
+        }
+        assert len({paper for paper, _ in second}) == 1
+        # with what the edit for the reader, made beside the first reading, changed elsewhere
+        edited = {r["paragraph_id"] for r in whole["reader_edit"] if r["done"] == "edited"}
+        again = {p for _, on in second for p in on}
+        assert changed <= again and again - changed <= edited
         # The works the methods are taken from are cited in the paper and listed at its end.
         paper = json.loads(files["paper.json"][1])
         methods = " ".join(

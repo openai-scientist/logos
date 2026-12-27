@@ -127,6 +127,35 @@ def test_a_sentence_that_says_again_what_another_said_is_found_across_the_paper(
     assert craft.near_repeats([("m-1.s1", first, True), ("r-1.s1", first, True)]) == []
 
 
+def test_two_sentences_that_print_different_results_do_not_repeat_each_other():
+    """The Results of a paper on three studies give one kind of result for each: the words are
+    alike and the values are not."""
+    one = (
+        "r-6.s3",
+        "Over these folds the exploratory difference in ROC AUC was {{A5a}} (weighted − "
+        "unweighted; 95% interval {{A5a.ci}}) for logistic regression.",
+        False,
+    )
+    other = (
+        "r-7.s3",
+        "The exploratory weighted − unweighted difference in ROC AUC over the folds was {{A7b}} "
+        "(95% interval {{A7b.ci|.3f}}) for logistic regression.",
+        False,
+    )
+    assert craft.near_repeats([one, other]) == []
+    # The same result told twice is a repeat, whatever of it each sentence prints.
+    twice = ("r-7.s3", other[1].replace("A7b.ci|.3f", "A7b.ci").replace("A7b", "A5a"), False)
+    assert [i.sentence_id for i in craft.near_repeats([one, twice])] == ["r-7.s3"]
+    # So is a sentence that prints no result, or only points to a table, beside one that does.
+    bare = (
+        "r-7.s3",
+        "The exploratory weighted − unweighted difference in ROC AUC over these folds was small "
+        "for logistic regression ({{tab:main}}).",
+        False,
+    )
+    assert [i.sentence_id for i in craft.near_repeats([one, bare])] == ["r-7.s3"]
+
+
 def test_a_discussion_paragraph_says_how_it_follows_the_one_before():
     paragraphs = [
         ("d-1", [("d-1.s1", "First-semester results added to enrolment data.")]),
@@ -313,6 +342,12 @@ def test_the_scientific_style_prints_counts_as_numerals_but_never_to_open_a_sent
     printed = craft.polish(text, terms=[name], numbers="cse")
     assert printed == f"Three models were fit. We compared 4 models on 5 splits, two-sided; {name}."
     assert craft.polish(text, terms=[name]) == text
+    # A count that stands for the things themselves has no noun to count, and stays a word.
+    for kept in ("The rule reads the two as equivalent.", "Of the metrics, these two, and only"):
+        assert craft.polish(kept, numbers="cse") == kept
+    assert craft.polish("We read the two models as one.", numbers="cse") == (
+        "We read the 2 models as one."
+    )
 
 
 def test_people_are_named_for_what_happened_to_them_not_by_a_class_of_the_data():
@@ -521,3 +556,30 @@ def test_a_denied_sameness_and_a_readers_view_claim_no_sameness():
     assert not same("It may seem that the two groups gain the same as each other.")
     # A concession grants a point: its words are the paper's.
     assert same("Admittedly, the two groups had comparable recall.")
+
+
+def test_what_a_sentence_asks_or_sets_aside_it_does_not_claim():
+    """COIL run 52a0fa62: "rather than treating similar ranking as evidence of similar
+    probability accuracy", a warning against the claim, was refused as the claim."""
+    for said in (
+        "Assess accuracy separately, rather than treating similar ranking as evidence of it.",
+        "We asked whether the corrected model has a similar score.",
+        "The two cannot be treated as comparable.",
+    ):
+        assert craft.sameness_claimed(said) is None
+    assert craft.sameness_claimed("The two models had a similar score.")
+    said = "The margin admits both readings rather than that either outperformed the other."
+    assert not [p for p in craft.hard_problems(said, supported=False) if "outperformed" in p]
+    beaten = "Self-organizing maps outperformed k-means."
+    assert [p for p in craft.hard_problems(beaten, supported=False) if "outperformed" in p]
+    assert not [
+        p for p in craft.hard_problems(beaten, supported=False, reported=True) if "outperf" in p
+    ]
+
+
+def test_a_count_before_a_number_stays_a_word():
+    from logos_writing.craft import numerals
+
+    assert numerals("over three 1:1 strategies and four models") == (
+        "over three 1:1 strategies and 4 models"
+    )

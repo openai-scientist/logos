@@ -307,13 +307,33 @@ def _from_crossref(ref: Reference, work: dict[str, Any], doi: str) -> Source:
     )
 
 
+def _cased(name: str) -> str:
+    """A name an old deposit holds in capitals ("PRENTICE", "R. L.") as a reader writes it: words
+    of four letters or more are lowered after their first; initials and short names stay."""
+    return re.sub(r"[^\W\d_]{4,}", lambda m: m[0].capitalize() if m[0].isupper() else m[0], name)
+
+
+#: The particle of a surname that a deposit left at the end of the given name (given "Andrea
+#: Dal", family "Pozzolo"): only forms that are no given name themselves, so that "Le", "Di" or
+#: a Vietnamese "Van" stay where the deposit put them.
+PARTICLE = re.compile(
+    r"\s+((?:dal|dalla|della|dello|vanden|vander|von(?:\s+de[nr])?|van\s+de[nr]?))$", re.I
+)
+
+
+def _whole_family(family: str, given: str) -> tuple[str, str]:
+    """A family name with its particle back before it ("Dal Pozzolo, Andrea")."""
+    found = PARTICLE.search(given)
+    return (f"{found[1]} {family}", given[: found.start()]) if found else (family, given)
+
+
 def _crossref_authors(authors: list[dict[str, Any]]) -> list[str]:
     """Each author as "Family, Given". Some deposits put every whole name in "given" and copy
     one of them into "family" (given "Reza Malekian", family "Jessica Quach"): a family that is
     some author's whole given name marks such a record, and each name is then read from its
     given, its last word the family."""
     named = [
-        (a.get("family", "").strip(), a.get("given", "").strip())
+        _whole_family(_cased(a.get("family", "").strip()), _cased(a.get("given", "").strip()))
         for a in authors
         if a.get("family")
     ]
@@ -602,6 +622,22 @@ def assign_keys(sources: list[Source]) -> list[Source]:
             key = base + "abcdefghijklmnopqrstuvwxyz"[n - 1]
         used.add(key)
         out.append(s.model_copy(update={"key": key}))
+    return out
+
+
+def once_each(sources: list[Source]) -> list[Source]:
+    """Each work once, by its DOI: a card whose first lookup failed is found again only after the
+    reference it shares its paper with was taken, and the paper listed one work both as cited and
+    as a source it does not cite. The first one stays and takes the other's card."""
+    out: list[Source] = []
+    for s in sources:
+        doi = s.doi.lower() if s.status == "verified" else ""
+        held = [x for x in out if doi and x.status == "verified" and x.doi.lower() == doi]
+        same = held[0] if held else None
+        if same is None:
+            out.append(s)
+        elif s.card_id and not same.card_id:
+            out[out.index(same)] = same.model_copy(update={"card_id": s.card_id})
     return out
 
 

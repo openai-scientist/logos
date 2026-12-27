@@ -1,0 +1,9 @@
+% Compiled once while the image is built, so xeCJK (a source's author in Korean, Japanese or
+% Chinese) is in tectonic's cache.
+\documentclass{article}
+\usepackage{iftex}
+\ifXeTeX\usepackage{fontspec}\fi
+\ifXeTeX\IfFontExistsTF{Noto Serif CJK KR}{\usepackage{xeCJK}\setCJKmainfont{Noto Serif CJK KR}}{}\fi
+\begin{document}
+임진수 Lim.
+\end{document}

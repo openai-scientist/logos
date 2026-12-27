@@ -334,6 +334,7 @@ class Exchange(BaseModel):
     qualifier: str = ""  # what a concession adds to the claim
     by: Literal["record", "judge", "researcher"] = "judge"
     rounds: int = 0
+    reworded: bool = False  # the researcher gave its answer in their own words at the lock
 
 
 # ---------- Toulmin ----------

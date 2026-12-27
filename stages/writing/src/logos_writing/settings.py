@@ -41,7 +41,10 @@ class WritingSettings(BaseModel):
     #: How many independent model calls of one step run at once (the plans of the sections, the
     #: ways of writing one, the critics, the verifier's passes). The engine caps the calls of the
     #: whole process (``max_concurrent_model_calls``); 1 runs them one after another.
-    parallel_calls: int = Field(default=4, ge=1, le=8)
+    parallel_calls: int = Field(default=16, ge=1, le=32)
+    #: How many sentences one call of the verifier reads. Its two passes answer sentence by
+    #: sentence, so small batches asked at once end sooner than large ones, on the same checks.
+    verify_batch: int = Field(default=4, ge=1, le=24)
     #: Sent to Crossref and OpenAlex so they can reach the operator (their polite pool).
     contact_email: str = ""
     #: Seconds one reference lookup may take.
@@ -127,6 +130,20 @@ class WritingSettings(BaseModel):
     #: while it writes and judged at two looks (``free``); the planned writing is still written
     #: and scored beside it, and the way that scores lower is not taken.
     section_writing: Literal["planned", "free"] = "planned"
+    #: In free writing, whether a section the free writing leaves a fault in is also written as
+    #: planned, as a fallback scored beside it. Off: the free writing is the section, its
+    #: faults mended where they are and what is left shown to the researcher (a Writing
+    #: Workspace writes so: the planned writing doubles the time and reads to rule).
+    free_fallback: bool = True
+    #: Where the prior work is reviewed when the literature is read. "joint": a paper that joins
+    #: several studies reviews it in its Introduction alone, and a paper of one study in the
+    #: section its venue has for it; "never": always in the section its venue has (the owner's
+    #: decision of 2026-12-26 on logos spec 15, W19: the joint paper of three data sets said the
+    #: same prior studies in both sections, page after page).
+    review_in_introduction: Literal["joint", "never"] = "joint"
+    #: Whether a section written as planned is also written in the other ways of
+    #: ``SECTION_STRATEGIES`` beside it, the best scored taken. Off: one way, as planned.
+    planned_alternatives: bool = True
     #: Draft rules of the Writing Bank, each checked against its source there, given as rules
     #: in a trial (rule id -> the sections the trial gives it to beside the bank's own): one that
     #: helps on the measures is approved in the bank, one at a time.

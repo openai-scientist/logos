@@ -11,12 +11,16 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any, Literal, get_args
 
 from logos_contract.artifacts import PartitionPart
 from logos_contract.artifacts.experiment_result import (
+    WITHDRAWN,
     AnalysisPlan,
     Comparison,
     DecisionRule,
@@ -25,6 +29,7 @@ from logos_contract.artifacts.experiment_result import (
 )
 from logos_contract.artifacts.hypothesis import HypothesesArtifact
 
+from logos_writing import studies
 from logos_writing.threat_reading import evalue_id, evalue_keys
 from logos_writing.threat_signals import RECORD_KEY, study_facts
 
@@ -57,6 +62,19 @@ VERDICT_WORDS: dict[str, str] = {
 }
 
 
+def verdict_said(verdict: str) -> str:
+    """The verdict as it is said of the hypothesis (``tokens.equivalence_supported``)."""
+    if verdict == "equivalent":
+        return "supported (its two sides are equivalent within the margin)"
+    return VERDICT_WORDS[verdict]
+
+
+def verdict_cell(verdict: str) -> str:
+    """The verdict as a table prints it beside the hypothesis: the text says H2 was supported,
+    so its row does too, and says by what (COIL run 1356f196: "equivalent" in Table 1)."""
+    return "supported (equivalent)" if verdict == "equivalent" else VERDICT_WORDS[verdict]
+
+
 @dataclass(frozen=True)
 class Entry:
     """One value the paper may print. ``source`` is the id of the package record it comes from.
@@ -73,6 +91,11 @@ class Entry:
     #: For a value code derives from others: how, and from which keys.
     formula: str = ""
     inputs: tuple[str, ...] = ()
+    #: The decimals its analysis is printed at, shared with the analysis's rechecks
+    #: (``shared_places``); None: the value's own (``places_for``).
+    places: int | None = None
+    #: A share its table prints as a percentage, so its mark prints one everywhere.
+    percent: bool = False
 
     def as_json(self) -> dict[str, Any]:
         value = list(self.value) if isinstance(self.value, tuple) else self.value
@@ -104,6 +127,14 @@ def noun_of_unit(unit: str, label: str) -> str:
     if unit.startswith("share of "):
         return unit.removeprefix("share of ")
     return RECORDS
+
+
+def noun_of_basis(basis: str | None, n: int) -> str:
+    """What an n counts when the record's own words for the value say it: "folds" of "mean over 25
+    folds". The means over folds of COIL each had "25 records", a count of records they are not
+    taken over."""
+    said = re.search(rf"\bover {n} ([a-z]+s)\b", basis or "")
+    return said.group(1) if said else ""
 
 
 def _denominator(label: str, noun: str, share: bool) -> str:
@@ -206,8 +237,80 @@ def default_rule(pkg: ExperimentResultPackage, analysis: AnalysisPlan) -> Decisi
     return DecisionRule(direction="greater" if metric.direction == "higher" else "less")
 
 
+def places_for(values, places: int = 3) -> int:
+    """The decimals that show every value that is not zero: ``places`` unless one of them would
+    print as zero, then as many as give it two significant digits, at most six (I16: a
+    difference of 0.00034 with its interval [0.00015, 0.00052] printed as "+0.000 [0.000,
+    0.001]", in the abstract too)."""
+    import math
+
+    need = places
+    for v in values:
+        if v and round(v, places) == 0 and math.isfinite(v):
+            need = max(need, min(6, -math.floor(math.log10(abs(v))) + 1))
+    return need
+
+
+def role_said(treatment) -> str:
+    """A treatment's role as the paper says it: the plan's own word when the record gives one. A
+    study that compares known ways of doing a thing proposes none of them: COIL's paper called
+    the class weights whose harm it tests "the proposed model"."""
+    return (treatment.model_extra or {}).get("role_said") or treatment.role
+
+
+def margins_of(pkg: ExperimentResultPackage) -> dict[str, float]:
+    """The margin each analysis is read against, as its plan locked it."""
+    return {
+        a.analysis_id: a.decision.min_effect
+        for a in pkg.analyses()
+        if a.decision is not None and a.decision.min_effect
+    }
+
+
+def finer(margin: float | None) -> int:
+    """The decimals of a value read against ``margin``: one more than the margin has, three at
+    least. An interval of 0.0006 to 0.0036 inside a margin of 0.004 printed as [0.001, 0.004],
+    and one that crosses 0.002 as +0.002 (the paper on three SMOTE studies)."""
+    if not margin:
+        return 3
+    exponent = Decimal(f"{margin:g}").normalize().as_tuple().exponent
+    return min(6, max(3, 1 - int(exponent)))
+
+
+def shared_places(
+    comparisons: Iterable[Comparison], margins: dict[str, float] | None = None
+) -> dict[str, int]:
+    """The decimals each comparison is printed at: its analysis's own (``places_for`` over its
+    estimate and interval), which every recheck of that analysis shares, with one more only where
+    a value of the recheck would else print as zero. COIL's paper printed the rechecks of one
+    difference as +0.000600, +0.00062, +0.00057 and +0.000622 under one another. A value read
+    against a margin has one decimal more than the margin (``finer``)."""
+    margins = margins or {}
+
+    def values(c: Comparison) -> list[float]:
+        return [v for v in (c.estimate, c.ci_low, c.ci_high) if v]
+
+    comparisons = list(comparisons)
+    own = {
+        c.analysis_id: places_for(values(c), finer(margins.get(c.analysis_id)))
+        for c in comparisons
+        if c.role == "primary" and c.analysis_id
+    }
+    out = {}
+    for c in comparisons:
+        base = own.get(c.analysis_id)
+        if base is None or c.role != "robustness":
+            margin = margins.get(c.analysis_id or "")
+            out[c.comparison_id] = places_for(values(c), finer(margin))
+            continue
+        while base < 6 and any(round(v, base) == 0 for v in values(c)):
+            base += 1
+        out[c.comparison_id] = base
+    return out
+
+
 def fmt(value: float) -> str:
-    return f"{value:.3f}".replace("-", "−")
+    return f"{value:.{places_for([value])}f}".replace("-", "−")
 
 
 def judge(comparison: Comparison, rule: DecisionRule) -> tuple[Verdict, str]:
@@ -253,6 +356,9 @@ class Evidence:
     #: The reading of the question against the bank's claim types and metric entries, once the
     #: run has read it (``question_reading``); empty before.
     question: dict[str, Any] = field(default_factory=dict)
+    #: By study of a paper on several, the sentences of its record that say rows of its source
+    #: file are not among its data (``rows_reading``); empty before the run has read them.
+    left_out_rows: dict[str, list[str]] = field(default_factory=dict)
 
     def keys_of(self, record_id: str) -> list[str]:
         return [k for k, e in self.ledger.items() if e.source == record_id]
@@ -271,16 +377,16 @@ def _estimate_entries(
     lo: float | None,
     hi: float | None,
     level: float | None,
+    places: int | None = None,
 ) -> None:
-    _add(ledger, Entry(prefix, estimate, "estimate", label, source))
+    _add(ledger, Entry(prefix, estimate, "estimate", label, source, places=places))
     if lo is None or hi is None:
         return
     width = level_words(level) if level else "the"
     _add(ledger, Entry(f"{prefix}.lo", lo, "bound", f"{label}, low end", source))
     _add(ledger, Entry(f"{prefix}.hi", hi, "bound", f"{label}, high end", source))
-    _add(
-        ledger, Entry(f"{prefix}.ci", (lo, hi), "interval", f"{width} interval of {label}", source)
-    )
+    said = f"{width} interval of {label}"
+    _add(ledger, Entry(f"{prefix}.ci", (lo, hi), "interval", said, source, places=places))
 
 
 #: Treatments a paper compares; a sensitivity or ablation variant is read beside them.
@@ -299,6 +405,35 @@ def treatment_means(pkg: ExperimentResultPackage, metric_id: str) -> dict[str, D
             if owner is not None:
                 out.setdefault(owner, d)
     return out
+
+
+def means_compared(pkg: ExperimentResultPackage, comparison: Any) -> list[str]:
+    """The two means a comparison's estimate is the difference of, the target's first: each a
+    mean of its metric over runs that all belong to its treatment. The record tells which of a
+    treatment's means it is (over the folds, on the sealed rows) by the difference itself;
+    [] when no pair gives the estimate."""
+    job = {j.job_id: j.treatment_id for j in pkg.design.jobs}
+    of_run = {r.run_id: job.get(r.job_id) for r in pkg.execution.runs}
+    target, control = (
+        [
+            d
+            for d in pkg.results.descriptives
+            if d.metric_id == comparison.metric_id
+            and d.analysis_id is None
+            and {of_run.get(r) for r in d.run_ids} == {treatment}
+        ]
+        for treatment in (comparison.target_treatment_id, comparison.control_treatment_id)
+    )
+    return next(
+        (
+            [t.descriptive_id, c.descriptive_id]
+            for t in target
+            for c in control
+            if comparison.estimate is not None
+            and math.isclose(t.value - c.value, comparison.estimate, abs_tol=1e-9)
+        ),
+        [],
+    )
 
 
 def ceiling_of_package(pkg: ExperimentResultPackage) -> Descriptive | None:
@@ -372,6 +507,7 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
         for dev in pkg.protocol.deviations
         for r in (dev.check.results if dev.check else [])
     }
+    places = shared_places(res.comparisons, margins_of(pkg))
     for c in res.comparisons:
         dev = reran.get(c.analysis_id) if c.role == "primary" else None
         _estimate_entries(
@@ -386,6 +522,7 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
             c.ci_low,
             c.ci_high,
             c.ci_level,
+            places[c.comparison_id],
         )
         # the rows this estimate used, as its computation counted them, and the rows of each group:
         # the count to write for an analysis, never the rows of the whole file
@@ -505,10 +642,24 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
                 d.unit,
             ),
         )
-        if d.n is not None:
+        extra = d.model_extra or {}
+        if extra.get("ci_low") is not None and extra.get("ci_high") is not None:
+            # an estimate of an analysis added after the plan, with the interval it computed
+            # (I05: the upper end 0.0013 of a recalibrated model's Brier difference, the
+            # result the analysis was for, never reached the paper)
+            lo, hi = float(extra["ci_low"]), float(extra["ci_high"])
+            label = d.label
+            _add(ledger, Entry(f"{d.descriptive_id}.lo", lo, "bound", f"{label}, low end",
+                               d.descriptive_id))  # fmt: skip
+            _add(ledger, Entry(f"{d.descriptive_id}.hi", hi, "bound", f"{label}, high end",
+                               d.descriptive_id))  # fmt: skip
+            _add(ledger, Entry(f"{d.descriptive_id}.ci", (lo, hi), "interval",
+                               f"95% interval of {label}", d.descriptive_id))  # fmt: skip
+        # A value scored once is the mean of nothing: its n of one counts no record.
+        if d.n is not None and not (d.n == 1 and d.run_ids):
             # A count taken over the runs of several splits is a total over their test sets,
             # never the size of one: "720 flagged dropouts across the 5 test sets".
-            noun = noun_of_unit(d.unit, d.label)
+            noun = noun_of_basis(d.basis, d.n) or noun_of_unit(d.unit, d.label)
             pooled = len(splits_of_runs(pkg, d.run_ids))
             if pooled > 1 and share and d.n != pooled:
                 noun = f"{noun}{POOLED}{pooled} test sets"
@@ -589,6 +740,8 @@ def build_ledger(pkg: ExperimentResultPackage) -> dict[str, Entry]:
                     label,
                     d.data_id,
                     noun=noun if kind == "count" else "",
+                    # the table of the studies sets their shares side by side, in per cent
+                    percent=kind == "share" and studies.several(pkg),
                 ),
             )
     for dev in pkg.protocol.deviations:
@@ -785,15 +938,34 @@ def judge_hypotheses(
     return judgements, assumed
 
 
-def required_verdicts(judgements: list[Judgement]) -> list[str]:
-    """The hypotheses whose verdict the abstract and the conclusion state: every planned
-    hypothesis the package tested, whatever its verdict, since leaving a failed main result out of
-    them is the best documented kind of spin. Beyond :data:`MAX_NAMED_VERDICTS`, the primary
-    ones; the rest are counted."""
+def tested_ids(judgements: list[Judgement]) -> set[str]:
+    return {j.hypothesis_id for j in judgements if j.verdict in TESTED}
+
+
+def required_groups(judgements: list[Judgement], pkg: ExperimentResultPackage) -> list[list[str]]:
+    """The hypotheses whose verdict the abstract and the conclusion state, each group met by any
+    of its members: every planned hypothesis the package tested, whatever its verdict, since
+    leaving a failed main result out of them is the best documented kind of spin. Beyond
+    :data:`MAX_NAMED_VERDICTS`, the primary ones; the rest are counted. For several studies, the
+    hypotheses that test one shared hypothesis and got one verdict are a group: a sentence says
+    them together, with one mark ("H3a, H3b and H3c were …"), and each verdict a shared
+    hypothesis got is stated."""
     tested = [j for j in judgements if j.verdict in TESTED]
+    if studies.several(pkg):
+        shared = studies.shared_ids(pkg)
+        groups: dict[tuple[str, str], list[str]] = {}
+        for j in tested:
+            key = (shared.get(j.hypothesis_id, j.hypothesis_id), j.verdict)
+            groups.setdefault(key, []).append(j.hypothesis_id)
+        return list(groups.values())
     if len(tested) > MAX_NAMED_VERDICTS:
         tested = [j for j in tested if j.priority == "primary"]
-    return [j.hypothesis_id for j in tested]
+    return [[j.hypothesis_id] for j in tested]
+
+
+def required_verdicts(judgements: list[Judgement], pkg: ExperimentResultPackage) -> list[str]:
+    """One hypothesis of each group the abstract and the conclusion state (``required_groups``)."""
+    return [group[0] for group in required_groups(judgements, pkg)]
 
 
 #: Where a condition of the record names one column, by the words the stages word it with.
@@ -801,7 +973,7 @@ CONDITION_COLUMN = (
     re.compile(r"each level of (?P<col>.+?)\s*$"),
     re.compile(r"reports a problem with (?P<col>.+?)\s*$"),
     re.compile(r"events per parameter of (?P<col>.+?) and its covariates"),
-    re.compile(r"^(?P<col>.+?) holds whole numbers"),
+    re.compile(r"(?:^|:\s)(?P<col>[^:]+?) holds whole numbers"),
 )
 
 
@@ -873,6 +1045,19 @@ def grouped_conditions(
     return out
 
 
+def said_by_flag(pkg: ExperimentResultPackage, obligations: list[Obligation]) -> dict[str, str]:
+    """The conditions of the evidence that repeat a flag on the results word for word, each with
+    the flag: one limit the record gives twice. COIL's record gave six limits as flags and again
+    as conditions, so each was worded, judged and weighed twice, and the table of limits set
+    aside listed one that the Limitations opened on."""
+    flags = {" ".join(f.rationale.split()): f.flag_id for f in pkg.results.flags}
+    return {
+        o.obligation_id: flags[said]
+        for o in obligations
+        if o.kind == "condition" and (said := " ".join(o.what.split())) in flags
+    }
+
+
 def _lower_first(text: str) -> str:
     """A sentence carried on after "because": its first word in lower case, unless it is a name
     or an id ("H1", "UCI")."""
@@ -891,7 +1076,7 @@ def question_scope(
     answer such a kind are cited as exploratory; without them the paper says that part of the
     question is not answered. None without a reading, or when every kind asked has a
     confirmatory analysis answering it."""
-    from logos_writing.question_reading import answering, unanswered
+    from logos_writing.question_reading import answering, open_parts, unanswered
 
     missing = unanswered(reading)
     if not missing:
@@ -903,7 +1088,7 @@ def question_scope(
         for c in pkg.results.comparisons
         if c.analysis_id in added and c.role == "primary"
     ]
-    asked = "; ".join(f"“{k['words']}”" for k in missing)
+    asked = open_parts(reading)
     what = (
         f"The question asks {asked}, but no confirmatory analysis answers that part of it: the "
         "locked analyses estimate "
@@ -922,6 +1107,228 @@ def question_scope(
     return Obligation(
         "question-scope", "question_scope", what, "limitations", [keys] if keys else []
     )
+
+
+#: The obligations of what several studies explored, and the note that carries both.
+EXPLORED, EXPLORED_ADDED = "explored", "explored-added"
+#: The obligation, and the note that carries it, of what the analyses added over the development
+#: rows found of why a result came out as it did.
+EXPLORED_WHY = "explored-why"
+
+
+def secondary_obligations(pkg: ExperimentResultPackage) -> list[Obligation]:
+    """What a paper on several studies tells of the secondary analyses their plans locked: each
+    question once, the studies side by side, each with its estimates that have an interval. Told
+    study by study from the first two results of each analysis, the first joint paper listed the
+    curved models' scores and left out the differences and their intervals, and no sentence said
+    that the tested form fits two of its three data sets poorly, though the record holds both
+    scores."""
+    names = {s.study_id: s.name for s in pkg.studies}
+    spec = pkg.protocol.specification
+    primary = next((m.metric_id for m in spec.metrics if m.primary), None)
+    scores = studies.sealed_scores(pkg)
+    out = []
+    for group in studies.same_question(a for a in spec.analyses if a.secondary):
+        held = [(a, studies.results_of(pkg, a)) for a in group]
+        held = [(a, rows) for a, rows in held if rows]
+        if not held:
+            continue
+        what = (
+            "A secondary analysis the plans locked beside the hypotheses, which decides none of "
+            f"them: {held[0][0].estimand.rstrip('.')} ("
+            + "; ".join(
+                f"{a.analysis_id} in {names.get(studies.study_of(a) or '', '')}" for a, _ in held
+            )
+            + "). Say what it shows of the hypotheses, the studies side by side: whether each "
+            "difference it takes again stays on the same side of its margin, with the estimate "
+            "and interval by their marks where the analysis gives them; what holds in every "
+            "study is said once for all of them, and the values given are those of the result "
+            "it leaves nearest its margin or past it"
+        )
+        requires = []
+        formed = False
+        for a, rows in held:
+            letter = studies.study_of(a)
+            form = studies.other_form(pkg, a)
+            sure = [d.descriptive_id for d in rows if studies.with_interval(d)]
+            requires.append(sure or [d.descriptive_id for d in rows])
+            if form:
+                formed = True
+                requires.append([d.descriptive_id for d in form])
+                what += (
+                    f"; {names.get(letter or '', '')}: "
+                    + ", ".join(f"{d.descriptive_id} ({d.label})" for d in form)
+                    + ", against the scores as tested "
+                    + ", ".join(
+                        f"D-{t}-sealed-{letter}"
+                        for (of, t, metric) in scores
+                        if of == letter and metric == primary
+                    )
+                )
+        if formed:
+            what += (
+                ". The analysis fits the models in another form: first say how the score of the "
+                "model without the treatment changed from its score as tested, in both values, "
+                "and what that says of how well the tested form fits those data; then what the "
+                "other form leaves of the differences"
+            )
+        out.append(
+            Obligation(
+                f"secondary-{held[0][0].analysis_id}",
+                "added_analysis",
+                what + ".",
+                "results",
+                requires,
+            )
+        )
+    return out
+
+
+def explored_why(pkg: ExperimentResultPackage) -> list[Obligation]:
+    """What the analyses added over the development rows found of why a result came out as it
+    did, where the studies asked alike: the first joint paper left a gap after its correction
+    unexplained in the text, though its three studies had each fitted the same models with class
+    weights, without any synthetic row, and found the same gap."""
+    added = studies.added_on_development(pkg)
+    if len({studies.study_of(a) for a, _ in added}) < 2:
+        return []
+    names = {s.study_id: s.name for s in pkg.studies}
+    return [
+        Obligation(
+            EXPLORED_WHY,
+            "added_analysis",
+            "Analyses of the development rows added after the plans were locked asked why the "
+            "results came out as they did. Where two or more studies asked the same thing, say "
+            "in one to three sentences what they found of it, as exploratory, each study's "
+            "estimate and interval by their marks, and which explanation it makes less likely "
+            "or leaves standing; what one study alone asked is left to Supplementary Table S2: "
+            + "; ".join(
+                f"{a.analysis_id} ({names.get(studies.study_of(a) or '', '')}, for "
+                f"{', '.join(a.hypothesis_ids)}): {a.estimand.rstrip('.')}"
+                for a, _ in added
+            )
+            + ".",
+            "results",
+            [[d.descriptive_id for _, rows in added for d in rows]],
+        )
+    ]
+
+
+def explored_obligations(pkg: ExperimentResultPackage) -> list[Obligation]:
+    """What a paper on several studies tells in its text of what they explored: only what adds to
+    the tests. The first one gave each study a paragraph that went through its repeats over the
+    development folds one by one, 662 of the 1,506 words of its Results, nearly all of them to
+    say again what the sealed rows had said."""
+    out = []
+    apart, beside = studies.repeats_apart(pkg), studies.beside_tests(pkg)
+    names = {t.treatment_id: t.name for t in pkg.protocol.specification.treatments}
+    by_study = {s.study_id: s.name for s in pkg.studies}
+
+    def said(c: Any) -> str:
+        return (
+            f"{c.comparison_id} ({by_study.get(studies.study_of(c) or '', '')}, "
+            f"{names[c.target_treatment_id]} minus {names[c.control_treatment_id]}, {c.metric_id})"
+        )
+
+    if apart or beside:
+        parts = []
+        if apart:
+            parts.append(
+                "over the development folds these repeats of a test do not say what the sealed "
+                f"rows said: {'; '.join(said(c) for c in apart)}; every other repeat over the "
+                "folds was read as on the sealed rows"
+            )
+        if beside:
+            parts.append(
+                "on the sealed rows the plans report beside the tests, as deciding nothing: "
+                + "; ".join(said(c) for c in beside)
+                + ": say in one sentence whether that pair shows what the tested one shows"
+            )
+        out.append(
+            Obligation(
+                EXPLORED,
+                "explored",
+                "Of what the studies explored, say in the text only what adds to the tests, and "
+                f"point to Supplementary Table S2 for the rest: {'; '.join(parts)}",
+                "results",
+                [
+                    *([c.comparison_id] for c in apart),
+                    *([[c.comparison_id for c in beside]] if beside else []),
+                ],
+            )
+        )
+    if added := studies.added_on_sealed(pkg):
+        # a shared comparison one study's plan did not test, which an analysis added there may give
+        untested = [
+            f" {f.family_id} was not tested in {s.name}: where an analysis added there gives "
+            f"{names[f.target_treatment_id]} minus {names[f.control_treatment_id]}, that is its "
+            "most telling result."
+            for f in pkg.families
+            if f.claim is not None
+            for s in pkg.studies
+            if s.study_id not in f.members
+            and any(studies.study_of(a) == s.study_id for a, _ in added)
+        ]
+        out.append(
+            Obligation(
+                EXPLORED_ADDED,
+                "added_analysis",
+                "Analyses of the sealed rows added after a plan was locked: give each in one "
+                "sentence with its most telling result, as exploratory, and say that they were "
+                "added after the results on those rows were read where the record says so: "
+                + "; ".join(
+                    f"{a.analysis_id} ({by_study.get(studies.study_of(a) or '', '')}: "
+                    f"{a.estimand.rstrip('.')}; {a.method.rstrip('.')})"
+                    for a, _ in added
+                )
+                + "."
+                + "".join(untested),
+                "results",
+                [[d.descriptive_id for d in held] for _, held in added],
+            )
+        )
+    return out
+
+
+def skill_obligations(pkg: ExperimentResultPackage, ledger: dict[str, Entry]) -> list[Obligation]:
+    """Beside a verdict of equivalence whose margin is wider than what a model gains over a
+    constant prediction, what each of the two models gains: the reader of the first paper on
+    three studies met "practically the same Brier score" in COIL 2000 with the skill that both
+    models nearly lack two pages away."""
+    out = []
+    decided = {
+        h: c
+        for c in studies.deciding(pkg)
+        for a in pkg.analyses()
+        if a.analysis_id == c.analysis_id
+        for h in a.hypothesis_ids
+    }
+    for flag in pkg.results.flags:
+        if getattr(flag, "kind", None) != "margin_holds_constant":
+            continue
+        for h in [x for x in flag.affected_ids if x in decided]:
+            c = decided[h]
+            keys = [
+                k
+                for t in (c.control_treatment_id, c.target_treatment_id)
+                if (k := studies.SKILL.format(t, studies.study_of(c))) in ledger
+            ]
+            if not keys:
+                continue
+            out.append(
+                Obligation(
+                    f"skill-{h}",
+                    "skill_beside",
+                    f"The margin of {h} is wider than what the models gain over the constant "
+                    "prediction: beside the result give the skill score of each of the two "
+                    "models, say that it was computed after the results were known, and that the "
+                    "equivalence shows the two score alike, not that either predicts better than "
+                    "the constant",
+                    "results",
+                    [[k] for k in keys],
+                )
+            )
+    return out
 
 
 def build_obligations(
@@ -988,18 +1395,23 @@ def build_obligations(
                     [[claim]],
                 )
             )
-    required = required_verdicts(judgements)
+    required = required_groups(judgements, pkg)
     if required:
-        tested = sum(j.verdict in TESTED for j in judgements)
-        rest = tested - len(required)
+        given = {j.hypothesis_id: VERDICT_WORDS[j.verdict] for j in judgements}
+        rest = len(tested_ids(judgements)) - sum(len(g) for g in required)
+        what = (
+            "state, for each shared hypothesis, what each study's rule gave, whatever it is: "
+            + "; ".join(f"{', '.join(g)} {given[g[0]]}" for g in required)
+            if studies.several(pkg)
+            else f"state the verdict of {', '.join(h for g in required for h in g)}, whatever it is"
+        )
         out.append(
             Obligation(
                 "verdicts",
                 "verdicts",
-                f"state the verdict of {', '.join(required)}, whatever it is"
-                + (f"; count the other {rest} together by verdict" if rest else ""),
+                what + (f"; count the other {rest} together by verdict" if rest else ""),
                 "conclusion",
-                [[f"{h}.verdict"] for h in required],
+                [[f"{h}.verdict" for h in g] for g in required],
             )
         )
     ceiling = ceiling_of_package(pkg)
@@ -1022,6 +1434,10 @@ def build_obligations(
             )
         )
     for dev in pkg.protocol.deviations:
+        # analyses withdrawn after they ran changed no step of the plan and report nothing: the
+        # supplementary table of deviations lists them, and no section must tell them
+        if dev.ran == WITHDRAWN:
+            continue
         keys = [k for k, e in ledger.items() if e.source == dev.deviation_id]
         out.append(
             Obligation(
@@ -1033,17 +1449,26 @@ def build_obligations(
                 [keys] if keys else [],
             )
         )
-    for a in res.added_analyses:
-        keys = [d.descriptive_id for d in res.descriptives if d.analysis_id == a.analysis_id]
-        keys += [c.comparison_id for c in res.comparisons if c.analysis_id == a.analysis_id]
+    if studies.several(pkg):
+        out += [*secondary_obligations(pkg), *explored_obligations(pkg), *explored_why(pkg)]
+    for added in studies.by_study(pkg, res.added_analyses) if not studies.several(pkg) else ():
+        ids = [a.analysis_id for a in added]
+        keys = [d.descriptive_id for d in res.descriptives if d.analysis_id in ids]
+        keys += [c.comparison_id for c in res.comparisons if c.analysis_id in ids]
+        # What the record says of each: the rows it read and whether the results on the sealed
+        # rows had been read by then. Told only as "after the plan was locked", the true "after
+        # the sealed rows were read" had no premise, and the last check weakened it twice
+        # (merged run 2).
+        by_method: dict[str, list[str]] = {}
+        for a in added:
+            by_method.setdefault(a.method.rstrip("."), []).append(a.analysis_id)
+        made = "; ".join(f"{', '.join(x)}: {method}" for method, x in by_method.items())
+        what = (
+            f"{ids[0]} was added after the lock ({added[0].reason}; {made}): report it as "
+            "exploratory, and where it was added after results were read, say so"
+        )
         out.append(
-            Obligation(
-                f"added-{a.analysis_id}",
-                "added_analysis",
-                f"{a.analysis_id} was added after the lock ({a.reason}): report it as exploratory",
-                "results",
-                [keys] if keys else [],
-            )
+            Obligation(f"added-{ids[0]}", "added_analysis", what, "results", [keys] if keys else [])
         )
     for check in res.checks:
         if check.status != "violated":
@@ -1069,6 +1494,7 @@ def build_obligations(
                 groups,
             )
         )
+    out += skill_obligations(pkg, ledger) if studies.several(pkg) else []
     readings = flag_readings(pkg)
     for flag in res.flags:
         keys = [k for k in flag.affected_ids if k in ledger]
@@ -1109,6 +1535,24 @@ def build_obligations(
     scope = question_scope(pkg, question)
     if scope is not None:
         out.append(scope)
+    if studies.several(pkg):
+        out += [
+            Obligation(
+                "studies-apart",
+                "condition",
+                f"The {len(pkg.studies)} studies differ in population, size, predictors and "
+                "outcome at once, and no analysis compares one with another: a difference between "
+                "their results cannot be put down to any one of these",
+                "limitations",
+            ),
+            Obligation(
+                "studies-chosen",
+                "condition",
+                "The studies were brought into one paper after the results of each were known, so "
+                "together they are no planned replication",
+                "limitations",
+            ),
+        ]
     # what the dataset and design stages recorded of the data, with its state: a fact the
     # researcher confirmed is stated as fact, one only proposed or never said is a limit
     stated = pkg.provenance.data_status
@@ -1233,11 +1677,26 @@ READS_INTO = re.compile(
 )
 
 
+#: The flags that measure nothing, by the words that open them: a preparation step that cites no
+#: evidence (the data stage's handoff: the choice, its reason and what was not chosen), and the
+#: researcher's answers to the ethics check (what the paper must say of its use), which a record of
+#: several studies opens with the study's name ("Adult Income: The researcher's answers …").
+NO_MEASURE = re.compile(
+    r"\brests on an assumption, not on evidence\b"
+    r"|(?:^|:\s)The researcher's answers to the ethics check\b",
+    re.I,
+)
+
+
 def flag_readings(pkg) -> dict[str, tuple[str, str]]:
     """Each flag of the record whose rationale reads something into what was measured: (what
-    was measured, what it is read as), by flag id."""
+    was measured, what it is read as), by flag id. A flag that measured nothing (``NO_MEASURE``)
+    holds no reading: its "so" opens a reason (I16: the reason for dropping one column refused
+    sentences about training the models)."""
     out = {}
     for f in getattr(getattr(pkg, "results", None), "flags", None) or []:
+        if NO_MEASURE.search(f.rationale or ""):
+            continue
         parts = READS_INTO.split(f.rationale or "", maxsplit=1)
         if len(parts) == 2 and parts[0].strip() and parts[1].strip():
             out[f.flag_id] = (parts[0].strip(), parts[1].strip().rstrip("."))
@@ -1352,7 +1811,8 @@ def derived_entries(
     splits = pkg.design.randomization.splits
     out: list[str] = []
     main = next((j for j in judgements if j.priority == "primary" and j.comparison_ids), None)
-    if metric and splits and main:
+    # what a difference means in cases is counted on one set of rows: several studies have several
+    if metric and splits and main and not studies.several(pkg):
         cid = main.comparison_ids[0]
         found = positives_of(metric.unit, splits[0])
         same = found and all(s.facts.get(found[0]) == found[1] for s in splits)
@@ -1384,7 +1844,24 @@ def derived_entries(
                     ),
                 )
                 out.append(key)
-    if metric:
+    for letter, tid, mine, floor in studies.skills(pkg):
+        treatment = next(t for t in spec.treatments if t.treatment_id == tid)
+        _add(
+            ledger,
+            Entry(
+                studies.SKILL.format(tid, letter),
+                1 - mine.value / floor.value,
+                "number",
+                f"skill score of {treatment.name} on the sealed rows in "
+                f"{studies.name_of(pkg, letter)}: 1 minus its {metric.name} over that of the "
+                "constant prediction; computed after the results were known, it decides nothing",
+                mine.observation_id,
+                formula=f"1 − {mine.observation_id} / {floor.observation_id}",
+                inputs=(mine.observation_id, floor.observation_id),
+            ),
+        )
+    # the runs of several studies scored different data: their lowest and highest are no spread
+    if metric and not studies.several(pkg):
         job = {j.job_id: j.treatment_id for j in pkg.design.jobs}
         of_run = {r.run_id: job.get(r.job_id) for r in pkg.execution.runs}
         for t in spec.treatments:

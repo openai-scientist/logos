@@ -72,6 +72,31 @@ def _paragraph(
     )
 
 
+def test_the_writer_is_told_of_a_planned_sentence_that_holds_more_values_than_one_prints():
+    """COIL run 8e6e2995: two sentences planned with six and five values were written as planned,
+    and the Results went back whole."""
+    from logos_writing.steps.draft import with_core_text
+
+    frame = _frame()
+    shares = ["A4-171", "A4-8014", "A4-9070", "A4-9085", "A4-9147"]
+    assert set(shares) <= set(frame.ledger)
+    told = with_core_text(
+        ParagraphContract(
+            paragraph_id="results-9",
+            job="j",
+            moves=["robustness"],
+            sentences=[
+                SentencePlan(role="evidence", keys=[*shares[:4], "A4-171.n"]),  # a count is none
+                SentencePlan(role="evidence", keys=[*shares, "tab:main"]),
+            ],
+        ),
+        frame,
+    )["sentences"]
+    assert "too_many_values" not in told[0]
+    assert told[1]["too_many_values"].startswith("5 values are planned here")
+    assert "write 2 sentences" in told[1]["too_many_values"]
+
+
 def test_every_move_of_a_section_needs_a_paragraph_that_can_be_written():
     data = OutlineSection(
         section_id="data", purpose="The data.", moves=["source", "exclusions"], statements=[]
@@ -220,7 +245,7 @@ def _sections_paper(**texts: str) -> Paper:
 
 def test_the_abstract_and_conclusion_state_every_tested_verdict_but_not_the_deferred_ones():
     frame = _frame()
-    assert required_verdicts(frame.evidence.judgements) == ["H1", "H2", "H4"]
+    assert required_verdicts(frame.evidence.judgements, frame.evidence.pkg) == ["H1", "H2", "H4"]
     verdicts = frame.obligations["verdicts"]
     assert verdicts.section == "conclusion"
     assert verdicts.requires == [["H1.verdict"], ["H2.verdict"], ["H4.verdict"]]
@@ -1266,6 +1291,108 @@ def test_a_read_back_rewrite_that_prints_a_result_in_the_introduction_is_sent_ba
     assert any("names what was found" in p for p in seen["problems"]), seen
 
 
+def test_the_read_back_reads_again_only_the_sections_changed_since_it_was_read_ahead(monkeypatch):
+    """The body is read back while the title gets its last look; the read-back's own step then
+    reads again only what a later step changed, and keeps what the reading left open."""
+    from logos_writing.steps import readback as rb
+
+    frame = _frame()
+    paper = _sections_paper(introduction="We tested the gain.", discussion="The gain may hold.")
+    asked = []
+
+    def fake_ask(ctx, name, *, task, check, **k):
+        asked.append(name)
+        sid = f"{task['read_section']}-1.s1"
+        claim = rb.ReadClaim(
+            sentence_id=sid, claim=name, strength="none", scope="same", match="record"
+        )
+        return rb.ReadbackOut(claims=[claim]), [f"{task['read_section']} left open"]
+
+    monkeypatch.setattr(rb, "ask", fake_ask)
+    monkeypatch.setattr(rb, "side_by_side", lambda ctx, jobs: [job() for job in jobs])
+    monkeypatch.setattr(rb, "qualifiers_of", lambda ctx, frame: {})
+    claims, left = rb.read_claims(None, frame, paper)
+    assert asked == ["readback-introduction", "readback-discussion"]
+    ahead = {
+        "said": rb.said_in(paper),
+        "claims": [c.model_dump(mode="json") for c in claims],
+        "left": left,
+    }
+    asked.clear()
+    again, still = rb.read_claims(None, frame, paper, "later", ahead)
+    assert asked == [] and again == claims and still == left
+    # one section said another way since: that section is read, the other's reading stands
+    changed = _sections_paper(introduction="We tested the gain.", discussion="The gain holds.")
+    again, still = rb.read_claims(None, frame, changed, "later", ahead)
+    assert asked == ["later-discussion"]
+    assert {c.claim for c in again} == {"readback-introduction", "later-discussion"}
+    # what the reading left open is kept with the section it was left open on
+    assert still == ["introduction: introduction left open", "discussion: discussion left open"]
+
+
+def test_a_long_section_is_read_back_in_parts_at_once(monkeypatch):
+    """COIL's Results took 48 seconds to read back in one answer, twice every other section."""
+    from logos_writing.steps import readback as rb
+
+    def section(sid, paragraphs, sentences):
+        return WrittenSection(
+            section_id=sid,
+            heading=sid.title(),
+            paragraphs=[
+                DraftParagraph(
+                    paragraph_id=f"{sid}-{n}",
+                    sentences=[Sentence(text=f"Said {sid} {n} {k}.") for k in range(sentences)],
+                )
+                for n in range(1, paragraphs + 1)
+            ],
+        )
+
+    paper = Paper(
+        title="",
+        abstract="",
+        keywords=[],
+        sections=[section("results", 6, 4), section("discussion", 2, 4)],
+    )
+    asked = []
+
+    def fake_ask(ctx, name, *, task, check, **k):
+        asked.append((name, task["read_section"], task.get("read_paragraphs")))
+        pids = task.get("read_paragraphs") or ["discussion-1", "discussion-2"]
+        claims = [
+            rb.ReadClaim(
+                sentence_id=f"{pid}.s1", claim=name, strength="none", scope="same", match="record"
+            )
+            for pid in reversed(pids)
+        ]
+        # a sentence of another part is not this reader's
+        other = claims[0].model_copy(update={"sentence_id": "results-9.s1"})
+        assert check(rb.ReadbackOut(claims=claims), True) == []
+        assert check(rb.ReadbackOut(claims=[other]), True)
+        return rb.ReadbackOut(claims=claims), []
+
+    monkeypatch.setattr(rb, "ask", fake_ask)
+    monkeypatch.setattr(rb, "side_by_side", lambda ctx, jobs: [job() for job in jobs])
+    monkeypatch.setattr(rb, "qualifiers_of", lambda ctx, frame: {})
+    claims, left = rb.read_claims(None, _frame(), paper)
+    assert left == []
+    # the long section in parts that hold each paragraph once, the short one whole
+    assert [name for name, _, _ in asked] == [
+        "readback-results-1",
+        "readback-results-2",
+        "readback-results-3",
+        "readback-discussion",
+    ]
+    assert sorted(pid for _, sid, pids in asked if sid == "results" for pid in pids) == [
+        f"results-{n}" for n in range(1, 7)
+    ]
+    assert asked[-1][2] is None
+    # the claims come in the paper's order, whoever read them
+    place = [sid for sid, _ in paper.sentences()]
+    assert [c.sentence_id for c in claims] == sorted(
+        (c.sentence_id for c in claims), key=place.index
+    )
+
+
 def test_an_exploratory_value_is_marked_exploratory_where_its_paragraph_first_prints_it():
     from logos_writing.paper import exploratory_label_problems
 
@@ -1694,6 +1821,47 @@ def test_an_obligation_whose_values_a_table_prints_is_met_by_naming_them():
     assert report["named_only"] == []
 
 
+def test_what_the_record_asks_a_section_to_print_no_check_refuses():
+    """COIL run fef1934e: the record asked the Limitations to print one of three scores, which
+    its outline carried and its sentence's statement did not; the check of the whole paper,
+    reading the statements alone, refused each of them, 27 answers running."""
+    from logos_writing.evidence import Obligation
+    from logos_writing.paper import printable, said_once_problems, values_to_print
+
+    frame = _frame()
+    asked = Obligation(
+        obligation_id="flag-L1",
+        kind="flag",
+        section="limitations",
+        what="the gap to the constant",
+        requires=[["A2"]],
+    )
+    said = [("limitations-1.s1", Sentence(text="The gap was {{A2}}.", role="evidence"))]
+    assert any("another section" in p for p in said_once_problems("limitations", said, frame))
+    frame.evidence.obligations.append(asked)
+    assert values_to_print("limitations", frame)[-1]["print_one_of_each"] == [["{{A2}}"]]
+    assert "A2" in printable("limitations", [], [], frame)
+    assert said_once_problems("limitations", said, frame) == []
+    # Only there, and not where a table code writes prints it.
+    assert "A2" not in printable("discussion", [], [], frame)
+    frame.shown = {"tab:main": ["A2"]}
+    assert "A2" not in printable("limitations", [], [], frame)
+
+
+def test_the_abstract_is_not_asked_to_open_on_the_measure_another_rule_forbids():
+    frame = _frame()
+    measure = frame.evidence.pkg.protocol.specification.metrics[0].name
+    frame.key_terms = [measure, "early warning"]
+    front = Front(title=measure, abstract="Nobody knows this.", keywords=["a", "b", "c"])
+    told = [p for p in key_term_front_problems(front, frame) if "first sentence" in p]
+    assert len(told) == 1
+    assert told[0].startswith(
+        "abstract: the first sentence carries at least one key term (early warning)"
+    )
+    # Named as the problem's own subject, not hung on the sentence to satisfy the rule.
+    assert "not in a clause added to hold it" in told[0]
+
+
 def test_a_written_paragraph_keeps_two_sentences_unless_its_plan_declares_one():
     frame = _frame()
     frame.allowed = typed_numbers(frame.evidence)
@@ -1721,6 +1889,19 @@ def test_a_comparison_named_in_words_keeps_no_direction_its_interval_does_not_sh
     assert carried_direction_problems(told, [st], frame.ledger) == []
     # Printed, the estimate is held by the rule on the clause that prints it.
     assert carried_direction_problems("It remained positive at {{A2}}.", [st], frame.ledger) == []
+
+
+def test_a_comparative_without_than_gives_a_direction_too():
+    """I05 v3: "ROC AUC was lower with balanced class weights" of an interval holding 0."""
+    from logos_writing.paper import carried_direction_problems, direction_problems
+
+    frame = _frame()
+    st = Statement(statement_id="R-A2", type="note", status="supported", keys=["A2"])
+    assert carried_direction_problems("Recall was lower with weights.", [st], frame.ledger)
+    printed = "Recall was lower on the test rows, {{A2}} (95% interval {{A2.ci}})."
+    assert direction_problems(printed, frame.ledger)
+    plain = "Recall showed no clear difference, {{A2}} (95% interval {{A2.ci}})."
+    assert direction_problems(plain, frame.ledger) == []
 
 
 def test_a_pointer_in_a_sentence_without_values_shows_what_the_sentence_says():
@@ -2688,6 +2869,21 @@ def test_what_a_flag_reads_into_a_measurement_is_said_as_possible_never_as_found
     # A rationale that reads nothing into what it measured holds no reading.
     plain = SimpleNamespace(flag_id="F-x", rationale="Its difference is the most it could bring")
     assert flag_readings(SimpleNamespace(results=SimpleNamespace(flags=[plain]))) == {}
+    # Nor does one that says why a preparation step was chosen, whatever its reason says.
+    choice = SimpleNamespace(
+        flag_id="F-y",
+        rationale="code on grade_code rests on an assumption, not on evidence: the column repeats "
+        "grade, so only one form of the grade enters the models. Alternative: keep both. Not "
+        "chosen because: the analyses use the grade.",
+    )
+    ethics = SimpleNamespace(
+        flag_id="F-z",
+        rationale="The researcher's answers to the ethics check of the question: Could it harm a "
+        "group? Yes, so the paper must limit its use to a comparison of methods.",
+    )
+    pkg = SimpleNamespace(results=SimpleNamespace(flags=[choice, ethics]))
+    assert flag_readings(pkg) == {}
+    assert reading_problems("Only one form enters the models in the analyses.", pkg) == []
 
 
 def test_a_claim_is_hedged_once_by_its_claim_verb():
@@ -3929,3 +4125,185 @@ def test_a_section_written_free_is_planned_for_what_it_carries_not_where_each_se
     )
     left = contract_problems(short, discussion, frame, [], placement=False)
     assert left == ["statements allocated here but carried by no paragraph: ['C1']"]
+
+
+def test_a_reworded_claim_is_negated_in_its_own_words_not_the_statements_first_ones():
+    """I16: the researcher reworded C1 at the lock and its negation, turning the new words, was
+    refused until it kept the words of the statement's first wording."""
+    from logos_writing.steps.evaluate import Approved, approval_problems
+
+    frame = _frame()
+    frame.allowed = typed_numbers(frame.evidence)
+    c1 = Statement(
+        statement_id="C1",
+        type="conclusion",
+        status="proposed",
+        text="Cohort features and grades can matter differently for recall on this benchmark.",
+    )
+    worded = (
+        "The findings suggest that early grades carried most of the recall gain of GB-E over LR-E "
+        "because the cohort features added little."
+    )
+    turned = Approved(
+        statement_id="C1",
+        approved_text=worded,
+        negation=worded.replace("carried most of", "did not carry most of"),
+    )
+    told = approval_problems(turned, c1, "suggest", "on this benchmark", frame)
+    assert not any("negation turns this claim" in p for p in told), told
+
+
+def test_the_abstract_names_no_number_of_studies_the_paper_cites_more_than():
+    """Read alone, "the five studies reviewed did not report …" gives the reader five as all the
+    paper read, where COIL's cites seventeen."""
+    from types import SimpleNamespace
+
+    from logos_writing.paper import abstract_scope
+
+    def frame(carded: int, cited: int):
+        return SimpleNamespace(
+            cards=["card"] if carded else [],
+            sources=[
+                SimpleNamespace(key=f"s{n}", card_id=f"c{n}" if n < carded else None)
+                for n in range(cited)
+            ],
+            statements={},
+            research_gaps=[],
+        )
+
+    said = "It is not known whether it helps, among the five studies reviewed."
+    assert abstract_scope(said, frame(5, 17)) == (
+        "It is not known whether it helps, among the studies reviewed."
+    )
+    assert abstract_scope("The 5 reviewed studies differ.", frame(5, 17)) == (
+        "The reviewed studies differ."
+    )
+    # five that are all it cites are said as five, and another number is no scope
+    assert abstract_scope(said, frame(5, 5)) == said
+    assert abstract_scope("Five models were fitted.", frame(5, 17)) == "Five models were fitted."
+
+
+def test_a_value_takes_the_scale_of_codes_own_sentence_before_that_of_a_table():
+    """COIL run 7: the Methods code writes said 6.0% and Table 1 held the share as a fraction, so
+    code left the Results' 0.060 as it was, and the paper's last check sent the paragraph back for
+    printing one value two ways."""
+    from logos_writing.paper import code_scales
+
+    frame = _frame()
+    code = "Of the flagged dropouts, {{A5|pct}} sat no evaluation."
+    frame.core, frame.shown = {code}, {"tab:main": {"A5"}}
+    paper = _paper(code, origin="code")
+    paper.sections[0].paragraphs.append(
+        DraftParagraph(
+            paragraph_id="results-2",
+            sentences=[Sentence(text="The share was {{A5}} (95% interval {{A5.ci}}).")],
+        )
+    )
+    fixed = unify_scales(paper, frame)
+    # its interval goes with it
+    assert _texts(fixed)[1] == "The share was {{A5|pct}} (95% interval {{A5.ci|pct}})."
+    assert scale_problems(fixed.texts(), code_scales(fixed, frame)) == []
+
+
+def test_the_abstract_is_told_the_names_and_the_setting_its_first_sentence_is_held_to():
+    """COIL run 7: told every key term, the writer opened on the measure the check refuses; not
+    told the approved setting, it made up a need of its own, refused in three abstracts."""
+    from logos_writing.paper import opens_the_abstract
+
+    frame = _frame()
+    metric = frame.evidence.pkg.protocol.specification.metrics[0].name
+    frame.key_terms = [metric, "student dropout"]
+    assert opens_the_abstract(frame) == {"first_sentence_names": ["student dropout"]}
+    frame.statements["BG1"] = Statement(
+        statement_id="BG1", type="background", status="established", text="x", sources=["k"]
+    )
+    frame.statements["BG-case"] = Statement(
+        statement_id="BG-case",
+        type="background",
+        status="established",
+        text="Advisers choose whom to call.",
+        approved_text="Advisers choose whom to call each term.",
+    )
+    assert opens_the_abstract(frame)["setting"] == "Advisers choose whom to call each term."
+    # a study whose only key terms are its measures may open on one
+    frame.key_terms = [metric]
+    assert opens_the_abstract(frame)["first_sentence_names"] == [metric]
+
+
+def test_a_keyword_the_paper_does_not_use_is_left_out_while_enough_remain():
+    """COIL run 7: "insurance prediction", one keyword of five, was the only fault of a title and
+    abstract written again whole."""
+    from logos_writing.paper import keywords_that_stand
+
+    frame = _frame()
+    body = ["Student dropout was ranked by gradient boosting on admission grades."]
+    good = ["student dropout", "gradient boosting", "admission grades"]
+    assert keywords_that_stand([*good, "retention policy"], "T", body, frame) == good
+    # Never fewer than a paper gives: what is left goes back to its writer.
+    short = ["student dropout", "gradient boosting", "retention policy"]
+    assert keywords_that_stand(short, "T", body, frame) == short
+
+
+def test_code_puts_a_locked_statement_in_the_section_it_belongs_in():
+    """COIL run 52a0fa62: the outline was written again whole to add two ids to Related work."""
+    from logos_writing.paper import Outline, in_their_homes, out_of_place
+
+    frame = _frame()
+    frame.statements["GAP1"] = Statement(statement_id="GAP1", type="gap", status="established")
+    frame.statements["Q1"] = Statement(statement_id="Q1", type="question", status="established")
+    outline = Outline(
+        working_title="First-semester results and dropout",
+        storyline=["Q1", "F1"],
+        contributions=["c"],
+        sections=[
+            OutlineSection(section_id="introduction", purpose="p", moves=[], statements=["Q1"]),
+            OutlineSection(section_id="results", purpose="p", moves=[], statements=[]),
+        ],
+    )
+    frozen = ["GAP1", "Q1", "F1"]
+    assert dict(out_of_place(outline, frame, frozen)) == {"GAP1": "introduction", "F1": "results"}
+    placed = in_their_homes(outline, frame, frozen)
+    assert placed.section("introduction").statements == ["Q1", "GAP1"]
+    assert placed.section("results").statements == ["F1"]
+    assert out_of_place(placed, frame, frozen) == []
+
+
+def test_a_sentence_that_reads_one_result_as_equivalent_has_told_the_two_apart():
+    """COIL run 52a0fa62: "… a worse Brier score than …, while ROC AUC remained practically
+    equivalent" went back twice for a direction it gives only the first."""
+    from logos_writing.paper import TOLD_APART
+
+    for said in (
+        "It scored worse, while ranking stayed practically equivalent.",
+        "It scored worse, and the ranking difference lay within the prespecified margin.",
+        "It scored worse; the other interval included zero.",
+    ):
+        assert TOLD_APART.search(said)
+    assert not TOLD_APART.search("It scored worse and ranked worse.")
+
+
+def test_what_a_cited_study_found_is_said_in_its_own_terms():
+    """COIL run 7: "self-organizing maps outperformed k-means [@…]" was refused by this study's
+    hypotheses."""
+    from logos_writing.paper import reports_a_source
+
+    prior = Statement(statement_id="BG1", type="background", status="established", sources=["k"])
+    finding = Statement(statement_id="F1", type="finding", status="supported")
+    assert reports_a_source("Self-organizing maps outperformed k-means [@k].", [prior])
+    assert not reports_a_source("Self-organizing maps outperformed k-means.", [prior])
+    assert not reports_a_source("Our model outperformed theirs [@k].", [prior])
+    assert not reports_a_source("It outperformed theirs by {{A1}} [@k].", [prior])
+    assert not reports_a_source("It outperformed theirs [@k].", [prior, finding])
+
+
+def test_a_data_sets_own_name_and_a_compound_that_opens_a_sentence_are_no_abbreviations():
+    from logos_writing.paper import abbreviation_problems, data_names
+
+    frame = _frame()
+    (data, *rest) = frame.evidence.pkg.provenance.data
+    named = data.model_copy(update={"name": "COIL 2000"})
+    provenance = frame.evidence.pkg.provenance.model_copy(update={"data": [named, *rest]})
+    frame.evidence.pkg = frame.evidence.pkg.model_copy(update={"provenance": provenance})
+    assert data_names(frame) == {"COIL"}
+    said = [("results-1.s1", Sentence(text="On COIL 2000 the ranking held."))]
+    assert abbreviation_problems("results", said, frame) == []

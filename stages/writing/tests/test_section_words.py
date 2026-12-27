@@ -41,3 +41,28 @@ def test_nine_paragraphs_of_usual_size_are_not_too_long_and_padded_ones_still_ar
     assert section_too_long("limitations", _paragraphs(2, 300), frame) == [
         "the section has 600 words; write 150-400"
     ]
+
+
+def test_a_revision_is_told_how_long_its_section_is_and_may_be():
+    """The Results of the first paper on three studies went back five times for a length their
+    writer had not been told."""
+    from logos_writing.steps.revision import _length_told
+
+    told = _length_told("limitations", _paragraphs(2, 100), _frame())
+    assert told == {"now": 200, "least": 150, "most": 400}
+    # one the check let through a little over its range is not asked to shrink
+    assert _length_told("limitations", _paragraphs(2, 225), _frame())["most"] == 450
+    assert _length_told("unknown", _paragraphs(1, 5), _frame()) is None
+
+
+def test_a_problem_whose_sentence_only_moved_is_not_new():
+    """A revision that added a sentence was sent back for the repeats its section already had,
+    each under the number its sentence had moved to."""
+    from logos_writing.steps.revision import _added, _unnumbered
+
+    stood = _unnumbered(["results-7.s3: says again what results-6.s3 said"])
+    moved = "results-7.s4: says again what results-6.s3 said"
+    second = "results-7.s5: says again what results-6.s1 said"
+    assert _added([moved], stood) == []
+    assert _added([moved, second], stood) == [second]
+    assert _added(["results-8.s1: says again what results-6.s1 said"], stood) != []

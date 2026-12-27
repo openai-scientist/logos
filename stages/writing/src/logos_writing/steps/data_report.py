@@ -21,8 +21,10 @@ from logos_writing.frame import (
     spans_years,
 )
 from logos_writing.paper import typed_verdict_problems
+from logos_writing.parallel import side_by_side
 from logos_writing.prompts import DATA_REPORT
 from logos_writing.question_reading import QUESTION_TABLE, read_question
+from logos_writing.rows_reading import LEFT_OUT_ROWS, read_left_out
 from logos_writing.sources import verified
 from logos_writing.steps.common import (
     CLAIM_CEILING,
@@ -43,6 +45,7 @@ from logos_writing.steps.common import (
     DATA_REPORT as REPORT,
 )
 from logos_writing.steps.draft import neutralize
+from logos_writing.steps.threats import THREATS_READ, record_threats
 
 NOT_STATED = "Not stated in the record"
 
@@ -57,11 +60,26 @@ class NotApplicable(BaseModel):
     reason: str = Field(min_length=1)
 
 
+#: How many fields of the frame one call fills.
+FIELDS_A_CALL = 9
+
+
 class ReportOut(BaseModel):
     values: list[FieldValue]
     na: list[NotApplicable] = Field(default_factory=list)
     time: bool = Field(description="The data carry an order in time a model could exploit")
     time_reason: str = Field(min_length=1)
+
+
+def rest_kept(out: ReportOut, before: ReportOut | None) -> list[str]:
+    """An answer that came back need give only the fields it changes: each field it leaves out
+    stays as it was given. In COIL's sixth run five parts of the frame were written again whole
+    (16 s each) for one or two fields."""
+    if before is not None:
+        given = {v.field_id for v in out.values} | {n.field_id for n in out.na}
+        out.values += [v for v in before.values if v.field_id not in given]
+        out.na += [n for n in before.na if n.field_id not in given]
+    return []
 
 
 def link_chain(pkg, evidence) -> list[dict]:
@@ -104,7 +122,7 @@ def link_chain(pkg, evidence) -> list[dict]:
             chain.append(
                 {
                     "analysis_id": a.analysis_id,
-                    "class": a.analysis_class,
+                    "class": "planned secondary" if a.secondary else a.analysis_class,
                     "added_after_lock": a in pkg.results.added_analyses,
                     "comparisons": [
                         c.comparison_id
@@ -127,12 +145,12 @@ def scope_decision(ctx: RunContext, pkg, reading: dict | None) -> dict | None:
     and metric entries) is sent back to the design or written with what it answers said plainly.
     Sending back is the researcher's to choose, and is recommended when no analysis at all
     answers that part. None when nothing is to decide."""
-    from logos_writing.question_reading import unanswered
+    from logos_writing.question_reading import open_parts, unanswered
 
     scope = question_scope(pkg, reading)
     if scope is None:
         return None
-    asked = "; ".join(f"“{k['words']}”" for k in unanswered(reading))
+    asked = open_parts(reading)
     measured = bool(scope.requires)
     locked = [a.analysis_id for a in pkg.analyses() if a.analysis_class == "confirmatory"]
     explored = [k for group in scope.requires for k in group]
@@ -198,7 +216,6 @@ def run(ctx: RunContext) -> StepResult:
     sources = all_sources(ctx)
     cite_only = sum(1 for s in verified(sources) if not s.abstract)
     derived = derive_profile(pkg, cite_only, frame.bank_metrics)
-    ids = [f.id for f in FIELDS]
     # The fields whose fact code reads from the record: the report never calls it unstated.
     facts = {e.item: e.value for e in essentials(pkg)}
     stated = {
@@ -210,12 +227,12 @@ def run(ctx: RunContext) -> StepResult:
         if facts.get(item) and facts.get(item) != "none"
     }
 
-    def check(out: ReportOut, final: bool) -> list[str]:
+    def check(out: ReportOut, ids: list[str]) -> list[str]:
         given = [v.field_id for v in out.values] + [n.field_id for n in out.na]
         problems = []
         unknown = sorted(set(given) - set(ids))
         if unknown:
-            problems.append(f"unknown field ids {unknown}")
+            problems.append(f"field ids that are not of the frame given {unknown}")
         missing = [i for i in ids if i not in given]
         if missing:
             problems.append(f"give a value or a not-applicable reason for {missing}")
@@ -234,40 +251,74 @@ def run(ctx: RunContext) -> StepResult:
                 )
         return problems
 
-    out, left = ask(
+    study = {
+        "study": brief(frame.evidence, case),
+        "ledger": ledger_lines(frame.evidence),
+        "provenance": pkg.provenance.model_dump(mode="json"),
+        "artifacts": [
+            a.model_dump(mode="json", include={"artifact_id", "kind", "uri", "included"})
+            for a in pkg.artifacts
+        ],
+        "figures": [
+            {"figure_id": f.figure_id, "title": f.title, "rows": len(f.rows)} for f in pkg.figures
+        ],
+        "sources": sources_brief(verified(sources)),
+        "quarantined": [s.citation for s in sources if s.status != "verified"],
+    }
+
+    def part(k: int, fields: list):
+        mine = [f.id for f in fields]
+        return lambda: ask(
+            ctx,
+            f"data-report-{k}",
+            role="stage",
+            system=DATA_REPORT,
+            task={
+                "kind": "data_report",
+                **study,
+                "frame": [
+                    {
+                        "field_id": f.id,
+                        "label": f.label,
+                        "level": f.level,
+                        "asked_by": list(f.std),
+                        "becomes": f.to,
+                    }
+                    for f in fields
+                ],
+            },
+            schema=ReportOut,
+            check=lambda out, final: check(out, mine),
+            whole=rest_kept,
+        )
+
+    # What the question asks, read against the bank's claim types, and which analyses answer
+    # each kind, read against the bank's metric entries: a kind no confirmatory analysis
+    # answers is the part of the question the locked plan leaves unanswered.
+    bank = bank_frame_of(ctx)
+    claim_types = list((bank.collections.get("claim-types") if bank else None) or [])
+    # A field says what the record states of it, whatever the other fields say: the frame is
+    # filled in parts, at once, beside the reading of the question (one call over its 51 fields
+    # took 107 s of I16's run). The order in time is judged once, with the first part.
+    parts = [FIELDS[n : n + FIELDS_A_CALL] for n in range(0, len(FIELDS), FIELDS_A_CALL)]
+    # The threats to validity are read beside them: they rest on the record alone, and read in the
+    # step of the statements they kept every statement waiting (42 s of COIL run 8e6e2995).
+    reading, threats, left_out_rows, *reports = side_by_side(
         ctx,
-        "data-report",
-        role="stage",
-        system=DATA_REPORT,
-        task={
-            "kind": "data_report",
-            "frame": [
-                {
-                    "field_id": f.id,
-                    "label": f.label,
-                    "level": f.level,
-                    "asked_by": list(f.std),
-                    "becomes": f.to,
-                }
-                for f in FIELDS
-            ],
-            "study": brief(frame.evidence, case),
-            "ledger": ledger_lines(frame.evidence),
-            "provenance": pkg.provenance.model_dump(mode="json"),
-            "artifacts": [
-                a.model_dump(mode="json", include={"artifact_id", "kind", "uri", "included"})
-                for a in pkg.artifacts
-            ],
-            "figures": [
-                {"figure_id": f.figure_id, "title": f.title, "rows": len(f.rows)}
-                for f in pkg.figures
-            ],
-            "sources": sources_brief(verified(sources)),
-            "quarantined": [s.citation for s in sources if s.status != "verified"],
-        },
-        schema=ReportOut,
-        check=check,
+        [
+            lambda: read_question(ask, ctx, pkg, claim_types, frame.bank_metrics),
+            lambda: record_threats(ctx, frame.evidence),
+            lambda: read_left_out(ask, ctx, pkg),
+            *(part(k, x) for k, x in enumerate(parts, 1)),
+        ],
     )
+    out = reports[0][0].model_copy(
+        update={
+            "values": [v for x, _ in reports for v in x.values],
+            "na": [n for x, _ in reports for n in x.na],
+        }
+    )
+    left = [p for _, x in reports for p in x]
     # A mark that still points nowhere after the last try is shown as untraced, never kept as if
     # it printed a value of the record; the field then counts as partial.
     values = {v.field_id: neutralize(v.value, frame) for v in out.values if v.field_id in FIELD}
@@ -316,12 +367,6 @@ def run(ctx: RunContext) -> StepResult:
         )
         if answer.option_id == "leave":
             left_out = added
-    # What the question asks, read against the bank's claim types, and which analyses answer
-    # each kind, read against the bank's metric entries: a kind no confirmatory analysis
-    # answers is the part of the question the locked plan leaves unanswered.
-    bank = bank_frame_of(ctx)
-    claim_types = list((bank.collections.get("claim-types") if bank else None) or [])
-    reading = read_question(ask, ctx, pkg, claim_types, frame.bank_metrics)
     decided = scope_decision(ctx, pkg, reading)
     if decided is not None:
         decisions.append(decided)
@@ -388,6 +433,8 @@ def run(ctx: RunContext) -> StepResult:
             LINK_CHAIN: {"chain": link_chain(pkg, frame.evidence)},
             DECISIONS: {"decisions": decisions, "left_out_analyses": left_out},
             QUESTION_TABLE: reading,
+            THREATS_READ: threats,
+            **({LEFT_OUT_ROWS: left_out_rows} if left_out_rows else {}),
         },
         gaps=gaps,
     )

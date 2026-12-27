@@ -173,7 +173,7 @@ def _ctx(path: Path | None):
     found = SimpleNamespace(path=str(path)) if path else None
     return SimpleNamespace(
         input=lambda schema: found if schema == PLATFORM_WRITING_BANK_FRAME else None,
-        settings=SimpleNamespace(journal_profile="generic"),
+        settings=SimpleNamespace(journal_profile="generic", review_in_introduction="never"),
     )
 
 

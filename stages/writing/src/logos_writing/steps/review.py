@@ -22,6 +22,7 @@ original reports are always kept."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from logos_contract import Anchor, Finding, FindingCategory, Severity
@@ -70,12 +71,13 @@ from logos_writing.steps.common import (
     frame_of,
     glossary,
     latest_paper,
-    ledger_lines,
+    ledger_line,
     planned_paragraphs,
     side_by_side,
     sources_brief,
     stage_event,
     statements_brief,
+    writing_ledger,
 )
 from logos_writing.steps.desk import DESK_ASKS_LEFT, Screen, carried, screen
 from logos_writing.steps.draft import figure_titles
@@ -112,6 +114,10 @@ class CriterionLevel(BaseModel):
 
 
 class ReviewIssue(BaseModel):
+    n: int = Field(
+        default=0,
+        description="Only when your answer came back: the number there of the issue this replaces",
+    )
     locator: str
     quote: str = Field(description='At most 25 words copied from the locator, or "absent"')
     criterion: str | None = None
@@ -140,10 +146,14 @@ class PreviousIssue(BaseModel):
 
 
 class BlockReview(BaseModel):
-    levels: list[CriterionLevel]
+    levels: list[CriterionLevel] = Field(default_factory=list)
     issues: list[ReviewIssue] = Field(default_factory=list)
     checklist: list[ChecklistAnswer] = Field(default_factory=list)
     previous: list[PreviousIssue] = Field(default_factory=list)
+    dropped: list[int] = Field(
+        default_factory=list,
+        description="Only when your answer came back: the numbers there of the issues you withdraw",
+    )
 
 
 class Adjudication(BaseModel):
@@ -258,6 +268,13 @@ class View:
             read.texts[key] = table_markdown(table, self.labels.get(key, key))
         self.cited = cited_keys(paper)
 
+    def called(self) -> dict[str, str]:
+        """What the paper prints for a place, by which a reviewer may name it: "Table 2",
+        "Conclusion"."""
+        return {label: key for key, label in self.labels.items()} | {
+            s.heading: s.section_id for s in self.paper.sections
+        }
+
     def sentences(self, section_id: str) -> list[tuple[str, str]]:
         sec = self.paper.section(section_id)
         if sec is None:
@@ -352,6 +369,156 @@ def refs_known(frame: Frame, paper: Paper, view: View) -> set[str]:
     )
 
 
+#: What a reviewer copies or types around a name: "⟨abstract⟩", "`results-2`".
+AROUND = " \t\n⟨⟩<>[](){}`'\"“”‘’.,;:"
+
+
+def named(name: str, ids: Iterable[str], called: Mapping[str, str] | None = None) -> str | None:
+    """The id a reviewer means by what it wrote: the id itself inside marks, the id with its
+    words after it ("C12 One concept, one name", "abstract.s4"), or what the paper prints for it
+    ("Table 2", "Conclusion"); the longest that fits. None when it names none. Thirteen of the
+    fifteen reviewers of COIL run c8ae194c had their whole review sent back for such names
+    alone, and one gave up a "no" to have its answer taken."""
+    said = name.strip(AROUND)
+    known = {i.casefold(): i for i in ids}
+    names = {k.casefold(): v for k, v in (called or {}).items() if v.casefold() in known} | known
+    low = said.casefold()
+    if low in names:
+        return names[low]
+    fits = [k for k in names if k and low.startswith(k) and not re.match(r"[\w-]", low[len(k) :])]
+    return names[max(fits, key=len)] if fits else None
+
+
+#: The fewest words of a quote that, standing in the text on their own, still say where it is.
+QUOTE_RUN = 5
+
+
+def as_it_stands(quote: str, texts: list[str]) -> str:
+    """A quote as the paper holds it: one over the limit is cut to its first words, one that
+    leaves words out with an ellipsis is its longest piece, when those stand in the text; one
+    copied with a word changed is the longest run of its words that does, half of it at least
+    (COIL run 7: a part of the review read again for one word, 27 seconds)."""
+    held = [editor.normal(t) for t in texts]
+
+    def stands(piece: str) -> bool:
+        words = editor.normal(piece).strip(" .\"'")
+        return bool(words) and any(words in t for t in held)
+
+    pieces = sorted(re.split(r"\s*(?:\[?…\]?|\[?\.\.\.\]?)\s*", quote), key=len, reverse=True)
+    for piece in dict.fromkeys([quote, *pieces]):
+        cut = " ".join(piece.split()[: editor.MAX_QUOTE_WORDS])
+        if stands(cut):
+            return cut
+    words = quote.split()[: editor.MAX_QUOTE_WORDS]
+    for size in range(len(words) - 1, max(QUOTE_RUN, (len(words) + 1) // 2) - 1, -1):
+        for start in range(len(words) - size + 1):
+            run = " ".join(words[start : start + size])
+            if stands(run):
+                return run
+    return quote
+
+
+def settle(
+    out: BlockReview,
+    asked: list[str],
+    items: list[str],
+    previous: Iterable[str],
+    locators: set[str],
+    known: set[str],
+    read: editor.Reading,
+    called: Mapping[str, str],
+    home: str,
+) -> None:
+    """What a review names, by id: code reads the names, so an answer is never sent back for
+    the form of one. An issue whose quote stands elsewhere in the part is placed there, with
+    the sentence it stands in among its refs. ``called``: what the paper prints for a place;
+    ``home``: the place of an issue that names none."""
+    for lv in out.levels:
+        lv.criterion = named(lv.criterion, asked) or lv.criterion
+        lv.evidence_refs = _refs(lv.evidence_refs, known, called)
+    # A level on a criterion no one asked for scores nothing (code scores that one): it goes. Sent
+    # back for it, the reviewer could not take it out, as an answer that comes back only adds to
+    # the one before (``filled``): COIL's cross-section audit was sent back three times over the
+    # criterion its own prompt calls scored by code.
+    out.levels = [lv for lv in out.levels if lv.criterion in asked]
+    for a in out.checklist:
+        a.item = named(a.item, items) or a.item
+    for p in out.previous:
+        p.issue_id = named(p.issue_id, previous) or p.issue_id
+    places = [x for x in read.texts if x in locators]
+    for i in out.issues:
+        i.criterion = (named(i.criterion, asked) or i.criterion) if i.criterion else None
+        i.evidence_refs = _refs(i.evidence_refs, known, called)
+        place = named(i.locator, locators, called)
+        if i.problem_kind == "missing":
+            i.quote = editor.ABSENT
+        if i.quote.strip().lower() != editor.ABSENT:
+            i.quote = as_it_stands(i.quote, [read.texts[x] for x in places])
+            # its own place first, then the narrowest that holds it: a sentence before a section
+            spot = next(
+                (
+                    x
+                    for x in ([place] if place else []) + sorted(places, key=_width)
+                    if editor.quote_found(editor.DeskEvidence(locator=x, quote=i.quote), read)
+                ),
+                None,
+            )
+            if spot is not None:
+                place = spot
+                inside = {*read.sentence_ids(spot), spot}
+                if not set(i.evidence_refs) & inside:
+                    held = editor.DeskEvidence(locator=spot, quote=i.quote)
+                    i.evidence_refs += (editor.quoted_sentences(held, read) or [spot])[:1]
+        if place is None and named(i.locator, read.texts, called) is None:
+            place = home
+        i.locator = place or i.locator
+
+
+def _refs(refs: list[str], known: set[str], called: Mapping[str, str]) -> list[str]:
+    """The refs that name something the reviewer was given, each by its id, once."""
+    return list(dict.fromkeys(r for x in refs if (r := named(x, known, called)) is not None))
+
+
+def _width(place: str) -> int:
+    return 0 if ".s" in place else 1 if "-" in place else 2
+
+
+def filled(out: BlockReview, before: BlockReview | None) -> None:
+    """An answer that came back gives only what it changes: the rest stands from the one before
+    it. An issue replaces the one it numbers or repeats; one it does not name stays."""
+    if before is None:
+        return
+    for field, key in (("levels", "criterion"), ("checklist", "item"), ("previous", "issue_id")):
+        rows = {getattr(x, key): x for x in getattr(before, field)}
+        rows |= {getattr(x, key): x for x in getattr(out, field)}
+        setattr(out, field, list(rows.values()))
+    kept: dict[int, ReviewIssue] = dict(enumerate(before.issues, start=1))
+    free, added = set(kept), []
+    for i in out.issues:
+        n = i.n if i.n in free else next((k for k in sorted(free) if _same(i, kept[k])), None)
+        if n is None:
+            added.append(i)
+        else:
+            free.discard(n)
+            kept[n] = i
+    for n in out.dropped:
+        if n in free:
+            kept.pop(n)
+    out.issues = [*kept.values(), *added]
+    out.dropped = []
+    for i in out.issues:
+        i.n = 0
+
+
+def _same(a: ReviewIssue, b: ReviewIssue) -> bool:
+    quotes = editor.normal(a.quote), editor.normal(b.quote)
+    return (
+        editor.normal(a.problem) == editor.normal(b.problem)
+        or (quotes[0] == quotes[1] != editor.ABSENT and a.criterion == b.criterion)
+        or (a.locator, a.criterion, a.problem_kind) == (b.locator, b.criterion, b.problem_kind)
+    )
+
+
 def block_problems(
     out: BlockReview,
     asked: list[str],
@@ -363,16 +530,14 @@ def block_problems(
     unchanged,
     *,
     quotes: bool,
+    called: Mapping[str, str] | None = None,
+    home: str = "",
 ) -> list[str]:
-    """What a reading of one part breaks. Two things code knows are set first, never asked: a
-    ref that names nothing the reviewer was given is dropped (what the reading still owes by
-    its refs is asked below), and an issue on a missing thing has no words to quote."""
-    for lv in out.levels:
-        lv.evidence_refs = [r for r in lv.evidence_refs if r in known]
-    for i in out.issues:
-        i.evidence_refs = [r for r in i.evidence_refs if r in known]
-        if i.problem_kind == "missing":
-            i.quote = editor.ABSENT
+    """What a reading of one part breaks. What code knows is set first, never asked: the id a
+    name means, where a quote stands and in which sentence (``settle``); a ref that names nothing
+    the reviewer was given is dropped (what the reading still owes by its refs is asked below),
+    and an issue on a missing thing has no words to quote."""
+    settle(out, asked, items, previous, locators, known, read, called or {}, home)
     # An issue of the last round whose text did not change, and which the authors did not rebut,
     # is not resolved: code knows it, so it marks it, whatever the reading says or leaves out.
     # A mark on what was no issue of this part is dropped.
@@ -394,7 +559,6 @@ def block_problems(
     problems = []
     given = [lv.criterion for lv in out.levels]
     problems += [f"give a level to {c}" for c in asked if c not in given]
-    problems += [f"{c} is not a criterion of this part" for c in given if c not in asked]
     problems += [f"{c} has two levels" for c in set(given) if given.count(c) > 1]
     for lv in out.levels:
         if lv.level <= 2 and not any(i.criterion == lv.criterion for i in out.issues):
@@ -404,17 +568,16 @@ def block_problems(
     for n, i in enumerate(out.issues, start=1):
         at = f"issue {n}"
         if i.locator not in locators:
-            problems.append(f"{at}: {i.locator} is not a place in this part")
-            continue
-        absent = i.quote.strip().lower() == editor.ABSENT
-        if not absent:
-            if quotes and not editor.quote_found(
-                editor.DeskEvidence(locator=i.locator, quote=i.quote), read
-            ):
-                problems.append(f"{at}: the quote is not at {i.locator} word for word")
-            inside = set(read.sentence_ids(i.locator)) | {i.locator}
-            if not set(i.evidence_refs) & inside:
-                problems.append(f"{at}: name a sentence inside {i.locator} among its refs")
+            problems.append(
+                f"{at}: {i.locator} is not a place in this part, whose sections are "
+                f"{', '.join(sorted(x for x in locators if _width(x) == 2))}"
+            )
+        elif (
+            quotes
+            and i.quote.strip().lower() != editor.ABSENT
+            and not editor.quote_found(editor.DeskEvidence(locator=i.locator, quote=i.quote), read)
+        ):
+            problems.append(f"{at}: the quote is not at {i.locator} word for word")
     answered = {a.item for a in out.checklist}
     problems += [f"answer checklist item {i}" for i in items if i not in answered]
     marked = {p.issue_id for p in out.previous}
@@ -439,6 +602,7 @@ def read_part(
     """Two independent readings of one part, joined: the lower level of each criterion, both
     readings' issues, and an adjudicator's level where they are far apart."""
     locators = view.locators(part) | {part.sections[0]} | set(items) | set(task.get("slots", []))
+    called, home = view.called(), part.sections[0]
     role = ctx.settings.reviewer_model_roles.get(part.reviewer, "review")
     readings: dict[str, BlockReview] = {}
     gaps: list[str] = []
@@ -460,7 +624,14 @@ def read_part(
                 view.read,
                 lambda loc: view.unchanged(loc, before),
                 quotes=checks[0] == 1,
+                called=called,
+                home=home,
             )
+
+        def whole(out: BlockReview, last: BlockReview | None) -> list[str]:
+            settle(out, asked, items, previous, locators, known, view.read, called, home)
+            filled(out, last)
+            return []
 
         system = (
             (RUBRIC_A if name == "A" else RUBRIC_B)
@@ -475,6 +646,7 @@ def read_part(
             task={**task, "kind": "rubric", "pass": name},
             schema=BlockReview,
             check=check,
+            whole=whole,
         )
 
     # The readings never see each other's answer: they run at once.
@@ -1089,7 +1261,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     if any(k in read.carries.get(s, []) for s in locs)
                 }
             ),
-            "ledger": ledger_lines(frame.evidence),
+            "ledger": writing_ledger(frame),
             "editor_notes": desk.notes,
             "cards_missing": not frame.cards,
         }
@@ -1125,24 +1297,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             ctx, part, round_, task, asked, items, previous, view, known, before
         )
 
-    # Each part is read on its own, from what was built for it before any is read: they run at
-    # once, and their results are taken in the order of the parts.
-    readers = [reader_of(part) for part in parts]
-    read_parts = side_by_side(ctx, [reader for _, reader in readers])
-    for part, (own_scores, _), (result, left) in zip(parts, readers, read_parts, strict=True):
-        gaps += left
-        for c, s in own_scores.items():
-            result["levels"][c] = {"level": s.level, "code": s.as_json()}
-        # The measures of a section outside its thresholds hold its clarity below 4.
-        over = {s["section_id"] for s in measures.get("sections", []) if not s.get("fits", True)}
-        if set(part.sections) & over:
-            for c in MEASURED:
-                if c in result["levels"] and (result["levels"][c].get("level") or 0) > 3:
-                    result["levels"][c]["level"] = 3
-                    result["levels"][c]["capped"] = "the section is outside its measures"
-        results.append(result)
-
-    # D. The parts against each other.
+    # D. The parts against each other: read from the paper alone, so at once with the parts.
     cross_asked = [
         c.criterion_id for c in rubrics.CROSS.criteria if c.criterion_id != "numeric_consistency"
     ]
@@ -1167,33 +1322,62 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             read,
             lambda loc: view.unchanged(loc, before),
             quotes=cross_checks[0] == 1,
+            called=view.called(),
         )
 
+    def cross_whole(out: BlockReview, last: BlockReview | None) -> list[str]:
+        settle(out, cross_asked, [], {}, all_locators, known, read, view.called(), "")
+        filled(out, last)
+        return []
+
     topics = [f"⟨{rows[0][0]}⟩ {rows[0][1]}" for rows in read.sentences.values() if rows]
-    cross, left = ask(
-        ctx,
-        f"cross-{round_}",
-        role="review",
-        system=CROSS_AUDIT,
-        task={
-            "kind": "cross",
-            "criteria": [
-                {"criterion": c.criterion_id, "weight": c.weight, "check": c.check}
-                for c in rubrics.CROSS.criteria
-                if c.criterion_id in cross_asked
-            ],
-            "critical_gates": list(rubrics.CROSS.gates),
-            "topic_sentences": topics,
-            "abstract": read.texts["abstract"],
-            "conclusion": view.text(rubrics.Part("conclusion", "evidence", ("conclusion",))),
-            "story": story,
-            "estimates": ledger_lines(frame.evidence),
-            "code_scored": {"numeric_consistency": numeric.as_json()},
-        },
-        schema=BlockReview,
-        check=cross_check,
+
+    def across() -> tuple[BlockReview, list[str]]:
+        return ask(
+            ctx,
+            f"cross-{round_}",
+            role="review",
+            system=CROSS_AUDIT,
+            task={
+                "kind": "cross",
+                "criteria": [
+                    {"criterion": c.criterion_id, "weight": c.weight, "check": c.check}
+                    for c in rubrics.CROSS.criteria
+                    if c.criterion_id in cross_asked
+                ],
+                "critical_gates": list(rubrics.CROSS.gates),
+                "topic_sentences": topics,
+                "abstract": read.texts["abstract"],
+                "conclusion": view.text(rubrics.Part("conclusion", "evidence", ("conclusion",))),
+                "story": story,
+                "estimates": writing_ledger(frame),
+                "code_scored": {"numeric_consistency": numeric.as_json()},
+            },
+            schema=BlockReview,
+            check=cross_check,
+            whole=cross_whole,
+        )
+
+    # Each part is read on its own, from what was built for it before any is read: they run at
+    # once, and their results are taken in the order of the parts.
+    readers = [reader_of(part) for part in parts]
+    *read_parts, (cross, cross_left) = side_by_side(
+        ctx, [*(reader for _, reader in readers), across]
     )
-    gaps += [f"cross-section: {p}" for p in left]
+    for part, (own_scores, _), (result, left) in zip(parts, readers, read_parts, strict=True):
+        gaps += left
+        for c, s in own_scores.items():
+            result["levels"][c] = {"level": s.level, "code": s.as_json()}
+        # The measures of a section outside its thresholds hold its clarity below 4.
+        over = {s["section_id"] for s in measures.get("sections", []) if not s.get("fits", True)}
+        if set(part.sections) & over:
+            for c in MEASURED:
+                if c in result["levels"] and (result["levels"][c].get("level") or 0) > 3:
+                    result["levels"][c]["level"] = 3
+                    result["levels"][c]["capped"] = "the section is outside its measures"
+        results.append(result)
+
+    gaps += [f"cross-section: {p}" for p in cross_left]
     cross_result = {
         "part": "cross-section",
         "block": "cross-section",
@@ -1400,7 +1584,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             ref_text = (
                 read.texts.get(ref)
                 or (frame.statements[ref].text if ref in frame.statements else "")
-                or next((x for x in ledger_lines(frame.evidence) if x.startswith(ref)), "")
+                or ledger_line(frame.evidence, ref)
             )
             if not span or editor.normal(span) not in editor.normal(ref_text):
                 status = "rebuttal_rejected"

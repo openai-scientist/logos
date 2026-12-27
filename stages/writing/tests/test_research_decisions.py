@@ -123,7 +123,7 @@ def test_a_prediction_measured_after_the_lock_is_written_as_exploratory_without_
     assert scope_decision(light, pkg, _read(pkg)) is None
 
 
-def test_the_discussion_weighs_an_unchecked_threat_that_applies_as_another_explanation():
+def test_an_unchecked_threat_that_applies_stays_in_the_limitations_unless_weighed():
     from logos_writing.steps.axis import THREAT_TABLE
 
     ctx = Ctx(InteractionMode.light)
@@ -149,8 +149,10 @@ def test_the_discussion_weighs_an_unchecked_threat_that_applies_as_another_expla
     planner._alternatives = None
     planner.frame = SimpleNamespace(statements={"LIM-threat-ambiguous-temporal-precedence": 1})
     found = planner.alternatives()
-    assert [a["statement"] for a in found] == ["LIM-threat-ambiguous-temporal-precedence"]
-    assert planner.decisions[0]["stop"] == "D-explain" and planner.decisions[0]["answer"] == "weigh"
+    # said once, in the Limitations: the recommended way of a light run
+    assert found == []
+    decided = planner.decisions[0]
+    assert decided["stop"] == "D-explain" and decided["answer"] == "limits_only"
 
 
 def test_set_beside_takes_no_stance_and_keeps_each_direction():

@@ -24,6 +24,7 @@ from logos_writing.sources import (
     doi_of,
     http_fetch,
     looked_up_again,
+    once_each,
     resolve,
 )
 from logos_writing.steps.common import (
@@ -38,6 +39,7 @@ from logos_writing.steps.common import (
     package_of,
     stage_event,
 )
+from logos_writing.studies import study_of
 from logos_writing.verbalize import _day as day
 from logos_writing.verbalize import _moment as moment
 from logos_writing.verbalize import method_references, works_of
@@ -115,6 +117,16 @@ def card_citation(card) -> str:
     return card.doi or " ".join(x for x in (card.title, card.url) if x)
 
 
+def split_of_seed(pkg) -> dict[tuple[str | None, Any], set[Any]]:
+    """The splits the jobs of one seed ran on, within each study: two studies may use one seed on
+    their own rows."""
+    out: dict[tuple[str | None, Any], set[Any]] = {}
+    for j in pkg.design.jobs:
+        if j.seed in pkg.design.randomization.seeds:
+            out.setdefault((study_of(j), j.seed), set()).add(j.split_id)
+    return out
+
+
 def package_checks(pkg, evidence, sources: list[Source]) -> list[dict[str, Any]]:
     spec = pkg.protocol.specification
     lock = pkg.protocol.lock
@@ -156,7 +168,15 @@ def package_checks(pkg, evidence, sources: list[Source]) -> list[dict[str, Any]]
             "lock",
             "The protocol was locked before the first run",
             bool(lock and lock.frozen_at <= pkg.execution.started_at),
-            f"locked {moment(lock.frozen_at, pkg.execution.started_at)}, first run "
+            "; ".join(
+                f"{s.name}: locked {moment(s.lock.frozen_at, s.started_at)}, first run "
+                f"{moment(s.started_at, s.lock.frozen_at)}"
+                if s.lock
+                else f"{s.name}: never locked"
+                for s in pkg.studies
+            )
+            if pkg.studies
+            else f"locked {moment(lock.frozen_at, pkg.execution.started_at)}, first run "
             f"{moment(pkg.execution.started_at, lock.frozen_at)}"
             if lock
             else f"never locked; first run {day(pkg.execution.started_at)}",
@@ -210,10 +230,7 @@ def package_checks(pkg, evidence, sources: list[Source]) -> list[dict[str, Any]]
             "runs",
             "same_split",
             "In each seed every treatment saw the same split",
-            all(
-                len({j.split_id for j in pkg.design.jobs if j.seed == s}) == 1
-                for s in pkg.design.randomization.seeds
-            ),
+            all(len(splits) == 1 for splits in split_of_seed(pkg).values()),
             f"{len(pkg.design.randomization.splits)} splits",
         ),
         _check(
@@ -468,7 +485,7 @@ def run(
 
     found = looked_up_again(found, asked, look, pause)
     found = lookups_settled(ctx, found, asked, look, pause)
-    found = assign_keys(found)
+    found = assign_keys(once_each(found))
     checks = package_checks(pkg, evidence, found)
     cannot = issues(pkg, found)
     gaps = [

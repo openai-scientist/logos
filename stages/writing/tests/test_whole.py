@@ -1,7 +1,9 @@
+from collections import Counter
 from types import SimpleNamespace
 
 from logos_contract.artifacts import ExperimentResultPackage
 
+from logos_writing import craft
 from logos_writing.argument import Statement
 from logos_writing.evidence import build_evidence
 from logos_writing.exhibits import shown
@@ -15,6 +17,7 @@ from logos_writing.paper import (
     bare_verdict,
     typed_numbers,
 )
+from logos_writing.steps import whole
 from logos_writing.steps.whole import Finding, WholeRead, can_cut, read_problems, told
 from logos_writing.verify import PassA, PassB, verify_paper
 
@@ -93,6 +96,15 @@ def test_a_value_another_sentence_also_prints_does_not_hold_a_sentence_back():
     assert can_cut(_paper(TOPIC, both, again).sections[0].paragraphs[0], 2, _frame())
 
 
+def test_a_sentence_the_next_one_points_back_to_is_not_cut():
+    again = Sentence(text="How the models compare is not known.", role="summary")
+    gap = Sentence(text="This gap is bounded by what we read.", role="evidence")
+    own = Sentence(text="In this study, we compare them.", role="evidence")
+    assert not can_cut(_paper(TOPIC, again, gap).sections[0].paragraphs[0], 1, _frame())
+    assert can_cut(_paper(TOPIC, again, own).sections[0].paragraphs[0], 1, _frame())
+    assert can_cut(_paper(TOPIC, own, again).sections[0].paragraphs[0], 2, _frame())
+
+
 def test_the_writer_is_told_the_words_the_fault_and_what_to_do():
     said = told(_finding("results-1.s2", "the words", "rewrite"))
     assert said.startswith("results-1.s2 (restates): “the words”:")
@@ -169,7 +181,6 @@ def test_a_topic_sentence_that_fails_stays_and_any_other_is_dropped():
 def test_a_fix_that_still_does_not_follow_is_not_taken_and_the_sentence_keeps_its_words():
     # A fix told to add no fact named four things the source never said; the check found it did
     # not follow, and it stayed, failed, as dropping it broke a rule.
-    from collections import Counter
 
     def one_sentence_paragraphs(p):
         return Counter(
@@ -280,10 +291,9 @@ def test_a_sentence_approved_with_its_section_that_the_last_check_fails_is_dropp
     assert not any("approved with its section" in w for w in report.checks["results-1.s2"]["why"])
 
 
-def _mend(monkeypatch, paper, findings, *, cut_breaks=()):
+def _mend(monkeypatch, paper, findings, *, cut_breaks=(), again=None):
     """mend with the writer and the rules of the paper stood in for: what the writer was told,
     and the record of what became of each paragraph."""
-    from logos_writing.steps import whole
 
     asked: list[list[str]] = []
 
@@ -302,8 +312,90 @@ def _mend(monkeypatch, paper, findings, *, cut_breaks=()):
     monkeypatch.setattr(whole, "draft_problems", lambda *a: [])
     ctx = SimpleNamespace(checkpoint=lambda: None)
     frame = SimpleNamespace(**vars(_frame()), synthesis=None)
-    _, record = whole.mend(ctx, frame, paper, findings, lambda p: None, 1)
+    _, record = whole.mend(ctx, frame, paper, findings, lambda p: None, 1, again=again)
     return asked, record
+
+
+def test_a_repeat_code_finds_is_mended_in_the_round_that_mends_the_reader_s_findings(monkeypatch):
+    """COIL's run found the repeats once every reading was done, and three more rounds of
+    rewrites took 82 seconds: the writer of a paragraph is told of them with the rest."""
+    paper = _paper(TOPIC, SUMMARY)
+    first = paper.sections[0].paragraphs[0]
+    second = first.model_copy(update={"paragraph_id": "results-2"})
+    paper = paper.model_copy(
+        update={
+            "sections": [
+                paper.sections[0].model_copy(update={"paragraphs": [first, second]}),
+            ]
+        }
+    )
+    finding = _finding("results-1.s2", "overall")
+    finding = finding.model_copy(update={"action": "rewrite"})
+    asked, record = _mend(
+        monkeypatch,
+        paper,
+        [finding],
+        again={
+            # named by the reader already, so told once; another sentence of the paragraph; and a
+            # paragraph no reader named
+            "results-1": [("results-1.s2", "R1S2 again"), ("results-1.s1", "R1S1 again")],
+            "results-2": [("results-2.s1", "R2S1 again")],
+        },
+    )
+    assert len(asked) == 2
+    assert asked[0][-1] == "R1S1 again" and not any("R1S2 again" in x for x in asked[0])
+    assert asked[1] == ["R2S1 again"]
+    assert [(r["paragraph_id"], r["done"]) for r in record] == [
+        ("results-1", "rewritten"),
+        ("results-2", "rewritten"),
+    ]
+
+
+def test_a_paragraph_is_edited_for_its_reader_while_the_paper_is_first_read(monkeypatch):
+    """The edits took 24 seconds of COIL's run after the readings: they run beside the first,
+    and wait where a reader names the paragraph, whose words change first."""
+    from logos_writing.steps.whole import WAITING, with_edits
+
+    monkeypatch.setattr(whole, "contracts_of", lambda ctx: {})
+    refused: dict[str, str] = {"results-3": "a rule it kept breaks"}
+    monkeypatch.setattr(whole, "broken", lambda paper, placed, pid, *a, **k: refused.get(pid))
+
+    def para(n, text):
+        base = _paper(TOPIC, SUMMARY).sections[0].paragraphs[0]
+        return base.model_copy(
+            update={"paragraph_id": f"results-{n}", "sentences": [Sentence(text=text)]}
+        )
+
+    def paper(texts):
+        base = _paper(TOPIC, SUMMARY)
+        return base.model_copy(
+            update={
+                "sections": [
+                    base.sections[0].model_copy(
+                        update={"paragraphs": [para(n, t) for n, t in enumerate(texts, start=1)]}
+                    )
+                ]
+            }
+        )
+
+    before = paper(["One.", "Two.", "Three.", "Four."])
+    edit = paper(["One, edited.", "Two, edited.", "Three, edited.", "Four."])
+    edits = [
+        {"paragraph_id": f"results-{n}", "done": done, "was": []}
+        for n, done in enumerate(["edited", "edited", "edited", "unchanged"], start=1)
+    ]
+    now, record, changed = with_edits(
+        None, None, before, edit, edits, {"results-1"}, lambda p: Counter()
+    )
+    assert [p.text for p in now.sections[0].paragraphs] == [
+        "One.",
+        "Two, edited.",
+        "Three.",
+        "Four.",
+    ]
+    assert [r["done"] for r in record] == [WAITING, "edited", "kept", "unchanged"]
+    assert record[2]["why"] == ["a rule it kept breaks"]
+    assert changed == {"results-2"}
 
 
 def test_a_sentence_that_says_again_what_only_it_carries_is_merged_not_kept(monkeypatch):
@@ -360,7 +452,6 @@ def test_a_sentence_the_reader_would_cut_that_cannot_go_loses_the_words_at_fault
 
 
 def test_the_last_reading_only_cuts_so_no_rewrite_stands_unread(monkeypatch):
-    from logos_writing.steps import whole
 
     # v115: the last reading rewrote a Results paragraph, and the rewrite said one thing twice
     # with no reading after it.
@@ -455,9 +546,6 @@ def test_the_reader_s_cut_wins_over_the_sentence_the_plan_gave_and_the_contract_
 
 
 def test_the_finished_text_is_read_for_what_it_says_twice_in_other_words(monkeypatch):
-    from collections import Counter
-
-    from logos_writing.steps import whole
 
     frame = _real_frame()
     frame.statements["IMP1"] = Statement(statement_id="IMP1", type="implication", status="approved")
@@ -574,9 +662,6 @@ FORM = "Under the planned comparison the recall gain of the enrolment model for 
 def test_two_sentences_that_report_different_values_in_one_form_are_no_repeat_for_the_reader(
     monkeypatch,
 ):
-    from collections import Counter
-
-    from logos_writing.steps import whole
 
     monkeypatch.setattr(whole, "contracts_of", lambda ctx: {})
     frame = _real_frame()
@@ -596,9 +681,6 @@ def test_two_sentences_that_report_different_values_in_one_form_are_no_repeat_fo
 
 
 def test_a_finding_the_discussion_recalls_is_no_repeat_but_a_doubt_said_again_is(monkeypatch):
-    from collections import Counter
-
-    from logos_writing.steps import whole
 
     monkeypatch.setattr(whole, "contracts_of", lambda ctx: {})
     frame = _real_frame()
@@ -653,7 +735,6 @@ def test_a_finding_the_discussion_recalls_is_no_repeat_but_a_doubt_said_again_is
 
 
 def test_a_sentence_is_a_repeat_of_any_earlier_one_not_only_the_first_the_check_finds():
-    from logos_writing.steps import whole
 
     frame = _real_frame()
     hypothesis = Sentence(
@@ -684,7 +765,6 @@ def test_a_sentence_is_a_repeat_of_any_earlier_one_not_only_the_first_the_check_
 
 
 def test_the_discussion_answering_the_question_with_the_main_point_recalls_it_by_plan():
-    from logos_writing.steps import whole
 
     frame = _real_frame()
     frame.statements["C1"] = Statement(statement_id="C1", type="conclusion", status="proposed")
@@ -706,7 +786,6 @@ def test_the_discussion_answering_the_question_with_the_main_point_recalls_it_by
 
 
 def test_two_findings_stated_in_one_form_are_no_repeat(monkeypatch):
-    from logos_writing.steps import whole
 
     frame = _real_frame()
     frame.statements["F1"] = Statement(statement_id="F1", type="finding", status="supported")
@@ -728,9 +807,6 @@ def test_two_findings_stated_in_one_form_are_no_repeat(monkeypatch):
 
 
 def test_a_change_that_leaves_its_section_opening_on_a_reference_to_nothing_is_not_taken():
-    from collections import Counter
-
-    from logos_writing.steps import whole
 
     # A rewrite of the whole read once left the paper's first sentence pointing back to nothing.
     frame = _real_frame()
@@ -787,7 +863,6 @@ def test_the_limitations_keep_the_check_that_answers_a_threat_and_what_still_sta
 def test_the_last_check_finds_what_the_paper_still_breaks_by_its_paragraph():
     # v128 kept four faults the checks knew and four sentences the verifier found did not
     # follow: the last check sends each to its paragraph's writer, and keeps the rest apart.
-    from collections import Counter
     from types import SimpleNamespace
 
     from logos_writing.paper import DraftParagraph, Paper, Sentence, WrittenSection
@@ -849,3 +924,114 @@ def test_a_sentence_refused_at_one_look_and_passed_at_the_next_is_not_refused():
     assert report.checks["results-1.s3"]["check"] == "dropped"
     assert report.checks["results-1.s3"]["why"]
     assert SUMMARY.text in [s.text for s in kept.sections[0].paragraphs[0].sentences]
+
+
+def _repeating(*where: tuple[str, str]):
+    """``repeats`` as a stub: each (sentence id, sentence it says again) whose words still hold
+    "again"."""
+
+    def repeats(paper, frame):
+        sentences = dict(paper.sentences())
+        return [
+            (craft.Issue(sid, craft.CONSISTENCY, f"says again what {tid} said"), tid)
+            for sid, tid in where
+            if sid in sentences and "again" in sentences[sid].text
+        ]
+
+    return repeats
+
+
+def _twice(monkeypatch, paper, where, refuse=lambda name, problems: False):
+    """``said_twice`` with a writer that says each named thing once; what each call was told."""
+    calls: list[tuple[str, list[str]]] = []
+
+    def rewrite(ctx, para, contract, problems, frame, name, extra=None, paper=None, guard=None):
+        calls.append((para.paragraph_id, problems))
+        if refuse(para.paragraph_id, problems):
+            return para, ["it breaks a rule"]
+        named = {p.split(":", 1)[0] for p in problems}
+        new = [
+            s.model_copy(update={"text": s.text.replace("again", "once")})
+            if f"{para.paragraph_id}.s{n}" in named
+            else s
+            for n, s in enumerate(para.sentences, start=1)
+        ]
+        return para.model_copy(update={"sentences": new}), []
+
+    monkeypatch.setattr(whole, "repeats", _repeating(*where))
+    monkeypatch.setattr(whole, "contracts_of", lambda ctx: {})
+    monkeypatch.setattr(whole, "can_cut", lambda *a: False)
+    monkeypatch.setattr(whole, "rewrite", rewrite)
+    monkeypatch.setattr(whole, "broken", lambda *a, **k: None)
+    ctx = SimpleNamespace(checkpoint=lambda: None)
+    return (*whole.said_twice(ctx, _frame(), paper, lambda p: Counter()), calls)
+
+
+def _two_results_told_twice() -> Paper:
+    def said(*texts: str) -> list[Sentence]:
+        return [Sentence(text=t, role="evidence") for t in texts]
+
+    return _body(
+        ("results-1", said("The gain was clear.", "The error fell.")),
+        ("discussion-1", said("The gain, again.", "The error, again.")),
+        ("conclusion-1", said("The gain, again.")),
+    )
+
+
+def test_a_paragraph_is_told_all_it_repeats_at_once_and_paragraphs_apart_are_mended_together(
+    monkeypatch,
+):
+    where = [
+        ("discussion-1.s1", "results-1.s1"),
+        ("discussion-1.s2", "results-1.s2"),
+        ("conclusion-1.s1", "results-1.s1"),
+    ]
+    paper, done, gaps, calls = _twice(monkeypatch, _two_results_told_twice(), where)
+    assert [(pid, len(told)) for pid, told in calls] == [("discussion-1", 2), ("conclusion-1", 1)]
+    assert [d["done"] for d in done] == ["rewritten"] * 3 and gaps == []
+    assert not any("again" in s.text for _, s in paper.sentences())
+
+
+def test_a_paragraph_waits_for_the_paragraph_it_repeats_to_be_mended_first(monkeypatch):
+    where = [("discussion-1.s1", "results-1.s1"), ("conclusion-1.s1", "discussion-1.s1")]
+    _, _, gaps, calls = _twice(monkeypatch, _two_results_told_twice(), where)
+    # the Conclusion is told the Discussion's sentence as it stands after its own rewrite
+    assert [pid for pid, _ in calls] == ["discussion-1", "conclusion-1"] and gaps == []
+    assert "“The gain, once.”" in calls[1][1][0]
+
+
+def test_repeats_refused_together_go_back_one_at_a_time_and_what_is_left_is_open(monkeypatch):
+    where = [("discussion-1.s1", "results-1.s1"), ("discussion-1.s2", "results-1.s2")]
+    _, done, gaps, calls = _twice(
+        monkeypatch,
+        _two_results_told_twice(),
+        where,
+        refuse=lambda pid, told: any(t.startswith("discussion-1.s2") for t in told),
+    )
+    assert [len(told) for _, told in calls] == [2, 1, 1]
+    assert {d["sentence_id"]: d["done"] for d in done} == {
+        "discussion-1.s1": "rewritten",
+        "discussion-1.s2": "kept",
+    }
+    assert len(gaps) == 1 and gaps[0].startswith("said twice: discussion-1.s2")
+
+
+def test_later_readings_read_only_what_changed_and_what_stands_is_told(monkeypatch):
+    paper = _two_results_told_twice()
+    frame = _frame()
+    assert whole.to_read(paper, frame) == {
+        "results": ["results-1"],
+        "discussion": ["discussion-1"],
+        "conclusion": ["conclusion-1"],
+    }
+    assert whole.to_read(paper, frame, {"discussion-1"}) == {"discussion": ["discussion-1"]}
+    kept = {
+        "conclusion-1": {
+            "findings": [_finding("conclusion-1.s1", "The gain, again").model_dump()],
+            "left": "it breaks a rule",
+        },
+        "discussion-1": {"findings": [_finding("discussion-1.s1", "words now gone").model_dump()]},
+    }
+    told_open = whole.standing(kept, paper, frame)
+    assert len(told_open) == 1 and told_open[0].startswith("whole read: conclusion-1.s1 (restates)")
+    assert told_open[0].endswith("(its rewrite was not taken: it breaks a rule)")

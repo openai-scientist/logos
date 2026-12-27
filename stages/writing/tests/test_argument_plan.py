@@ -1,5 +1,5 @@
 from logos_writing.argument import Exchange, Statement, ToulminCard, build_graph
-from logos_writing.argument_plan import build_plan, change_requests, plan_report
+from logos_writing.argument_plan import as_decided, build_plan, change_requests, plan_report
 
 
 def _st(sid, type_, status, **kw) -> Statement:
@@ -168,3 +168,32 @@ def test_a_gap_that_cites_a_readable_study_says_what_it_found_before_what_is_ope
         "whether they raise recall when only a fifth of students can be flagged."
     )
     assert "gap-known" not in _failed(said)
+
+
+def test_an_answer_the_researcher_reworded_at_the_lock_is_the_one_the_paper_gives():
+    """I16 run 6: the plan took a reworded answer, showed it as edited, and the paper kept the
+    model's own; only a dropped objection reached the story."""
+    exchanges = [
+        _x(
+            "size",
+            "answered",
+            reply="old",
+            ruling="old",
+            qualifier="possibly",
+            reply_grounds=["L1"],
+        ),
+        _x("definition", "conceded", ruling="r", qualifier="old words", reply_grounds=["A1"]),
+        _x("subgroups", "answered", reply="dropped with its objection"),
+        _x("representative", "answered", reply="kept as it was", reply_grounds=["L1"]),
+    ]
+    plan = _plan(exchanges)
+    said = "On the other rows the difference was {{A1}} (95% interval {{A1.ci}})."
+    for item_id, text in (("response:C1.size", said), ("response:C1.definition", "within A1")):
+        plan.item(item_id).text, plan.item(item_id).status = text, "edited"
+    plan.item("objection:C1.subgroups").status = "dropped"
+    size, definition, kept = as_decided(exchanges, plan)
+    assert (size.reply, size.ruling, size.qualifier) == (said, said, "")
+    assert size.reply_grounds == ["A1", "A1.ci"] and size.reworded
+    # what a concession grants is said in the researcher's words
+    assert definition.qualifier == "within A1" and definition.reply_grounds == ["A1"]
+    assert kept == exchanges[3]

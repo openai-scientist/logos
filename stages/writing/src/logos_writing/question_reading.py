@@ -7,7 +7,11 @@ no list of either: the kinds and their definitions are the claim types of the ru
 and what a metric measures is the bank entry it is. A reader says which kinds the question asks,
 quoting the words of the question or the objective that ask each, and for each analysis which
 bank metric entry its metric is and which of the asked kinds it answers, and why (Shmueli 2010:
-to explain, to predict and to describe are different questions with different measures).
+to explain, to predict and to describe are different questions with different measures). A kind
+that rests on how the compared sides came to differ (a causal one) is read from the study's
+design, which both readers are given: a metric entry speaks of its number and never of that. Given
+the entries alone, a second reader found that none of the paired tests of a treatment the study
+itself applied answered "do balanced class weights make ...", in a paper built on those tests.
 
 Code keeps what it can check: a kind the frame holds, words the question or the objective holds
 as written, an entry the frame holds, every analysis read once, and answers among the kinds
@@ -31,7 +35,7 @@ QUESTION_TABLE = "QuestionTable.json"
 QUESTION_READ = """\
 You read a study's research question, as a methodologist reviewing the study would, against the
 kinds of claim a Writing Bank defines ("claim_types": each with its id, name and definition), and
-against the study's analyses, each with its metric and the bank's metric entries.
+against the study's design and its analyses, each with its metric and the bank's metric entries.
 
 "asked": each kind of claim the question asks for, by its claim type id, with "words": the words
 of the question or of the objective that ask for it, copied exactly as they are written there,
@@ -47,18 +51,28 @@ which data (a measure of association in the rows it was fitted on answers no pre
 measure of how well a model's output matches outcomes it did not see answers one). An analysis
 may answer several kinds: list every kind of "asked" its result answers (a difference in a measure
 of prediction between two models, judged on outcomes neither was fitted on, compares the models
-and says how well the outcome can be predicted). "why" in one sentence, from the metric's
-definition and the bank entry. An analysis may answer none."""
+and says how well the outcome can be predicted). A metric entry says what its number measures,
+never how the compared sides came to differ: whether a result answers a kind that rests on that,
+such as a causal one, is read from the study's "design" and the analysis's "comparison", against
+what the claim type's definition says the kind needs. "why" in one sentence,
+from the metric's definition and the bank entry, or from the design. An analysis may answer
+none."""
 
 SECOND_READ = """\
 You check another reader's reading of a research question and of the analyses that answer it,
-as a second methodologist who did not write it, against the same question, claim types, analyses
-and bank metric entries. For each kind the reader says the question asks (by its claim type id)
-and for each analysis (by its analysis id), say "agree": true when the question's words and the
-claim type's definition, or the analysis's metric and the bank entry, give that answer; false
-when they do not, or when the analysis's "answers" leave out a kind of "asked" its result answers,
-with "why" from them, naming that kind. A kind the question asks that the reader left out is a
-disagreement with the reading of the question: name it in "missed" with the words that ask it."""
+as a second methodologist who did not write it, against the same question, claim types, design,
+analyses and bank metric entries. For each kind the reader says the question asks (by its claim
+type id) and for each analysis (by its analysis id), say "agree": true when the question's words
+and the claim type's definition, or the analysis's metric and the bank entry, or the design, give
+that answer; false when they do not, or when the analysis's "answers" leave out a kind of "asked"
+its result answers, with "why" from them, naming that kind. A bank entry that says a measure
+supports no causal claim speaks of the number alone: whether a result answers a kind that rests on
+how the compared sides came to differ is read from the "design" and the analysis's "comparison",
+against what the claim type's definition says the kind needs. For an analysis, "borne" lists the
+kinds of its "answers" the metric and the bank entry, or the design, do give, even when you
+disagree with another of them: an analysis that answers one kind and not another the reader gave
+it keeps the one. A kind the question asks that the reader left out is a disagreement with the
+reading of the question: name it in "missed" with the words that ask it."""
 
 
 class AskedKind(BaseModel):
@@ -83,6 +97,10 @@ class Verdict(BaseModel):
     item: str = Field(description="A claim type id of asked, or an analysis id")
     agree: bool
     why: str = Field(default="", max_length=400)
+    borne: list[str] = Field(
+        default_factory=list,
+        description="For an analysis: the claim type ids of its answers you bear out",
+    )
 
 
 class Missed(BaseModel):
@@ -117,14 +135,31 @@ def analyses_brief(pkg: Any, metrics: list[dict[str, Any]]) -> list[dict[str, An
         out.append(
             {
                 "analysis_id": a.analysis_id,
-                "class": a.analysis_class,
+                "class": "planned secondary" if a.secondary else a.analysis_class,
                 "added_after_lock": a.analysis_id in added,
                 "estimand": getattr(a, "estimand", "") or "",
+                "comparison": getattr(a, "comparison", "") or "",
                 "metric": m.model_dump(mode="json") if m is not None else None,
                 "proposed_entry": ref.entry_id if ref is not None else None,
             }
         )
     return out
+
+
+def design_brief(pkg: Any) -> dict[str, Any]:
+    """How the compared sides came to differ, as the record holds it: the kind of study, which
+    factors were treatments and which blocks, what each treatment is and reads, and how the rows
+    were divided."""
+    spec = pkg.protocol.specification
+    return {
+        "methods": list(spec.classification.methods),
+        "factors": [{"name": f.name, "role": f.role} for f in spec.factors],
+        "treatments": [
+            {"treatment_id": t.treatment_id, "name": t.name, "model": t.model, "inputs": t.inputs}
+            for t in spec.treatments
+        ],
+        "rows": pkg.design.randomization.method,
+    }
 
 
 def _entry_brief(m: dict[str, Any]) -> dict[str, Any]:
@@ -195,6 +230,7 @@ def read_question(
         "claim_types": [
             {k: c[k] for k in ("id", "name", "definition") if k in c} for c in kinds.values()
         ],
+        "design": design_brief(pkg),
         "analyses": analyses,
         "metric_entries": [_entry_brief(m) for m in entries.values()],
     }
@@ -257,6 +293,10 @@ def read_question(
         got = answers.get(a["analysis_id"])
         agreed, why2 = borne(a["analysis_id"]) if got else (False, "not read")
         entry = got.metric_entry if got and got.metric_entry in entries else ""
+        read = [x for x in (got.answers if got else []) if x in said]
+        v = verdicts.get(a["analysis_id"]) if got else None
+        # the kinds a second reader bore out: every one when it agrees, else those it names
+        borne_kinds = read if agreed else [x for x in (v.borne if v else []) if x in read]
         rows_analyses.append(
             {
                 "analysis_id": a["analysis_id"],
@@ -266,7 +306,8 @@ def read_question(
                 "proposed_entry": a["proposed_entry"],
                 "metric_entry": entry,
                 "entry_name": entries[entry].get("name") if entry else None,
-                "answers": [x for x in (got.answers if got else []) if x in said],
+                "answers": read,
+                "borne": borne_kinds,
                 "why": got.why if got else "",
                 "agreed": agreed,
                 "second_why": why2,
@@ -280,7 +321,8 @@ def answering(table: dict[str, Any], kind: str, confirmatory: bool) -> list[str]
     return [
         a["analysis_id"]
         for a in table.get("analyses") or []
-        if a["agreed"] and kind in a["answers"] and (a["class"] == "confirmatory") == confirmatory
+        if kind in a.get("borne", a["answers"] if a["agreed"] else [])
+        and (a["class"] == "confirmatory") == confirmatory
     ]
 
 
@@ -294,6 +336,37 @@ def unanswered(table: dict[str, Any] | None) -> list[dict[str, Any]]:
         for k in table.get("asked") or []
         if k["agreed"] and not answering(table, k["claim_type"], True)
     ]
+
+
+def _a(name: str) -> str:
+    return f"{'an' if name[:1] in 'aeiou' else 'a'} {name}"
+
+
+def open_parts(table: dict[str, Any] | None) -> str:
+    """The parts of the question no confirmatory analysis answers, each in the question's own
+    words with the kind of claim they ask, and as which other kinds the locked analyses do answer
+    the same words: "do weights make the probabilities less accurate" can be answered as a
+    comparison and left open as a cause, and a paper that says only that the words are not
+    answered denies its own main result."""
+    said = []
+    for k in unanswered(table):
+        mine = _norm(k["words"])
+        also = [
+            o["name"].lower()
+            for o in (table or {}).get("asked") or []
+            if o["agreed"]
+            and o.get("name")
+            and o["claim_type"] != k["claim_type"]
+            and (mine in _norm(o["words"]) or _norm(o["words"]) in mine)
+            and answering(table or {}, o["claim_type"], True)
+        ]
+        text = f"“{k['words']}”"
+        if k.get("name"):
+            text += f" as {_a(k['name'].lower())}"
+        if also:
+            text += " (the locked analyses answer it as " + " and ".join(map(_a, also)) + ")"
+        said.append(text)
+    return "; ".join(said)
 
 
 def unsettled(table: dict[str, Any] | None) -> list[str]:

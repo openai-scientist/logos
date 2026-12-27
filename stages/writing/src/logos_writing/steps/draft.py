@@ -8,8 +8,11 @@ text. A blocked paragraph is never written."""
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
+from math import ceil
 from typing import Any
 
+from logos_contract import InteractionMode
 from logos_engine import AskOption, RunContext, StepError, StepResult
 from logos_engine.context import OptionFact
 
@@ -26,7 +29,7 @@ from logos_writing.exhibits import (
     tables,
 )
 from logos_writing.feedback import Feedback
-from logos_writing.free import REFUSED, mend_answer
+from logos_writing.free import REFUSED, leads_of, mend_answer
 from logos_writing.journal import BOUNDS_USE, use_bounds
 from logos_writing.limit_weighing import aside_problems
 from logos_writing.moves import recipes_for
@@ -41,12 +44,16 @@ from logos_writing.paper import (
     Sentence,
     WrittenSection,
     abstract_gap_problems,
+    abstract_length_problems,
+    abstract_scope,
     coverage_gaps,
     defined_before,
     draft_problems,
     free_read,
     front_problems,
     keyword_problems,
+    keywords_that_stand,
+    opens_the_abstract,
     printable,
     reading_little,
     said_on_condition,
@@ -57,6 +64,7 @@ from logos_writing.paper import (
     with_core,
     with_placeholder,
 )
+from logos_writing.parallel import Firsts
 from logos_writing.prompts import FRONT, SECTION
 from logos_writing.render import markdown
 from logos_writing.steps import bank_writing
@@ -75,7 +83,6 @@ from logos_writing.steps.common import (
     case_of,
     frame_of,
     glossary,
-    ledger_lines,
     out_of_time,
     planned_paragraphs,
     record_sections,
@@ -89,6 +96,7 @@ from logos_writing.steps.common import (
     time_gap,
     tree_of,
     unchecked,
+    writing_ledger,
     zip_files,
 )
 from logos_writing.story import StoryPlan, ack_openers, story_brief
@@ -99,8 +107,22 @@ from logos_writing.structure import (
 )
 from logos_writing.style import ORDER, TYPED_LABEL, VERB_OF, running, split_sentences
 from logos_writing.synthesis import brief as synthesis_brief
-from logos_writing.tokens import CITE, TOKEN, UNRESOLVED, VALUE_KINDS, cite_keys, token_keys
+from logos_writing.tokens import (
+    CITE,
+    MAX_VALUES,
+    TOKEN,
+    UNRESOLVED,
+    VALUE_KINDS,
+    cite_keys,
+    token_keys,
+    values_of,
+)
 from logos_writing.verify import SUMMING_UP, Report, name_every_exhibit, verify_paper, worded
+
+
+def abstract_text(text: str, frame: Frame) -> str:
+    """The abstract as the paper takes it, whoever wrote it."""
+    return abstract_scope(neutralize(text, frame), frame)
 
 
 def neutralize(text: str, frame: Frame) -> str:
@@ -151,12 +173,21 @@ def clean(
 
 
 def with_core_text(contract: ParagraphContract, frame: Frame) -> dict:
-    """A contract as the writer reads it: each sentence code writes carries its text."""
+    """A contract as the writer reads it: each sentence code writes carries its text, and one
+    planned with more values than a sentence prints says so (COIL run 8e6e2995: two such
+    sentences were written as planned and the Results went back whole)."""
     out = contract.model_dump(mode="json")
     for plan, told in zip(contract.sentences, out["sentences"], strict=True):
         text = frame.core_of(plan, contract.paragraph_id)
+        planned = len(values_of(plan.keys, frame.ledger))
         if text:
             told["core"] = text
+        elif planned > MAX_VALUES:
+            told["too_many_values"] = (
+                f"{planned} values are planned here and a sentence prints {MAX_VALUES} at most: "
+                f"print those the point needs and point at the exhibit for the rest, or write "
+                f"{ceil(planned / MAX_VALUES)} sentences, each of values read together"
+            )
     return out
 
 
@@ -233,6 +264,25 @@ def write_section(
             + bank_writing.block_problems(ctx, section_id, d, contracts, bank)
         )
 
+    order = {c.paragraph_id: n for n, c in enumerate(contracts)}
+
+    def whole(d: SectionDraft, before: SectionDraft | None) -> list[str]:
+        """A paragraph an answer leaves out stands as the answer before it gave it, and in a fix
+        as the writing it fixes has it (COIL run 8e6e2995: a fix that sent the one paragraph it
+        changed was sent back for the other five, and the whole section was written again)."""
+        given = {p.paragraph_id for p in d.paragraphs}
+        kept = before.paragraphs if before is not None else start.paragraphs if start else []
+        held = [
+            p.model_copy(deep=True)
+            for p in kept
+            if p.paragraph_id in order and p.paragraph_id not in given
+        ]
+        if held:
+            d.paragraphs = sorted(
+                [*d.paragraphs, *held], key=lambda p: order.get(p.paragraph_id, len(order))
+            )
+        return []
+
     notes = [*common.get("researcher_comments", []), *([note] if note else [])]
     draft, left = ask(
         ctx,
@@ -294,6 +344,7 @@ def write_section(
         },
         schema=SectionDraft,
         check=check,
+        whole=whole,
     )
     if left and frame.synthesis is not None:
         # A draft refused only for parting with the plan is read against the source: when the
@@ -323,24 +374,35 @@ SECTION_ORDER = (
     "conclusion",
 )
 SECTION_JSON = "Section.json"
-#: The first section written free, which writes the sections of ``WRITTEN_AHEAD`` beside it.
-FIRST_FREE = "discussion"
-#: The sections written free that need no other written section first: none reads another's
-#: words, so the first section written free writes them at once, and their steps take them as
-#: written unless the researcher has asked something more of them since. The Conclusion reads
-#: them all, and is written in its own step.
-WRITTEN_AHEAD = ("limitations", "introduction", "related_work")
-#: Those sections as the first section written free wrote them, each with what the researcher
-#: had asked of it then.
+#: The section that reads every other: it is written from the first writing of each.
+READS_ALL = "conclusion"
+#: The sections written free ahead of their steps. All but the last need the Results only, as
+#: first written, and no other section: none reads another's words. The Results' step writes them
+#: at once while its own section is scored and mended, and their steps take them as written unless
+#: the researcher has asked something more of them since, or chosen another wording of the claims.
+#: The Conclusion is written as soon as each has its first writing, while they are judged and
+#: mended: what the rounds change there is a sentence here and there, and the Conclusion's own
+#: step holds it to the paper as it then stands (COIL's run waited two minutes for it alone).
+WRITTEN_AHEAD = ("discussion", "limitations", "introduction", "related_work", READS_ALL)
+#: The steps that write sections ahead: the Results', and the Discussion's when it writes its
+#: section itself (the Results were kept as they stood, or the wording changed).
+AHEAD_STEPS = ("results", "discussion")
+#: Those sections as the step wrote them, each with what the researcher had asked of it then and
+#: the wording its claims were held to.
 AHEAD = "FreeAhead.json"
 
 
-def ahead_taken(stored: dict, section_id: str, notes: str, used: dict) -> dict | None:
-    """What the first section written free wrote of ``section_id``, when what the researcher has
-    asked of it since (``notes``) is what it was written with; else None. It is taken once
-    (``used``): asked to write the section again, the step writes it anew."""
+def ahead_taken(
+    stored: dict, section_id: str, notes: list[str], strength: dict[str, str], used: dict
+) -> dict | None:
+    """What an earlier step wrote ahead of ``section_id``, when what the researcher has asked of
+    it since (``notes``) and the wording its claims may take (``strength``) are what it was
+    written with; else None. It is taken once (``used``): asked to write the section again, the
+    step writes it anew."""
     got = stored.get(section_id)
-    if used.get("taken") or section_id not in WRITTEN_AHEAD or not got or got["notes"] != notes:
+    if used.get("taken") or section_id not in WRITTEN_AHEAD or not got:
+        return None
+    if got["notes"] != notes or got["strength"] != strength:
         return None
     used["taken"] = True
     return got
@@ -424,7 +486,7 @@ def common_context(ctx: RunContext, frame: Frame) -> dict:
     outline = ctx.read_json("outline", BLUEPRINT)
     return {
         "study": brief(frame.evidence, case_of(ctx)),
-        "ledger": ledger_lines(frame.evidence),
+        "ledger": writing_ledger(frame),
         "glossary": glossary(frame.evidence.pkg)["terms"],
         "abbreviations": glossary(frame.evidence.pkg)["abbreviations"],
         "contributions": outline["contributions"],
@@ -459,26 +521,31 @@ def _kept(before: WrittenSection, after: WrittenSection) -> float:
     return round(len(a & b) / len(a | b), 3) if a | b else 1.0
 
 
-def verified(ctx: RunContext, frame: Frame, paper: Paper) -> tuple[int, list[str]]:
+def verified(
+    ctx: RunContext, frame: Frame, paper: Paper, earlier: dict | None = None
+) -> tuple[int, list[str], dict]:
     """How many of the paper's model sentences the verifier finds do not follow, and why each
     does not, by its sentence id: a sentence that does not follow from what it rests on says
     what the study does not, a hard fault the writers fix before the section is kept. A section
     is read against the record the read-back reads it against: the study as code writes it
     (Data, Methods: the decision rules, the data's structure, the deviations) stands beside it,
     as in the paper, so a sentence that rests on it is not counted as one that does not
-    follow."""
+    follow. ``earlier``: the report on the writing this one mends: what passed there and stands
+    in the same words is not asked again (``passed_before``: COIL run 600e28b6 read every
+    sentence of the Results again after each fix, 28 to 57 seconds a round). Third, this check's
+    report, for the next."""
     case = brief(frame.evidence, case_of(ctx))["case"]
     own = {s.section_id for s in paper.sections}
     record = record_sections(ctx, frame.evidence, frame.sources, frame.profile)
     beside = [s for sid, s in record.items() if sid not in own]
     full = paper.model_copy(update={"sections": [*beside, *paper.sections]})
-    _, report = verify_paper(ctx, frame, full, ask, case=case, rewrite=False)
+    _, report = verify_paper(ctx, frame, full, ask, case=case, rewrite=False, earlier=earlier)
     failed = [
         f"{sid}: {'; '.join(c['why']) or 'does not follow from what it rests on'}"
         for sid, c in report.checks.items()
         if c["check"] in ("dropped", "failed")
     ]
-    return len(failed), failed
+    return len(failed), failed, report.as_json()
 
 
 def said_before(
@@ -778,16 +845,23 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
         weights = limit_weights(ctx)
         if weights:
             common["limit_weights"] = weights
+    #: What the researcher chose the Conclusion to answer, when it is not what the record speaks
+    #: for: its free writer is told, and a Conclusion written ahead without it is not taken.
+    chosen_answer: list[str] = []
     if section_id == "conclusion":
         decided = conclusion_decision(ctx, frame)
         if decided is not None:
             decisions.append(decided)
+            chosen = next(o for o in decided["options"] if o["id"] == decided["answer"])
             common["decision_answer"] = {
                 "decision": decided["question"],
-                "answer": next(
-                    o["label"] for o in decided["options"] if o["id"] == decided["answer"]
-                ),
+                "answer": chosen["label"],
             }
+            if decided["answer"] != decided["recommended"]:
+                chosen_answer = [
+                    f"The researcher decided, on “{decided['question']}”: {chosen['label']}. "
+                    f"{chosen.get('consequence', '')}".strip()
+                ]
     # A section that discusses the results reads only the values it may print: those of its
     # statements and obligations, and every value its paragraphs were planned to print.
     allowed = printable(
@@ -799,7 +873,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
     )
     if allowed is not None:
         planned = {re.sub(r"\.(ci|lo|hi)$", "", k) for p in contracts for k in p.keys}
-        common["ledger"] = ledger_lines(frame.evidence, allowed | planned)
+        common["ledger"] = writing_ledger(frame, allowed | planned)
     drafted = [
         w
         for sid in SECTION_ORDER[: SECTION_ORDER.index(section_id)]
@@ -900,11 +974,15 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
     # Written free inside its plan (the run's settings): every section a model writes but the
     # Results, which report what code computed in the plan's order.
     free = ctx.settings.section_writing == "free" and section_id != "results"
+    # What this step has written so far, for the sections written beside it to read.
+    beside: list[WrittenSection] = []
 
-    def paper_now(sid: str, title: str, record: dict) -> Paper:
+    def paper_now(
+        sid: str, title: str, record: dict, having: Iterable[WrittenSection] = ()
+    ) -> Paper:
         """The paper as it stands when section ``sid`` is written: the sections code writes,
-        those written before it, and an empty ``sid``."""
-        have = {**record, **{w.section_id: w for w in drafted}}
+        those written before it (``having``: beside it), and an empty ``sid``."""
+        have = {**record, **{w.section_id: w for w in [*drafted, *beside, *having]}}
         order = [s["section_id"] for s in ctx.read_json("outline", BLUEPRINT)["sections"]]
         return Paper(
             title="",
@@ -928,9 +1006,15 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             ),
             *([note] if note else []),
             *researcher_decided(ctx, sid),
+            *(chosen_answer if sid == section_id else []),
         ]
 
-    def free_writing(note: str | None, sid: str = section_id):
+    def free_writing(
+        note: str | None,
+        sid: str = section_id,
+        having: Iterable[WrittenSection] = (),
+        first: Callable[[WrittenSection], None] | None = None,
+    ):
         from logos_writing import free as freely
         from logos_writing.steps.guard import faults_of
 
@@ -945,7 +1029,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             ]
         )
         record = record_sections(ctx, frame.evidence, frame.sources, frame.profile)
-        paper = paper_now(sid, title, record)
+        paper = paper_now(sid, title, record, having)
         return freely.write_section(
             ctx,
             frame,
@@ -956,50 +1040,103 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             freely.Judge(ctx, frame, list(record.values())),
             freely.Guard(faults_of(ctx, frame)),
             notes_for(sid, note),
+            first,
         )
 
+    def writings(sections: list[str], note: str | None = None) -> list[Callable[[], Any]]:
+        """Each of ``sections`` written free, a job each, to be run at once; ``note`` is for this
+        step's own. The section that reads the others is last: it waits for the first writing of
+        each (``READS_ALL``)."""
+        firsts: Firsts[WrittenSection] = Firsts([sid for sid in sections if sid != READS_ALL])
+
+        def job(sid: str) -> Callable[[], Any]:
+            asked = note if sid == section_id else None
+            if sid == READS_ALL:
+                return lambda: free_writing(asked, sid, firsts.all())
+            return firsts.giving(
+                sid, lambda give: free_writing(asked, sid, first=give), lambda out: out.section
+            )
+
+        return [job(sid) for sid in sections]
+
     def ahead() -> list[str]:
-        """The sections written free beside this one, at once: the first section written free
-        writes those that need no other written section first, so the steps that follow find
-        them written (``WRITTEN_AHEAD``)."""
-        if not free or section_id != FIRST_FREE:
+        """The sections this step writes beside its own (``WRITTEN_AHEAD``), so the steps that
+        follow find them written: those no earlier step wrote as they would be written now."""
+        if ctx.settings.section_writing != "free" or section_id not in AHEAD_STEPS:
             return []
+        planned = {p["section_id"] for p in planned_paragraphs(ctx) if p["status"] == "ok"}
         return [
             sid
             for sid in WRITTEN_AHEAD
-            if kept_section(feedback, ctx, sid) is None
-            and any(p["section_id"] == sid and p["status"] == "ok" for p in planned_paragraphs(ctx))
+            if sid != section_id
+            and sid in planned
+            and kept_section(feedback, ctx, sid) is None
+            and (section_id == AHEAD_STEPS[0] or stored_ahead(sid) is None)
         ]
+
+    def stored_ahead(sid: str, used: dict | None = None) -> dict | None:
+        """What an earlier step wrote ahead of ``sid``, when it still holds (``ahead_taken``)."""
+        for step in AHEAD_STEPS:
+            if step == section_id or not ctx.exists(step_of(step), AHEAD):
+                continue
+            got = ahead_taken(
+                ctx.read_json(step_of(step), AHEAD),
+                sid,
+                notes_for(sid, None),
+                frame.strength,
+                {} if used is None else used,
+            )
+            if got is not None:
+                return got
+        return None
+
+    def kept_ahead(sections: list[str], written: list) -> dict:
+        """The sections written ahead, as their steps find them."""
+        return {
+            sid: {
+                "notes": notes_for(sid, None),
+                "strength": dict(frame.strength),
+                "section": w.section.model_dump(mode="json"),
+                "left": w.left,
+                "report": w.report,
+            }
+            for sid, w in zip(sections, written, strict=True)
+        }
 
     ahead_used = {"taken": False}
 
     def written_ahead():
-        """This section as the first section written free wrote it, when what the researcher
-        has asked of it since is the same; else none (``ahead_taken``). Written before the
-        sections beside it were, it is held to the paper as it now stands (``held_to_paper``)."""
+        """This section as an earlier step wrote it, when it still holds; else none
+        (``stored_ahead``). Written before the sections beside it were, it is held to the paper
+        as it now stands (``held_to_paper``)."""
         from logos_writing import free as freely
         from logos_writing.steps.guard import faults_of
 
-        if not free or not ctx.exists(step_of(FIRST_FREE), AHEAD):
-            return None
-        got = ahead_taken(
-            ctx.read_json(step_of(FIRST_FREE), AHEAD),
-            section_id,
-            notes_for(section_id, None),
-            ahead_used,
-        )
+        got = stored_ahead(section_id, ahead_used) if free else None
         if got is None:
             return None
         section = WrittenSection.model_validate(got["section"])
         record = record_sections(ctx, frame.evidence, frame.sources, frame.profile)
         paper = paper_now(section_id, heading, record)
         guard = freely.Guard(faults_of(ctx, frame))
+
+        def faults(now) -> list[str]:
+            """The paper's faults, and the claims this section says again as a section written
+            beside it said them: the hard rule it is scored by, which nothing mended (COIL's
+            Introduction and Limitations each kept the Discussion's sentence of the main point,
+            and the paper was called not ready for it)."""
+            placed = section.model_copy(update={"paragraphs": list(now)})
+            return [
+                *guard.section(paper, section_id, now),
+                *claim_repeat_problems(placed, list(earlier), frame),
+            ]
+
         paragraphs, left = held_to_paper(
             paper,
             section_id,
             section.paragraphs,
             list(got["left"]),
-            lambda now: guard.section(paper, section_id, now),
+            faults,
             lambda placed, para, named, held: freely.revise_paragraph(
                 ctx, frame, placed, para, named, f"ahead-{para.paragraph_id}", guard=held
             ),
@@ -1007,6 +1144,9 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
         return freely.Written(
             section.model_copy(update={"paragraphs": paragraphs}), left, got["report"]
         )
+
+    # the other ways a planned section is written beside it, unless the run writes one way
+    strategies = SECTION_STRATEGIES if ctx.settings.planned_alternatives else ()
 
     def options(note: str | None):
         versions: list[tuple[str, str, str, WrittenSection, list[str]]] = []
@@ -1020,7 +1160,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                     "section_id": section_id,
                     "heading": heading,
                     "note": note is not None,
-                    "planned": len(versions) if free else 1 + len(SECTION_STRATEGIES),
+                    "planned": len(versions) if free else 1 + len(strategies),
                     "versions": [
                         {
                             "option_id": o,
@@ -1044,28 +1184,14 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
         if free:
             # Written free inside its plan. The plan's own writing is written only when the free
             # one leaves a fault or a refused sentence, and then scored beside it, so the lower
-            # score is not taken. The first section written free writes, at once, the sections
-            # written free that need no other written section, for their steps to find.
+            # score is not taken. The sections written free that need no other written section
+            # are written at once, for their steps to find.
             got = written_ahead() if note is None else None
             if got is None:
                 others = ahead() if note is None else []
-                got, *more = side_by_side(
-                    ctx,
-                    [
-                        lambda: free_writing(note),
-                        *(lambda sid=sid: free_writing(None, sid) for sid in others),
-                    ],
-                )
+                got, *more = side_by_side(ctx, writings([section_id, *others], note))
                 if others:
-                    outputs[AHEAD] = {
-                        sid: {
-                            "notes": notes_for(sid, None),
-                            "section": w.section.model_dump(mode="json"),
-                            "left": w.left,
-                            "report": w.report,
-                        }
-                        for sid, w in zip(others, more, strict=True)
-                    }
+                    outputs[AHEAD] = kept_ahead(others, more)
             # The free writing is the paper's writing: what its writer is told by the guide's
             # rules never counts against it, and what the frame still finds it mended where it
             # is. Only a fault of the frame left after that brings the planned writing in, as a
@@ -1073,7 +1199,10 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
             # the researcher's to rule on, on the free writing (v144: the planned Discussion,
             # Introduction and Conclusion cost 13, 8 and 7 minutes, and a clumsier one won once).
             written("free", f"The {heading} written free", "free", got.section, got.left)
-            if [g for g in got.left if not g.startswith(REFUSED)]:
+            # without the fallback a fault left goes to the researcher; a run with no one to ask
+            # (auto) still writes the planned way, as before
+            fallback = ctx.settings.free_fallback or ctx.mode == InteractionMode.auto
+            if fallback and [g for g in got.left if not g.startswith(REFUSED)]:
                 built, left = planned()
                 written("built", f"The {heading} as planned", "as planned", built, left)
             first = got.section
@@ -1086,7 +1215,7 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                     planned,
                     *(
                         write(f"section-{section_id}-option-{n}", strategy=steer)
-                        for n, (_, steer) in enumerate(SECTION_STRATEGIES, start=1)
+                        for n, (_, steer) in enumerate(strategies, start=1)
                     ),
                 ],
             )
@@ -1098,14 +1227,17 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                 left,
             )
             for n, ((name, _), (alt, alt_left)) in enumerate(
-                zip(SECTION_STRATEGIES, others, strict=True), start=1
+                zip(strategies, others, strict=True), start=1
             ):
                 written(
                     chr(ord("A") + n - 1), f"The {heading} written with {name}", name, alt, alt_left
                 )
             first = built
 
-        def scored(option_id, label, strategy, section, gaps):
+        #: The verifier's report on each way, by option.
+        reports: dict[str, dict] = {}
+
+        def scored(option_id, label, strategy, section, gaps, mends=""):
             if option_id == "free":
                 # Judged at two looks as it was written: what is still refused stands as the
                 # verifier's rows, and the plan's paragraph rules are not its.
@@ -1115,8 +1247,11 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                 dropped = len(refused)
             else:
                 # Every way shown went through the verifier, as the paper itself will.
-                dropped, unverified = verified(
-                    ctx, frame, Paper(title="", abstract="", keywords=[], sections=[section])
+                dropped, unverified, reports[option_id] = verified(
+                    ctx,
+                    frame,
+                    Paper(title="", abstract="", keywords=[], sections=[section]),
+                    reports.get(mends),
                 )
                 card = section_card(key, section, frame, gaps, tree, unverified, earlier)
             return (
@@ -1134,42 +1269,56 @@ def section_run(ctx: RunContext, feedback: Feedback, section_id: str) -> StepRes
                 (section, gaps),
             )
 
-        # Each way is verified on its own: at once.
-        out = side_by_side(ctx, [lambda v=v: scored(*v) for v in versions])
-        # A hard rule every writing breaks is a fault, not a style: the writers fix it, at most
-        # twice, each time told what broke and to change nothing else. What still breaks one
-        # goes to the researcher (an auto run stops on it): it is never kept unseen. A sentence
-        # the verifier finds does not follow is fixed in the same rounds. The free writing had
-        # its rounds as it was written: only a planned one is fixed here.
-        for n in range(1, FIX_ROUNDS + 1):
-            ranked = [(o, x) for o, x in out if o.option_id != "free"]
-            if not ranked:
-                break
-            best = min((o for o, _ in ranked), key=lambda o: (o.scorecard.h_failed, o.dropped))
-            done = min((o for o, _ in out), key=lambda o: (o.scorecard.h_failed, o.dropped))
-            if not (done.scorecard.h_failed or done.dropped) or out_of_time(ctx):
-                break
-            if not (best.scorecard.h_failed or best.dropped):
-                break
-            fix = "; ".join(
-                f"{r.rule}{f' at {r.locator}' if r.locator else ''}: {r.note}"
-                for r in best.scorecard.rows
-                if (r.kind == "H" or r.rule == "verifier") and not r.passed
-            )
-            base = next(x for o, x in ranked if o.option_id == best.option_id)[0]
-            fixed, fixed_left = write_section(
-                ctx,
-                section_id,
-                contracts,
-                frame,
-                common,
-                f"section-{section_id}-fix-{n}",
-                note=f"{FIX_NOTE}{fix}",
-                start=base,
-                bank=bank,
-            )
-            written(f"F{n}", f"The {heading} with its hard rules fixed", "fixed", fixed, fixed_left)
-            out.append(scored(*versions[-1]))
+        def settled() -> list:
+            """Every way scored, and the faults of the best mended."""
+            # Each way is verified on its own: at once.
+            out = side_by_side(ctx, [lambda v=v: scored(*v) for v in versions])
+            # A hard rule every writing breaks is a fault, not a style: the writers fix it, at most
+            # twice, each time told what broke and to change nothing else. What still breaks one
+            # goes to the researcher (an auto run stops on it): it is never kept unseen. A sentence
+            # the verifier finds does not follow is fixed in the same rounds. The free writing had
+            # its rounds as it was written: only a planned one is fixed here.
+            for n in range(1, FIX_ROUNDS + 1):
+                ranked = [(o, x) for o, x in out if o.option_id != "free"]
+                if not ranked:
+                    break
+                best = min((o for o, _ in ranked), key=lambda o: (o.scorecard.h_failed, o.dropped))
+                done = min((o for o, _ in out), key=lambda o: (o.scorecard.h_failed, o.dropped))
+                if not (done.scorecard.h_failed or done.dropped) or out_of_time(ctx):
+                    break
+                if not (best.scorecard.h_failed or best.dropped):
+                    break
+                fix = "; ".join(
+                    f"{r.rule}{f' at {r.locator}' if r.locator else ''}: {r.note}"
+                    for r in best.scorecard.rows
+                    if (r.kind == "H" or r.rule == "verifier") and not r.passed
+                )
+                base = next(x for o, x in ranked if o.option_id == best.option_id)[0]
+                fixed, fixed_left = write_section(
+                    ctx,
+                    section_id,
+                    contracts,
+                    frame,
+                    common,
+                    f"section-{section_id}-fix-{n}",
+                    note=f"{FIX_NOTE}{fix}",
+                    start=base,
+                    bank=bank,
+                )
+                written(
+                    f"F{n}", f"The {heading} with its hard rules fixed", "fixed", fixed, fixed_left
+                )
+                out.append(scored(*versions[-1], mends=best.option_id))
+            return out
+
+        # The sections that need only the Results as first written are written while the Results
+        # are scored and mended: the two took four and five minutes, one after the other (I16).
+        others = ahead() if section_id == AHEAD_STEPS[0] and note is None else []
+        beside.append(first)
+        out, *more = side_by_side(ctx, [settled, *writings(others)])
+        beside.clear()
+        if others:
+            outputs[AHEAD] = kept_ahead(others, more)
         return out, {SECTION_JSON: ("writing.section/v1", first.model_dump(mode="json"))}
 
     (section, left), decision = run_checkpoint(
@@ -1223,6 +1372,9 @@ def front_card(
     unverified: list[str] = (),
 ) -> Scorecard:
     rows = rows_from(front_problems(front, frame, final=True), "front-rules", "H")
+    # the finished paper is refused for it, so it is mended here (COIL run 600e28b6: an abstract
+    # of 254 words was shown with no hard rule failing, and the editor returned the paper for it)
+    rows += rows_from(abstract_length_problems(front.abstract, frame), "abstract-length", "H")
     rows += rows_from(list(unverified), "verifier", "M")
     if body is not None:
         rows += rows_from(
@@ -1306,24 +1458,18 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     from logos_writing.revision import PLAN_REVISIONS
     from logos_writing.steps.whole import WHOLE_READ_JSON, settle
 
-    settled, whole_read, whole_gaps = settle(
-        ctx, frame, Paper(title="", abstract="", keywords=[], sections=sections)
-    )
-    # The paper's comparisons, held to the plan once more before the gates: a refusal that only
-    # parts with the plan is read against the source, and where the source shows the plan wrong
-    # the plan gives way and code's sentences of the comparison follow it.
-    if frame.synthesis is not None:
-        from logos_writing.gates import synthesis_problems
-        from logos_writing.revision import rebound, settle_disputes
+    # The body the title and abstract are written from, as it stands when they are.
+    now = {"sections": sections}
 
-        before = frame.synthesis
-        if settle_disputes(ask, ctx, frame, synthesis_problems(settled, frame), "final"):
-            settled = rebound(settled, before, frame.synthesis, frame.card_keys)
-    sections = settled.sections
-    body = [
-        {"section_id": s.section_id, "paragraphs": [p.text for p in s.paragraphs]} for s in sections
-    ]
-    texts = [x for sec in body for x in sec["paragraphs"]]
+    def body_now() -> list[dict]:
+        return [
+            {"section_id": s.section_id, "paragraphs": [p.text for p in s.paragraphs]}
+            for s in now["sections"]
+        ]
+
+    def texts_now() -> list[str]:
+        return [x for sec in body_now() for x in sec["paragraphs"]]
+
     condition = frame.story.condition if frame.story else None
     gap = frame.statements.get(condition) if condition else None
     common = common_context(ctx, frame)
@@ -1334,6 +1480,21 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     limits = main_limits(frame)
     front_bank = bank_writing.front_brief(ctx)
     abstract_moves = bank_writing.abstract_moves_brief(ctx)
+
+    def front_check(f: Front, final: bool) -> list[str]:
+        body = texts_now()
+        f.keywords = keywords_that_stand(f.keywords, f.title, body, frame)
+        return (
+            front_problems(f, frame, final=final)
+            + keyword_problems(f.keywords, f.title, body, frame)
+            + (
+                abstract_step_problems(
+                    abstract_moves, f.abstract_steps, len(style.split_sentences(f.abstract))
+                )
+                if abstract_moves
+                else []
+            )
+        )
 
     def write_front(name: str, strategy: str = "", note: str | None = None):
         return ask(
@@ -1348,11 +1509,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 "working_title": outline["working_title"],
                 "predictive": frame.evidence.pkg.protocol.specification.claim_kind == "predictive",
                 "key_terms": frame.key_terms,
+                **opens_the_abstract(frame),
                 "gap": gap.text if gap else "",
                 "objective": frame.evidence.pkg.protocol.specification.objective,
                 "limits": {x: worded(frame.statements[x]) for x in limits},
+                **({"leads": leads} if (leads := leads_of(frame)) else {}),
                 "abstract_words": list(frame.profile.abstract_words),
-                "body": body,
+                "body": body_now(),
                 "ledger": common["ledger"],
                 "wording": common["wording"],
                 "glossary": common["glossary"],
@@ -1367,17 +1530,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 **({"editor_comments": front_notes} if front_notes else {}),
             },
             schema=Front,
-            check=lambda f, final: (
-                front_problems(f, frame, final=final)
-                + keyword_problems(f.keywords, f.title, texts, frame)
-                + (
-                    abstract_step_problems(
-                        abstract_moves, f.abstract_steps, len(style.split_sentences(f.abstract))
-                    )
-                    if abstract_moves
-                    else []
-                )
-            ),
+            check=front_check,
         )
 
     free = ctx.settings.section_writing == "free"
@@ -1388,7 +1541,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         from logos_writing.steps.guard import faults_of
 
         record = record_sections(ctx, frame.evidence, frame.sources, frame.profile)
-        body = Paper(title="", abstract="", keywords=[], sections=sections)
+        body = Paper(title="", abstract="", keywords=[], sections=now["sections"])
         return freely.write_abstract(
             ctx,
             frame,
@@ -1399,7 +1552,13 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             [*front_notes, *([note] if note else [])],
         )
 
-    def options(note: str | None):
+    #: The verifier's findings on each way of writing them, and its report, by option.
+    unread: dict[str, list[str]] = {}
+    reports: dict[str, dict] = {}
+
+    def drawn(note: str | None) -> tuple:
+        """The ways of writing the title and abstract, each scored, with the faults of the best
+        mended: what ``mended`` mends further, and the ways."""
         versions: list[tuple[str, str, str, Front, list[str]]] = []
 
         def written(option_id: str, label: str, strategy: str, front: Front, gaps) -> None:
@@ -1416,7 +1575,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                             "label": lab,
                             "strategy": st,
                             "title": neutralize(f.title, frame),
-                            "abstract": neutralize(f.abstract, frame),
+                            "abstract": abstract_text(f.abstract, frame),
                             "keywords": f.keywords,
                         }
                         for o, lab, st, f, _ in versions
@@ -1454,10 +1613,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 free_left,
             )
 
-        def scored(option_id, label, strategy, front, gaps):
+        def scored(option_id, label, strategy, front, gaps, mends=""):
             paper = Paper(
                 title=neutralize(front.title, frame),
-                abstract=neutralize(front.abstract, frame),
+                abstract=abstract_text(front.abstract, frame),
                 keywords=front.keywords,
                 sections=[],
             )
@@ -1465,19 +1624,22 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 # Its abstract was judged at two looks as it was written; the title is the
                 # planned one's, read as it is.
                 refused = [g for g in gaps if REFUSED in g]
-                dropped, unverified = verified(
+                dropped, unverified, reports[option_id] = verified(
                     ctx, frame, paper.model_copy(update={"abstract": ""})
                 )
                 dropped, unverified = dropped + len(refused), [*unverified, *refused]
                 gaps = [g for g in gaps if g not in refused]
             else:
-                dropped, unverified = verified(ctx, frame, paper)
+                dropped, unverified, reports[option_id] = verified(
+                    ctx, frame, paper, reports.get(mends)
+                )
+            unread[option_id] = unverified
             return (
                 Option(
                     option_id=option_id,
                     label=label,
                     strategy=strategy,
-                    scorecard=front_card(front, frame, gaps, texts, unverified),
+                    scorecard=front_card(front, frame, gaps, texts_now(), unverified),
                     dropped=dropped,
                     # Written free, the abstract is the one built first: a tie goes to it.
                     kept=1.0 if option_id == ("free" if free else "built") else 0.0,
@@ -1486,35 +1648,89 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 (front, gaps),
             )
 
+        def mended(out: list) -> list:
+            """What breaks a hard rule, or does not follow, fixed at most twice, as a section's."""
+            done = sum(o.option_id.startswith("F") for o, _ in out)
+            for n in range(done + 1, FIX_ROUNDS + 1):
+                best = min((o for o, _ in out), key=lambda o: (o.scorecard.h_failed, o.dropped))
+                if not (best.scorecard.h_failed or best.dropped) or out_of_time(ctx):
+                    break
+                fix = "; ".join(
+                    f"{r.rule}{f' at {r.locator}' if r.locator else ''}: {r.note}"
+                    for r in best.scorecard.rows
+                    if (r.kind == "H" or r.rule == "verifier") and not r.passed
+                )
+                base = next(x for o, x in out if o.option_id == best.option_id)[0]
+                fixed, fixed_left = write_front(
+                    f"front-fix-{n}",
+                    note=(
+                        f"Revise this title and abstract: title {base.title!r}; abstract "
+                        f"{base.abstract!r}; keywords {base.keywords}. {FIX_NOTE}{fix}"
+                    ),
+                )
+                written(
+                    f"F{n}",
+                    "The title and abstract with their faults fixed",
+                    "fixed",
+                    fixed,
+                    fixed_left,
+                )
+                out.append(scored(*versions[-1], mends=best.option_id))
+            return out
+
         # Each way is verified on its own: at once.
         out = side_by_side(ctx, [lambda v=v: scored(*v) for v in versions])
-        # As a section's: what breaks a hard rule, or does not follow, is fixed at most twice.
-        for n in range(1, FIX_ROUNDS + 1):
-            best = min((o for o, _ in out), key=lambda o: (o.scorecard.h_failed, o.dropped))
-            if not (best.scorecard.h_failed or best.dropped) or out_of_time(ctx):
-                break
-            fix = "; ".join(
-                f"{r.rule}{f' at {r.locator}' if r.locator else ''}: {r.note}"
-                for r in best.scorecard.rows
-                if (r.kind == "H" or r.rule == "verifier") and not r.passed
-            )
-            base = next(x for o, x in out if o.option_id == best.option_id)[0]
-            fixed, fixed_left = write_front(
-                f"front-fix-{n}",
-                note=(
-                    f"Revise this title and abstract: title {base.title!r}; abstract "
-                    f"{base.abstract!r}; keywords {base.keywords}. {FIX_NOTE}{fix}"
-                ),
-            )
-            written(
-                f"F{n}",
-                "The title and abstract with their faults fixed",
-                "fixed",
-                fixed,
-                fixed_left,
-            )
-            out.append(scored(*versions[-1]))
-        return out, {}
+        return mended(out), mended
+
+    drafted = texts_now()
+
+    def reread(option: Option, held: tuple) -> tuple:
+        """A way written from the body as drafted, held to the body as it now stands: its
+        keywords are read in the text (``keyword_problems``); the rest of it was read against
+        the record alone."""
+        front, gaps = held
+        before = keyword_problems(front.keywords, front.title, drafted, frame)
+        after = keyword_problems(front.keywords, front.title, texts_now(), frame)
+        if before == after:
+            return option, held
+        gaps = [g for g in gaps if g not in before]
+        if option.option_id != "free":
+            gaps += after
+        card = front_card(front, frame, gaps, texts_now(), unread[option.option_id])
+        return option.model_copy(update={"scorecard": card}), (front, gaps)
+
+    # The title and abstract state the record's results by their marks and are read against the
+    # record alone, so they are written while the body is read whole and edited; what of them
+    # rests on the body's words is read again on the body as it then stands (I05's trial: four
+    # minutes one after the other).
+    (settled, whole_read, whole_gaps), first = side_by_side(
+        ctx,
+        [
+            lambda: settle(
+                ctx, frame, Paper(title="", abstract="", keywords=[], sections=sections)
+            ),
+            lambda: drawn(None),
+        ],
+    )
+    # The paper's comparisons, held to the plan once more before the gates: a refusal that only
+    # parts with the plan is read against the source, and where the source shows the plan wrong
+    # the plan gives way and code's sentences of the comparison follow it.
+    if frame.synthesis is not None:
+        from logos_writing.gates import synthesis_problems
+        from logos_writing.revision import rebound, settle_disputes
+
+        before = frame.synthesis
+        if settle_disputes(ask, ctx, frame, synthesis_problems(settled, frame), "final"):
+            settled = rebound(settled, before, frame.synthesis, frame.card_keys)
+    sections = settled.sections
+    now["sections"] = sections
+    ahead = [first]
+
+    def options(note: str | None):
+        if note is None and ahead:
+            out, mended = ahead.pop()
+            return mended([reread(o, held) for o, held in out]), {}
+        return drawn(note)[0], {}
 
     (front, left), decision = run_checkpoint(
         ctx,
@@ -1532,16 +1748,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # An abstract written free was judged at two looks as it was written: when every sentence
     # of it passed, it is not judged again nor rewritten alone; the title is.
     judged = (
-        neutralize(front.abstract, frame)
+        abstract_text(front.abstract, frame)
         if decision.option_id == "free" and not free_front["report"]["kept_though_refused"]
         else ""
     )
-    checked, front_report = verify_paper(
+    last_look = lambda: verify_paper(  # noqa: E731
         ctx,
         frame,
         Paper(
             title=neutralize(front.title, frame),
-            abstract=neutralize(front.abstract, frame),
+            abstract=abstract_text(front.abstract, frame),
             abstract_judged=judged,
             keywords=front.keywords,
             sections=list(record.values()),
@@ -1550,7 +1766,26 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         case=brief(frame.evidence, case_of(ctx))["case"],
         rewrite=True,
         audit=False,
+        # What passed when this way of writing them was scored is not asked again: the same
+        # words against the same record, a second reading now and then refuses them.
+        earlier=reports.get(decision.option_id),
     )
+    # The body stands: it is read back against the frozen claims while the title and abstract
+    # get their last look, for the read-back's step to find.
+    from logos_writing.steps.readback import READ_AHEAD, read_claims, said_in
+
+    whole = Paper(title="", abstract="", keywords=[], sections=sections)
+    if ctx.settings.stop_after == "draft":
+        (checked, front_report), read_ahead = last_look(), {}
+    else:
+        (checked, front_report), (claims, unread_left) = side_by_side(
+            ctx, [last_look, lambda: read_claims(ctx, frame, whole)]
+        )
+        read_ahead = {
+            "said": said_in(whole),
+            "claims": [c.model_dump(mode="json") for c in claims],
+            "left": unread_left,
+        }
     gaps += abstract_limit_gaps(front_report, limits)
     gaps += coverage_gaps(Paper(title="", abstract="", keywords=[], sections=sections), frame)
     # The step of each abstract sentence holds while the verifier left its sentences as written.
@@ -1594,6 +1829,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         outputs={
             DRAFT_1: md,
             WHOLE_READ_JSON: whole_read,
+            **({READ_AHEAD: read_ahead} if read_ahead else {}),
             # The plan as the reading of the whole paper revised it, with each revision's basis.
             PLAN_REVISIONS: {"revisions": frame.plan_revisions},
             # What the run publishes if it stops before the final checks (a token cap): never
@@ -1693,6 +1929,7 @@ __all__ = [
     "SECTION_DRAFT",
     "SECTION_ORDER",
     "Sentence",
+    "abstract_text",
     "figure_titles",
     "neutralize",
     "run",

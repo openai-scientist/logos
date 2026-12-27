@@ -10,12 +10,19 @@ from logos_engine import RunContext, StepError, StepResult
 
 from logos_writing import checkpoints
 from logos_writing.argument import Graph
-from logos_writing.argument_plan import ArgumentPlan, id_of
+from logos_writing.argument_plan import ArgumentPlan, as_decided
 from logos_writing.checkpoints import Option, Scorecard, rows_from, run_checkpoint
 from logos_writing.exhibits import exhibit_of, figure_keys, repeated_figures, tables
 from logos_writing.feedback import Feedback
 from logos_writing.journal import home
-from logos_writing.paper import TABLES, Outline, outline_problems, required_sections
+from logos_writing.paper import (
+    Outline,
+    in_their_homes,
+    outline_problems,
+    required_sections,
+    table_title,
+)
+from logos_writing.parallel import Ahead, side_by_side
 from logos_writing.prompts import OUTLINE, STORY
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
@@ -38,6 +45,7 @@ from logos_writing.steps.common import (
 )
 from logos_writing.steps.debate import exchanges_of
 from logos_writing.steps.record import record_prose
+from logos_writing.steps.synthesis import SYNTHESIS_DRAFT, as_draft, plan_synthesis
 from logos_writing.steps.toulmin import cards_of
 from logos_writing.story import (
     ACK,
@@ -69,8 +77,12 @@ def exhibits(frame) -> list[dict]:
         for key in figure_keys(pkg)
         if key in frame.labels
     ]
-    out += [{"key": k, "title": TABLES[k]} for k in tables(frame.evidence)]
-    return [{**e, "shows": sorted(frame.shown.get(e["key"], ()))} for e in out]
+    out += [{"key": k, "title": table_title(k, pkg)} for k in tables(frame.evidence)]
+    # a figure's own drawing (its curves) has no key a sentence can print
+    return [
+        {**e, "shows": sorted(k for k in frame.shown.get(e["key"], ()) if k in frame.ledger)}
+        for e in out
+    ]
 
 
 def alignment(frame, outline: Outline) -> list[str]:
@@ -143,10 +155,10 @@ def plan_story(
             update={"key_terms": [t for t in choice.key_terms if t in candidates][:6]}
         )
     graph = Graph.model_validate(ctx.read_json("graph", GRAPH))
-    # An objection the researcher dropped from the argument plan is not answered in the paper.
+    # An objection the researcher dropped from the argument plan is not answered in the paper,
+    # and an answer they reworded is the one it gives.
     plan = ArgumentPlan.model_validate(ctx.read_json("evaluate", ARGUMENT_PLAN))
-    dropped = {i.item_id for i in plan.items if i.status == "dropped"}
-    exchanges = [x for x in exchanges_of(ctx) if id_of("objection", x.exchange_id) not in dropped]
+    exchanges = as_decided(exchanges_of(ctx), plan)
     story = build_story(frame, case, graph, cards_of(ctx), exchanges, choice)
     if (
         choice is not None
@@ -337,12 +349,22 @@ def story_options(
         )
     ]
     source = story.problem.consequence.source if story.problem.consequence else None
-    for n, (name, steer) in enumerate(STORY_STRATEGIES, start=1):
-        if "{source}" in steer and source is None:
-            continue
-        alt, alt_left = plan_story(
-            ctx, frame, strategy=steer.format(source=source), call=f"story-option-{n}"
-        )
+    others = [
+        (n, name, steer.format(source=source))
+        for n, (name, steer) in enumerate(STORY_STRATEGIES, start=1)
+        if "{source}" not in steer or source is not None
+    ]
+    # Each option differs from the story, never from another option: they are planned at once.
+    planned = side_by_side(
+        ctx,
+        [
+            lambda n=n, steer=steer: plan_story(
+                ctx, frame, strategy=steer, call=f"story-option-{n}"
+            )
+            for n, _, steer in others
+        ],
+    )
+    for (n, name, _), (alt, alt_left) in zip(others, planned, strict=True):
         same = alt.key_terms == story.key_terms and (
             (alt.problem.consequence.source if alt.problem.consequence else None) == source
         )
@@ -435,6 +457,16 @@ def without_related_work(outline: Outline) -> Outline:
 
 
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
+    """The plan of the paper, with how its Discussion compares prior studies drafted beside it."""
+    with Ahead(ctx) as ahead:
+        ahead.begin(SYNTHESIS_DRAFT, lambda: as_draft(plan_synthesis(ctx, frame_of(ctx))))
+        result = plan_paper(ctx, feedback)
+        if draft := ahead.spare(SYNTHESIS_DRAFT):
+            result.outputs[SYNTHESIS_DRAFT] = draft
+    return result
+
+
+def plan_paper(ctx: RunContext, feedback: Feedback) -> StepResult:
     frame = frame_of(ctx)
     placement = ctx.read_json("journal", PLACEMENT_MAP)["placement"]
     contract = ctx.read_json("journal", JOURNAL_CONTRACT)
@@ -487,7 +519,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             system=OUTLINE,
             task=task,
             schema=Outline,
-            check=lambda o, final: outline_problems(o, frame, frozen),
+            check=lambda o, final: outline_problems(
+                in_their_homes(o, frame, frozen), frame, frozen
+            ),
         )
         planned = argue(planned, story, [k for k in frame.statements if k.startswith(EXPLAIN[:4])])
         related = next((x for x in planned.sections if x.section_id == "related_work"), None)

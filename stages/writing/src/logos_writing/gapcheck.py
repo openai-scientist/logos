@@ -22,6 +22,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from logos_writing import style
+from logos_writing.parallel import side_by_side
 
 #: The sentences of a source a gap is read against, at most, by how many key terms they share.
 SENTENCES_PER_GAP = 24
@@ -92,23 +93,24 @@ def read_problems(out: GapRead, given: list[dict[str, str]]) -> list[str]:
 def contradicted_gaps(ask, ctx, gaps: dict[str, str], sources: list[Any]) -> list[dict[str, str]]:
     """Each gap a source the paper read already answers: its statement id, the source key, the
     source's sentence and why. ``ask``: the stage's structured call."""
-    out = []
-    for sid, text in gaps.items():
-        given = candidates(text, sources)
-        if not given:
-            continue
-        read, left = ask(
+    held = {sid: candidates(text, sources) for sid, text in gaps.items()}
+    asked = [sid for sid in gaps if held[sid]]
+
+    def job(sid: str):
+        given = held[sid]
+        return lambda: ask(
             ctx,
             f"gap-read-{sid}",
             role=ctx.settings.verify_model_role,
             system=GAP_READ,
-            task={"kind": "gap_read", "gap": text, "sentences": given},
+            task={"kind": "gap_read", "gap": gaps[sid], "sentences": given},
             schema=GapRead,
-            check=lambda o, final, given=given: read_problems(o, given),
+            check=lambda o, final: read_problems(o, given),
         )
-        if left or not read.answered:
-            continue
-        out.append(
-            {"statement_id": sid, "source": read.source, "sentence": read.quote, "why": read.why}
-        )
-    return out
+
+    answers = side_by_side(ctx, [job(sid) for sid in asked])  # no gap reads another
+    return [
+        {"statement_id": sid, "source": read.source, "sentence": read.quote, "why": read.why}
+        for sid, (read, left) in zip(asked, answers, strict=True)
+        if read.answered and not left
+    ]

@@ -2,6 +2,7 @@
 locked claim read against the bank's matrix at the lock."""
 
 import json
+from collections import Counter
 
 import pytest
 from logos_contract import PLATFORM_EXPERIMENT_RESULT
@@ -84,10 +85,21 @@ async def test_a_lowering_answer_a_second_reader_refuses_is_asked_again_then_lef
     try:
         files = await _published(h, await _create_with_frame(h, "pt.neurips.empirical"))
         read = json.loads(files["BankClaims.json"][1])
-        assert script.calls.count("stage:bank_claims") == 2
-        assert script.calls.count("review:bank_claims_check") == 2
-        again = [t for t in script.tasks if t["kind"] == "bank_claims" and t.get("reader_findings")]
-        assert again and all("mod.indirectness" in f for f in again[0]["reader_findings"])
+        # Each claim is read on its own, by its writer and by a second reader; one whose "yes" is
+        # refused goes back to its writer once, and never a second time.
+        written = [t for t in script.tasks if t["kind"] == "bank_claims"]
+        assert all(len(t["claims"]) == 1 for t in written)
+        times = Counter(t["claims"][0]["statement_id"] for t in written)
+        again = {
+            t["claims"][0]["statement_id"]: t["reader_findings"]
+            for t in written
+            if t.get("reader_findings")
+        }
+        assert again and {sid for sid, n in times.items() if n > 1} == set(again)
+        assert max(times.values()) == 2
+        assert all("mod.indirectness" in f for told in again.values() for f in told)
+        checked = script.calls.count("review:bank_claims_check")
+        assert checked >= 2 * len(again)
         by = {c["statement_id"]: c for c in read["claims"]}
         for c in by.values():
             mods = {m["modifier"]: m for m in c["modifiers"]}
@@ -209,7 +221,7 @@ async def test_a_threat_that_applies_with_no_check_is_a_limitation_and_the_criti
     try:
         files = await _published(h, await _create_with_frame(h, "pt.ieee-access.empirical"))
         reads = [t for t in script.tasks if t["kind"] == "threat_read"]
-        assert reads and any(x["id"] == "vt.confounding" for x in reads[0]["threats"])
+        assert "vt.confounding" in {x["id"] for t in reads for x in t["threats"]}
         registry = json.loads(files["StatementRegistry.json"][1])["statements"]
         assert "LIM-threat-confounding" in {s["statement_id"] for s in registry}
         critics = [t for t in script.tasks if t.get("threats") and t["kind"] != "threat_read"]

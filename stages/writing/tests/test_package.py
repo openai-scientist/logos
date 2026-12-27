@@ -462,8 +462,8 @@ def test_the_comparison_with_prior_studies_leaves_out_a_column_none_of_them_stat
     table = text.split(supplement.PRIOR_TITLE, 1)[1]
     assert "| Study | Data | Metric | Result |" in table
     assert (
-        "The population, outcome and split columns are left out: no abstract states them apart "
-        "from its result" in table
+        "The population, outcome and split columns are left out: the review recorded none apart "
+        "from the quoted text" in table
     )
     assert "Text in quotation marks is from the study's own abstract, word for word" in table
     assert "| This study | Data X | Recall | +0.1 |" in table
@@ -534,6 +534,64 @@ def test_the_prior_studies_are_given_at_a_glance_before_the_table_of_their_own_w
     n = int(text[:glance].rsplit("Supplementary Table S", 1)[1])
     assert f"Supplementary Table S{n + 1} gives each study in the words of its own abstract" in head
     assert f"## Supplementary Table S{n + 1}: {supplement.PRIOR_TITLE}" in text
+
+
+def test_the_glance_table_gives_the_interval_the_words_of_a_result_write_out():
+    """The final I16 paper said that no prior study gives an interval, beside a result that reads
+    "95% CI −0.002 to 0.004": the review's interval fields were empty, its words were not."""
+    from types import SimpleNamespace
+
+    from logos_writing.cards import interval_in, summary_rows
+    from logos_writing.sources import Source
+
+    assert interval_in("paired difference 0.001, 95% CI −0.002 to 0.004)") == "−0.002 to 0.004"
+    assert interval_in("0.12 (95% confidence interval [0.10, 0.14])") == "0.10 to 0.14"
+    assert interval_in("raised by 41% to 50% across splits") == ""
+
+    def source(name: str, abstract: str) -> Source:
+        return Source(
+            key=name,
+            citation="c",
+            note="n",
+            status="verified",
+            authors=[f"{name.title()}, A."],
+            year=2026,
+            card_id=name,
+            abstract=abstract,
+        )
+
+    def found(name: str, claim: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            card_id=name,
+            claim=claim,
+            quote=claim,
+            value=None,
+            unit=None,
+            ci_low=None,
+            ci_high=None,
+            population=None,
+            design=None,
+            measure="AUROC",
+        )
+
+    rows = summary_rows(
+        [
+            found("ahn", "Weighting did not improve discrimination (95% CI −0.002 to 0.004)"),
+            found("lee", "Weighting raised the Brier score"),
+            found("kim", "Weighting changed no ranking"),
+        ],
+        [
+            source("ahn", ""),
+            source("lee", "Weighting raised recall (95% CI 0.1 to 0.2)."),
+            source("kim", "Weighting changed no ranking."),
+        ],
+        PKG,
+    )
+    assert [r[-1] for r in rows[:-1]] == ["−0.002 to 0.004", "n/r", "none reported"]
+    prior = [["Ahn (2026)", *["“q”"] * 6], ["This study", *["x"] * 6]]
+    text = supplement.supplementary(EVIDENCE, prior, summary=rows)
+    assert "None of the prior studies gives an interval" not in text
+    assert "n/r: the review recorded none." in text
 
 
 def test_a_record_paragraph_said_in_prose_reports_what_its_code_sentences_say():
@@ -624,3 +682,63 @@ def test_a_comparison_cell_left_n_r_quotes_the_review_s_words_the_abstract_state
     )  # the review's split is not the abstract's words
     assert out[1][4] == "“accuracy”" and out[1][5] == "“stratified 80:20 hold-out”"
     assert out[2] == prior[2]
+
+
+def test_a_column_no_prior_study_fills_is_left_out_of_the_glance_table():
+    rows = [
+        ["Feng (2026)", "n/r", "n/r", "ROC AUC", "0.8", "none reported"],
+        ["Ahn (2026)", "n/r", "a split", "ROC AUC", "0.7", "none reported"],
+        ["This study", "students", "5 splits", "recall", "+0.1", "0.09 to 0.13"],
+    ]
+    prior = [["Feng (2026)", *["“q”"] * 6], ["This study", *["x"] * 6]]
+    text = supplement.supplementary(EVIDENCE, prior, summary=rows)
+    glance = text[text.index(f": {supplement.SUMMARY_TITLE}") :]
+    glance = glance[: glance.index(f": {supplement.PRIOR_TITLE}")]
+    assert "The population column is left out: the review recorded none; this study's" in glance
+    assert "| Study | Validation | Measure |" in glance and "students" not in glance
+
+
+def test_a_word_a_line_s_end_broke_is_whole_again():
+    from logos_writing.cards import unbroken
+
+    assert (
+        unbroken("overesti- mated risks and pre- dictions") == "overestimated risks and predictions"
+    )
+    # the author's own hyphen stands before a function word
+    assert unbroken("pre- and post-treatment") == "pre- and post-treatment"
+
+
+def test_a_long_text_cells_share_is_said_once_under_the_table():
+    long = "Every conclusion follows the locked rule read as one-sided tests at the 2.5% level."
+    rows, notes = supplement._noted([["A1", long], ["A2", long], ["A3", "short"], ["A4", "short"]])
+    assert [r[1] for r in rows] == ["note a", "note a", "short", "short"]
+    assert notes == [f"- Note a: {long}"]
+    # a text only one cell holds stays in its cell
+    assert supplement._noted([["A1", long]]) == ([["A1", long]], [])
+
+
+def test_the_plan_reads_an_equivalence_within_its_margin_and_shortens_a_machine_s_id():
+    from types import SimpleNamespace
+
+    def rule(**extra):
+        return SimpleNamespace(
+            direction="less", null_value=0.0, min_effect=0.005, model_extra=extra or None
+        )
+
+    assert supplement._decision(rule(claim="equivalence")) == "within ±0.005 of 0"
+    assert supplement._decision(rule()) == "less than 0, by at least 0.005"
+    assert supplement._short("6dfcac6d-9b09-4f84-9cbc-8fd9baa318bb") == "6dfcac6d"
+    assert supplement._short("ees-dropout") == "ees-dropout"
+
+
+def test_one_result_two_cards_quote_is_given_once_at_a_glance():
+    """Run 1 of the merged paper: "… strongly overestimated.; The use of … overestimated. These
+    methods did not …", the same sentence twice in one cell."""
+    from logos_writing.cards import _once
+
+    first = "Oversampling yielded poorly calibrated models."
+    longer = first + " It did not raise the AUC."
+    assert _once([first, longer]) == [longer]
+    assert _once([longer, first, first]) == [longer]
+    assert _once(["One result.", "", "Another result."]) == ["One result", "Another result."]
+    assert _once(["n/r"]) == ["n/r"]

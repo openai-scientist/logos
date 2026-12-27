@@ -10,15 +10,18 @@ from logos_writing.steps.review import (
     BlockReview,
     _finding,
     _issue,
+    as_it_stands,
     block_problems,
     decision_class,
+    filled,
+    named,
     part_state,
     recommendation,
     record_holds,
     route_of,
     weighted_kappa,
 )
-from logos_writing.steps.revision import Response, checked
+from logos_writing.steps.revision import Response, checked, front_left_out, pending
 
 from .support.data import erp_with
 from .test_desk import _frame, _paper, _pkg, _read
@@ -43,6 +46,7 @@ def _problems(
     previous=None,
     unchanged=lambda loc: False,
     quotes=True,
+    home="",
 ) -> list[str]:
     return block_problems(
         out,
@@ -54,6 +58,7 @@ def _problems(
         _read(),
         unchanged,
         quotes=quotes,
+        home=home,
     )
 
 
@@ -61,9 +66,14 @@ def _problems(
 def test_every_criterion_gets_one_level_with_known_refs():
     out = _review(levels=[_level("comparison", 3, ["Z9", "A1"])])
     problems = _problems(out, asked=("completeness",))
-    assert "give a level to completeness" in problems
-    assert "comparison is not a criterion of this part" in problems
+    assert problems == ["give a level to completeness"]
+    # A level no one asked for scores nothing and is dropped: sent back for it, the reviewer
+    # could not take it out, as what an answer leaves out stands from the one before it (COIL's
+    # cross-section audit was sent back three times over the criterion code scores).
+    assert out.levels == []
     # A ref that names nothing the reviewer was given is dropped by code, not asked again.
+    out = _review(levels=[_level("completeness", 3, ["Z9", "A1"])])
+    assert _problems(out, asked=("completeness",)) == []
     assert out.levels[0].evidence_refs == ["A1"]
     assert not any("unknown refs" in p for p in problems)
 
@@ -92,8 +102,10 @@ def test_an_issue_quotes_its_place_and_names_a_sentence_there():
         "criterion": "completeness",
         "evidence_refs": ["A1"],
     }
-    problems = _problems(_review(levels=[_level("completeness", 2)], issues=[issue]))
-    assert any("name a sentence inside results-1" in p for p in problems)
+    # Code finds the sentence the quote stands in: it is a ref, never asked for.
+    out = _review(levels=[_level("completeness", 2)], issues=[issue])
+    assert _problems(out) == []
+    assert out.issues[0].evidence_refs[0] == "A1" and out.issues[0].evidence_refs[1] in KNOWN
     wrong = {**issue, "quote": "chosen on the train folds", "evidence_refs": ["results-1.s1"]}
     problems = _problems(_review(levels=[_level("completeness", 2)], issues=[wrong]))
     assert any("not at results-1 word for word" in p for p in problems)
@@ -101,14 +113,89 @@ def test_an_issue_quotes_its_place_and_names_a_sentence_there():
     missing = {**issue, "problem_kind": "missing", "evidence_refs": ["results-1.s1"]}
     out = _review(levels=[_level("completeness", 2)], issues=[missing])
     assert _problems(out) == [] and out.issues[0].quote == "absent"
-    # A ref of an issue that names nothing is dropped, and the issue is then asked for a
-    # sentence of its place when no ref is left there.
+    # A ref of an issue that names nothing is dropped, and the sentence it quotes stands there.
     unknown = {**issue, "evidence_refs": ["Z9"]}
     out = _review(levels=[_level("completeness", 2)], issues=[unknown])
-    problems = _problems(out)
-    assert out.issues[0].evidence_refs == []
-    assert any("name a sentence inside results-1" in p for p in problems)
-    assert not any("unknown refs" in p for p in problems)
+    assert _problems(out) == []
+    assert len(out.issues[0].evidence_refs) == 1 and out.issues[0].evidence_refs[0] in KNOWN
+
+
+def test_a_name_is_read_for_the_id_it_means():
+    ids = ["C1", "C12", "abstract", "results", "results-2", "tab:main"]
+    called = {"Table 2": "tab:main", "Conclusion": "conclusion"}
+    assert named("C12 One concept, one name", ids) == "C12"
+    assert named("⟨tab:main⟩", ids) == "tab:main"
+    assert named("Table 2", ids, called) == "tab:main"
+    assert named("Table 2 (row A3)", ids, called) == "tab:main"
+    assert named("abstract.s4", ids) == "abstract"
+    assert named("results-2.s9", ids) == "results-2"
+    # A longer number is another name, and a label whose place is not among them names nothing.
+    assert named("C123", ids) is None
+    assert named("Conclusion", ids, called) is None
+    assert named("venue", ids) is None
+
+
+def test_an_issue_stands_where_its_quote_does_and_names_a_place_of_the_part():
+    issue = {
+        "locator": "venue",
+        "quote": "chosen on the test folds",
+        "severity": "minor",
+        "problem_kind": "unclear",
+        "problem": "p",
+    }
+    out = _review(levels=[_level("completeness", 3)], issues=[issue])
+    assert _problems(out) == []
+    assert out.issues[0].locator == "results-1.s1"
+    # What names no place at all is the part's own; what names a place of another part is asked.
+    lost = _review(levels=[_level("completeness", 3)], issues=[{**issue, "quote": "absent"}])
+    assert _problems(lost, home="results") == [] and lost.issues[0].locator == "results"
+    other = _review(
+        levels=[_level("completeness", 3)],
+        issues=[{**issue, "quote": "absent", "locator": "methods-1"}],
+    )
+    [asked] = _problems(other, home="results")
+    assert asked.startswith("issue 1: methods-1 is not a place in this part")
+
+
+def test_a_long_or_broken_quote_is_cut_to_words_that_stand():
+    text = " ".join(f"w{n}" for n in range(40))
+    assert as_it_stands(text, [text]) == " ".join(f"w{n}" for n in range(25))
+    assert as_it_stands("w0 w1 … w7 w8 w9", [text]) == "w7 w8 w9"
+    assert as_it_stands("never said", [text]) == "never said"
+
+
+def test_an_answer_that_came_back_gives_only_what_it_changes():
+    def issue(problem, **kw):
+        return {
+            "locator": "results-1",
+            "quote": "absent",
+            "severity": "minor",
+            "problem_kind": "missing",
+            "problem": problem,
+            **kw,
+        }
+
+    before = _review(
+        levels=[_level("completeness", 2), _level("clarity", 3)],
+        issues=[issue("a"), issue("b", locator="results"), issue("c", criterion="clarity")],
+        checklist=[{"item": "C02", "answer": "no"}],
+    )
+    out = _review(levels=[_level("completeness", 3)], issues=[issue("b2", n=2)], dropped=[3])
+    filled(out, before)
+    assert [(lv.criterion, lv.level) for lv in out.levels] == [
+        ("completeness", 3),
+        ("clarity", 3),
+    ]
+    assert [i.problem for i in out.issues] == ["a", "b2"]
+    assert [a.answer for a in out.checklist] == ["no"]
+    # An answer that gives no issue changes none; one that repeats an issue does not double it.
+    same = _review()
+    filled(same, before)
+    assert [i.problem for i in same.issues] == ["a", "b", "c"]
+    again = _review(issues=[issue("a", severity="major"), issue("d", problem_kind="unclear")])
+    filled(again, before)
+    assert [i.problem for i in again.issues] == ["a", "b", "c", "d"]
+    assert again.issues[0].severity == "major"
 
 
 def test_every_listed_item_and_earlier_issue_is_answered():
@@ -363,6 +450,46 @@ def test_fixed_is_believed_only_when_the_text_changed():
     ].outcome == ("fixed")
 
 
+def test_a_finding_of_the_researcher_is_fixed_only_when_the_words_it_gives_are_there():
+    paper = _paper()
+    changed = Paper.model_validate(
+        json.loads(paper.model_dump_json().replace("a large gain", "a gain"))
+    )
+    issue = {"comment_id": "a", "locator": "discussion-1", "issue": "No mechanism."}
+    given = {"suggestion": "Add: “The loss came mainly from the intercept of the model.”"}
+    fixed = [Response(issue_id="a", outcome="fixed")]
+    (out,) = checked(fixed, [{**issue, **given, "reviewer": "researcher"}], paper, changed)
+    assert out.outcome == "not_fixed" and "mainly from the intercept" in out.note
+    # A reviewer's suggestion is advice: the paragraph may answer it in other words.
+    (out,) = checked(fixed, [{**issue, **given, "reviewer": "style"}], paper, changed)
+    assert out.outcome == "fixed"
+
+
+def test_the_abstract_is_asked_again_for_the_words_the_researcher_gave_it():
+    lead = "Prior studies reported that weighting can make probabilities less accurate."
+    issue = {"locator": "abstract", "issue": "No reason.", "suggestion": f"Open with: “{lead}”"}
+    now = {"title": "T", "abstract": "We asked whether weights help."}
+    other = {"title": "T", "abstract": "Prior work raised a concern. We asked whether it holds."}
+    mine = [{**issue, "reviewer": "researcher"}]
+    assert "does not say it" in front_left_out(mine, now, other)[0]
+    given = {"title": "T", "abstract": f"{lead} We asked whether weights help."}
+    assert front_left_out(mine, now, given) == []
+    assert front_left_out([{**issue, "reviewer": "style"}], now, other) == []
+
+
+def test_what_the_researcher_sent_back_waits_until_a_round_has_answered_it():
+    """A run paused in the middle of the revision came back to the reviewers' old issues: the
+    findings were marked as taken when the step began."""
+    issue = {"locator": "discussion-1", "issue": "No mechanism."}
+    sent = {"issues": [issue], "contests": [], "consumed": False}
+    earlier = {"round": 1, "issues": [{"locator": "results-1", "issue": "Other."}]}
+    assert not pending(None, [])
+    assert pending(sent, [earlier])
+    assert pending({**sent, "consumed": True}, [earlier])
+    assert not pending({**sent, "consumed": True}, [earlier, {"round": 2, "issues": [issue]}])
+    assert not pending({"issues": [], "contests": [{}], "consumed": True}, [earlier])
+
+
 # ---------- in a whole run ----------
 async def test_two_readings_far_apart_go_to_an_adjudicator(tmp_path):
     from .support.author import Script
@@ -507,3 +634,14 @@ def test_one_comment_set_against_three_of_another_reviewer_is_one_disagreement()
         ["the sources"],
         ["the tense"],
     ]
+
+
+def test_a_quote_copied_with_a_word_changed_is_the_run_of_its_words_that_stands():
+    """COIL run 7: a part of the review was read again for one word of a quote, 27 seconds."""
+    text = "The unweighted model had a lower Brier score than the weighted model on sealed rows."
+    quote = "unweighted model had a lower Brier score than the balanced model"
+    assert as_it_stands(quote, [text]) == "unweighted model had a lower Brier score than the"
+    # Too few of its words stand together: the quote is not of this text, and goes back.
+    assert as_it_stands("the weighted approach did worse than others", [text]) == (
+        "the weighted approach did worse than others"
+    )

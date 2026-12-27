@@ -141,6 +141,22 @@ TURNS = (
     "Over and above,",
     "Taken alone,",
     "Seen apart,",
+    "By contrast,",
+    "On its own,",
+    "To this end,",
+    "At the same time,",
+    "For the record,",
+    "Set apart,",
+    "Once settled,",
+    "In the main,",
+    "Under the plan,",
+    "In the event,",
+    "By design,",
+    "On balance,",
+    "Side by side,",
+    "From here,",
+    "Even so,",
+    "Put plainly,",
 )
 LEADS = (
     "The",
@@ -541,6 +557,8 @@ class Script:
     opposite advice. ``deadlock``: the judge cannot rule on the first exchange."""
 
     review_blocking: int = 0
+    #: The qualifier of a claim's card, by the words of the claim: the usual one by default.
+    qualifier_of: Callable[[dict], str] = lambda claim: "within the population the data cover"
     #: Every wording of the gap prints a value of a prior study by a mark the ledger lacks.
     gap_invents_mark: bool = False
     #: What the reader of the whole plan finds, from its task: none by default.
@@ -637,6 +655,8 @@ class Script:
     #: The claim types the question reader says the question asks, each read from the whole
     #: question; the analyses whose metric's bank entry is in ``kinds_answered`` answer them.
     question_kinds: tuple[str, ...] = ()
+    #: Words of the sentences the reader of rows left out names ("" names none).
+    left_out_rows: str = ""
     kinds_answered: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The statement writer sends only the statements it worded or added, never a fixed one
     #: as it was given.
@@ -675,8 +695,43 @@ def printed_marks(keys: list[str]) -> str:
     )
 
 
+def _ledger(task: dict) -> dict[str, tuple[str, str]]:
+    """Each key the ledger's lines give, with the value it prints and its whole line: a result's
+    own key and those of its parts, which stand in its line before what it is ("A1 = −0.139;
+    A1.ci = [−0.144, −0.133], its 95% interval (…)")."""
+    out = {}
+    for line in task.get("ledger", []):
+        for part in line.split(" (", 1)[0].split("; "):
+            key, found, value = part.partition(" = ")
+            if found:
+                value = re.split(r", (?:its|the) ", value)[0].removesuffix(" it is taken over")
+                out[key] = (value, line)
+    return out
+
+
 def _ledger_keys(task: dict) -> list[str]:
-    return [line.split(" = ", 1)[0] for line in task.get("ledger", [])]
+    return list(_ledger(task))
+
+
+#: The fields of a statement, which a task lists only where they hold something.
+OF_A_STATEMENT: dict[str, Any] = {
+    **{k: [] for k in ("keys", "sources", "spans", "links_from", "from_gaps")},
+    **{k: [] for k in ("analysis_ids", "obligations")},
+    **{"hypothesis_id": None, "blocked_reason": None, "approved_text": ""},
+}
+
+
+def with_all_fields(value: Any) -> Any:
+    """A task with every field of its statements, empty or not, as this author's code reads
+    them."""
+    if isinstance(value, list):
+        return [with_all_fields(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {k: with_all_fields(v) for k, v in value.items()}
+    if {"statement_id", "type", "text", "status"} <= set(out):
+        out = {k: list(v) if isinstance(v, list) else v for k, v in OF_A_STATEMENT.items()} | out
+    return out
 
 
 def _abstract_steps(task: dict, abstract: str) -> list[str]:
@@ -696,7 +751,9 @@ class Author:
         self.script = script
 
     def complete(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **_: Any):
-        task = json.loads(next(m["content"] for m in messages if m["role"] == "user"))
+        task = with_all_fields(
+            json.loads(next(m["content"] for m in messages if m["role"] == "user"))
+        )
         kind = task["kind"]
         # A repair goes on the same conversation: the editor answers it as it first did.
         self.repair = any(m["role"] == "assistant" for m in messages)
@@ -823,6 +880,11 @@ class Author:
         items += [a["analysis_id"] for a in reading["analyses"]]
         return {"verdicts": [{"item": i, "agree": True} for i in items]}
 
+    def _left_out_rows(self, task: dict) -> dict:
+        """The sentences the reader takes for rows left out: those the script names."""
+        said = self.script.left_out_rows
+        return {"sentences": [s["n"] for s in task["sentences"] if said and said in s["text"]]}
+
     def _technique_read(self, task: dict) -> dict:
         """Each technique applies, on the ground of a paragraph of its section."""
         first = {}
@@ -847,11 +909,11 @@ class Author:
         return {
             "weights": [
                 {
-                    "statement": x["statement_id"],
-                    "changes": "no" if x["statement_id"] in self.script.limits_aside else "unclear",
+                    "statement": sid,
+                    "changes": "no" if sid in self.script.limits_aside else "unclear",
                     "why": "no claim rests on what this limitation bears on, by the record",
                 }
-                for x in task["limitations"]
+                for sid in task["weigh"]
             ]
         }
 
@@ -1149,7 +1211,7 @@ class Author:
                     else "The measure answers the question the claim is about.",
                     "warrant_source": None,
                     "backing": c["sources"][:1] or ["lock"],
-                    "qualifier": "within the population the data cover",
+                    "qualifier": self.script.qualifier_of(c),
                     "rebuttals": [],
                     "from_exchanges": weighty,
                 }
@@ -1804,9 +1866,7 @@ class Author:
         contracts = task["contracts"]
         section = task["section"]["section_id"]
         exploratory = {
-            line.split(" = ", 1)[0]
-            for line in task.get("ledger", [])
-            if line.rstrip().endswith("; exploratory)")
+            k for k, (_, line) in _ledger(task).items() if line.endswith("; exploratory)")
         }
         paragraphs = []
         reported: set[str] = set()
@@ -1821,11 +1881,7 @@ class Author:
                 # stated in a sentence of its own, so two unequal verdicts never share one;
                 # hypotheses of one verdict share the sentence that prints it ("H3, H5 and H6
                 # were {{H3.verdict}}").
-                worded = {
-                    line.split(" = ", 1)[0]: line.split(" = ", 1)[1].split(" (", 1)[0]
-                    for line in task.get("ledger", [])
-                    if " = " in line
-                }
+                worded = {k: value for k, (value, _) in _ledger(task).items()}
                 by_word: dict[str, list[str]] = {}
                 for k in plan["keys"]:
                     if k.endswith(".verdict"):
@@ -2208,14 +2264,29 @@ class Author:
             cut[-1] = cut[-1] + last
         return {"paragraphs": [{"steps": steps, "sentences": p} for p in cut], "left_out": []}
 
+    def _given_back(self, written: dict) -> dict:
+        """The writing as it went back: of a section, its first paragraph written out and each
+        other one kept by its number; an abstract, whole."""
+        first, *others = written.get("paragraphs") or [None]
+        if first is None:
+            return written
+        assert [p["number"] for p in others] == list(range(2, len(others) + 2))
+        return {
+            "paragraphs": [
+                {"steps": first["steps"], "sentences": first["sentences"]},
+                *({"keep": p["number"]} for p in others),
+            ],
+            "left_out": [],
+        }
+
     def _answer(self, task: dict) -> dict:
-        return task["written"]
+        return self._given_back(task["written"])
 
     def _final(self, task: dict) -> dict:
-        return task["written"]
+        return self._given_back(task["written"])
 
     def _mend(self, task: dict) -> dict:
-        return task["written"]
+        return self._given_back(task["written"])
 
     def _stitch(self, task: dict) -> dict:
         return task["written"]
@@ -2234,7 +2305,7 @@ class Author:
 
     def _readback(self, task: dict) -> dict:
         claims = []
-        method = re.search(r"<(methods-\d+\.s\d+)>", task["draft"])
+        method = re.search(r"<(results-\d+\.s\d+)>", task["draft"])
         if method:
             claims.append(
                 {
@@ -2259,7 +2330,9 @@ class Author:
                         "match": "new",
                     }
                 )
-        return {"claims": claims}
+        # each section is read by its own call
+        mine = f"{task['read_section']}-"
+        return {"claims": [c for c in claims if c["sentence_id"].startswith(mine)]}
 
     # -- verifier: follows when the sentence is not planted and not marked unsupported -------
     def _false(self, sid: str, text: str) -> bool:

@@ -10,7 +10,8 @@ a level (WB-401).
 from __future__ import annotations
 
 import re
-from typing import Any
+from collections import Counter
+from typing import Any, ClassVar
 
 from logos_contract.artifacts import ExperimentResultPackage
 from logos_engine import RunContext
@@ -26,13 +27,17 @@ from logos_writing.bank.claims import (
 )
 from logos_writing.bank.data import Bank
 from logos_writing.bank.strength import matrix_for
+from logos_writing.parallel import side_by_side
 from logos_writing.prompts import BANK_CLAIMS, BANK_CLAIMS_CHECK
 from logos_writing.steps.common import (
     ask,
     bank_frame_of,
     beside_table_one,
     case_of,
+    checks_brief,
     reading_lines,
+    said_once,
+    without_empties,
 )
 
 #: The output of the lock that holds the claims as the bank reads them.
@@ -53,9 +58,13 @@ class ModifierCheck(BaseModel):
 
 
 class ModifierChecks(BaseModel):
+    ENTRIES: ClassVar = ("checks", ("statement_id", "modifier"))
+
     checks: list[ModifierCheck]
 
 
+#: The path of an answer that rests on the claim's own words ("claims[IMP1]").
+CLAIM_WORDS = "claims"
 #: Risk of bias: a feature of how the study was run that would push the result one way.
 RISK_OF_BIAS = "mod.risk-of-bias"
 _DEVIATION = re.compile(r"protocol\.deviations\[([^\]]+)\]")
@@ -106,7 +115,11 @@ def claim_problems(
         if not m.reason.strip():
             out.append(f"{p.statement_id}: {m.modifier}: say what the record shows")
         head = m.where.strip().split(".", 1)[0].split("[", 1)[0]
-        if m.answer != "unknown" and head not in heads:
+        # A "no" because the claim is not of the kind the modifier changes rests on the claim's
+        # own words: asked for a field of the record, the reader named one that says nothing of
+        # it (COIL run 52a0fa62: "protocol.specification.treatments" for a recommendation).
+        named_in = heads | {CLAIM_WORDS} if m.answer == "no" else heads
+        if m.answer != "unknown" and head not in named_in:
             out.append(
                 f"{p.statement_id}: {m.modifier}: name the field of the record the answer rests "
                 f"on, as a path that starts with one of {sorted(heads)}"
@@ -198,20 +211,69 @@ def questions(
     return asked
 
 
+def _runs(ids: list[str], of: dict[str, str]) -> dict[str, int]:
+    """The runs a result was computed from, counted by treatment: which run is which changes no
+    reading of a claim, how many there are of each may."""
+    return dict(Counter(of.get(r, r) for r in ids))
+
+
+def _plan_of_runs(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The run plan by treatment: how many jobs, at which levels, over which seeds and splits."""
+    by: dict[str, list[dict[str, Any]]] = {}
+    for job in jobs:
+        by.setdefault(job["treatment_id"], []).append(job)
+    return [
+        {
+            "treatment_id": tid,
+            "jobs": len(mine),
+            "levels": {
+                k: sorted({str((j.get("levels") or {}).get(k)) for j in mine}, key=natural)
+                for k in dict.fromkeys(k for j in mine for k in j.get("levels") or {})
+            },
+            "seeds": sorted({j["seed"] for j in mine if j.get("seed") is not None}),
+            "splits": sorted({j["split_id"] for j in mine if j.get("split_id")}, key=natural),
+        }
+        for tid, mine in by.items()
+    ]
+
+
+def natural(text: str) -> list[Any]:
+    """The order a person lists names in: "2" before "10"."""
+    return [(int(x), "") if x.isdigit() else (0, x) for x in re.split(r"(\d+)", text)]
+
+
+def rounded(value: Any) -> Any:
+    """A record with its numbers at five significant digits, more than any table prints."""
+    if isinstance(value, dict):
+        return {k: rounded(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [rounded(v) for v in value]
+    return float(f"{value:.5g}") if isinstance(value, float) else value
+
+
 def claims_record(pkg: ExperimentResultPackage) -> dict[str, Any]:
     """The record a reader of the claims' evidence reads: the plan, the design, the results
     without their observations and without the cells of Table 1 (its group counts stay), the
-    provenance and the quality of the run."""
+    provenance and the quality of the run. The runs are counted, not listed, and what the record
+    repeats or leaves empty is not said: with every run id beside every result it was the longest
+    part of the longest prompts of the stage (COIL run b3be2513: 165,676 characters, half of them
+    run ids and empty fields)."""
     record = pkg.model_dump(
         mode="json",
         include={"protocol", "design", "results", "provenance", "quality"},
-        exclude={"results": {"observations"}},
+        exclude={"results": {"observations", "checks"}},
     )
+    of_job = {j.job_id: j.treatment_id for j in pkg.design.jobs}
+    treatment = {r.run_id: of_job.get(r.job_id, r.job_id) for r in pkg.execution.runs}
     results = record.get("results") or {}
     results["descriptives"] = [
         d for d in results.get("descriptives") or [] if beside_table_one(d["descriptive_id"])
     ]
-    return record
+    results["checks"] = checks_brief(pkg.results.checks)
+    for item in [*results["descriptives"], *(results.get("comparisons") or [])]:
+        item["runs"] = _runs(item.pop("run_ids", None) or [], treatment)
+    record["design"]["jobs"] = _plan_of_runs(record["design"].get("jobs") or [])
+    return said_once(rounded(without_empties(record)))
 
 
 def read_claims(
@@ -255,42 +317,66 @@ def read_claims(
     heads = record_heads(pkg)
     fixed = remedied(pkg)
     types = [t for t in bank.entries("claim-types")]
-    task = {
+    record = claims_record(pkg)
+    shared = {
         "kind": "bank_claims",
-        "claims": list(asked.values()),
-        "claim_types": [
-            {"id": t["id"], "name": t["name"], "definition": t.get("definition", "")}
-            for t in types
-            if any(t["id"] in a["options"] for a in asked.values())
-        ],
         "designs": [d.model_dump(mode="json") for d in first.designs],
-        "record": claims_record(pkg),
+        "record": record,
         "ledger": reading_lines(evidence),
         "case": case_of(ctx).intent.text,
     }
 
-    def propose(name: str, extra: dict[str, Any]) -> Proposals:
-        result, _ = ask(
-            ctx,
-            name,
-            role="stage",
-            system=BANK_CLAIMS,
-            task={**task, **extra},
-            schema=Proposals,
-            check=lambda p, _final: proposal_problems(p, asked, heads, fixed),
-        )
-        return result
+    def one(sid: str):
+        """One claim read: its writer, then a second reader who never wrote it on each "yes" that
+        lowers its evidence; what that reader does not find borne out is put to the writer again
+        once. A claim is read against the record, never against another claim."""
+        mine = {sid: asked[sid]}
+        task = {
+            **shared,
+            "claims": [asked[sid]],
+            "claim_types": [
+                {"id": t["id"], "name": t["name"], "definition": t.get("definition", "")}
+                for t in types
+                if t["id"] in asked[sid]["options"]
+            ],
+        }
+        down = {m["id"] for m in asked[sid]["modifiers"] if m["direction"] != "up"}
 
-    result = propose("bank-claims", {})
-    # A second reader, who never wrote them, reads each "yes" that lowers a claim's evidence; the
-    # answers it does not find borne out are put to the writer again once.
-    down = {m["id"] for a in asked.values() for m in a["modifiers"] if m["direction"] != "up"}
-    record = task["record"]
-    refused = modifier_checks(ctx, "bank-claims-check", asked, result, down, record)
-    if refused:
-        told = [f"{c.statement_id}: {c.modifier}: {c.reason}" for c in refused]
-        result = propose("bank-claims-again", {"reader_findings": told})
-        refused = modifier_checks(ctx, "bank-claims-check-again", asked, result, down, record)
+        def propose(name: str, extra: dict[str, Any]) -> Proposals:
+            result, _ = ask(
+                ctx,
+                name,
+                role="stage",
+                system=BANK_CLAIMS,
+                task={**task, **extra},
+                schema=Proposals,
+                check=lambda p, _final: proposal_problems(p, mine, heads, fixed),
+            )
+            return result
+
+        def job() -> tuple[Proposals, list[ModifierCheck]]:
+            result = propose(f"bank-claims-{sid}", {})
+            refused = modifier_checks(ctx, f"bank-claims-check-{sid}", mine, result, down, record)
+            if refused:
+                told = [f"{c.statement_id}: {c.modifier}: {c.reason}" for c in refused]
+                result = propose(f"bank-claims-again-{sid}", {"reader_findings": told})
+                refused = modifier_checks(
+                    ctx, f"bank-claims-check-again-{sid}", mine, result, down, record
+                )
+            return result, refused
+
+        return job
+
+    answers = side_by_side(ctx, [one(sid) for sid in asked])
+    result = Proposals(
+        claims=[
+            p
+            for sid, (got, _) in zip(asked, answers, strict=True)
+            for p in got.claims
+            if p.statement_id == sid
+        ]
+    )
+    refused = [c for _, off in answers for c in off]
     # What the reader still does not find borne out is left open, never taken.
     off = {(c.statement_id, c.modifier) for c in refused}
     # A claim whose answer still breaks the shape after the last try keeps everything open.
@@ -355,11 +441,13 @@ def modifier_checks(
     want = {(i["statement_id"], i["modifier"]) for i in items}
 
     def check(out: ModifierChecks, _final: bool) -> list[str]:
-        got = {(c.statement_id, c.modifier) for c in out.checks}
-        problems = [f"read {sid}: {mod}" for sid, mod in sorted(want - got)]
-        problems += [f"{sid}: {mod} is not an item given" for sid, mod in sorted(got - want)]
+        # a reading of what nobody gave is read by no one (below)
+        got = {(c.statement_id, c.modifier): c for c in out.checks}
+        problems = [f"read {sid}: {mod}" for sid, mod in sorted(want - set(got))]
         problems += [
-            f"{c.statement_id}: {c.modifier}: say what you read" for c in out.checks if not c.reason
+            f"{sid}: {mod}: say what you read"
+            for (sid, mod), c in got.items()
+            if (sid, mod) in want and not c.reason
         ]
         return problems
 

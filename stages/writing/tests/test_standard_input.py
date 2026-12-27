@@ -406,3 +406,97 @@ def test_a_note_kept_as_values_alone_is_a_premise_of_its_values():
         "S:N-A1-split"
     ]
     assert "[0.084, 0.145]" in said and said.count("the interval lies above zero") == 1
+    # one that says what the locked rule read keeps its values beside those words
+    read = st["N-A1-split"].model_copy(update={"text": "The locked rule reads it as A1."})
+    frame = Frame(EVIDENCE, GENERIC, [], set(), typed_numbers(EVIDENCE), {"N-A1-split": read})
+    said = premises("The recheck read as A1 did.", ["N-A1-split"], frame)["S:N-A1-split"]
+    assert "The locked rule reads it as A1. Its values: " in said and "[0.084, 0.145]" in said
+
+
+def test_methods_tell_a_deviation_in_one_sentence_and_leave_withdrawn_analyses_to_the_table():
+    """An outside review of I16: Methods printed each deviation's why (a "platform fault", a
+    "NameError", the "harness") and told 17 withdrawn "interface probes" as deviations D3 and D4,
+    which the Limitations repeated. A deviation is one sentence there; why it arose and what was
+    done sit in Supplementary Table S5, with analyses withdrawn after they ran."""
+    from logos_contract.artifacts.experiment_result import AS_DESCRIBED, AS_LOCKED, WITHDRAWN
+
+    from logos_writing.steps.axis import seed
+
+    raw = json.loads((HERE / "erp.json").read_bytes())
+    first = raw["protocol"]["deviations"][0]
+    first["remediation"] = "A fault of the software stopped it; it ran again unchanged."
+    raw["protocol"]["deviations"].append(
+        {**first, "deviation_id": "D2", "kind": "adjustment", "planned": "not in the plan",
+         "ran": WITHDRAWN, "check": None, "severity": "minor",
+         "description": "Three added analyses were withdrawn after they ran, and none of their "
+                        "results is reported.",
+         "remediation": "Probes of the interface."}
+    )  # fmt: skip
+    pkg = ExperimentResultPackage.model_validate(raw)
+    evidence = build_evidence(pkg)
+    profile = PROFILES[WritingSettings().journal_profile]
+    methods = " ".join(
+        p.text for p in code_sections(evidence, SOURCES, headings(profile))["methods"].paragraphs
+    )
+    assert "deviation D1" in methods and "A fault of the software" not in methods
+    assert "D2" not in methods and "Probes of the interface" not in methods
+    assert "Supplementary Table S5 gives why each deviation arose and what was done" in methods
+    assert "deviation-D2" not in {o.obligation_id for o in evidence.obligations}
+    assert "LIM-D2" not in {s.statement_id for s in seed(evidence, [])}
+    table = "\n".join(supplement.s5(pkg))
+    assert "| Deviation | What |" in table and "Why, and what was done" in table
+    assert "| D2 | Three added analyses were withdrawn" in table
+    assert "Probes of the interface." in table
+    # A departure its description tells whole adds no "planned; ran" of the bridge's own words.
+    told = {**first, "planned": AS_LOCKED, "ran": AS_DESCRIBED, "check": None}
+    for deviation, noted in ((told, False), ({**told, "ran": "without the cap"}, True)):
+        raw["protocol"]["deviations"] = [deviation]
+        kept = build_evidence(ExperimentResultPackage.model_validate(raw))
+        methods = code_sections(kept, SOURCES, headings(profile))["methods"]
+        assert ("(planned: " in " ".join(p.text for p in methods.paragraphs)) is noted
+
+
+def test_a_secondary_analysis_is_weighed_in_words_and_is_no_spread_over_groups():
+    """COIL run 7: two secondary analyses and three descriptions of the development rows were
+    taken for spreads "to be said by their extremes", and the Discussion gave two paragraphs to
+    fourteen values the Results had printed."""
+    from logos_writing.argument import Statement
+    from logos_writing.free import SECONDARY, checked_of, section_printable, spreads_over_groups
+    from logos_writing.journal import GENERIC
+    from logos_writing.paper import Frame, typed_numbers
+
+    pkg = EVIDENCE.pkg
+    (one, *_) = [d for d in pkg.results.descriptives if d.analysis_id == "A5"]
+    (planned, *_) = [a for a in pkg.protocol.specification.analyses if a.analysis_id == "A4"]
+    p2 = planned.model_copy(update={"analysis_id": "P2", "secondary": True})
+    held = [
+        one.model_copy(update={"descriptive_id": f"P2-{n}", "analysis_id": "P2", "metric_id": m})
+        for n, m in ((1, None), (2, "recall_at_20"))
+    ]
+    spec = pkg.protocol.specification
+    spec = spec.model_copy(update={"analyses": [*spec.analyses, p2]})
+    pkg = pkg.model_copy(
+        update={
+            "protocol": pkg.protocol.model_copy(update={"specification": spec}),
+            "results": pkg.results.model_copy(
+                update={"descriptives": [*pkg.results.descriptives, *held]}
+            ),
+        }
+    )
+    assert "A4" in spreads_over_groups(pkg) and not {"P2", "A5"} & spreads_over_groups(pkg)
+
+    def note(sid: str, keys: list[str], kind: str = "note", **kw) -> Statement:
+        return Statement(statement_id=sid, type=kind, status="established", keys=keys, **kw)
+
+    evidence = build_evidence(pkg)
+    statements = {
+        "F1": note("F1", ["A1"], "finding", hypothesis_id="H1"),
+        "R-A1": note("R-A1", ["A1-course"]),
+        "N-P2": note("N-P2", ["P2-1", "P2-2"]),
+        "N-A4": note("N-A4", ["A4-171", "A4-8014"]),
+        "N-A5": note("N-A5", ["A5"]),
+    }
+    frame = Frame(evidence, GENERIC, [], set(), typed_numbers(evidence), statements)
+    assert checked_of(frame, ["F1"]) == {"R-A1": "A1", "N-P2": SECONDARY, "N-A4": ""}
+    allowed = section_printable("discussion", ["F1"], [], frame)
+    assert {"A1", "A1-course", "A4-171"} <= allowed and not {"P2-1", "P2-2"} & allowed

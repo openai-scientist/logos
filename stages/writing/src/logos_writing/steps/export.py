@@ -15,18 +15,27 @@ from logos_writing import lay
 from logos_writing.checkpoints import STATE
 from logos_writing.compile import compile_pdf
 from logos_writing.decisions import entries as decision_entries
+from logos_writing.decisions import latest
 from logos_writing.desk import LETTER_JSON, LETTER_MD, LETTER_SCHEMA, letter_markdown
 from logos_writing.desk import STATE as DESK
 from logos_writing.desk import open_items as desk_open_items
 from logos_writing.document import document_problems
 from logos_writing.exhibits import tables
 from logos_writing.feedback import Feedback
+from logos_writing.free import reads
 from logos_writing.gates import Signature
 from logos_writing.package import formats, letters, reporting, supplement
 from logos_writing.paper import Paper
 from logos_writing.prompts import LAY
 from logos_writing.readiness import open_issues
-from logos_writing.render import AUTHOR_BLOCK, blind_version, cited_keys, markdown, review_version
+from logos_writing.render import (
+    AUTHOR_BLOCK,
+    blind_version,
+    cited_keys,
+    markdown,
+    numbering,
+    review_version,
+)
 from logos_writing.rubrics import _metadata_missing as metadata_missing
 from logos_writing.steps.bank_writing import declarations_asked
 from logos_writing.steps.common import (
@@ -34,6 +43,7 @@ from logos_writing.steps.common import (
     DECISIONS,
     DISCLOSURE,
     FROZEN,
+    ISSUES,
     OPEN_ISSUES,
     PACKAGE_ZIP,
     PAPER,
@@ -47,6 +57,7 @@ from logos_writing.steps.common import (
     conflicts_of,
     decisions_of,
     frame_of,
+    locked_plans_of,
     package_of,
     prior_keys,
     prior_rows,
@@ -58,7 +69,7 @@ from logos_writing.steps.common import (
     zip_files,
 )
 from logos_writing.steps.draft import SECTION_ORDER, figure_titles, step_of
-from logos_writing.steps.revision import RESPONSE_LETTER, response_letter
+from logos_writing.steps.revision import RESPONSE_LETTER, inside, response_letter
 from logos_writing.steps.signoff import (
     BYLINE,
     ai_statement,
@@ -69,11 +80,13 @@ from logos_writing.steps.signoff import (
     disclosure_of,
     last_answer,
     printed_texts,
+    put_back,
     render_files,
 )
 from logos_writing.style import words
+from logos_writing.tokens import TOKEN
 from logos_writing.tree import skeleton_manifest
-from logos_writing.verify import verify_paper
+from logos_writing.verify import recorded, verify_paper
 
 DECIDING_STEPS = (
     "data_report",
@@ -105,6 +118,30 @@ def intended_use(frame) -> list[str]:
         for st in frame.statements.values()
         if st.statement_id.startswith("LIB-use") or st.statement_id.startswith("LIB-harm")
     ]
+
+
+def limits_said(frame, paper: Paper | None = None) -> list[str]:
+    """The limits the model card gives: those the paper states, in the words the researcher
+    signed. The record's own words stand in only for a paper with no Limitations, and never with
+    what the paper's writer is told of them ("warning: …; say it as a possibility": COIL run
+    1356f196): a reviewer's note to the study's team, copied whole, told the card's reader that
+    "Section 6 sets exploratory figures beside the confirmed results" (the joint paper)."""
+    section = paper.section("limitations") if paper is not None else None
+    if section is not None and section.paragraphs:
+        return [reads(frame.polish(p.text), frame) for p in section.paragraphs]
+    said = {
+        x: recorded(st, frame)
+        for st in frame.statements.values()
+        if st.type == "limitation"
+        for x in st.obligations
+    }
+    return list(
+        dict.fromkeys(
+            said.get(o.obligation_id) or o.what
+            for o in frame.evidence.obligations
+            if o.section == "limitations"
+        )
+    )
 
 
 def package_files(
@@ -156,7 +193,7 @@ def package_files(
         else:
             gaps.append("the anonymized version was not built: " + "; ".join(built.errors))
         files["title_page.md"] = (
-            f"# {paper.title}\n\n"
+            f"# {frame.polish(paper.title)}\n\n"
             + (paper.byline or AUTHOR_BLOCK.removeprefix("\\author{").removesuffix("}"))
             + "\n\n"
             + "\n".join(
@@ -170,8 +207,10 @@ def package_files(
     story = frame.story
     message = frame.statements.get(story.message) if story and story.message else None
     files["CoverLetter.md"] = letters.cover_letter(
-        paper,
-        (message.approved_text or message.text)
+        # the title as the paper prints it too: "3 Benchmarks" there, "Three Benchmarks" here
+        paper.model_copy(update={"title": frame.polish(paper.title)}),
+        # as the paper prints it: the letter said "were {{H1.verdict}}" (COIL run 1356f196)
+        reads(message.approved_text or message.text, frame)
         if message
         else TO_COMPLETE.format("the main message in two sentences"),
         frame.profile.article_type,
@@ -180,16 +219,19 @@ def package_files(
     first = memory["rounds"][0]["paper"] if memory["rounds"] else None
     reasons = {
         d["sentence_id"]: ", ".join(
-            i["issue_id"]
-            for i in r["issues"]
-            if d["sentence_id"].startswith(i.get("locator") or "~")
+            i["issue_id"] for i in r["issues"] if inside(d["sentence_id"], i.get("locator") or "~")
         )
         or f"round {r['round']}"
         for r in feedback.load(ctx, "changelog") or []
         for d in r.get("diff", [])
     }
+    # a figure or a table is named as the paper numbers it, not by its mark
+    named = numbering(paper, set(tables(frame.evidence)) | set(figure_titles(frame)))
     files["ChangesSinceLastVersion.md"] = letters.changes_since(
-        Paper.model_validate(first) if first else None, paper, reasons
+        Paper.model_validate(first) if first else None,
+        paper,
+        reasons,
+        lambda text: reads(TOKEN.sub(lambda m: named.get(m[1], m[0]), text), frame),
     ).encode()
     return gaps
 
@@ -312,7 +354,7 @@ def research_decisions_markdown(taken: list[dict]) -> str:
             lines.append("")
         for o in d["options"]:
             mark = " (taken)" if o["id"] == d["answer"] else ""
-            line = f"- {o['label']}{mark}"
+            line = f"- {o['label'].rstrip('.')}{mark}"
             if o.get("consequence"):
                 line += f". What follows: {o['consequence']}"
             if o.get("rests_on"):
@@ -420,6 +462,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     files["ResearchDecisions.md"] = research_decisions_markdown(taken).encode()
     files["verification.json"] = json.dumps(verification, indent=2).encode()
     files["VerificationSheet.json"] = json.dumps({"rows": rows}, indent=2).encode()
+    # a value is told as the paper prints it, never by its mark ("was {{A6c}} {{A6c.ci}}")
+    issues = TOKEN.sub(lambda m: reads(m[0], frame), issues)
     files["OpenIssues.md"] = issues.encode()
     # The bank's draft entries this run bore out, for its admin to review first.
     files["BankFeedback.json"] = json.dumps(bank_feedback_of(ctx), indent=2).encode()
@@ -446,16 +490,20 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         )
         files["ManuscriptSkeleton.json"] = json.dumps(manifest, indent=2).encode()
     files["VerifierReport.json"] = json.dumps(verifier, indent=2).encode()
+    # The plans as their locks left them: the paper words them, and a reader checks the words.
+    plans = locked_plans_of(ctx)
+    files.update(plans)
     files["Supplementary.md"] = supplement.supplementary(
         frame.evidence,
         prior_rows(ctx, frame),
         frame.aside,
         prior_summary(ctx, frame),
+        plans,
     ).encode()
     files["ModelCard.md"] = supplement.model_card(
         frame.evidence,
         intended_use(frame),
-        [o.what for o in frame.evidence.obligations if o.section == "limitations"],
+        limits_said(frame, paper),
     ).encode()
     files["Datasheet.md"] = supplement.datasheet(frame.evidence).encode()
     lay_gaps: list[str] = []
@@ -468,7 +516,12 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     ).encode()
     log = feedback.load(ctx, "changelog") or []
     if log:
-        files[RESPONSE_LETTER] = response_letter(log).encode()
+        files[RESPONSE_LETTER] = response_letter(
+            log,
+            latest(decision_entries(feedback, ctx)),
+            ctx.read_json("review", ISSUES)["issues"] if ctx.exists("review", ISSUES) else (),
+            put_back(ctx),
+        ).encode()
     if desk_state and desk_state.get("rounds"):
         files[LETTER_MD] = letter_markdown(desk_state["rounds"]).encode()
         files[LETTER_JSON] = json.dumps(

@@ -1,4 +1,5 @@
 import dataclasses
+import json
 
 from logos_contract.artifacts import ExperimentResultPackage
 
@@ -16,6 +17,7 @@ from logos_writing.paper import (
     typed_numbers,
 )
 from logos_writing.sources import Source
+from logos_writing.style import split_sentences
 from logos_writing.verify import (
     Claim,
     Claims,
@@ -166,6 +168,37 @@ def test_canaries_cover_the_errors_the_verifier_exists_to_catch():
     assert "caused" in texts and "every other institution" in texts
     assert "decided from the rerun made for D1" in texts and "locked after" in texts
     assert all(c.sid.startswith("canary-") and c.canary for c in planted)
+
+
+def test_a_planted_sentence_is_false_on_a_metric_where_lower_is_better():
+    """COIL planted "LR-NONE did better than LR-CW, by −0.142" on the Brier score, where lower is
+    better: the sentence was true, and the verifier that passed it was called unreliable."""
+    doc = json.loads(erp_bytes())
+    for metric in doc["protocol"]["specification"]["metrics"]:
+        metric["direction"] = "lower"
+    first = next(c for c in doc["results"]["comparisons"] if c["comparison_id"] == "A1")
+    target, control = first["label"].split(" − ")
+    assert first["estimate"] > 0
+    lower = build_evidence(ExperimentResultPackage.model_validate(doc))
+
+    def said(frame) -> str:
+        return " ".join(c.text for c in canaries(frame, "seed", 40))
+
+    # the target scored higher: better where higher is better, worse where lower is
+    assert f"{control} did better than {target}, by {{{{A1}}}}" in said(FRAME)
+    assert f"{target} did better than {control}, by {{{{A1}}}}" in said(
+        dataclasses.replace(FRAME, evidence=lower)
+    )
+
+
+def test_no_planted_sentence_is_true_of_a_plan_locked_a_second_time():
+    doc = json.loads(erp_bytes())
+    doc["protocol"]["lock"]["relocked"] = [
+        {"hypothesis_id": "H2", "at": "2026-12-23T05:47:48+00:00", "before_seal": True}
+    ]
+    again = build_evidence(ExperimentResultPackage.model_validate(doc))
+    planted = canaries(dataclasses.replace(FRAME, evidence=again), "seed", 40)
+    assert not any("locked after" in c.text for c in planted)
 
 
 def test_a_widening_word_inside_a_denial_widens_nothing():
@@ -551,6 +584,22 @@ def test_every_code_rule_runs_on_every_kind_of_mark_without_failing():
 def test_a_label_that_is_one_side_of_a_contrast_is_not_a_swap():
     text = "The gain below the median admission grade minus the gain above it was {{A2}}."
     assert swapped_labels(text, FRAME) == []
+
+
+def test_words_several_labels_share_before_their_comma_name_no_one_value():
+    import copy
+    from dataclasses import replace
+
+    frame = copy.deepcopy(FRAME)
+    share = frame.ledger["A5"]
+    frame.ledger["A5"] = replace(share, label="Share of the excess Brier score a shift removed")
+    text = "The shift removed {{A5}} of its Brier score excess."
+    frame.ledger["Z1"] = replace(share, label="Brier score, weighted model")
+    # One value goes by these words: printing another beside them is a swap.
+    assert swapped_labels(text, frame)
+    # Two values do (I16): the words name the measure.
+    frame.ledger["Z2"] = replace(share, label="Brier score, unweighted model")
+    assert swapped_labels(text, frame) == []
 
 
 def test_a_sentence_that_names_the_treatments_a_comparison_sets_side_by_side_is_not_a_swap():
@@ -1586,6 +1635,60 @@ def test_a_claim_said_again_word_for_word_in_a_later_section_is_a_hard_fault():
     # whether or not the claim prints a value.
     assert claim_repeat_problems(section("conclusion", "summary", said), before, frame) == []
 
+    # Written at the same time as the Discussion, the section is held to it afterwards: the
+    # paragraph that says the claim again is said anew, told what repeats (COIL's Introduction
+    # and Limitations kept the fault, which was only scored).
+    from logos_writing.steps.draft import held_to_paper
+
+    asked = []
+
+    def revise(placed, para, named, held):
+        asked.append((para.paragraph_id, named, held(para)))
+        return bounded.paragraphs[0], []
+
+    paper = Paper(title="", abstract="", keywords=[], sections=[again])
+    paragraphs, left = held_to_paper(
+        paper,
+        "limitations",
+        again.paragraphs,
+        [],
+        lambda now: claim_repeat_problems(
+            again.model_copy(update={"paragraphs": list(now)}), before, frame
+        ),
+        revise,
+    )
+    assert [(pid, held) for pid, _, held in asked] == [("limitations-1", None)]
+    assert "says C1 again nearly word for word" in asked[0][1][0]
+    assert paragraphs == bounded.paragraphs and left == []
+
+
+def test_a_section_written_beside_the_discussion_is_told_the_main_point_s_own_words():
+    from logos_writing.free import main_point_elsewhere, said_again_problems
+
+    words = (
+        "Adding first-semester results improved the ranking of students at risk over "
+        "enrolment-only gradient boosting on these splits."
+    )
+    once = {"main_point": "C1", "main_point_words": words}
+
+    def paper(text: str) -> Paper:
+        said = [
+            DraftParagraph(paragraph_id="discussion-1", sentences=[Sentence(text=t)])
+            for t in [text]
+            if t
+        ]
+        discussion = WrittenSection(section_id="discussion", heading="Discussion", paragraphs=said)
+        return Paper(title="", abstract="", keywords=[], sections=[discussion])
+
+    elsewhere = main_point_elsewhere("introduction", paper(""), FRAME, once)
+    assert elsewhere == [("main_point_words", words, False)]
+    found = said_again_problems("introduction", [("introduction-3.s4", words)], elsewhere)
+    assert found and "main_point_words" in found[0]
+    # once the Discussion is written it is read itself, and it may say its own point
+    assert main_point_elsewhere("introduction", paper("It rose."), FRAME, once) == []
+    assert main_point_elsewhere("discussion", paper(""), FRAME, once) == []
+    assert main_point_elsewhere("related_work", paper(""), FRAME, {"main_point": "C1"}) == []
+
 
 def test_code_reads_which_side_of_zero_each_printed_value_lies():
     told = premises("It was {{A1}} ({{A1.ci}}) and {{A2}} ({{A2.ci}}).", [], FRAME)
@@ -2066,6 +2169,11 @@ def test_the_paper_s_own_supplementary_tables_are_a_premise_of_a_sentence_that_p
 
     shared = record(Paper(title="", abstract="", keywords=[], sections=[]), FRAME)
     assert "Supplementary Table S2 gives the results by group" in shared["R:supplementary"]
+    # The table of prior studies too (COIL run fef1934e: its pointer was refused and dropped).
+    table = {"name": "Supplementary Table S8", "holds": "Prior studies at a glance"}
+    with_prior = dataclasses.replace(FRAME, prior_tables=[table])
+    shared = record(Paper(title="", abstract="", keywords=[], sections=[]), with_prior)
+    assert "Supplementary Table S8 (prior studies at a glance)" in shared["R:supplementary"]
 
 
 def test_a_sentence_is_judged_as_the_kind_of_sentence_it_is():
@@ -2097,3 +2205,250 @@ def test_a_sentence_is_judged_as_the_kind_of_sentence_it_is():
     # Both passes are told how each kind follows.
     for prompt in (PASS_A, PASS_B):
         assert 'A sentence given with a "kind"' in prompt and "- a limitation says" in prompt
+
+
+def test_a_failed_opening_of_the_abstract_stays_when_dropping_it_opens_on_a_measure():
+    """I16: the abstract's two sentences of context failed and were dropped, as the rest stated
+    every verdict and stayed long enough, and the abstract opened "We tested whether weighting
+    worsened the Brier score"."""
+    filler = " ".join(["The cohort and the models are described in full in the Methods."] * 14)
+    sentences = [
+        "Schools need to know early which students will leave.",
+        "Recall at 20% flagged was compared between the models on held-out students.",
+        "The hypothesis H1 was {{H1.verdict}}, H2 was {{H2.verdict}} and H4 was {{H4.verdict}}.",
+        filler,
+    ]
+    paper = Paper(title="T", abstract=" ".join(sentences), keywords=["k"], sections=[])
+    items = [Item("title", "T", [], "front")]
+    items += [
+        Item(f"abstract.s{n}", t, [], "front")
+        for n, t in enumerate(split_sentences(paper.abstract), start=1)
+    ]
+    for i in items:
+        i.check = "entailed"
+    items[1].check = "failed"
+    report = Report()
+    out = _apply(paper, items, FRAME, report)
+    assert out.abstract.startswith("Schools need to know early")
+    assert report.checks["abstract.s1"]["check"] == "failed"
+    # with an opening that stands without it, the failed sentence goes
+    items[2].text = "Schools need a ranking of the students they can act on first."
+    out = _apply(paper, items, FRAME, Report())
+    assert out.abstract.startswith("Schools need a ranking")
+
+
+def test_a_sentence_the_last_check_let_stand_is_not_asked_again(monkeypatch):
+    """I16: an abstract's opening sentence passed at the first sign-off, was refused at the second
+    in the same words against the same record, and the abstract lost it."""
+    from types import SimpleNamespace
+
+    from logos_writing import verify
+
+    asked: list[str] = []
+
+    def batch(ctx, ask, items, shared, name, role, **k):
+        asked.extend(i.text for i in items)
+        return {i.sid: Followed(sentence_id=i.sid, follows=True) for i in items}, {}
+
+    def judged(item, a, b, shared, frame):
+        item.check, item.spans = "entailed", ["S:C1"]
+
+    monkeypatch.setattr(verify, "_ask_batch", batch)
+    monkeypatch.setattr(verify, "judge", judged)
+    ctx = SimpleNamespace(
+        run_id="run-1",
+        settings=SimpleNamespace(verify_model_role="review", verify_canaries=0),
+        checkpoint=lambda: None,
+    )
+    monkeypatch.setattr(verify, "side_by_side", lambda ctx, jobs: [j() for j in jobs])
+
+    def paper(second):
+        return Paper(title="", abstract=f"The ranking rose. {second}", keywords=[], sections=[])
+
+    def check(p, earlier=None, frame=FRAME):
+        asked.clear()
+        _, report = verify.verify_paper(ctx, frame, p, None, rewrite=False, earlier=earlier)
+        return report
+
+    first = check(paper("It held."))
+    assert sorted(asked) == ["It held.", "The ranking rose."]
+    again = check(paper("It may hold."), first.as_json())
+    assert asked == ["It may hold."]
+    assert again.checks["abstract.s1"]["check"] == "entailed"
+    assert again.checks["abstract.s1"]["spans"] == ["S:C1"]
+    # A claim worded anew is another record: every sentence is read against it.
+    c1 = FRAME.statements["C1"].model_copy(update={"approved_text": "It may help."})
+    other = dataclasses.replace(FRAME, statements={**FRAME.statements, "C1": c1})
+    check(paper("It held."), first.as_json(), other)
+    assert sorted(asked) == ["It held.", "The ranking rose."]
+
+
+def test_a_writing_mended_from_another_is_asked_only_of_what_changed(monkeypatch):
+    """COIL run 600e28b6: each fix of the Results had every sentence read again, and the title and
+    abstract kept were read again in the words they were scored in, which lost one of them."""
+    from types import SimpleNamespace
+
+    from logos_writing import verify
+    from logos_writing.steps import draft
+
+    asked: list[str] = []
+
+    def batch(ctx, ask, items, shared, name, role, **k):
+        asked.extend(i.text for i in items)
+        return {i.sid: Followed(sentence_id=i.sid, follows=True) for i in items}, {}
+
+    def judged(item, a, b, shared, frame):
+        ok = "wrong" not in item.text
+        item.check, item.spans = ("entailed", ["S:C1"]) if ok else ("failed", [])
+
+    monkeypatch.setattr(verify, "_ask_batch", batch)
+    monkeypatch.setattr(verify, "judge", judged)
+    monkeypatch.setattr(verify, "side_by_side", lambda ctx, jobs: [j() for j in jobs])
+    monkeypatch.setattr(draft, "record_sections", lambda *a: {})
+    monkeypatch.setattr(draft, "case_of", lambda ctx: None)
+    monkeypatch.setattr(draft, "brief", lambda evidence, case: {"case": None})
+    ctx = SimpleNamespace(
+        run_id="run-1",
+        settings=SimpleNamespace(verify_model_role="review", verify_canaries=0),
+        checkpoint=lambda: None,
+    )
+
+    def read(second, earlier=None):
+        asked.clear()
+        text = f"The ranking rose. {second}"
+        paper = Paper(title="", abstract=text, keywords=[], sections=[])
+        return draft.verified(ctx, FRAME, paper, earlier)
+
+    n, failed, report = read("It is wrong.")
+    assert n == 1 and failed[0].startswith("abstract.s2: ")
+    # The mended writing: only the sentence that changed is asked of.
+    n, failed, again = read("It held.", report)
+    assert (n, failed, asked) == (0, [], ["It held."])
+    # The one kept is read once more on the way out: nothing of it is asked again.
+    assert read("It held.", again)[0] == 0 and asked == []
+
+
+def _noted(frame_: Frame = FRAME, **notes: Statement) -> Frame:
+    return dataclasses.replace(frame_, statements={**frame_.statements, **notes})
+
+
+def _note(sid: str, analysis: str, **kw) -> Statement:
+    return Statement(
+        statement_id=sid,
+        type=kw.pop("type", "note"),
+        status="established",
+        analysis_ids=[analysis],
+        **kw,
+    )
+
+
+def test_the_judge_reads_a_sentence_as_it_prints():
+    """COIL run 52a0fa62: 55 sentences that follow were refused as "not assessable: its interval
+    was {{A8.ci}}"."""
+    from logos_writing.verify import as_read
+
+    said = as_read("The gain was {{A1}} ({{A1.ci}}) [@kemper2020] ({{tab:main}}).", FRAME)
+    assert "{{" not in said and "+0.111" in said
+    assert "[@kemper2020]" in said and "(tab:main)" in said
+
+
+def test_a_statement_with_no_text_of_its_own_rests_on_the_records_words():
+    """COIL run 52a0fa62: 15 of 24 limitations gave the judge an empty premise."""
+    from logos_writing.verify import recorded
+
+    (deviation,) = [d for d in EVIDENCE.pkg.protocol.deviations if d.deviation_id == "D1"]
+    st = _note("LIM-D1", "A1", type="limitation", obligations=["deviation-D1"])
+    said = recorded(st, FRAME)
+    assert deviation.description.rstrip(".") in said
+    assert said in premises("x", ["LIM-D1"], _noted(**{"LIM-D1": st}))["S:LIM-D1"]
+
+
+def test_a_note_says_what_its_analysis_estimates_with_all_its_values_and_its_margin():
+    """COIL run 52a0fa62: "… across development folds" was refused four times for the folds, the
+    margin in three rounds for its size, and the last three values of P1 were missing."""
+    from logos_writing.verify import RESULT, run_facts
+
+    frame = _noted(
+        **{
+            "N-A4": _note("N-A4", "A4", keys=["A4-171"]),
+            "N-A1": _note("N-A1", "A1", keys=["A1"]),
+            "R-A1": _note("R-A1", "A1", keys=["A1-course"]),
+        }
+    )
+    estimand = {a.analysis_id: a.estimand.rstrip(".") for a in EVIDENCE.pkg.analyses()}
+    told = premises("x", ["N-A4", "N-A1", "R-A1"], frame)
+    assert f"What A4 estimates: {estimand['A4']}." in told["S:N-A4"]
+    assert "Course 9991" in told["S:N-A4"]  # a value the plan did not keep
+    assert (
+        "The locked margin of A1, the smallest difference that counts, is 0.05." in (told["S:N-A1"])
+    )
+    # the note of the rechecks is of what they were read as, not of the analysis itself
+    assert "What A1 estimates" not in told["S:R-A1"]
+    shared = run_facts(frame)
+    assert f"What A4 estimates: {estimand['A4']}." in shared[f"{RESULT}N-A4"]
+    assert "Course 9991" in shared[f"{RESULT}N-A4"]
+    # what is left to the supplementary material is no premise of the paper's sentences
+    frame.aside = ["N-A4"]
+    assert f"{RESULT}N-A4" not in run_facts(frame)
+
+
+def test_a_values_premise_prints_it_as_the_sentence_does():
+    from logos_writing.tokens import printed
+
+    told = premises("The gain was {{A1}} ({{A1.ci}}).", [], FRAME)
+    assert f": {printed(FRAME.ledger, 'A1')} (" in told["M:A1"]
+    assert printed(FRAME.ledger, "A1.ci") in told["M:A1.ci"]
+
+
+def test_a_rewritten_title_is_not_held_to_the_statements_the_whole_paper_rests_on():
+    """COIL run 52a0fa62: a title was asked to say "We assume that …" and went back seven times."""
+    frame = _noted(**{"W1": Statement(statement_id="W1", type="warrant", status="approved")})
+    frame.assumed = {"W1"}
+    title = "First-Semester Results and Dropout"
+    listed = [Sentence(text=title, statements=["C1", "W1"])]
+    assert any("We assume that" in p for p in frame.sentence_problems("title", listed[0]))
+    item = Item("title", "First-Semester Results and Dropout Ranking", ["C1", "W1"], "front")
+    assert fix_problems(item, title, frame) == []
+
+
+def test_a_sentence_refused_and_not_mended_stands_refused_at_the_check_right_after(monkeypatch):
+    """COIL run 52a0fa62: one paragraph put back at the sign-off had the paper's four open
+    sentences judged and rewritten again, two and a half minutes."""
+    from types import SimpleNamespace
+
+    from logos_writing import verify
+
+    asked: list[str] = []
+
+    def batch(ctx, ask, items, shared, name, role, **k):
+        asked.extend(i.text for i in items)
+        return {i.sid: Followed(sentence_id=i.sid, follows=True) for i in items}, {}
+
+    def judged(item, a, b, shared, frame):
+        ok = "wrong" not in item.text
+        item.check, item.why = ("entailed", []) if ok else ("failed", ["it says too much"])
+
+    monkeypatch.setattr(verify, "_ask_batch", batch)
+    monkeypatch.setattr(verify, "judge", judged)
+    monkeypatch.setattr(verify, "side_by_side", lambda ctx, jobs: [j() for j in jobs])
+    ctx = SimpleNamespace(
+        run_id="run-1",
+        settings=SimpleNamespace(verify_model_role="review", verify_canaries=0),
+        checkpoint=lambda: None,
+    )
+
+    def check(second, earlier=None, **kw):
+        asked.clear()
+        paper = Paper(title="", abstract=f"It is wrong. {second}", keywords=[], sections=[])
+        return verify.verify_paper(ctx, FRAME, paper, None, rewrite=False, earlier=earlier, **kw)[1]
+
+    first = check("It held.")
+    first.canaries, first.canaries_passed = 2, ["c1", "c2"]
+    again = check("It may hold.", first.as_json(), just_checked=True)
+    assert asked == ["It may hold."]
+    assert again.checks["abstract.s1"]["check"] == "failed"
+    assert again.checks["abstract.s1"]["why"] == ["it says too much"]
+    assert again.canaries == 2 and again.canaries_passed == ["c1", "c2"]
+    # A check made later, on its own, reads what was refused again.
+    check("It may hold.", first.as_json())
+    assert set(asked) == {"It is wrong.", "It may hold."}

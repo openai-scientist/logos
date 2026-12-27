@@ -4,8 +4,10 @@ rewritten alone by a later step, and read with the paper as a whole before it is
 
 import json
 import re
+from collections import Counter
 from types import SimpleNamespace
 
+import pytest
 from logos_contract.artifacts import ExperimentResultPackage
 
 from logos_writing import free, verify
@@ -154,6 +156,26 @@ def test_a_section_written_free_keeps_what_a_plan_keeps():
     assert not any("label" in f for f in free_shape_problems(_paper(given), "discussion", frame))
 
 
+def test_an_answer_the_researcher_worded_is_said_with_its_values():
+    frame = _frame()
+    mine = Statement(
+        statement_id="ACK-F1.size",
+        type="acknowledgment",
+        status="approved",
+        text="A reader may object: Small. The paper's answer: It was {{A1}} ({{A1.ci}}).",
+        keys=["A1", "A1.ci"],
+        approved_by="researcher",
+    )
+    frame.statements[mine.statement_id] = mine
+    said = ["ACK-F1.size"]
+    (found,) = free.answer_value_problems(["The pattern stood.", "It was {{A1}}."], said, frame)
+    assert "{{A1.ci}}" in found and "{{A1}}" not in found
+    assert not free.answer_value_problems(["It was {{A1}} (95% interval {{A1.ci}})."], said, frame)
+    # an answer of the debate's own words is the writer's to say
+    frame.statements[mine.statement_id] = mine.model_copy(update={"approved_by": None})
+    assert not free.answer_value_problems(["The pattern stood."], said, frame)
+
+
 def test_a_study_named_is_cited_and_a_statement_resting_on_a_study_cites_it():
     frame = _frame()
     named = [_para(1, ("Kemper and others studied exam data.", []), ("More.", []))]
@@ -164,6 +186,39 @@ def test_a_study_named_is_cited_and_a_statement_resting_on_a_study_cites_it():
     assert any("no sentence that says BG1 cites" in f for f in free_cite_problems(uncited, frame))
     cited = [_para(1, ("Exam data predict dropout [@kemper2020].", ["BG1"]), ("More.", []))]
     assert free_cite_problems(cited, frame) == []
+
+
+def test_a_study_named_as_the_list_names_it_is_not_refused_since_it_prints_once():
+    """COIL run 8e6e2995: "Ahn … [@key]" sent a Related work back, though the paper prints the
+    year after the name and no bracket."""
+    frame = _frame()
+    twice = "prints the name twice"
+
+    def refused(text: str) -> bool:
+        return any(twice in p for p in free.sentence_truth("s1", text, ["BG1"], frame))
+
+    assert not refused("Kemper and Vorhoff [@kemper2020] predicted dropout from exam data.")
+    assert free.reads("Kemper and Vorhoff [@kemper2020] predicted dropout.", frame) == (
+        "Kemper and Vorhoff (2020) predicted dropout."
+    )
+    # "et al." of two authors is no name the list gives: the bracket would print both after it
+    assert refused("Kemper et al. [@kemper2020] predicted dropout from exam data.")
+
+
+def test_a_warrant_listed_by_the_claim_s_own_sentence_is_named_and_given_its_own():
+    """COIL run 8e6e2995: "a warrant no source states …", said of a paragraph, went back seven
+    times while the sentence that states the claim listed the warrant."""
+    from logos_writing.paper import argued_problems
+
+    frame = SimpleNamespace(
+        ack_levels={}, assumed={"W-C1"}, statements={}, sex_term="", evidence=None
+    )
+    [told] = argued_problems(Sentence(text="Weights hurt.", statements=["C1", "W-C1"]), frame)
+    assert told.startswith("W-C1 is a warrant no source states")
+    assert "does not list it" in told
+    said = Sentence(text="We assume that both rows are alike.", statements=["W-C1"])
+    assert argued_problems(said, frame) == []
+    assert argued_problems(Sentence(text="Weights hurt.", statements=["C1"]), frame) == []
 
 
 def test_the_plan_s_paragraph_rules_are_not_held_against_a_section_written_free(monkeypatch):
@@ -280,6 +335,61 @@ def test_two_looks_refuse_only_what_both_refuse(monkeypatch):
     assert looks["n"] == 2
 
 
+def test_each_part_takes_its_second_look_at_once_and_none_for_what_code_refuses(monkeypatch):
+    asked = []
+
+    def batch(ctx, ask, items, shared, name, role, **k):
+        asked.append((name, [i.text for i in items]))
+        return {}, {}
+
+    def judged(item, follows, claims, shared, frame):
+        item.ruled = ["a rule of code"] if item.text.startswith("Ruled") else []
+        ok = item.text.startswith("True") or (
+            item.text.startswith("Later") and "-2-" in asked[-1][0]
+        )
+        item.check, item.why = ("entailed", []) if ok else ("failed", item.ruled or ["no"])
+
+    monkeypatch.setattr(verify, "_ask_batch", batch)
+    monkeypatch.setattr(verify, "judge", judged)
+    judge = free.Judge.__new__(free.Judge)
+    judge.ctx = SimpleNamespace(
+        checkpoint=lambda: None,
+        settings=SimpleNamespace(verify_batch=2, verify_model_role="review", parallel_calls=1),
+    )
+    judge.frame, judge.record, judge.shared = _frame(), [], {}
+    judge.seen, judge.calls, judge.asked = {}, 0, 0
+    section = WrittenSection(
+        section_id="discussion",
+        heading="d",
+        paragraphs=[
+            _para(1, ("True words.", []), ("Later passed.", [])),
+            _para(2, ("Ruled out by code.", []), ("Never passed at all.", [])),
+        ],
+    )
+    judge.section(section)
+    assert {t: r["check"] for t, r in judge.seen.items()} == {
+        "True words.": "entailed",
+        "Later passed.": "entailed",
+        "Ruled out by code.": "refused",
+        "Never passed at all.": "refused",
+    }
+    seconds = [texts for name, texts in asked if "-2-" in name]
+    # What code's own rules refuse gets no second look: they would refuse it again.
+    assert sorted(t for texts in seconds for t in texts) == [
+        "Later passed.",
+        "Never passed at all.",
+    ]
+    assert judge.seen["Ruled out by code."] == {
+        "check": "refused",
+        "why": ["a rule of code"],
+        "looks": 1,
+        "first": "failed",
+    }
+    # A part goes on to its own second look before the next part is read, not after all of them.
+    names = [name for name, _ in asked]
+    assert names.index("free-judge-1-2-1") < names.index("free-judge-1-1-2")
+
+
 def test_a_later_step_never_rewrites_a_paragraph_written_free_from_a_contract(monkeypatch):
     from logos_writing.steps import readback
 
@@ -381,6 +491,39 @@ def test_the_document_read_whole_holds_one_part_against_another():
     )
 
 
+def test_the_last_check_of_the_document_raises_no_false_alarm():
+    """COIL's paper came to its sign-off with 24 repeated analyses said to be undescribed, which
+    the Methods described as a group, and with its one tall table said to be out of place."""
+    from logos_writing.document import whole
+    from logos_writing.render import AFTER_TALL, TALL_FLOAT, supplement_latex
+
+    frame = _frame()
+    asked = "an analysis the results report that the Methods do not describe"
+    md = (
+        "# T\n\n## Methods\n\nThe analysis of the difference (A3) used a bootstrap. As checks, we "
+        "repeated A3 in 2 ways: with new seeds (R1) and without one column (R2).\n\n"
+        "## Results\n\n| Id | Comparison |\n|---|---|\n| A3 | B |\n| A3-R1 | B |\n| A3-R2 | B |\n"
+        "| A3-R3 | B |\n| A6-R1 | B |\n\n## References\n"
+    )
+    # A way or an analysis the Methods do not name is still found.
+    assert cross_checks(frame, md, "", "")[asked] == ["A3-R3", "A6-R1"]
+    moved = "a table or figure that may move away from its paragraph"
+    tex = f"{TALL_FLOAT}\nx\n{AFTER_TALL}\ny\n\\begin{{figure}}[t]"
+    assert whole(frame, md, "", tex)[moved] == ["\\begin{figure}[t]"]
+    # Every heading asks its room right before it; one with none is named, however many lines
+    # that lead a table in ask theirs.
+    set_ = supplement_latex(
+        "## Supplementary Table S1: Runs\n\n| a |\n|---|\n| 1 |\n\nThe second group:\n\n"
+        "| b |\n|---|\n| 2 |\n"
+    )
+    apart = "a heading that may stand apart from its table"
+    assert cross_checks(frame, md, "", set_)[apart] == []
+    bare = set_ + "\n\\subsection*{Supplementary Table S2: Other}"
+    assert cross_checks(frame, md, "", bare)[apart] == [
+        "\\subsection*{Supplementary Table S2: Other}"
+    ]
+
+
 async def test_a_run_written_free_is_published_with_every_section_s_free_way_scored(tmp_path):
     from .support.author import Script
     from .test_engine import _create, _published, _start
@@ -425,38 +568,61 @@ def test_a_reading_said_as_found_in_a_free_paragraph_is_left_to_the_reader_who_j
     assert free_read([fault, other], planned) == [fault, other]
 
 
-def test_a_section_that_compares_with_prior_studies_names_the_table_that_sets_them_side_by_side():
-    from logos_writing.free import comparison_table_problems
+def test_the_whole_paper_check_leaves_a_judged_free_sentence_to_its_reader(monkeypatch):
+    from logos_writing.paper import READ_AS_FOUND, paper_problems
 
-    frame = SimpleNamespace(
-        statements={
-            "CMP1": SimpleNamespace(type="comparison"),
-            "F1": SimpleNamespace(type="finding"),
-        }
+    frame = _frame()
+    monkeypatch.setattr(
+        Frame, "sentence_problems", lambda self, sid, s: [f"{sid}: it {READ_AS_FOUND} F-late"]
     )
+    free_one = _paper(_para(1, ("Some units left early.", []), ("A second sentence.", [])))
+    planned = free_one.model_copy(deep=True)
+    planned.sections[0].paragraphs[0].paragraph_id = "discussion-1"
+    assert not any(READ_AS_FOUND in p for p in paper_problems(free_one, frame))
+    assert any(READ_AS_FOUND in p for p in paper_problems(planned, frame))
+
+
+def test_a_discussion_that_compares_with_prior_studies_names_the_table_that_sets_them_beside():
+    from logos_writing.gates import prior_table_problems
+
+    def paper(text: str) -> Paper:
+        para = DraftParagraph(paragraph_id="discussion-101", sentences=[Sentence(text=text)])
+        sec = WrittenSection(section_id="discussion", heading="Discussion", paragraphs=[para])
+        return Paper(title="T", abstract="", keywords=[], sections=[sec])
+
+    def frame(kind: str, tables: list) -> SimpleNamespace:
+        held = {"X": SimpleNamespace(type=kind, status="established")}
+        return SimpleNamespace(statements=held, prior_tables=tables)
+
     tables = [
-        {"name": "Supplementary Table S7", "holds": "Limitations weighed as changing no claim"},
         {"name": "Supplementary Table S8", "holds": "Prior studies at a glance"},
+        {"name": "Supplementary Table S9", "holds": "Prior studies compared with this study"},
     ]
-    found = comparison_table_problems("Earlier studies also gained.", ["CMP1"], frame, tables)
-    assert found and "Supplementary Table S8" in found[0]
-    named = "Earlier studies also gained (Supplementary Table S8)."
-    assert comparison_table_problems(named, ["CMP1"], frame, tables) == []
-    assert comparison_table_problems("A finding.", ["F1"], frame, tables) == []
-    assert comparison_table_problems("Earlier studies.", ["CMP1"], frame, tables[:1]) == []
+    bare = paper("Earlier studies also gained.")
+    found = prior_table_problems(bare, frame("comparison", tables))
+    assert len(found) == 1 and found[0].startswith("discussion: ")
+    assert "Supplementary Table S8 (prior studies at a glance)" in found[0]
+    named = paper("Earlier studies also gained (Supplementary Table S8).")
+    assert prior_table_problems(named, frame("comparison", tables)) == []
+    assert prior_table_problems(bare, frame("finding", tables)) == []
+    assert prior_table_problems(bare, frame("comparison", [])) == []
 
 
-def test_a_section_written_ahead_is_taken_once_and_only_with_the_notes_it_was_written_with():
+def test_a_section_written_ahead_is_taken_once_with_the_notes_and_wording_it_was_written_with():
     from logos_writing.steps.draft import ahead_taken
 
-    stored = {"limitations": {"notes": "", "section": {}, "left": [], "report": {}}}
+    said = {"C1": "supports"}
+    entry = {"notes": [], "strength": said, "section": {}, "left": [], "report": {}}
+    stored = {"limitations": entry}
     used: dict = {}
-    assert ahead_taken(stored, "limitations", "", used) is stored["limitations"]
+    assert ahead_taken(stored, "limitations", [], said, used) is entry
     # Asked to write it again, the step writes it anew: the copy written ahead is spent.
-    assert ahead_taken(stored, "limitations", "", used) is None
-    # A note given since it was written ahead, or a section not written ahead, takes nothing.
-    assert ahead_taken(stored, "limitations", "say the course split", {}) is None
-    assert ahead_taken(stored, "conclusion", "", {}) is None
+    assert ahead_taken(stored, "limitations", [], said, used) is None
+    # A note given since it was written ahead, another wording of a claim, or a section not
+    # written ahead, takes nothing.
+    assert ahead_taken(stored, "limitations", ["say the course split"], said, {}) is None
+    assert ahead_taken(stored, "limitations", [], {"C1": "suggests"}, {}) is None
+    assert ahead_taken(stored, "conclusion", [], said, {}) is None
 
 
 def test_a_section_written_ahead_is_held_to_the_paper_as_it_now_stands():
@@ -690,6 +856,110 @@ def test_a_revision_that_loses_a_qualifier_or_adds_a_claim_is_undone_at_sign_off
     # what the read-back finds there is not the revision's.
     assert list(lost) == ["discussion-101"] and "without its qualifier" in lost["discussion-101"][0]
 
+    # A sentence the paragraph said before is not what the revision brought (I16): going back
+    # would keep it and lose what the revision mended beside it.
+    def two(first, second):
+        p = paper(first).sections[0].paragraphs[0]
+        p = p.model_copy(update={"sentences": [*p.sentences, Sentence(text=second)]})
+        s = paper(first).sections[0].model_copy(update={"paragraphs": [p]})
+        return paper(first).model_copy(update={"sections": [s]})
+
+    sid = "discussion-101.s1"
+    caveat = {"missing_caveat": [{"sentence_id": sid, "match": "C1"}]}
+    new = {"new": [{"sentence_id": sid, "claim": "Fairness is not assessed."}]}
+    use = "We restrict its use here to a comparison of methods."
+    before = two(use, "The separate fitted model held.")
+    kept = two(use, "The separately fitted model held.")
+    assert lost_in_revision(caveat, kept, before) == lost_in_revision(new, kept, before) == {}
+    near = two(use.replace(" here", ""), "The separately fitted model held.")
+    assert lost_in_revision(new, near, before) == {}
+    assert list(lost_in_revision(caveat, near, before)) == ["discussion-101"]
+    other = two("Fairness holds in every group.", "The separately fitted model held.")
+    assert list(lost_in_revision(new, other, before)) == ["discussion-101"]
+
+
+def test_a_qualifier_that_stands_beside_or_never_stood_is_not_lost_by_the_revision():
+    """Joint paper of 25 December 2026: Results 1 went back though its next sentence gave the
+    assumption, and Conclusion 1 went back for one its earlier words had never given. What the
+    researcher had asked for went with them, and one false sentence came back."""
+    from logos_writing.paper import DraftParagraph, Paper, Sentence, WrittenSection
+    from logos_writing.steps.signoff import lost_in_revision
+
+    def paper(*texts):
+        p = DraftParagraph(paragraph_id="results-1", sentences=[Sentence(text=t) for t in texts])
+        s = WrittenSection(section_id="results", heading="Results", paragraphs=[p])
+        return Paper(title="", abstract="", keywords=[], sections=[s])
+
+    held = "assuming that drawings by the same writer are independent"
+    first, second = "results-1.s1", "results-1.s2"
+    missing = {"missing_caveat": [{"sentence_id": first, "match": "F2"}]}
+    before = paper(f"The score was lower, {held}.", "It was supported.")
+    after = paper("The score was lower on all rows.", f"It was supported, {held}.")
+    beside = {
+        **missing,
+        "matched": [{"sentence_id": second, "match": "F2", "caveat_present": True}],
+    }
+    assert lost_in_revision(beside, after, before, {"F2": held}) == {}
+    # another claim's qualifier there is not this one's
+    other = {**missing, "matched": [{"sentence_id": second, "match": "F3", "caveat_present": True}]}
+    assert list(lost_in_revision(other, after, before, {"F2": held})) == ["results-1"]
+    # the words before the revision never held it: nothing was lost
+    bare = paper("The score was lower.", "It was supported.")
+    assert lost_in_revision(missing, after, bare, {"F2": held}) == {}
+    # they held it, and it is gone from the paragraph: undone, as before
+    gone = paper("The score was lower on all rows.", "It was supported.")
+    assert list(lost_in_revision(missing, gone, before, {"F2": held})) == ["results-1"]
+
+
+def test_a_claim_the_paragraph_made_inside_a_longer_sentence_is_not_new():
+    """Joint paper of 25 December 2026: Results 4 went back for the count of matched images,
+    which its earlier words gave at the end of a longer sentence."""
+    from logos_writing.paper import DraftParagraph, Paper, Sentence, WrittenSection
+    from logos_writing.steps.signoff import lost_in_revision
+
+    def paper(*texts):
+        p = DraftParagraph(paragraph_id="results-4", sentences=[Sentence(text=t) for t in texts])
+        s = WrittenSection(section_id="results", heading="Results", paragraphs=[p])
+        return Paper(title="", abstract="", keywords=[], sections=[s])
+
+    before = paper(
+        "The fold results may understate the error on new images because some scoring rows "
+        "copied a training row; 577 sealed images matched a development image on every "
+        "measurement and 5,423 did not."
+    )
+    after = paper(
+        "In the sealed part, 577 images matched a development image on every measurement, "
+        "whereas for the other 5,423 none did; the exact copies were left in the folds."
+    )
+    count = "577 sealed images matched a development image on every measurement and 5,423 did not."
+    said = {"new": [{"sentence_id": "results-4.s1", "claim": count}]}
+    assert lost_in_revision(said, after, before) == {}
+    gained = {"new": [{"sentence_id": "results-4.s1", "claim": "SMOTE harms every benchmark."}]}
+    assert list(lost_in_revision(gained, after, before)) == ["results-4"]
+
+
+def test_the_response_letter_claims_no_change_the_final_check_undid():
+    from logos_writing.steps.revision import response_letter
+
+    def issue(name, at):
+        return {
+            "issue_id": name, "reviewer": "researcher", "severity": "blocking", "locator": at,
+            "issue": "Say it.", "outcome": "fixed", "note": "",
+        }  # fmt: skip
+
+    log = [
+        {
+            "round": 1,
+            "issues": [issue("r-1", "results-5"), issue("r-2", "results-1")],
+            "diff": [{"sentence_id": "results-5.s9"}, {"sentence_id": "results-1.s7"}],
+        }
+    ]
+    told = response_letter(log, undone=["results-5: the revision was undone: a new claim"])
+    five, one = told.split("- **r-2**")
+    assert "Response: Changed" not in five and "revision was undone: a new claim" in five
+    assert "Response: Changed. In results-1.s7." in one
+    assert response_letter(log).count("Response: Changed") == 2
+
 
 def test_a_finding_on_a_free_paragraph_counts_fixed_only_when_its_quoted_words_are_gone():
     from logos_writing.paper import DraftParagraph, Sentence
@@ -822,7 +1092,8 @@ def test_a_revision_not_taken_is_written_once_more_told_why(monkeypatch):
     )
     seen: list[tuple[list[str], str]] = []
 
-    def once(ctx, frame, paper, p, problems, name, guard, judge, rulings, results):
+    def once(ctx, frame, paper, p, problems, name, guard, judge, rulings, findings, *more):
+        results = more[-1]
         seen.append((list(problems), name))
         return results.pop(0)
 
@@ -831,20 +1102,21 @@ def test_a_revision_not_taken_is_written_once_more_told_why(monkeypatch):
         (fixed, []),
     ]
     monkeypatch.setattr(free, "_revised_once", lambda *a: once(*a, results))
+    judge = SimpleNamespace(not_taken={})
     out, why = free.revise_paragraph(
-        None, None, None, para, ["Fix the broken sentence."], "revise-3"
+        None, None, None, para, ["Fix the broken sentence."], "revise-3", judge=judge
     )
     assert out is fixed and why == []
     assert len(seen) == 2 and seen[1][1] == "revise-3-again"
     assert "was not taken: results-106: the revision broke a rule" in seen[1][0][-1]
 
     results[:] = [(para, ["first"]), (para, ["second"])]
-    out, why = free.revise_paragraph(None, None, None, para, ["Fix."], "revise-3")
+    out, why = free.revise_paragraph(None, None, None, para, ["Fix."], "revise-3", judge=judge)
     assert out is para and why == ["second"]
 
     seen.clear()
     results[:] = [(fixed, [])]
-    out, why = free.revise_paragraph(None, None, None, para, ["Fix."], "revise-3")
+    out, why = free.revise_paragraph(None, None, None, para, ["Fix."], "revise-3", judge=judge)
     assert out is fixed and len(seen) == 1
 
 
@@ -1352,16 +1624,56 @@ def test_a_revision_may_recite_a_bracket_and_print_the_values_a_finding_names():
     """v144: 3 of the researcher's 7 findings were refused because the copy editor's form check
     keeps a citation bracket whole and adds no mark; the finding asked for exactly that."""
     from logos_writing.free import allowed_by, asked_marks
+    from logos_writing.tokens import printed
 
     allow = frozenset({"@a2025", "@b2020", "@w2026"})
     assert allowed_by("[@a2025; @b2020; @w2026] is missing: keep it exactly as written", allow)
     assert allowed_by("[@w2026] is not in the facts: remove it", allow)
     assert not allowed_by("[@other2019] is not in the facts: remove it", allow)
     frame = _frame()
-    entry = frame.ledger["A1"]
-    shown = free.render_value(entry, None).lstrip("+−-")
+    shown = printed(frame.ledger, "A1").lstrip("+−-")
     assert "{{A1}}" in asked_marks(f"State the gain with its estimate ({shown}).", frame)
     assert asked_marks("State the gain plainly.", frame) == []
+    asked = asked_marks("Give it with its 95% interval {{A1.ci}}, not in 30% of cases.", frame)
+    assert "95%" in asked and "30%" not in asked
+
+
+def test_a_finding_may_bring_in_a_study_the_paragraph_does_not_cite(monkeypatch):
+    """Runs 7ba7d8cc and 4d857d45: asked to set the result beside the nearest study, the editor
+    wrote it in and had to take its mark out, and the verifier refused it for having no source."""
+    from logos_writing.free import allowed_by, asked_sources
+    from logos_writing.sources import Source
+
+    def source(key, author, year):
+        said = f"{author} found poor calibration."
+        return Source(citation=key, note="", status="verified", key=key, authors=[f"{author}, A."],
+                      year=year, quotes=[said])  # fmt: skip
+
+    near, far = source("near2022", "van den Berg", 2022), source("far2019", "Van Calster", 2019)
+    frame = SimpleNamespace(
+        statements={}, ledger={}, profile=GENERIC, sources=[near, far], labels={}
+    )
+    for text in ("Set it beside Van den Berg et al. (2022).", "Cite [@near2022] here."):
+        assert asked_sources(text, frame) == [near]
+    # another year, or a name alone, is no source of the paper's
+    assert asked_sources("As van den Berg et al. (2020) and Van Calster say.", frame) == []
+
+    para = _para(1, ("Ours was worse.", []))
+    given = []
+
+    def edited(ctx, frame, heading, paras, rules, name, allow, findings, held, refused):
+        given.append((allow, held))
+        return paras, ["unchanged"]
+
+    monkeypatch.setattr(free, "edited", edited)
+    monkeypatch.setattr(free, "guide_of", lambda *a: {"edit": []})
+    asked = [{"found": "The nearest study is missing.", "ask": "Add [@near2022]."}]
+    judge = SimpleNamespace(record=[], known=lambda ps: None)
+    free._revised_once(None, frame, _paper(para), para, [], "r", None, judge, None, asked)
+    allow, held = given[0]
+    assert held["sources"] == {"[@near2022]": "van den Berg found poor calibration."}
+    assert allowed_by("[@near2022] is not in the facts: remove it", allow)
+    assert not allowed_by("[@far2019] is not in the facts: remove it", allow)
 
 
 def test_a_comparison_names_its_source_and_says_no_direction_an_interval_does_not_show():
@@ -1441,3 +1753,730 @@ def test_a_result_planned_in_two_paragraphs_is_printed_by_the_first_and_named_by
     print_once("results", plan, frame)
     assert [s.keys for p in plan for s in p.sentences] == [[value], [other]]
     assert contract_said_once_problems("results", plan, frame) == []
+
+
+async def test_a_run_written_free_only_writes_no_planned_section_beside_the_free_one(tmp_path):
+    """A Writing Workspace writes free with no planned fallback and one way of the Results: in a
+    run with a researcher, no section a model writes free is written as planned too (a fault left
+    goes to the researcher), and the Results once; an auto run, with no one to ask, still falls
+    back."""
+    from .support.author import Script
+    from .test_engine import _create, _drive, _recommended, _start
+
+    script = Script()
+    h = await _start(
+        tmp_path, script, section_writing="free", free_fallback=False,
+        planned_alternatives=False,
+    )  # fmt: skip
+    try:
+        await _drive(h, await _create(h, "light"), _recommended)
+    finally:
+        await h.stop()
+    planned = [t["section"]["heading"] for t in script.tasks if t["kind"] == "section"]
+    assert set(planned) == {"Results"}, planned
+    assert not [t for t in script.tasks if t["kind"] == "section" and t.get("strategy")]
+
+
+def _section(sid: str, *texts: str) -> WrittenSection:
+    return WrittenSection(
+        section_id=sid,
+        heading=sid.title(),
+        paragraphs=[_para(1, *((t, []) for t in texts), section=sid)] if texts else [],
+    )
+
+
+def test_a_section_is_shown_every_section_written_that_the_paper_prints_after_it():
+    # The Introduction is written after the Results and the Discussion, and is held to what
+    # they say: it is shown them, not only the one section that follows it.
+    paper = Paper(
+        title="",
+        abstract="",
+        keywords=[],
+        sections=[
+            _section("introduction"),
+            _section("related_work"),
+            _section("results", "A1 was found."),
+            _section("discussion", "C1 holds."),
+        ],
+    )
+    shown = [s.section_id for s in free.written_after(paper, "introduction")]
+    assert shown == ["results", "discussion"]
+    assert free.written_after(paper, "discussion") == []
+    assert "names the claim in words that fit this place" in free.WRITER
+
+
+def test_the_writer_is_told_the_words_of_its_section_and_of_the_paper():
+    frame = _frame()
+    paper = Paper(
+        title="",
+        abstract="",
+        keywords=[],
+        sections=[_section("introduction"), _section("discussion", "One two three four five.")],
+    )
+    told = free.length_of("introduction", paper, frame)
+    assert told["paper_words"] == list(frame.profile.total_words)
+    assert told["paper_words_written"] == 5
+    assert told["section_words"] == list(frame.profile.section("introduction").words)
+    still = told.get("sections_still_to_write", [])
+    assert "Introduction" not in still and "Discussion" not in still
+    assert "`length` gives the words this section usually takes" in free.WRITER
+
+
+def test_a_section_is_not_held_to_the_length_of_a_paper_still_being_written():
+    # C01: with the later sections unwritten the paper is short of its range, and the count
+    # ("the body has 1656 words") changed with every section, so each was held to break it.
+    frame = _frame()
+    faults = paper_faults(frame, tree=None, define=[], skeletons=[], exhibits=[], core={})
+    guard = free.Guard(faults)
+    paper = _paper(_para(1, ("The models were compared on later cases.", [])))
+    added = [
+        _para(1, ("Logistic regression was fitted on the earlier cases.", []), section="discussion")
+    ]
+    assert not [f for f in guard.section(paper, "discussion", added) if "body" in f]
+    _, high = frame.profile.total_words
+    assert any("the body is under" in f for f in faults(paper))
+    # The paper put together is still held to its range, with the count.
+    from logos_writing.gates import length_problems
+
+    assert length_problems(paper, frame)[0].startswith("the body has ")
+    # A section that takes the paper past its range is held to it.
+    long = [_para(1, *(("word " * 60 + ".", []) for _ in range(int(high * 1.3 / 60) + 1)))]
+    assert any("the body is over" in f for f in guard.section(paper, "discussion", long))
+
+
+def test_the_data_statement_leaves_to_the_authors_what_the_record_does_not_hold():
+    from logos_writing.steps.signoff import data_line
+
+    held = SimpleNamespace(name="wdbc", version="v2", license="CC BY 4.0", citation="Wolberg, 1990")
+    assert data_line(held) == "wdbc (v2), CC BY 4.0, cited as Wolberg, 1990"
+    bare = SimpleNamespace(name="wdbc", version=None, license=None, citation=None)
+    line = data_line(bare)
+    assert "None" not in line
+    assert line.startswith("wdbc, [[To be completed by the authors: the licence of wdbc]]")
+
+
+def test_what_the_researcher_asks_of_a_paragraph_is_carried_out_before_any_rule(monkeypatch):
+    """I16 of 22 December: seven findings at sign-off reached the editor as rules of style under
+    "add no fact", and the paragraphs came back word for word."""
+    from logos_writing.reader_edit import Edited, EditedParagraph
+    from logos_writing.steps import reader
+
+    asked = "The training-prior shift is computed from the training share and needs no other set."
+    finding = {
+        "found": "The comparison stops at the direction.",
+        "ask": f"Add after the first sentence: “{asked}”",
+    }
+    para = _para(1, ("Smith fitted a recalibration.", ["CMP1"]))
+    seen: dict = {}
+
+    def ask(ctx, name, *, system, task, check, **k):
+        same = EditedParagraph(sentences=[Edited(text=para.sentences[0].text, says=[1])])
+        done = EditedParagraph(sentences=[*same.sentences, Edited(text=asked, says=[1])])
+        seen.update(system=system, task=task, same=check(same, False), last=check(same, True))
+        seen["done"] = check(done, False)
+        return done, []
+
+    def once_refused():
+        free.edited(None, frame, "Discussion", [para], [], "r", findings=[finding], refused=True)
+        return seen["same"]
+
+    monkeypatch.setattr(free, "ask", ask)
+    monkeypatch.setattr(free, "glossary", lambda pkg: {"terms": {}})
+    monkeypatch.setattr(free, "paragraph_truth", lambda p, frame: [])
+    monkeypatch.setattr(reader, "_marks", lambda p, frame: {})
+    frame = SimpleNamespace(
+        profile=GENERIC,
+        evidence=SimpleNamespace(pkg=None),
+        ledger={},
+        sources=[],
+        labels=set(),
+        statements={},
+        allowed=SimpleNamespace(parameters=set()),
+    )
+    monkeypatch.setattr(free, "reads", lambda text, frame: text)
+
+    (new,), (became,) = free.edited(None, frame, "Discussion", [para], [], "r", findings=[finding])
+    assert became == "edited" and new.sentences[1].text == asked
+    assert seen["task"]["findings"] == [finding]
+    assert "Carry out every finding first" in seen["system"]
+    assert len(seen["same"]) == 1 and "the paragraph does not say it" in seen["same"][0]
+    assert seen["last"] == [] and seen["done"] == []
+    assert once_refused() == []
+
+    free.edited(None, frame, "Discussion", [para], [], "r")
+    assert "findings" not in seen["task"] and "finding" not in seen["system"]
+
+
+def test_a_sentence_the_revision_left_alone_does_not_cost_it_the_rest(monkeypatch):
+    """I16 of 22 December: discussion-102 opened on a sentence refused at the draft, and every
+    revision of the sentences after it was thrown away for it."""
+    old = _para(1, ("Refused before.", ["C1"]), ("Old words.", ["C1"]))
+    paper = _paper(old)
+    sid = old.paragraph_id
+    seen: list[tuple[str, list, dict, bool]] = []
+
+    def revised(text):
+        def edited(ctx, frame, heading, paras, rules, name, allow, findings, held, refused):
+            seen.append((name, rules, held, refused))
+            s = [
+                old.sentences[0],
+                *(old.sentences[1].model_copy(update={"text": x}) for x in text[len(seen) - 1]),
+            ]
+            return [old.model_copy(update={"sentences": s})], ["edited"]
+
+        return edited
+
+    judge = SimpleNamespace(
+        record=[],
+        not_taken={},
+        known=lambda ps: None,
+        checked=lambda ps: ps,
+        section=lambda s: {
+            f"{sid}.s{n}": {
+                "check": "entailed" if x.text == "New words." else "refused",
+                "why": ["does not follow: beyond"],
+            }
+            for n, x in enumerate(s.paragraphs[0].sentences, start=1)
+        },
+    )
+    monkeypatch.setattr(free, "guide_of", lambda *a: {"edit": []})
+    monkeypatch.setattr(free, "reads", lambda text, frame: text)
+    frame = SimpleNamespace(
+        profile=GENERIC,
+        statements={"C1": SimpleNamespace(approved_text="The claim.", text="")},
+        ledger={},
+        sources=[],
+    )
+    finding = {"found": "Unclear.", "ask": "Say it anew."}
+
+    monkeypatch.setattr(free, "edited", revised([["New words."]]))
+    out, why = free.revise_paragraph(None, frame, paper, old, [], "r", judge=judge)
+    assert why == [] and [s.text for s in out.sentences] == ["Refused before.", "New words."]
+    assert seen[0][2] is None
+
+    # What the researcher asks is tried twice more, told each refused sentence and its reason.
+    seen.clear()
+    monkeypatch.setattr(
+        free, "edited", revised([["New words.", "Too much."], ["Still much."], ["New words."]])
+    )
+    out, why = free.revise_paragraph(
+        None, frame, paper, old, [], "r", judge=judge, findings=[finding]
+    )
+    assert why == [] and out.sentences[1].text == "New words."
+    assert [x[0] for x in seen] == ["r", "r-again", "r-again-2"]
+    assert seen[0][2] == {"record": {}, "statements": {"C1": "The claim."}}
+    # The words the verifier refused are not asked for again word by word.
+    assert [x[3] for x in seen] == [False, True, True]
+    told = seen[1][1][-1]["statement"]
+    assert told.endswith("write them again word for word: “New words.”")
+    assert "word for word" not in seen[2][1][-1]["statement"]
+    assert "“Too much.”: does not follow: beyond" in told and "Refused before" not in told
+    assert "say that part as `record` or `statements` holds it" in told
+
+
+def _revising(monkeypatch, says):
+    """``revise_free_section`` with a writer that answers from ``says``: (paragraph, how many
+    times it was asked) to the sentence it writes. Returns what the writer was asked, with the
+    first sentence each other paragraph had then."""
+    from logos_writing import free
+    from logos_writing.steps import common, revision
+
+    asked: list[tuple[str, tuple[str, ...]]] = []
+
+    def revise(ctx, frame, paper, para, asks, name, guard, judge, rulings, findings):
+        seen = tuple(
+            p.sentences[0].text
+            for p in paper.sections[0].paragraphs
+            if p.paragraph_id != para.paragraph_id
+        )
+        asked.append((para.paragraph_id, seen))
+        n = sum(1 for pid, _ in asked if pid == para.paragraph_id)
+        new = para.model_copy(update={"sentences": [Sentence(text=says[para.paragraph_id, n])]})
+        why = guard(new)
+        return (para, [why]) if why else (new, [])
+
+    monkeypatch.setattr(free, "revise_paragraph", revise)
+    monkeypatch.setattr(free, "Judge", lambda *a: None)
+    monkeypatch.setattr(common, "record_sections", lambda *a: {})
+    monkeypatch.setattr(
+        revision,
+        "answered",
+        lambda i, *a: revision.Response(issue_id=i["comment_id"], outcome="fixed"),
+    )
+    monkeypatch.setattr(revision, "semantic_diff", lambda *a: [])
+    return asked
+
+
+#: A run that starts its calls side by side, and a frame the revision asks nothing of.
+RUN = SimpleNamespace(checkpoint=lambda: None, settings=SimpleNamespace(parallel_calls=4))
+BARE = SimpleNamespace(evidence=None, sources={}, profile=None)
+
+
+def _said_twice(paper):
+    """One fault: two paragraphs of the section that say the same sentence."""
+    texts = Counter(p.sentences[0].text for p in paper.sections[0].paragraphs)
+    return Counter(f"discussion: said twice: {t}" for t, n in texts.items() if n > 1)
+
+
+def _issue(n: int) -> dict:
+    return {"comment_id": f"i{n}", "locator": free_id("discussion", n), "issue": "Say it plainly."}
+
+
+def test_the_paragraphs_of_a_free_section_are_revised_at_once_on_the_text_reviewers_read(
+    monkeypatch,
+):
+    from logos_writing.steps.revision import revise_free_section
+
+    one, two = free_id("discussion", 1), free_id("discussion", 2)
+    asked = _revising(monkeypatch, {(one, 1): "First, plainly.", (two, 1): "Second, plainly."})
+    paper = _paper(_para(1, ("First.", [])), _para(2, ("Second.", [])))
+    done, given, _, left = revise_free_section(
+        RUN, paper, "discussion", [_issue(1), _issue(2)], BARE, 1, _said_twice
+    )
+    # Each was revised once, beside the other as the reviewers read it.
+    assert sorted(asked) == [(one, ("Second.",)), (two, ("First.",))]
+    assert [p.sentences[0].text for p in done.sections[0].paragraphs] == [
+        "First, plainly.",
+        "Second, plainly.",
+    ]
+    assert [(r.issue_id, r.outcome) for r in given] == [("i1", "fixed"), ("i2", "fixed")]
+    assert left == []
+
+
+def test_a_paragraph_that_clashes_with_another_s_revision_is_revised_again_beside_it(monkeypatch):
+    from logos_writing.steps.revision import revise_free_section
+
+    one, two = free_id("discussion", 1), free_id("discussion", 2)
+    asked = _revising(
+        monkeypatch,
+        {(one, 1): "The same line.", (two, 1): "The same line.", (two, 2): "Another line."},
+    )
+    paper = _paper(_para(1, ("First.", [])), _para(2, ("Second.", [])))
+    done, given, _, left = revise_free_section(
+        RUN, paper, "discussion", [_issue(1), _issue(2)], BARE, 1, _said_twice
+    )
+    # The second is asked again with the first's revision in place, and only the second.
+    assert asked[-1] == (two, ("The same line.",)) and len(asked) == 3
+    assert not _said_twice(done)
+    assert done.sections[0].paragraphs[1].sentences[0].text == "Another line."
+    assert [r.outcome for r in given] == ["fixed", "fixed"] and left == []
+
+
+def test_a_paragraph_that_still_clashes_stays_as_it_was_and_its_issue_is_left(monkeypatch):
+    from logos_writing.steps.revision import revise_free_section
+
+    one, two = free_id("discussion", 1), free_id("discussion", 2)
+    same = "The same line."
+    _revising(monkeypatch, {(one, 1): same, (two, 1): same, (two, 2): same})
+    paper = _paper(_para(1, ("First.", [])), _para(2, ("Second.", [])))
+    done, given, _, left = revise_free_section(
+        RUN, paper, "discussion", [_issue(1), _issue(2)], BARE, 1, _said_twice
+    )
+    assert [p.sentences[0].text for p in done.sections[0].paragraphs] == [same, "Second."]
+    assert [r.outcome for r in given] == ["fixed", "not_fixed"]
+    assert len(left) == 1
+
+
+def test_a_revised_part_changes_that_part_of_the_paper_only():
+    from logos_writing.steps.revision import with_part
+
+    paper = _paper(_para(1, ("First.", [])))
+    paper.sections.append(
+        WrittenSection(section_id="limitations", heading="Limitations", paragraphs=[])
+    )
+    other = paper.model_copy(deep=True, update={"title": "New", "abstract": "New."})
+    other.sections[0].paragraphs[0].sentences[0].text = "Changed."
+    section = with_part(paper, other, "discussion")
+    assert (section.title, section.sections[0].paragraphs[0].sentences[0].text) == ("", "Changed.")
+    front = with_part(paper, other, "front")
+    assert (front.title, front.abstract) == ("New", "New.")
+    assert front.sections[0].paragraphs[0].sentences[0].text == "First."
+
+
+def _rewriting(monkeypatch, para, answers: list[list[Sentence]], refused: set[str]):
+    """``revise_paragraph`` on an editor that gives ``answers`` in turn and a judge that refuses
+    the sentences ``refused``: the names of the calls made, and the judge."""
+    calls: list[str] = []
+
+    def edited(ctx, frame, heading, paras, rules, name, *more):
+        calls.append(name)
+        given = answers[min(len(calls), len(answers)) - 1]
+        return [para.model_copy(update={"sentences": given})], ["edited"]
+
+    judge = SimpleNamespace(
+        record=[],
+        not_taken={},
+        known=lambda ps: None,
+        checked=lambda ps: ps,
+        section=lambda s: {
+            f"{p.paragraph_id}.s{n}": {
+                "check": "refused" if x.text in refused else "entailed",
+                "why": ["does not follow"],
+            }
+            for p in s.paragraphs
+            for n, x in enumerate(p.sentences, start=1)
+        },
+    )
+    monkeypatch.setattr(free, "edited", edited)
+    monkeypatch.setattr(free, "guide_of", lambda *a: {"edit": []})
+    monkeypatch.setattr(free, "reads", lambda text, frame: text)
+    return calls, judge
+
+
+def test_a_revision_keeps_what_was_asked_and_puts_back_a_refused_sentence_nobody_asked_about(
+    monkeypatch,
+):
+    """COIL run fef1934e, related_work-104: asked to mend its second sentence, the editor also
+    touched its first; that one was refused, and the mended sentence was lost three times."""
+    para = _para(
+        1, ("Benchmarks and theory give complementary views.", []), ("It says it again.", ["C1"])
+    )
+    pid = para.paragraph_id
+    one, two = para.sentences
+    touched = one.model_copy(update={"text": "Benchmarks and theory give complementary insights."})
+    mended = two.model_copy(update={"text": "Only what is new."})
+    frame = SimpleNamespace(statements={}, ledger={}, profile=GENERIC, sources=[])
+    calls, judge = _rewriting(monkeypatch, para, [[touched, mended]], {touched.text})
+    asked = [f"{pid}.s2 (restates): “It says it again.”: said before."]
+    out, why = free.revise_paragraph(None, frame, _paper(para), para, asked, "r", judge=judge)
+    assert why == [] and calls == ["r"]
+    assert [s.text for s in out.sentences] == [one.text, "Only what is new."]
+
+    # A refused sentence that was asked about, or that took over what another carried, is not.
+    for refused, answer in (
+        (mended.text, [one, mended]),
+        (touched.text, [touched.model_copy(update={"statements": ["C1"]}), mended]),
+    ):
+        _, judge = _rewriting(monkeypatch, para, [answer], {refused})
+        out, why = free.revise_paragraph(None, frame, _paper(para), para, asked, "r", judge=judge)
+        assert out is para and "a sentence was refused" in why[0]
+
+
+def test_what_was_asked_of_the_same_words_and_refused_is_not_asked_again(monkeypatch):
+    """COIL run fef1934e, related_work-105: nine rewrites in four rounds for one finding on the
+    same words, each refused as the one before."""
+    para = _para(1, ("One.", []), ("It says it again.", []))
+    pid = para.paragraph_id
+    mended = para.sentences[1].model_copy(update={"text": "Beyond the record."})
+    frame = SimpleNamespace(statements={}, ledger={}, profile=GENERIC, sources=[])
+    calls, judge = _rewriting(monkeypatch, para, [[para.sentences[0], mended]], {mended.text})
+
+    def ask(problems, name, p=para, **more):
+        return free.revise_paragraph(None, frame, _paper(p), p, problems, name, judge=judge, **more)
+
+    _, why = ask([f"{pid}.s2 (restates): “It says it again.”: said before."], "whole-1")
+    assert calls == ["whole-1", "whole-1-again"] and "was refused" in why[0]
+    # Another reading that finds the same sentence repeated asks the same thing.
+    assert ask([f"{pid}.s2: “It says it again.”: it says again what x.s1 said"], "twice-1") == (
+        para,
+        why,
+    )
+    assert len(calls) == 2
+    # Something else asked of it, other words, or the researcher's own finding is asked.
+    ask([f"{pid}.s2: name the measure"], "final-1")
+    changed = para.model_copy(update={"sentences": para.sentences[1:]})
+    ask([f"{pid}.s2 (restates): “It says it again.”: said before."], "whole-2", p=changed)
+    assert "final-1" in calls and "whole-2" in calls
+    n = len(calls)
+    ask(
+        [f"{pid}.s2 (restates): “It says it again.”: said before."],
+        "sign",
+        findings=[{"found": "Unclear.", "ask": "Say it once."}],
+    )
+    assert len(calls) > n
+
+
+def test_a_result_nothing_refused_stays_in_the_abstract():
+    """COIL run fef1934e: 99.6% left the abstract for a clause on the mechanism beside it."""
+    said = "The constant removed {{P1-5|pct}} of the excess, without establishing its mechanism."
+    clause = {
+        said: {"why": ["no verbatim support in S:C2 for: It does not establish its mechanism."]}
+    }
+    assert free.unrefused_values(clause) == ["P1-5"]
+    whole = {said: {"why": [f"does not follow: {said}"]}}
+    assert free.unrefused_values(whole) == []
+    named = {said: {"why": ["{{P1-5}} is no share of the excess"]}}
+    assert free.unrefused_values(named) == []
+
+
+def _answer(*paragraphs: tuple[str, ...]):
+    from logos_writing.free import FreeSection, Para, Said
+
+    return FreeSection(
+        paragraphs=[Para(steps=["s"], sentences=[Said(text=t) for t in p]) for p in paragraphs]
+    )
+
+
+def _texts(out) -> list[list[str]]:
+    return [[s.text for s in p.sentences] for p in out.paragraphs]
+
+
+def test_an_answer_writes_out_only_the_paragraphs_it_changes():
+    """COIL run c8ae194c: the Discussion was written again whole fourteen times, mostly for one
+    sentence of it."""
+    from logos_writing.free import FreeSection, fill_kept, numbered
+
+    before = _answer(("One.", "Two."), ("Three.",), ("Four.",))
+    assert [p["number"] for p in numbered(before)["paragraphs"]] == [1, 2, 3]
+    out = FreeSection.model_validate(
+        {
+            "paragraphs": [
+                {"keep": 1},
+                {"steps": ["t"], "sentences": [{"text": "New."}]},
+                # The checks call it "discussion-103".
+                {"keep": 103},
+            ]
+        }
+    )
+    assert fill_kept(out, before) == []
+    assert _texts(out) == [["One.", "Two."], ["New."], ["Four."]]
+    assert [p.steps for p in out.paragraphs] == [["s"], ["t"], ["s"]]
+    # What the next answer mends stays its own: the answer that went back is not changed.
+    out.paragraphs[0].sentences[0].text = "Other."
+    assert _texts(before)[0] == ["One.", "Two."]
+    # Whole once filled: read again as logged, with nothing left to fill.
+    again = FreeSection.model_validate(out.model_dump(mode="json"))
+    assert fill_kept(again, None) == [] and _texts(again) == _texts(out)
+
+
+def test_a_paragraph_that_cannot_be_kept_is_told_and_one_written_out_counts():
+    from pydantic import ValidationError
+
+    from logos_writing.free import FreeSection, Para, fill_kept
+
+    before = _answer(("One.",), ("Two.",))
+    out = FreeSection.model_validate(
+        {
+            "paragraphs": [
+                {"keep": 2, "sentences": [{"text": "Two, said better."}]},
+                {"keep": 1},
+                {"keep": 1},
+                {"keep": 7},
+            ]
+        }
+    )
+    (told,) = fill_kept(out, before)
+    assert told.startswith("no paragraph 7 to keep: the answer before this one has 2")
+    assert _texts(out) == [["Two, said better."], ["One."]] and out.paragraphs[0].steps == ["s"]
+    # A first answer has nothing to keep, and an answer of nothing is none.
+    with pytest.raises(ValueError, match="no paragraph 1 to keep"):
+        fill_kept(FreeSection.model_validate({"paragraphs": [{"keep": 1}]}), None)
+    for empty in ({}, {"steps": ["s"]}, {"sentences": [{"text": "x"}]}):
+        with pytest.raises(ValidationError):
+            Para.model_validate(empty)
+
+
+def test_code_writes_the_sentence_that_sends_the_reader_to_a_supplementary_table():
+    """The writer was asked to name Supplementary Table S8 by one rule and refused by two others
+    in every wording (COIL run c8ae194c, nine answers of the Discussion)."""
+    from logos_writing.free import FreeSection, Para, Said, point_to_tables
+
+    frame = _frame()
+    frame.cards = True
+    frame.statements["CMP1"] = Statement(
+        statement_id="CMP1", type="comparison", status="supported", text="It compares."
+    )
+    frame.prior_tables = [
+        {"name": "Supplementary Table S8", "holds": "Prior studies at a glance"},
+        {"name": "Supplementary Table S9", "holds": "Prior studies compared with this study"},
+    ]
+    out = FreeSection(
+        paragraphs=[
+            Para(steps=["s"], sentences=[Said(text="The gain was {{A1}}.", statements=["F1"])]),
+            Para(steps=["s"], sentences=[Said(text="Others found less.", statements=["CMP1"])]),
+            Para(steps=["s"], sentences=[Said(text="Use it.", statements=["IMP1"])]),
+        ]
+    )
+    paper = _paper(_para(1, ("x.", [])))
+    (text,) = point_to_tables(out, "discussion", paper, frame)
+    assert text == "Supplementary Table S8 sets prior studies beside this one."
+    # After the last comparison, once.
+    assert [p.sentences[-1].text for p in out.paragraphs][1] == text
+    assert point_to_tables(out, "discussion", paper, frame) == []
+    # No rule of a sentence refuses it.
+    assert free.sentence_truth("discussion-102.s2", text, [], frame) == []
+    frame.aside = [{"statement_id": TIME_SPLIT}]
+    limits = FreeSection(paragraphs=[Para(steps=["s"], sentences=[Said(text="One site.")])] * 1)
+    (text,) = point_to_tables(limits, "limitations", _paper(section="limitations"), frame)
+    assert (
+        text.startswith("Supplementary Table S7 lists")
+        and limits.paragraphs[-1].sentences[-1].text == text
+    )
+    assert free.sentence_truth("limitations-101.s2", text, [], frame) == []
+    assert point_to_tables(limits, "limitations", _paper(section="limitations"), frame) == []
+
+
+def test_a_count_s_number_alone_is_printed_where_the_sentence_names_the_things_counted():
+    """One rule advised “{{n|int}} sealed customers” and another refused it."""
+    from logos_writing.evidence import Entry
+    from logos_writing.tokens import noun_after_count_problems, token_problems
+
+    ledger = {"n": Entry(key="n", value=2947, kind="count", source="x", label="n", noun="rows")}
+    (told,) = noun_after_count_problems("on {{n}} sealed customers", ledger)
+    assert "{{n|int}} sealed customers" in told
+    for fine in ("on {{n|int}} sealed customers", "on {{n|int}} customers"):
+        assert token_problems(fine, ledger, {}, []) == []
+    # Alone it names nothing, and nothing says what it counts.
+    for bare in ("The test set held {{n|int}}.", "it held {{n|int}} and was sealed"):
+        assert any("prints with its noun" in p for p in token_problems(bare, ledger, {}, []))
+
+
+def test_the_numbers_of_the_record_s_own_words_are_said_with_them():
+    """COIL run c8ae194c: “repeated without 72 columns” is what a value is, in the record's
+    words, and “attributes 1–43” a limitation's: both were refused as typed results."""
+    from dataclasses import replace
+
+    frame = _frame()
+    frame.evidence.ledger["A1"] = replace(
+        frame.evidence.ledger["A1"], label="A1, the main analysis repeated without 72 columns"
+    )
+    text = "Without the 72 columns the difference was {{A1}}."
+    typed = "typed numbers"
+    assert not any(typed in p for p in frame.text_problems("x", text))
+    # Said of nothing the sentence prints or carries, the number is still a typed one.
+    assert any(typed in p for p in frame.text_problems("x", "It dropped 72 columns."))
+    frame.statements[TIME_SPLIT].text = "The file does not say that attributes 1–43 are areas."
+    told = "Attributes 1–43 may be areas."
+    assert any(typed in p for p in frame.text_problems("x", told))
+    assert not any(typed in p for p in frame.text_problems("x", told, statements=[TIME_SPLIT]))
+
+
+def test_a_source_that_counts_in_words_is_stated_in_words():
+    """“in all four algorithms” was refused in six answers though the source says “for all four
+    algorithms” (COIL run c8ae194c)."""
+    from logos_writing.paper import figures_of
+
+    assert figures_of(["for all four algorithms, in all 50 splits"]) == {"4", "50"}
+
+
+def test_the_abstract_names_the_data_set_and_is_told_how_much_to_cut():
+    from logos_writing.free import abstract_problems
+    from logos_writing.paper import abstract_id_problems
+
+    frame = _frame()
+    name = frame.evidence.pkg.provenance.data[0].name
+    frame.evidence.pkg.provenance.data[0].name = "CDCL 2000 records"
+    try:
+        found = abstract_id_problems("We used the CDCL 2000 records and the XQZ score.", frame)
+    finally:
+        frame.evidence.pkg.provenance.data[0].name = name
+    assert [p.split("”")[0] for p in found] == ["abstract: “XQZ"]
+    low, high = frame.profile.abstract_words
+    long = ["Word " * (high + 9) + "ends."]
+    (told,) = [p for p in abstract_problems(long, frame) if " words; write " in p]
+    assert f"write {low}-{high}: cut about {high + 10 - (low + high) // 2}" in told
+
+
+def test_every_abstract_is_held_to_the_length_and_key_term_its_scorecard_fails_it_on():
+    """COIL run 600e28b6: an abstract of 254 words was offered with no hard rule failing and the
+    editor returned the paper for it, and the free abstract lost for a key term its writer was
+    never told to open on."""
+    from logos_writing.free import abstract_problems
+    from logos_writing.paper import Front, abstract_side_problems, front_problems
+    from logos_writing.steps.draft import front_card
+
+    frame = _frame()
+    frame.key_terms = ["early warning"]
+    low, high = frame.profile.abstract_words
+
+    def card(text):
+        front = Front(title="Early warning", abstract=text, keywords=["a", "b", "c"])
+        return {r.rule: r for r in front_card(front, frame, []).rows if not r.passed}, front
+
+    long, fits = "Word " * (high + 3) + "ends.", "Word " * (high - 9) + "ends."
+    failed, front = card(long)
+    assert failed["abstract-length"].kind == "H"
+    # The planned abstract's writer is told how much to cut, as the free one's is.
+    assert any(
+        f"cut about {high + 4 - (low + high) // 2}" in p for p in front_problems(front, frame)
+    )
+    assert "abstract-length" not in card(fits)[0]
+    # The rule on the first sentence is told to whoever writes it.
+    asks = "the first sentence carries at least one key term"
+    assert any(asks in p for p in abstract_problems([fits], frame))
+    assert not any(asks in p for p in abstract_problems(["Early warning " + fits], frame))
+    # A change of one sentence is refused only when it takes the abstract out of its range.
+    assert abstract_side_problems(fits, frame) == []
+    assert abstract_side_problems(long, frame) == abstract_side_problems(long + " More.", frame)
+    assert "over" in abstract_side_problems(long, frame)[0]
+
+
+def test_a_plan_points_at_the_exhibit_that_shows_its_values():
+    """COIL run c8ae194c: the plan of the Results was written again whole for three pointers the
+    record settles."""
+    from logos_writing.paper import ParagraphContract, SectionContracts, SentencePlan
+    from logos_writing.steps.contracts import mend_pointers
+
+    shown = {"tab:main": {"A1", "A1.ci"}, "tab:models": {"M1"}, "Supplementary Table S2": {"G1"}}
+    plan = SectionContracts(
+        paragraphs=[
+            ParagraphContract(
+                paragraph_id="results-1",
+                job="x",
+                moves=["m1"],
+                sentences=[
+                    SentencePlan(role="evidence", keys=["A1", "tab:models"]),
+                    SentencePlan(role="evidence", keys=["G1", "tab:main"]),
+                    SentencePlan(role="evidence", keys=["M1", "tab:models"]),
+                    SentencePlan(role="topic", keys=["tab:main"]),
+                ],
+            )
+        ]
+    )
+    mend_pointers(plan, shown)
+    assert [s.keys for s in plan.paragraphs[0].sentences] == [
+        ["A1", "tab:main"],
+        # Only a supplementary table shows it, which the writer names in words.
+        ["G1"],
+        ["M1", "tab:models"],
+        ["tab:main"],
+    ]
+
+
+def test_a_section_is_given_no_mark_it_may_not_print():
+    """COIL run 52a0fa62: the Introduction's writer was given the main point with four marks and
+    told it might print them; the check refused all four in three answers running."""
+    from logos_writing.free import REPORTED_ELSEWHERE, named_here, without_values
+
+    frame = _frame()
+    said = "Recall rose by {{A1}} ({{A1.ci}}); H1 was {{H1.verdict}} ({{tab:main}})."
+    told = without_values(said, "introduction", {"A1"}, frame)
+    assert told.count(REPORTED_ELSEWHERE) == 2 and "{{tab:main}}" in told
+    # A section that prints some results is given their marks, and not those of the others.
+    assert without_values(said, "discussion", {"A1"}, frame) == said
+    assert "{{A1}}" not in without_values(said, "discussion", {"A3"}, frame)
+    # One held to no list prints any.
+    assert without_values(said, "results", None, frame) == said
+    (given,) = named_here(
+        [{"statement_id": "F1", "text": said, "approved_text": ""}], "introduction", None, frame
+    )
+    assert given["text"] == said and given["approved_text"] == ""
+
+
+def test_the_editors_answer_is_mended_like_the_writers():
+    from logos_writing.free import EditedParagraph, mend_edit
+
+    frame = _frame()
+    out = EditedParagraph.model_validate(
+        {"sentences": [{"text": "Kemper and Vorhoff predict dropout [@kemper2020].", "says": [1]}]}
+    )
+    mend_edit(out, frame)
+    assert out.sentences[0].text == "Kemper and Vorhoff (2020) predict dropout [@kemper2020]."
+
+
+def test_a_claim_matched_to_several_statements_in_one_answer_is_one_claim_for_each():
+    """COIL run 7: "H1;H2;H3" as one id sent the reading back, 54 seconds."""
+    from logos_writing.steps.readback import ReadClaim, each_match
+
+    frame = _frame()
+
+    def matched(match: str) -> list[str]:
+        claim = ReadClaim(
+            sentence_id="results-1.s1", claim="c", strength="show", scope="same", match=match
+        )
+        return [c.match for c in each_match(claim, frame)]
+
+    assert matched("F1; GAP1") == ["F1", "GAP1"] == matched("F1;GAP1;F1")
+    assert matched("F1") == ["F1"] and matched("new") == ["new"]
+    # One of them unknown: the reader is told, as before.
+    assert matched("F1; F9") == ["F1; F9"]

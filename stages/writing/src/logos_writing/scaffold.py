@@ -27,6 +27,7 @@ from logos_writing.paper import (
     _result,
 )
 from logos_writing.synthesis import stance_of
+from logos_writing.tokens import verdict_word
 
 Sentence = dict[str, Any]
 
@@ -52,6 +53,9 @@ class Scaffold:
     verdicts: set[str] = field(default_factory=set)
     #: The source sentences a sentence of the section has reported.
     reported: set[str] = field(default_factory=set)
+    #: The notes on rechecks a sentence of the section has recalled: one that speaks of several
+    #: analyses is recalled once, beside the first finding it bears on.
+    rechecked: set[str] = field(default_factory=set)
     at: int = 0
     #: Why code has no plan for the section, when it has none.
     why: str = ""
@@ -201,7 +205,8 @@ class Scaffold:
                 for k in s["keys"]
                 if not k.endswith(".verdict") and k in ledger and ledger[k].kind in VALUE_KINDS
             ]
-            return str(ledger[verdicts[0]].value) if len(verdicts) == 1 and not values else None
+            alone = len(verdicts) == 1 and not values
+            return verdict_word(ledger[verdicts[0]].value) if alone else None
 
         out: list[Sentence] = []
         first: dict[str, Sentence] = {}
@@ -431,13 +436,16 @@ class Scaffold:
         analyses = {
             a for x in body if self.kind(x) == "finding" for a in frame.statements[x].analysis_ids
         }
-        out += [
-            self.say("qualification", [x], values=False)
+        checks = [
+            x
             for x in self.recalls
             if self.kind(x) == "note"
             and x.startswith("R-")
+            and x not in self.rechecked
             and set(frame.statements[x].analysis_ids) & analyses
         ]
+        self.rechecked |= set(checks)
+        out += [self.say("qualification", [x], values=False) for x in checks]
         if slot.name == "answer" and not any(x.startswith("EXP-") for x in held):
             asked = [x for x in self.recalls if self.kind(x) == "question"]
             out += [self.say("definition", [x], values=False) for x in asked[:1]]

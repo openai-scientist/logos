@@ -13,10 +13,11 @@ to fix. A count prints with its noun ("34 dropouts"), so it never reads as an id
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 
-from logos_writing.evidence import POOLED, Entry
+from logos_writing.evidence import POOLED, Entry, places_for
+from logos_writing.studies import HYPOTHESIS
 
 TOKEN = re.compile(r"\{\{\s*([A-Za-z0-9_.:\-]+?)\s*(?:\|\s*([a-z0-9]+)\s*)?\}\}")
 #: What a mark that points nowhere becomes once the writer has had its last try: visible, and
@@ -112,6 +113,9 @@ def token_keys(text: str) -> list[tuple[str, str | None]]:
 
 
 def _number(value: float, places: int, signed: bool = False) -> str:
+    places = places_for([value], places)
+    if round(value, places) == 0:
+        value = 0.0  # never "−0.000": a value that rounds to zero has no sign
     text = f"{value:+.{places}f}" if signed else f"{value:.{places}f}"
     return text.replace("-", MINUS)
 
@@ -135,32 +139,78 @@ def counted(n: int, noun: str) -> str:
     return f"{n:,} {noun}"
 
 
-def render_value(entry: Entry, form: str | None) -> str:
+def render_value(entry: Entry, form: str | None, beside: Entry | None = None) -> str:
     """The printed form of a ledger value: three decimals for estimates and shares, a count with
-    its noun and thousands separators, a signed estimate, an interval in brackets."""
+    its noun and thousands separators, a signed estimate, an interval in brackets. ``beside``:
+    the value's own interval, which gives the decimals it needs (I16: "0.001 (95% interval
+    [0.00042, 0.00103])" for a difference of 0.00072); ``printed`` finds it."""
     value = entry.value
+    if entry.places is not None and form is None and entry.kind in ("estimate", "interval"):
+        # at the decimals its analysis and every recheck of it are printed at
+        if entry.kind == "interval":
+            lo, hi = value  # type: ignore[misc]
+            return f"[{_number(lo, entry.places)}, {_number(hi, entry.places)}]"
+        return _number(value, entry.places, signed=True)  # type: ignore[arg-type]
+    if (
+        beside is not None
+        and form is None
+        and beside.kind == "interval"
+        and entry.kind in ("estimate", "number", "share")
+        and isinstance(value, int | float)
+        and (entry.unit or "").lower() != "count"
+    ):
+        lo, hi = beside.value  # type: ignore[misc]
+        places = places_for([value, lo, hi])
+        if places > places_for([value]):
+            return _number(value, places, signed=entry.kind == "estimate")
     if entry.kind == "word":
         return str(value)
     if entry.kind == "interval":
         lo, hi = value  # type: ignore[misc]
-        places = int(form[1]) if form and form.startswith("d") else 3
+        if form == "pct":
+            # the interval of a share printed as a percentage, on its scale (I16: "98.5% (95%
+            # interval [0.977, 0.993])")
+            return f"[{lo * 100:.1f}%, {hi * 100:.1f}%]".replace("-", MINUS)
+        places = places_for([lo, hi], int(form[1]) if form and form.startswith("d") else 3)
         return f"[{_number(lo, places)}, {_number(hi, places)}]"
     assert isinstance(value, int | float)
-    if form == "pct":
+    if form == "pct" or (form is None and entry.percent):
         return f"{value * 100:.1f}%".replace("-", MINUS)
     if form == "int":  # a count without its noun, as the end of a range the noun follows
         return f"{round(value):,}"
     if entry.kind == "count":
         return counted(round(value), entry.noun)
+    if (entry.unit or "").lower() == "count" and float(value).is_integer():
+        # a value the record counts (its unit says so) prints whole whatever format is asked:
+        # "67 rows", never "67.000" (C01 v5)
+        return f"{round(value):,}"
     if form and form.startswith("d"):
         return _number(value, int(form[1]), signed=entry.kind == "estimate")
     if form == "signed":
         return _number(value, 3, signed=True)
-    if entry.kind == "number":
-        # A plain number keeps the precision the package gives it, up to three decimals.
+    if entry.kind == "number" or (entry.kind == "share" and " or " in entry.unit):
+        # A plain number keeps the precision the package gives it, up to three decimals; so does
+        # a value the record's unit leaves open ("share or mean": a penalty of 0.01 chosen by a
+        # search printed "0.010" beside its grid "0.001, 0.01, 0.1").
         given = len(repr(float(value)).split(".")[1].rstrip("0"))
         return _number(value, min(given, 3))
     return _number(value, 3, signed=entry.kind == "estimate")
+
+
+#: The two ends of an interval, in the order it prints them.
+ENDS = ("lo", "hi")
+
+
+def printed(ledger: dict[str, Entry], key: str, form: str | None = None) -> str:
+    """A ledger value as the paper prints it, at the decimals its own interval needs wherever it
+    stands: COIL's text printed one difference as "+0.00060" beside its interval and "+0.001" in
+    the table, and its rechecks "+0.001, +0.001 and +0.001". An end of an interval prints as the
+    interval prints it ("0.00133", never "0.001" beside "[−0.00011, 0.00133]")."""
+    base, _, end = key.rpartition(".")
+    whole = ledger.get(f"{base}.ci") if end in ENDS and form is None else None
+    if whole is not None and whole.kind == "interval":
+        return render_value(whole, None).strip("[]").split(", ")[ENDS.index(end)]
+    return render_value(ledger[key], form, ledger.get(f"{key}.ci"))
 
 
 #: A mark with a brace short on either side ("{{tab:main}", "{A1}}"), or a whole one.
@@ -169,12 +219,17 @@ HALF_MARK = re.compile(r"(?<!\{)\{\{?\s*([A-Za-z0-9_.:\-]+)\s*\}?\}(?!\})")
 DECIMAL = re.compile(r"(?<![\w.{|])-?\d+\.\d+(?![\w.}%])")
 
 
-def mend_marks(text: str, ledger: dict[str, Entry], labels: Iterable[str]) -> str:
+def mend_marks(
+    text: str, ledger: dict[str, Entry], labels: Iterable[str], planned: Collection[str] = ()
+) -> str:
     """The text with what code can mend in its marks mended, so the writer is not sent back for
     it: a mark short of a brace around a key of this paper made whole; a figure or table label
-    typed as text put in its mark; a decimal typed as a number put in the mark of the one ledger
-    value that prints exactly so. Nothing is mended where the key or the value is not this
-    paper's, or where two ledger values print alike: those faults still go back to the writer."""
+    typed as text put in its mark; a format the value cannot take left out; a decimal typed as a
+    number put in the mark of the one ledger value that prints exactly so. Nothing is mended where
+    the key or the value is not this paper's, or where two ledger values print alike: those faults
+    still go back to the writer. ``planned``: the numbers the plan fixed, which a writer may type:
+    the margin of H1 ("lower by at least 0.01") became the mark of a penalty of 0.01, and the
+    sentence was refused for printing that result."""
     exhibits = {x for x in labels if x.startswith(("fig:", "tab:"))}
     known = set(ledger) | exhibits
 
@@ -182,15 +237,16 @@ def mend_marks(text: str, ledger: dict[str, Entry], labels: Iterable[str]) -> st
         return f"{{{{{m[1]}}}}}" if m[1] in known else m[0]
 
     text = HALF_MARK.sub(whole, text)
+    text = fitting_formats(text, ledger)
     for label in sorted(exhibits, key=len, reverse=True):
         text = re.sub(rf"(?<![\w:\-{{]){re.escape(label)}(?![\w\-}}])", f"{{{{{label}}}}}", text)
     prints: dict[str, list[str]] = {}
     for key, entry in ledger.items():
         if entry.kind != "word":
-            prints.setdefault(render_value(entry, None), []).append(key)
+            prints.setdefault(printed(ledger, key), []).append(key)
 
     def own(m: re.Match[str]) -> str:
-        keys = prints.get(m[0], [])
+        keys = [] if m[0] in planned else prints.get(m[0], [])
         return f"{{{{{keys[0]}}}}}" if len(keys) == 1 else m[0]
 
     # A sentence that cites a study may give that study's own figure, which can print like one of
@@ -202,7 +258,58 @@ def mend_marks(text: str, ledger: dict[str, Entry], labels: Iterable[str]) -> st
     for m in TOKEN.finditer(text):
         pieces += [DECIMAL.sub(own, text[last : m.start()]), m[0]]
         last = m.end()
-    return "".join([*pieces, DECIMAL.sub(own, text[last:])])
+    return pct_intervals("".join([*pieces, DECIMAL.sub(own, text[last:])]), ledger)
+
+
+#: The words that say the scale after a mark: with one of them, the scale is the writer's to mend.
+SCALE_AFTER = re.compile(r"\s*(?:%|per\s?cent|percentage|points?\b)", re.I)
+
+
+def fitting_formats(text: str, ledger: dict[str, Entry]) -> str:
+    """The marks without a format their value cannot take ("{{E2-4|pct}}", a rate the record
+    holds as a number, sent a Discussion back whole for three such marks: COIL run 8e6e2995).
+    One followed by words of its scale stays, for the writer to say otherwise."""
+
+    def plain(m: re.Match[str]) -> str:
+        entry = ledger.get(m[1])
+        if entry is None or m[2] is None or SCALE_AFTER.match(text, m.end()):
+            return m[0]
+        no_share = m[2] == "pct" and entry.kind != "share" and not _share_interval(m[1], ledger)
+        return f"{{{{{m[1]}}}}}" if entry.kind == "word" or no_share else m[0]
+
+    return TOKEN.sub(plain, text)
+
+
+def _share_interval(key: str, ledger: dict[str, Entry]) -> bool:
+    """Whether the key is the interval of a share (``E6-5.ci`` of the share ``E6-5``)."""
+    base = ledger.get(key.removesuffix(".ci")) if key.endswith(".ci") else None
+    entry = ledger.get(key)
+    return (
+        base is not None
+        and base.kind == "share"
+        and entry is not None
+        and (entry.kind == "interval")
+    )
+
+
+def pct_intervals(text: str, ledger: dict[str, Entry]) -> str:
+    """The interval of a share printed as a percentage takes the same scale: ``{{X.ci}}`` becomes
+    ``{{X.ci|pct}}`` where the text prints ``{{X|pct}}`` (I16: "98.5% (95% interval [0.977,
+    0.993])", one value on two scales)."""
+    shown = {key for key, form in token_keys(text) if form == "pct"}
+
+    def scaled(m: re.Match[str]) -> str:
+        key, form = m[1], m[2]
+        if (
+            form is None
+            and key.endswith(".ci")
+            and key[:-3] in shown
+            and _share_interval(key, ledger)
+        ):
+            return f"{{{{{key}|pct}}}}"
+        return m[0]
+
+    return TOKEN.sub(scaled, text) if shown else text
 
 
 def token_problems(
@@ -215,6 +322,9 @@ def token_problems(
     take, a citation of a source that is not in the verified reference list."""
     problems: list[str] = []
     refs = set(references)
+    alone = {
+        m[1] for m in TOKEN.finditer(text) if m[2] == "int" and counted_things(text[m.end() :])
+    }
     for key, form in token_keys(text):
         if key.startswith(("fig:", "tab:")):
             if key not in labels:
@@ -227,6 +337,8 @@ def token_problems(
             problems.append(f"{{{{{key}|{form}}}}} uses an unknown format; use one of {FORMATS}")
         elif form is not None and entry.kind == "word":
             problems.append(f"{{{{{key}|{form}}}}}: a verdict takes no format")
+        elif form == "pct" and _share_interval(key, ledger):
+            pass
         elif form == "pct" and entry.kind in ON_TABLE_SCALE:
             problems.append(
                 f"{{{{{key}|pct}}}}: an estimate, its interval and their ends print as in the "
@@ -236,6 +348,10 @@ def token_problems(
             problems.append(
                 f"{{{{{key}|pct}}}}: only a share prints as a percentage; write {{{{{key}}}}}"
             )
+        elif form == "int" and entry.kind == "count" and key in alone:
+            # The number alone, as ``noun_after_count_problems`` advises: refused here, the
+            # writer went from the one rule to the other and back (COIL run c8ae194c, abstract).
+            pass
         elif form is not None and entry.kind == "count":
             problems.append(
                 f"{{{{{key}|{form}}}}}: a count prints with its noun; write {{{{{key}}}}}"
@@ -406,39 +522,101 @@ def counted_nouns(ledger: dict[str, Entry]) -> frozenset[str]:
     )
 
 
+def verdict_word(verdict: object) -> str:
+    """The word a verdict prints where it is said of its hypothesis: two things are equivalent,
+    the hypothesis that says so is supported. What compares the verdicts of hypotheses compares
+    these words, not what the record holds."""
+    return "supported" if str(verdict) == "equivalent" else str(verdict)
+
+
+def verdict_marks(text: str, ledger: dict[str, Entry]) -> list[tuple[str, str]]:
+    """The verdict marks of a text, each with the word it prints there: said of the hypothesis
+    by its id ("H2 was {{H2.verdict}}"), or of the things it compares ("the two models were
+    {{H2.verdict}}")."""
+    of_hypothesis = {m.start(2) for m in HYPOTHESES_WERE.finditer(text)}
+    out = []
+    for m in TOKEN.finditer(text):
+        entry = ledger.get(m[1])
+        if entry is not None and entry.kind == "word" and m[1].endswith(".verdict"):
+            word = str(entry.value)
+            out.append((m[1], verdict_word(word) if m.start(1) in of_hypothesis else word))
+    return out
+
+
+def _numbered(hypothesis: str) -> tuple[int, str]:
+    """A hypothesis id in the order of its number: H2 before H10."""
+    digits = re.sub(r"\D", "", hypothesis)
+    return int(digits or 0), hypothesis
+
+
 def verdict_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
-    """Several verdict marks with the same verdict in one sentence: name the hypotheses together
-    once ("H3, H5 and H6 were {{H3.verdict}}"), never "deferred, deferred and deferred"."""
-    by_value: dict[str, list[str]] = {}
-    for key, _ in token_keys(text):
-        entry = ledger.get(key)
-        if entry is not None and entry.kind == "word" and key.endswith(".verdict"):
-            by_value.setdefault(str(entry.value), []).append(key.removesuffix(".verdict"))
-    return [
-        f"{', '.join(ids)} are all {value}: name them together once, as in "
-        f"“{', '.join(ids[:-1])} and {ids[-1]} were {{{{{ids[0]}.verdict}}}}”"
-        for value, ids in by_value.items()
-        if len(dict.fromkeys(ids)) > 1
-    ]
+    """Several verdict marks that print the same word in one sentence: name the hypotheses
+    together once ("H3, H5 and H6 were {{H3.verdict}}"), never "deferred, deferred and
+    deferred". Held for the words as printed: "H1 was supported, and H2 and H3 were supported"
+    stood in four sections, one verdict kept as "supported" and one as "equivalent" (COIL run
+    c8ae194c)."""
+    by_word: dict[str, list[str]] = {}
+    for key, word in verdict_marks(text, ledger):
+        by_word.setdefault(word, []).append(key.removesuffix(".verdict"))
+    out = []
+    for word, ids in by_word.items():
+        if len(dict.fromkeys(ids)) < 2:
+            continue
+        # Every hypothesis the sentence names under those marks, as the one sentence names them.
+        named = list(
+            dict.fromkeys(
+                h
+                for m in HYPOTHESES_WERE.finditer(text)
+                if m[2].removesuffix(".verdict") in ids
+                for h in re.findall(rf"\b{HYPOTHESIS}\b", m[1])
+            )
+        )
+        ids = list(dict.fromkeys([*named, *ids]))
+        # Said of the hypotheses, as the sentence asked for says it, another mark of the text may
+        # print that word too: "H2 and H3 were …" was written as told, then refused for H1 (COIL
+        # run 8e6e2995, three sections).
+        alike = {
+            key.removesuffix(".verdict")
+            for key, _ in verdict_marks(text, ledger)
+            if verdict_word(ledger[key].value) == verdict_word(word)
+        }
+        if alike - set(ids):
+            ids, word = sorted({*ids, *alike}, key=_numbered), verdict_word(word)
+        out.append(
+            f"{', '.join(ids)} are all {word}: name them together once, as in "
+            f"“{', '.join(ids[:-1])} and {ids[-1]} were {{{{{ids[0]}.verdict}}}}”, or, where the "
+            "reader has not met these labels, by what they compare, with one mark for all"
+        )
+    return out
 
 
-def scale_problems(texts: Iterable[tuple[str, str]]) -> list[str]:
+def scale_problems(
+    texts: Iterable[tuple[str, str]], by_code: Mapping[str, bool] | None = None
+) -> list[str]:
     """A value printed on two scales in one paper (a percentage in one place, a fraction in
-    another) reads as two values."""
-    forms: dict[str, set[bool]] = {}
-    where: dict[str, str] = {}
+    another) reads as two values. ``by_code``: the values code's own sentences print, and
+    whether as a percentage. The place named is then the one that prints it otherwise: code's
+    sentence is no writer's to change, and naming it sent its paragraph back four times for
+    nothing (COIL run fef1934e)."""
+    by_code = by_code or {}
+    places: dict[str, dict[bool, str]] = {}
     for loc, text in texts:
         for key, form in token_keys(text):
             if key.startswith(("fig:", "tab:")):
                 continue
-            forms.setdefault(key, set()).add(form == "pct")
-            where.setdefault(key, loc)
-    return [
-        f"{where[k]}: {{{{{k}}}}} prints both as a percentage and as a fraction in the paper; "
-        "print it one way everywhere"
-        for k, f in forms.items()
-        if len(f) > 1
-    ]
+            places.setdefault(key, {}).setdefault(form == "pct", loc)
+    out = []
+    for k, at in places.items():
+        if len(at) < 2:
+            continue
+        kept = by_code.get(k)
+        where = next(iter(at.values())) if kept is None else at[not kept]
+        way = "" if kept is None else f", as {'a percentage' if kept else 'a fraction'}"
+        out.append(
+            f"{where}: {{{{{k}}}}} prints both as a percentage and as a fraction in the paper; "
+            f"print it one way everywhere{way}"
+        )
+    return out
 
 
 def pointer_problems(text: str, shown: dict[str, set[str]]) -> list[str]:
@@ -709,15 +887,20 @@ VALUE_KINDS = ("estimate", "interval", "bound", "share", "number")
 MAX_VALUES = 4  # readers keep a few numbers straight in a sentence; more belong in a table
 
 
+def values_of(keys: Iterable[str], ledger: dict[str, Entry]) -> set[str]:
+    """The values a reader counts among ``keys``: an estimate and its interval are one."""
+    return {
+        re.sub(r"\.(ci|lo|hi)$", "", key)
+        for key in keys
+        if key in ledger and ledger[key].kind in VALUE_KINDS
+    }
+
+
 def value_list_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     """A sentence that lists more values than a reader can keep straight: a table holds them,
     and the sentence prints only the ones its claim needs. An estimate and its interval count
     once."""
-    values = {
-        re.sub(r"\.(ci|lo|hi)$", "", key)
-        for key, _ in token_keys(text)
-        if key in ledger and ledger[key].kind in VALUE_KINDS
-    }
+    values = values_of((key for key, _ in token_keys(text)), ledger)
     if len(values) <= MAX_VALUES:
         return []
     return [
@@ -727,27 +910,36 @@ def value_list_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     ]
 
 
+def counted_things(after: str) -> tuple[str, ...]:
+    """The words right after a count's mark that name what it counts ("sealed customers"): one or
+    two, none a function word, the last a plural. Empty when they name nothing."""
+    from logos_writing.style import FUNCTION_WORDS
+
+    m = re.match(r"\s+(?:([a-z][a-z-]*)\s+)?([a-z][a-z-]*s)\b", after)
+    words = tuple(w for w in m.groups() if w) if m else ()
+    return () if {*words} & FUNCTION_WORDS or words[:1] and words[0].startswith("wh") else words
+
+
 def noun_after_count_problems(text: str, ledger: dict[str, Entry]) -> list[str]:
     """A count prints its noun, so a second noun phrase right after it reads as one run-on noun
     ("{{signals.inconclusive_tests}} confirmatory intervals included zero" printed "2
     inconclusive tests confirmatory intervals …", v142pf5 Limitations): the writer took the mark
     for a bare number. Read as two words after the mark, neither a function word, the second a
     plural."""
-    from logos_writing.style import FUNCTION_WORDS
-
     out = []
     for m in TOKEN.finditer(text):
         entry = ledger.get(m[1])
         if entry is None or entry.kind != "count" or not entry.noun or m[2]:
             continue
-        after = re.match(r"\s+([a-z][a-z-]*)\s+([a-z][a-z-]*s)\b", text[m.end() :])
         # A relative word opens a clause about the counted things ("… whose intervals …").
-        if after and not {after[1], after[2]} & FUNCTION_WORDS and not after[1].startswith("wh"):
+        after = counted_things(text[m.end() :])
+        if len(after) == 2:
+            named = " ".join(after)
             out.append(
                 f"{{{{{m[1]}}}}} prints “{counted(round(entry.value), entry.noun)}” itself, so "
-                f"“{after[1]} {after[2]}” after it makes one run-on noun: say what the "
-                f"{entry.noun} have (“{{{{{m[1]}}}}}, whose {after[1]} {after[2]} …”), or print "
-                f"the number alone (“{{{{{m[1]}|int}}}} {after[1]} {after[2]}”)"
+                f"“{named}” after it makes one run-on noun: say what the "
+                f"{entry.noun} have (“{{{{{m[1]}}}}}, whose {named} …”), or print "
+                f"the number alone (“{{{{{m[1]}|int}}}} {named}”)"
             )
     return out
 
@@ -844,12 +1036,14 @@ def typed_number_problems(
     not printed by a mark in the same sentence, and not the size of a list code knows. "One" is
     not counted: it is a pronoun as often as a number. ``given``: the figures a source's own
     sentence gives, which a comparison with that source may state as the source does."""
-    printed = {
+    by_marks = {
         n
         for k, form in token_keys(text)
         if k in ledger
-        for n in numerals_of([render_value(ledger[k], form)])
+        for n in numerals_of([printed(ledger, k, form)])
     } | set(given)
+    # A source that writes "all 4 algorithms" is stated by "all four algorithms".
+    counts = {v for n in given if (v := _value_of(n)) is not None}
     bare = NAMED.sub(" ", strip_marks(text))
     # Plain-ASCII text can hold a plain-ASCII name only if its lowercase form holds the name's:
     # the regex runs only for the few names a sentence may use.
@@ -867,9 +1061,11 @@ def typed_number_problems(
     ]
     found += [(m.start(), m.end(), m[0], m[1]) for m in WORD_NUMBER.finditer(bare)]
     for _, end, shown, number in sorted(found):
-        if number in printed or shown in allowed.parameters:
+        if number in by_marks or shown in allowed.parameters:
             continue
         value = _value_of(number)
+        if value is not None and value in counts and "%" not in shown:
+            continue
         if value is not None and "." not in number and "%" not in shown:
             if 1900 <= value <= 2100 and shown.isdigit():
                 continue
@@ -912,12 +1108,85 @@ def render(
         key, form = match[1], match[2]
         if key in labels:
             return labels[key]
-        return render_value(ledger[key], form)
+        return printed(ledger, key, form)
 
     def citation(match: re.Match[str]) -> str:
         return cite([k.strip().lstrip("@") for k in match[1].split(";")])
 
-    return CITE.sub(citation, TOKEN.sub(value, ranges_once(WRAPPED_CITE.sub(r"\1", text), ledger)))
+    return CITE.sub(citation, TOKEN.sub(value, before_marks(WRAPPED_CITE.sub(r"\1", text), ledger)))
+
+
+#: Hypotheses named as the subject of a verdict, by their ids or by the word: "H2 and H3 were
+#: {{H2.verdict}}", "the hypothesis of practical equivalence was {{H2.verdict}}", also with a word
+#: that shares the verdict out between ("H3a, H3b and H3c were each equivalent", merged run 2).
+HYPOTHESES_WERE = re.compile(
+    rf"((?:\b{HYPOTHESIS}\b(?:(?:,\s*{HYPOTHESIS})*,?\s+and\s+{HYPOTHESIS}\b)?"
+    r"|\bhypothes[ie]s\b(?:\s+of\s+[^.,;:(){}]+?)?)(?:\s*\([^(){}]*\))?"
+    r"\s+(?:was|were|is|are)\s+(?:(?:each|both|all|also|again|thus|therefore)\s+)?)"
+    rf"\{{\{{\s*({HYPOTHESIS}\.verdict)\s*\}}\}}"
+    # Two verdicts said "respectively" stay as they are: "supported and equivalent".
+    rf"(?!\s*,?\s*and\s*\{{\{{\s*{HYPOTHESIS}\.verdict)"
+)
+
+
+def equivalence_supported(text: str, ledger: dict[str, Entry]) -> str:
+    """A hypothesis is supported, the two things it compares are equivalent: where the verdict
+    "equivalent" is said of the hypothesis by its id, it prints as "supported" ("H2 was
+    equivalent", six times in the paper of COIL run fef1934e). An equivalence the rule shows is
+    the claim holding (``axis.STATUS_OF``)."""
+
+    def said(m: re.Match[str]) -> str:
+        entry = ledger.get(m[2])
+        return f"{m[1]}supported" if entry is not None and entry.value == "equivalent" else m[0]
+
+    return HYPOTHESES_WERE.sub(said, text)
+
+
+#: Values side by side ("{{a}}, {{b}} and {{c}}, respectively"), with the verb that says a value
+#: did not move, up to where the clause ends or a word that places them all.
+SIDE_BY_SIDE = re.compile(
+    rf"(\b(?:remain|stay)(?:s|ed)?\s+)?({TOKEN.pattern}(?:,\s*{TOKEN.pattern})*,?\s+and\s+"
+    rf"{TOKEN.pattern})(?:,\s*respectively\b)?(?=\s*(?:[.,;:)]|$)|\s+(?:after|before|with|when)\b)",
+    re.I,
+)
+
+
+def said_once_for_all(text: str, ledger: dict[str, Entry]) -> str:
+    """Values side by side that print the same are said once: "ROC AUC values of 0.715 and 0.715,
+    respectively" reads "ROC AUC values of 0.715 each", and "remained 0.610 and 0.610" reads
+    "remained 0.610" (every paper of COIL 2000 and Adult printed one). A verdict said of several
+    hypotheses is another rule's (``verdict_problems``)."""
+
+    def once(m: re.Match[str]) -> str:
+        marks = list(TOKEN.finditer(m[2]))
+        held = [ledger.get(x[1]) for x in marks]
+        if any(e is None or e.kind == "word" for e in held):
+            return m[0]
+        if len({printed(ledger, x[1], x[2]) for x in marks}) > 1:
+            return m[0]
+        return f"{m[1]}{marks[0][0]}" if m[1] else f"{marks[0][0]} each"
+
+    return SIDE_BY_SIDE.sub(once, text)
+
+
+def before_marks(text: str, ledger: dict[str, Entry]) -> str:
+    """A text as every rendering reads it before its marks are replaced: what depends on the
+    words around a mark is settled here, once, for the Markdown and the PDF alike (the PDF of
+    COIL run c8ae194c printed "H2 and H3 were equivalent" where its Markdown printed
+    "supported")."""
+    text = equivalence_supported(pct_intervals(ranges_once(text, ledger), ledger), ledger)
+    return minus_signs(said_once_for_all(text, ledger))
+
+
+#: A hyphen typed before a number as its sign, outside code; the hyphen of a range, a name or a
+#: path follows a character of it.
+TYPED_MINUS = re.compile(r"`[^`]*`|(?<![\w.,/)\]}-])-(?=\d)")
+
+
+def minus_signs(text: str) -> str:
+    """A negative number typed with a hyphen, as the record's own words give one, with the sign
+    the paper prints its values with ("-0.012 (-0.023 to -0.002)" beside "−0.1415")."""
+    return TYPED_MINUS.sub(lambda m: m[0] if m[0].startswith("`") else MINUS, text)
 
 
 def ranges_once(text: str, ledger: dict[str, Entry]) -> str:

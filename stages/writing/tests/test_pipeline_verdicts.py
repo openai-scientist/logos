@@ -89,10 +89,9 @@ def test_a_deferred_hypothesis_stays_deferred_whatever_a_row_says():
 def test_equivalent_and_trivial_are_tested_and_have_a_word_of_their_own():
     assert {"equivalent", "trivial"} <= set(TESTED)
     assert VERDICT_WORDS["equivalent"] == "equivalent" and VERDICT_WORDS["trivial"] == "trivial"
-    judgements, _ = judge_hypotheses(
-        _pkg(_state(_row("H1", "equivalent"), _row("H2", "trivial"), _row("H4", "supported")))
-    )
-    assert required_verdicts(judgements) == ["H1", "H2", "H4"]
+    pkg = _pkg(_state(_row("H1", "equivalent"), _row("H2", "trivial"), _row("H4", "supported")))
+    judgements, _ = judge_hypotheses(pkg)
+    assert required_verdicts(judgements, pkg) == ["H1", "H2", "H4"]
 
 
 def test_the_ledger_prints_the_stated_verdict_word_for_a_hypothesis():

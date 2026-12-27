@@ -252,3 +252,21 @@ def test_a_count_over_the_runs_of_several_splits_says_it_is_a_total_over_their_t
     # A mean over the splits counts the splits, as before.
     means = [k for k in ledger if k.startswith("mean-") and k.endswith(".n")]
     assert means and all("across" not in render_value(ledger[k], None) for k in means)
+
+
+def test_the_count_of_a_mean_is_of_what_the_record_says_it_is_taken_over():
+    """COIL: the mean over 25 folds had "25 records", and a score taken once had "1 record"."""
+    from logos_writing.evidence import noun_of_basis
+
+    assert noun_of_basis("mean over 25 folds", 25) == "folds"
+    assert noun_of_basis("mean over 25 folds", 5) == "" == noun_of_basis(None, 5)
+
+    def change(doc):
+        doc["results"]["descriptives"][-1]["n"] = 1
+        doc["results"]["descriptives"][-2]["basis"] = "mean over 5 folds"
+
+    pkg = _pkg(change)
+    ledger = build_evidence(pkg).ledger
+    once, folds = (pkg.results.descriptives[n].descriptive_id for n in (-1, -2))
+    assert f"{once}.n" not in ledger
+    assert "folds" in ledger[f"{folds}.n"].label

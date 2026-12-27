@@ -23,10 +23,12 @@ What each answer does, by the entry's status:
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import json
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from logos_writing.parallel import Ahead, side_by_side
 from logos_writing.threat_reading import LEDGER, STUDY, held_refs
 
 #: Where the reading is kept, in the step that reads it.
@@ -81,6 +83,8 @@ class TechniqueVerdict(BaseModel):
 
 
 class SecondTechniqueRead(BaseModel):
+    ENTRIES: ClassVar = ("verdicts", "key")
+
     verdicts: list[TechniqueVerdict]
 
 
@@ -113,54 +117,88 @@ def read_problems(
     return problems
 
 
-def read_techniques(
+#: How many techniques one reader reads: forty in one answer took 65 seconds, and their check 43
+#: (COIL run c8ae194c, the Introduction); each is read on its own, so they are read in parts at
+#: once. The time is the length of the answer: fourteen took 32 and 31 seconds (run 8e6e2995).
+TECHNIQUES_A_CALL = 9
+
+
+def section_key(section: str, items: list[dict[str, Any]], plan: list[dict[str, Any]]) -> str:
+    """What a reading of a section's techniques rests on, for a reading begun before the plan
+    was settled to be taken up only where the section's plan and techniques are still the same."""
+    return json.dumps([section, items, plan], ensure_ascii=False, sort_keys=True, default=str)
+
+
+def begin_reading(
+    ahead: Ahead,
     ask,
     ctx,
+    section: str,
     items: list[dict[str, Any]],
     plan: list[dict[str, Any]],
     study: dict[str, Any],
     ledger: Any,
     ledger_lines: list[str] = (),
-) -> list[dict[str, Any]]:
-    """The table of the techniques: each technique at each step a section took, whether it
-    applies and on what ground, whether a second reader bore a draft "yes" out, and the bank's
-    status of the entry. ``items``: the techniques, each with its section and step; ``plan``:
-    the paragraphs of the plan. Empty with no technique to read."""
-    if not items:
-        return []
-    for t in items:
-        t["key"] = key_of(t["section"], t["step"], t["id"])
-    keys = [t["key"] for t in items]
+) -> None:
+    """The techniques of a section read as soon as the section is planned (``read_techniques``
+    takes the reading up)."""
+    if items:
+        ahead.begin(
+            section_key(section, items, plan),
+            lambda: read_section(ask, ctx, section, items, plan, study, ledger, ledger_lines),
+        )
+
+
+def read_section(
+    ask,
+    ctx,
+    section: str,
+    items: list[dict[str, Any]],
+    plan: list[dict[str, Any]],
+    study: dict[str, Any],
+    ledger: Any,
+    ledger_lines: list[str] = (),
+) -> tuple[list[TechniqueReading], list[TechniqueVerdict]]:
+    """The techniques of one section's steps, read against the section's own plan and the
+    record, and then checked by the second reader. ``plan``: the section's paragraphs."""
     ids = {p["paragraph_id"] for p in plan}
     record = dict(study)
-    task = {
-        "kind": "technique_read",
-        "techniques": items,
-        "plan": plan,
-        STUDY: study,
-        LEDGER: list(ledger_lines),
-    }
-    first, _ = ask(
-        ctx,
-        "technique-read",
-        role="stage",
-        system=TECHNIQUE_READ,
-        task=task,
-        schema=TechniqueRead,
-        check=lambda o, final: read_problems(o, keys, record, ledger, ids),
-    )
-    readings = {r.key: r for r in first.readings if r.key in keys}
+    items = [{**t, "key": key_of(t["section"], t["step"], t["id"])} for t in items]
     by_key = {t["key"]: t for t in items}
-    checked = [
-        r.model_dump(mode="json")
-        for r in readings.values()
-        if r.applies == "yes" and by_key[r.key].get("status") != "approved"
-    ]
-    verdicts: dict[str, TechniqueVerdict] = {}
-    if checked:
+    parts = [items[n : n + TECHNIQUES_A_CALL] for n in range(0, len(items), TECHNIQUES_A_CALL)]
+
+    def part_read(k: int) -> tuple[list[TechniqueReading], list[TechniqueVerdict]]:
+        mine = parts[k]
+        name = section if len(parts) == 1 else f"{section}-{k + 1}"
+        wanted = [t["key"] for t in mine]
+        # What every part is given the same way comes first: the provider reuses it.
+        task = {
+            "kind": "technique_read",
+            "plan": plan,
+            STUDY: study,
+            LEDGER: list(ledger_lines),
+            "techniques": mine,
+        }
+        first, _ = ask(
+            ctx,
+            f"technique-read-{name}",
+            role="stage",
+            system=TECHNIQUE_READ,
+            task=task,
+            schema=TechniqueRead,
+            check=lambda o, final: read_problems(o, wanted, record, ledger, ids),
+        )
+        readings = [r for r in first.readings if r.key in wanted]
+        checked = [
+            r.model_dump(mode="json")
+            for r in {r.key: r for r in readings}.values()
+            if r.applies == "yes" and by_key[r.key].get("status") != "approved"
+        ]
+        if not checked:
+            return readings, []
         second, _ = ask(
             ctx,
-            "technique-read-check",
+            f"technique-read-check-{name}",
             role=ctx.settings.verify_model_role,
             system=SECOND_READ,
             task={**task, "kind": "technique_read_check", "readings": checked},
@@ -171,7 +209,51 @@ def read_techniques(
                 if r["key"] not in {v.key for v in o.verdicts}
             ],
         )
-        verdicts = {v.key: v for v in second.verdicts}
+        return readings, list(second.verdicts)
+
+    read = side_by_side(ctx, [lambda k=k: part_read(k) for k in range(len(parts))])
+    return [r for got, _ in read for r in got], [v for _, got in read for v in got]
+
+
+def read_techniques(
+    ask,
+    ctx,
+    items: list[dict[str, Any]],
+    plan: list[dict[str, Any]],
+    study: dict[str, Any],
+    ledger: Any,
+    ledger_lines: list[str] = (),
+    ahead: Ahead | None = None,
+) -> list[dict[str, Any]]:
+    """The table of the techniques: each technique at each step a section took, whether it
+    applies and on what ground, whether a second reader bore a draft "yes" out, and the bank's
+    status of the entry. ``items``: the techniques, each with its section and step; ``plan``:
+    the paragraphs of the plan; ``ahead``: the readings begun when a section was planned. Empty
+    with no technique to read."""
+    if not items:
+        return []
+    ids = {p["paragraph_id"] for p in plan}
+    record = dict(study)
+
+    # A technique is read at its own section's step, never against another section's: the
+    # sections are read at once, each by its reader and its second reader (one call over every
+    # section and one check took three and a half minutes, I16).
+    def section_read(section: str) -> tuple[list[TechniqueReading], list[TechniqueVerdict]]:
+        mine = [t for t in items if t["section"] == section]
+        own = [p for p in plan if p["section_id"] == section]
+
+        def now() -> tuple[list[TechniqueReading], list[TechniqueVerdict]]:
+            return read_section(ask, ctx, section, mine, own, study, ledger, ledger_lines)
+
+        return ahead.take(section_key(section, mine, own), now) if ahead is not None else now()
+
+    sections = list(dict.fromkeys(t["section"] for t in items))
+    read = side_by_side(ctx, [lambda x=x: section_read(x) for x in sections])
+    for t in items:
+        t["key"] = key_of(t["section"], t["step"], t["id"])
+    keys = [t["key"] for t in items]
+    readings = {r.key: r for got, _ in read for r in got if r.key in keys}
+    verdicts = {v.key: v for _, got in read for v in got}
     table = []
     for t in items:
         r = readings.get(t["key"])

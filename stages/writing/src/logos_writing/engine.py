@@ -46,6 +46,7 @@ from logos_contract import (
     Phase,
 )
 from logos_contract.artifacts.hypothesis import HYPOTHESIS_EVIDENCE, HYPOTHESIS_HYPOTHESES
+from logos_contract.artifacts.locked_plans import PLATFORM_LOCKED_PLANS
 from logos_contract.artifacts.writing_bank import PLATFORM_WRITING_BANK_FRAME
 from logos_engine import (
     REVIEW_FINDINGS_FILE,
@@ -349,6 +350,12 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             # No send-back is left: the answered gaps stay open findings, shown at sign-off.
             kept = feedback.load(ctx, OPEN_AT_LOCK) or []
             feedback.save(ctx, OPEN_AT_LOCK, kept + [a for a in answered if a not in kept])
+        if answer.action == "approve" and ctx.passes_left("debate") and debate.unargued(ctx):
+            # A claim reworded at the lock is argued again in its new words before it is locked:
+            # its objections and replies answered the old ones (I16 run 5: the replies to C1's
+            # old wording, "C1 proposes the shift ... not an identified mechanism", became the
+            # hedges of three sections after C1 was reworded to say how weighting moved the model)
+            return "debate"
         if answer.action == "approve":
             locked = checkpoints.answered(
                 ctx, feedback, "P1", "researcher", keep_failing=not ctx.passes_left("axis")
@@ -382,6 +389,8 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         prompt = gate_words.SIGN_ASK
         if todo:
             prompt += f"\n{gate_words.STILL_OPEN}\n- " + "\n- ".join(todo)
+        if undone := signoff.put_back(ctx):
+            prompt += f"\n{gate_words.PUT_BACK}\n- " + "\n- ".join(undone)
         prompt += _open_lines(feedback.load(ctx, OPEN_AT_LOCK) or [])
         from logos_writing.steps.export import research_decisions
 
@@ -598,7 +607,7 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             ),
         ],
         edges={
-            "evaluate": ["data_report", "axis", "evaluate"],
+            "evaluate": ["data_report", "axis", "debate", "evaluate"],
             # The editor sends the draft back to where its fault was made, or past the reviewers
             # to sign-off when it holds the paper.
             "review": [*DESK_BACK, "signoff"],
@@ -616,11 +625,14 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
         max_loops={
             ("evaluate", "axis"): 2,
             ("evaluate", "evaluate"): 3,
+            # a claim reworded at the lock is argued again once
+            ("evaluate", "debate"): 1,
             # As many passes as the editor may send back, so a second send back to the same
             # stage is never cut short (an exhausted edge would skip the reviewers unseen).
             **{("review", target): DESK_PASSES for target in DESK_BACK},
             ("revision", "review"): 2,
-            ("signoff", "revision"): 1,
+            # The researcher reads the paper again after each: a person closes this loop.
+            ("signoff", "revision"): 3,
             ("evaluate", "data_report"): 1,
             **{("signoff", s): 1 for s in ("data_report", "axis", "evaluate", "contracts")},
             ("signoff", "draft_conclusion"): 1,
@@ -664,6 +676,8 @@ def build_spec(runs_root: Path, *, fetch_factory: FetchFactory = live_fetch) -> 
             # The Writing Bank snapshot of the chosen journal and research context (logos spec
             # 11, WB-202); without it the paper follows the generic profile.
             PLATFORM_WRITING_BANK_FRAME,
+            # The plan files the study or studies locked, for the submission package.
+            PLATFORM_LOCKED_PLANS,
         ],
         required_input_schemas=[PLATFORM_EXPERIMENT_RESULT],
         activity_types=ACTIVITY_TYPES,

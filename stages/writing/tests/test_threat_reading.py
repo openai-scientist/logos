@@ -157,8 +157,8 @@ def test_a_check_that_tests_part_of_it_leaves_a_limitation_with_what_stays_untes
     assert t["coverage"] == "partial" and unchecked([t]) == [t]
     text = limitation_text(t, EVIDENCE.ledger)
     assert "{{A1.evalue}}" in text and "{{A1.evalue-limit}}" in text
-    assert "whether such a confounder exists stays untested" in text
-    assert "If it holds, toward no effect." in text
+    assert "which leaves open: whether such a confounder exists." in text
+    assert "Its direction if it holds: toward no effect." in text
 
 
 def test_a_check_the_second_reader_finds_off_the_mechanism_is_dropped():
@@ -408,3 +408,46 @@ def test_a_ground_may_cite_a_flag_a_deviation_or_a_hypothesis_by_its_id():
     (told,) = read_problems(read, threats, set(), {}, {})
     assert "the record holds no F-early, H3" in told
     assert read_problems(read, threats, set(), {}, {}, named=frozenset({"F-early", "H3"})) == []
+
+
+def test_what_the_checks_leave_open_is_said_once():
+    """A judge answers for each check, so one point came back for H1, H2 and H3 in turn."""
+    from logos_writing.threat_reading import left_open
+
+    said = (
+        "Holm adjustment addresses the family for H1; Holm adjustment addresses the family for "
+        "H2.; The tests outside the family stay unadjusted."
+    )
+    assert left_open(said) == (
+        "Holm adjustment addresses the family for H1; The tests outside the family stay unadjusted"
+    )
+    assert left_open("") == ""
+
+
+def test_the_second_reader_is_told_which_items_its_verdicts_are_on():
+    """COIL run 7: the second reader left out the threats the first had added and answered again
+    whole for them, 31 seconds."""
+    seen: list = []
+    first = {"readings": [_reading(t["id"], "yes") for t in THREATS]}
+    _read(first, {"verdicts": [_verdict(t["id"]) for t in THREATS]}, seen=seen)
+    (second,) = [t for t in seen if t["kind"] == "threat_read_check"]
+    assert second["verdict_on"] == [r["threat"] for r in second["readings"]]
+    assert set(second["verdict_on"]) == {t["id"] for t in THREATS}
+
+
+def test_a_verdict_a_later_answer_leaves_out_stands_as_it_was_given():
+    """COIL run 52a0fa62: told of three verdicts it had left out, the second reader wrote all of
+    them again, 31 seconds after 17."""
+    from logos_writing.steps.common import entries_kept
+
+    kept = entries_kept(*SecondRead.ENTRIES)
+    before = SecondRead.model_validate({"verdicts": [_verdict("a"), _verdict("b", "disagree")]})
+    later = SecondRead.model_validate({"verdicts": [_verdict("b", "agree"), _verdict("c")]})
+    assert kept(later, before) == []
+    assert [(v.threat, v.reading) for v in later.verdicts] == [
+        ("b", "agree"),
+        ("c", "agree"),
+        ("a", "agree"),
+    ]
+    first = SecondRead.model_validate({"verdicts": [_verdict("a")]})
+    assert kept(first, None) == [] and len(first.verdicts) == 1

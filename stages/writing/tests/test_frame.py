@@ -33,6 +33,7 @@ def test_the_profile_is_read_from_the_package():
         "phase": "results",
         "groups": "course",
         "split": "random",
+        "split_grouped": False,
         "uncertainty": "group",
         "metric": "ranking",
         "plan": "before",
@@ -172,3 +173,18 @@ def test_the_kind_of_the_primary_metric_is_the_family_of_its_bank_entry():
     # with no entry naming the metric, it is an estimate, and the reason says so
     alone = derive_profile(PKG, 0)
     assert alone.facts["metric"] == "estimate" and "no metric entry" in alone.why["metric"]
+
+
+def test_a_later_block_that_keeps_each_group_on_one_side_is_no_ungrouped_split():
+    from logos_writing.frame import StudyProfile, check_record
+
+    base = dict(task="classification", claim="predictive", design="observational",
+                phase="results", time=True, groups="col0", split="time", uncertainty="group",
+                metric="ranking", plan="before", sites=1, tests="intervals", deviations=0,
+                cite_only=0)  # fmt: skip
+
+    def codes(p):
+        return [f.code for f in check_record({}, {}, p).findings]
+
+    assert "groups-checked" in codes(StudyProfile(**base))
+    assert "groups-checked" not in codes(StudyProfile(**base, split_grouped=True))

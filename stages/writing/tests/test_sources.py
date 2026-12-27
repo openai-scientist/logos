@@ -1,7 +1,7 @@
 import httpx
 from logos_contract import Reference
 
-from logos_writing.sources import assign_keys, resolve
+from logos_writing.sources import Source, assign_keys, once_each, resolve
 
 from .support.data import PLANTED_DOI, FakeSources, case_dict
 
@@ -401,3 +401,55 @@ def test_sources_a_service_did_not_answer_are_the_researchers_to_settle():
     ctx = Ctx(["again"] * LOOKUP_ASKS)
     out = lookups_settled(ctx, found, refs, lambda ref: down, lambda s: None)
     assert out[0].status == "unresolved" and len(ctx.asked) == LOOKUP_ASKS
+
+
+def test_an_author_deposited_in_capitals_is_cited_as_a_name():
+    from logos_writing.sources import _crossref_authors
+
+    old = [{"family": "PRENTICE", "given": "R. L."}, {"family": "van der Berg", "given": "Ann"}]
+    assert _crossref_authors(old) == ["Prentice, R. L.", "van der Berg, Ann"]
+
+
+def test_a_surname_s_particle_left_in_the_given_name_goes_back_to_the_surname():
+    """IEEE deposits "Andrea Dal" "Pozzolo": the paper cited "Pozzolo et al. (2015)"."""
+    from logos_writing.sources import _crossref_authors
+
+    kept = [
+        {"family": "Pozzolo", "given": "Andrea Dal"},
+        {"family": "Broucke", "given": "Seppe Vanden"},
+        {"family": "Berg", "given": "Ann van der"},
+        {"family": "Nguyen", "given": "Thi Van"},
+        {"family": "Zhang", "given": "Yu Di"},
+    ]
+    assert _crossref_authors(kept) == [
+        "Dal Pozzolo, Andrea",
+        "Vanden Broucke, Seppe",
+        "van der Berg, Ann",
+        "Nguyen, Thi Van",
+        "Zhang, Yu Di",
+    ]
+
+
+def test_a_work_found_twice_is_listed_once_and_keeps_its_card():
+    """The lookup of a card failed at first and was answered later, after the reference it shares
+    its paper with was taken: the paper cited the work and listed it as one it does not cite."""
+
+    def work(doi, card="", status="verified"):
+        return Source(citation=doi, note="", doi=doi, card_id=card, status=status, year=2024)
+
+    found = once_each(
+        [
+            work("10.1/a"),
+            work("10.1/b", "card-1"),
+            work("10.1/A", "card-2"),
+            work("10.1/b", "card-3"),
+            work("10.1/c", status="unresolved"),
+            work("10.1/c", status="unresolved"),
+        ]
+    )
+    assert [(s.doi, s.card_id) for s in found] == [
+        ("10.1/a", "card-2"),
+        ("10.1/b", "card-1"),
+        ("10.1/c", ""),
+        ("10.1/c", ""),
+    ]

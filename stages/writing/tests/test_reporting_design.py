@@ -3,6 +3,7 @@ a records study the bank ties to STROBE answers STROBE whatever its claim."""
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 from logos_writing.package.reporting import standards_for
@@ -80,3 +81,23 @@ def test_no_resolver_of_the_checklist_holds_a_topics_words():
     source = inspect.getsource(reporting).lower()
     for word in ("students", "dropout", "graduate", "enrolment", "semester", "tutor"):
         assert f"|{word}" not in source and f"({word}" not in source
+
+
+def test_who_the_answer_is_for_and_where_it_may_not_hold_are_found_in_plain_words():
+    """The merged paper said both, and the checklist called both missing."""
+    from logos_writing.package.reporting import REACH, RESOLVERS
+
+    said = {
+        "methods": "The answer is meant for analysts who act on predicted probabilities.",
+        "limitations": "The results may not carry over to other data.",
+    }
+
+    class Text:
+        def find(self, pattern, sections=(), without=()):
+            return next(
+                (f"{s}-1.s1" for s in sections if re.search(pattern, said.get(s, ""), re.I)), None
+            )
+
+    assert RESOLVERS["intended_use"](Text(), None)[0] == "reported"
+    assert RESOLVERS["external_text"](Text(), None)[0] == "reported"
+    assert not re.search(REACH, "The sealed rows were read once.", re.I)

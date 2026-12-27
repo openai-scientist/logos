@@ -38,6 +38,7 @@ from logos_writing.comparability import (
     metric_ref,
     same_data,
 )
+from logos_writing.studies import data_named
 from logos_writing.tokens import TOKEN, cite_keys
 
 SYNTHESIS_PLAN = "SynthesisPlan.json"
@@ -374,7 +375,7 @@ def attributes_of_study(pkg) -> dict[str, str]:
     spec = pkg.protocol.specification
     primary = next((m for m in spec.metrics if m.primary), None)
     return {
-        "dataset": pkg.provenance.data[0].name if pkg.provenance.data else NOT_REPORTED,
+        "dataset": data_named(pkg) or NOT_REPORTED,
         "population": spec.population or NOT_REPORTED,
         "outcome": NOT_REPORTED,
         "metric": primary.name if primary else NOT_REPORTED,
@@ -442,7 +443,9 @@ def plan_problems(
             problems.append(
                 f"{where}: a result that runs the same way is an agreement: one of {list(AGREE)}"
             )
-        if c.relation in DISAGREE and c.warrant == "none":
+        # A card with no direction is context, never compared, whatever its relation: no sentence
+        # says a disagreement whose warrant it could name.
+        if c.direction != NOT_REPORTED and c.relation in DISAGREE and c.warrant == "none":
             problems.append(f"{where}: a disagreement names the warrant that differs: {WARRANTS}")
         if c.relation in AGREE and c.warrant != "none":
             problems.append(f"{where}: an agreement names no differing warrant; give none")

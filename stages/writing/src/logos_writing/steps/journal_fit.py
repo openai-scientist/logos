@@ -287,7 +287,7 @@ def cold_read_problems(read: ColdRead, frame: Frame, message: str) -> list[str]:
         problem = own_words(frame.story.consequence)
         if problem and len(problem & style.stems(read.paraphrase)) < 0.3 * len(problem):
             out.append("the reader's summary does not say what problem the paper answers")
-    for hid in required_verdicts(frame.evidence.judgements):
+    for hid in required_verdicts(frame.evidence.judgements, frame.evidence.pkg):
         finding = next(
             (
                 s

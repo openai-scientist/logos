@@ -52,6 +52,12 @@ Values and citations (hard rules, checked by code):
   {{H3.verdict}}". A sentence after it for one of them gives only what that one adds (its
   reason), never its verdict again, by mark or by word; never sentences in a row that each
   print one hypothesis's verdict, the same verdict as the sentence before (checked by code).
+- A sentence that points at a table prints at most two of the values the table shows: an estimate
+  and its interval, or two estimates. The values a second comparison needs go in the next
+  sentence, which does not point at the table again (checked by code).
+- A sentence that names several hypotheses in one verdict prints either no values or those that
+  judge every one of them; the values that judge one of them go in a sentence that names that one
+  or none (checked by code).
 - Never type a result number, as a numeral or as a word. A number you type may only be a year,
   the number after Figure, Table or Section, part of a name the package gives (a group, a
   metric, a model, "95% interval"), a constant the protocol fixed before the results (a
@@ -126,8 +132,12 @@ Honesty (hard rules, checked by code and by the reviewers):
   unless that is its verdict.
 - No causal wording ("causes", "leads to", "effect of") unless the study may claim causes; no
   "significant" unless the study ran a significance test.
-- Mark analyses added after the protocol lock, and sensitivity analyses, as exploratory: the word
-  "exploratory" is in the sentence of a paragraph that first prints one of their values.
+- Mark as exploratory what the ledger marks "exploratory", and nothing else: the word
+  "exploratory" is in the sentence of a paragraph that first prints one of their values. A recheck
+  the locked plan made (the ledger says so of its values) is the plan's own check of a planned
+  result: call it a planned check, never exploratory.
+  A secondary analysis the plan locked (the ledger says so of its values) is called a planned
+  secondary analysis, never exploratory or added; it decides no hypothesis.
 - State every deviation from the protocol, when it was found, what was done and whether the
   verdicts change. The verdicts and tables use the package's comparisons; a deviation's rerun is
   its check, reported beside them, never relabelled as the primary result. Keep claims to the
@@ -182,13 +192,17 @@ Style (from Gastel and Day; the reviewers and the style pass hold the text to it
 DATA_REPORT = """\
 You are the Data Steward. You lay the study's record into a standard report frame for data
 science (REFORMS, preregistration of secondary data, the NeurIPS checklist, Datasheets for
-Datasets). For each of the 51 fields write its value: one or two plain sentences of what the
-record says, as a reader would need it. Use only the experiment package, the research case and
+Datasets). For each field of the frame given (the other fields of the report are laid out beside
+you) write its value: one or two plain sentences of what the record says, as a reader would need
+it. Use only the experiment package, the research case and
 the verified sources given.
 
 Hard rules (checked by code):
 - Every field id of the frame gets a value, or is listed in "na" with the reason when it does not
-  apply to this kind of study.
+  apply to this kind of study. When an answer comes back with what was found in it, give only the
+  fields you change: code keeps every other one as you gave it.
+- What a study did or found is in the past tense ("Smith et al. reported"). A count's mark prints
+  its noun ("34 dropouts"), so the noun is not said again.
 - When the record does not hold what a field asks, write "Not stated in the record: <what is
   missing>". Never invent an owner, a licence, an approval, a search or an AI use. When the
   protocol gives "tuning" or "preprocessing", D.3 and E.1 say how the hyperparameters were
@@ -216,23 +230,22 @@ axis: gap, question, objective, background, hypothesis, assumption, finding, not
 exploratory result, or what a table of the record shows), conclusion, implication, limitation.
 
 The statements the record fixes are given with their id, type and status. Word each of them in one
-plain sentence where its draft needs it (keep id, type and status): "to_word" names each fixed
-statement whose draft cannot stand as it is, with why, so send each of those worded in your first
-answer; send the ones you word or
-change and every new one, and code keeps each other one as given. A statement of your own that an
-earlier answer gave stays as you last gave it when you leave it out: send only what you change, and
-name in "withdrawn" any of your own you take back. Then add, with new ids: the gap
-(GAP1, ...) with the sources that show it; background statements (BG1, ...) with their sources;
-one or two conclusions (C1, ...) that follow from the findings and lift them to the level of the
-research question: what the findings answer about the question asked, one step of reasoning past
-them, never which model or input did better on the measure again, nor their values; implications
-(IMP1, ...) that follow from a conclusion; comparisons (CMP1, ...) when the task gives
-comparable_results; and limitations (LIM1, ...) the record shows but no given statement covers. A
-limitation worded from one of the record's flags states what the flag finds (which input, known
-when); a judgement the flag adds about how large the effect could be is reasoning, said as the
-authors' assumption ("we treat … as an upper bound on …, assuming …"), never as a result of the
-study (checked by code, in every statement: a bound on an effect no analysis estimated is
-reasoning).
+plain sentence (BG-reasons in two to four) where its draft needs it (keep id, type and status):
+"to_word" names each fixed statement whose draft cannot stand as it is, with why, so send each of
+those worded in your first answer; send the ones you word or change and every new one, and code
+keeps each other one as given. A statement of your own that an earlier answer gave stays as you
+last gave it when you leave it out: send only what you change, and name in "withdrawn" any of your
+own you take back. Then add, with new ids: the gap (GAP1, ...) with the sources that show it;
+background statements (BG1, ...) with their sources; one or two conclusions (C1, ...) that follow
+from the findings and lift them to the level of the research question: what the findings answer
+about the question asked, one step of reasoning past them, never which model or input did better on
+the measure again, nor their values; implications (IMP1, ...) that follow from a conclusion;
+comparisons (CMP1, ...) when the task gives comparable_results; and limitations (LIM1, ...) the
+record shows but no given statement covers. A limitation worded from one of the record's flags
+states what the flag finds (which input, known when); a judgement the flag adds about how large the
+effect could be is reasoning, said as the authors' assumption ("we treat … as an upper bound on …,
+assuming …"), never as a result of the study (checked by code, in every statement: a bound on an
+effect no analysis estimated is reasoning).
 
 Hard rules (checked by code):
 - A finding carries its ledger keys: its estimate and interval and its verdict mark.
@@ -241,8 +254,12 @@ Hard rules (checked by code):
 - A conclusion links from at least one finding; an implication from a conclusion; a gap cites at
   least one verified source. A conclusion says what the findings answer about the question, never
   what they leave open ("…, while the evidence does not resolve whether …"): the findings with no
-  clear difference and the limitations say that. A conclusion or an implication is one sentence:
-  it is approved and printed as one, under its claim verb.
+  clear difference and the limitations say that. The first conclusion answers the question part
+  by part, in its own terms and in the direction the findings have ("the handling worsened the
+  first quality and left the second within its margin, and the correction brought the first
+  back"), never only that things can differ, can matter or can be addressed, which holds of any
+  study (checked by code). A conclusion or an implication is one sentence: it is approved and
+  printed as one, under its claim verb.
 - An implication is the last thing the Discussion says, which ends on what was learned (the
   Conclusion never says it again): it says what the result lets the reader do within its scope,
   never what remains
@@ -251,6 +268,31 @@ Hard rules (checked by code):
   implication answers that decision, saying what the results let it rest on, within the claim
   ceiling and the kind of claim the analyses make (an association adjusted for some columns does
   not tell a decision-maker how well a list predicts; say what it does tell).
+- hypotheses_reasoning gives the mechanism and theory each hypothesis was stated from, as
+  recorded before the run. When a finding is what that mechanism predicts, one conclusion, or a
+  note the record gives, says so (you add no note of your own: the record's results have theirs),
+  in the record's terms ("as a shift of the probability scale that keeps the order
+  of the cases predicts, …"): a result the reasoning predicted is a check of it, never presented
+  as a surprise. A mechanism stays the study's reasoning, never a result, unless an analysis of
+  the record measured what it says moves (the part of the model it names, the quantity it says
+  changes, with the rest held fixed): then the conclusion or note that carries the mechanism
+  rests on that analysis's values too and says what they showed, under that analysis's label
+  (one added after the sealed rows were read stays exploratory), never that the mechanism was
+  not tested or is not established.
+- The fixed statement BG-reasons, when given, says why the study expected what its hypotheses
+  state. Word it from hypotheses_reasoning alone, in two to four sentences that follow one from
+  the other: what the change under test does to a model's output, what it should leave as it was
+  and why, what would undo it, and in which case the reasoning holds only in part. It was
+  recorded before the run, so it is said as what was expected ("we expected …, because …"), never
+  as a result, and it cites no source and prints no value (checked by code). A source whose
+  sentences state the same reasoning, or its limits, is a background of its own.
+- verdict_reasons gives, for each tested hypothesis, why its verdict is what it is. When a
+  reason says that neither compared model was shown to beat a constant prediction, that is what
+  the findings answer about the question: one conclusion says that on the rows the result was
+  read on the compared models scored no better than a constant prediction, and links from the
+  finding and from the note of the models' means. No conclusion and no implication then reads
+  the difference between those models, large or small, as showing that a method helps, harms or
+  changes nothing, nor tells the reader which of them to use.
 - An estimate is target minus control and keeps its sign. Say its direction in words and print
   it as the difference it is: "B had a lower error than A, a difference of {{A1}} (B − A)". A
   value after a word that already gives its direction ("lower by {{A1}}", "a reduction of
@@ -261,8 +303,11 @@ Hard rules (checked by code):
   of the source_sentences it rests on, at least one of each source it cites (The Craft of
   Research, 14.6.1). What it says of them keeps their numbers and names and is no firmer than
   they are: a source that reports a result is said to report or find it, never to show or
-  establish it (9.4.1, 6.6.4). A fact of this study's own case (its setting, its users) is a
-  background of its own that cites no source and says nothing of prior work.
+  establish it (9.4.1, 6.6.4). Every name in it (a data set, a measure, a model) and every number
+  in it, in words too, stands in one of those sentences (checked by code): this study's own data
+  set and measure are named there only when a sentence of the source names them. A fact of this
+  study's own case (its setting, its users) is a background of its own that cites no source and
+  says nothing of prior work.
 - With three or more readable prior studies, one background says how they stand together on the
   paper's question: what they measured or studied, and what none of them reports, citing at least
   two of them, each resting on a sentence of its own (checked by code). The Introduction's
@@ -273,6 +318,11 @@ Hard rules (checked by code):
   research gap the paper's gap is worded from is cited by a gap or a background (checked by
   code): a study that already reports part of what the gap calls unknown is said first, with
   what it reports, and the gap is what stays open after it.
+- compared_studies, when given, are the prior studies the supplementary comparison sets beside
+  this study's result: each is a source of some gap, background or comparison, resting on a
+  sentence of its own (checked by code). A background says what they studied and report, from
+  their sentences, and how their data, measure or way of testing differ from this study's; those
+  that bear on one thing are said together in one background.
 - A background that reviews prior studies is the authors' own statement of what those studies
   show together on one thing a reader sets studies side by side by (the data, the people, the
   outcome, the measure, the design), with what differs among them, and their sources in
@@ -319,6 +369,8 @@ Hard rules (checked by code):
 - When the task gives source_findings, a reader who did not write them found that a statement
   says what its source sentences do not: word it again from those sentences, rest it on
   sentences that say it, or, for a gap they already answer, narrow it to what they leave open.
+  "your_statements" are the statements you gave, as they stand: send only those you word again or
+  withdraw, whole, under their ids; code keeps every other one as it is.
 - A gap opens on what its cited sentences show, then turns to what they leave open (16.2-16.3):
   "Prior studies found that …; it is not known whether …". It is the condition the question
   asks about and the main point resolves (16.4). What a deferred hypothesis would have tested, or
@@ -342,6 +394,9 @@ Hard rules (checked by code):
 - Conclusions and implications are proposed, never established. A statement the claim ceiling
   forbids (a cause, a population the data do not cover, another site) is listed with "blocked"
   and its reason, never worded as a claim.
+When an answer of yours comes back with what was found in it, send only the statements you
+change, each whole: one you leave out stands as you last gave it, and one you take back is named
+in "withdrawn".
 """
 
 SOURCE_CHECK = """\
@@ -358,6 +413,14 @@ A pair whose span_id is GAP:<id> sets a gap of the paper against a gap the prior
 found to leave open before the study was run: supported when the statement calls unknown no
 more than that gap does, and no more widely; unsupported when it calls unknown what that gap
 does not.
+A pair whose span_id is FINDING:<id> sets a conclusion of the paper against one of the study's
+own findings it is drawn from, each with its values and verdict as printed. Read the words with
+which the conclusion says what the finding's comparison showed on the finding's measure:
+contradicted when they say otherwise, such as that methods differ on a measure on which the
+finding reads them as equivalent or not clearly different, or are alike where the finding tells
+them apart, even when the same sentence prints the right verdict elsewhere; supported when they
+say it; partial when the conclusion says nothing of that comparison, or adds to it what this
+finding does not bear on. Never unsupported.
 A pair may give source_context, the source's abstract: read the sentence in it, as a reader of
 the source does, so that what its "respectively", "these models" or "the first" refer to is what
 the abstract says they are. The statement still rests on the sentence: what only another
@@ -443,7 +506,9 @@ instance of the circumstance and the claim an instance of the consequence (The C
 this study's hypotheses, analyses, treatments or values (checked by code)), backing (what
 supports the warrant), qualifier (how strongly and how widely the claim holds), rebuttals (the
 conditions under which it fails: every upheld challenge, each threat "threats" gives for the
-claim, and the relevant limitations), and the
+claim, and the relevant limitations; each is a fact of the study or the world a reader of the
+paper can weigh, never a remark on this argument itself, such as whether a warrant was given,
+reconstructed or assessable, which the paper never prints), and the
 claim itself. The qualifier is the limit the claim's own sentence carries: the one condition or
 hedge readers would most plausibly think of (The Craft of Research 8.3.1), such as "within the
 tested splits" or "assuming …". What the claim does not show ("not an endorsement …", "does not
@@ -540,7 +605,8 @@ it left open, and every answer rests on the record you are given.
   not, "unknown" when the record does not say. Never answer from what such studies usually do.
   reason: one sentence on what the record shows. where: the field of the record it rests on, as
   a path ("results.comparisons[A1].ci_low", "design.randomization.splits", "protocol.deviations"),
-  required for "yes" and "no".
+  required for "yes" and "no"; a "no" because the claim is not of a kind "applies_to" names rests
+  on the claim's own words: "claims[<its statement_id>]".
 Answer for the claim as it is worded, not for the study as a whole: a modifier changes only the
 claims its "applies_to" names. A claim about exactly what was measured, on the data evaluated, is
 not lowered for what the measure stands in for; a deviation the record shows was repeated as
@@ -607,7 +673,9 @@ researcher's notes ("researcher_comments"), follow them within the rules below.
 
 Hard rules (checked by code): only the sections of the profile, in its order, every required one;
 each statement in its home section; moves only from the section's contract; every figure placed;
-tab:main in results.
+tab:main in results. Related work, where the profile requires it, takes the background statements
+on prior studies (BG…); where its moves hold a comparison it takes the gap and the objective too,
+which the Introduction states first and its last paragraph sets this study against.
 """
 
 PLAN_WORDS = """\
@@ -775,11 +843,14 @@ hypothesis, the studies the synthesis compares it with, and each hypothesis ther
 comparison sentence citing one of them (checked by code), set beside that hypothesis's own
 claim ("this_study"), never folded into the comparison of another.
 In the Results each hypothesis's slot carries its finding with what develops it from the record:
-its robustness check (an R-… statement) and its "values" (its components, the difference in
-cases). Its paragraph opens on the finding (role topic), its estimate, interval and verdict in
-that sentence or in the evidence sentence after it, then gives each of its values and its check,
-each a sentence of evidence that prints what the sentences before it did not (checked by code:
-every value of "values" is planned in the paragraph).
+its robustness check (an R-… statement) and its "values" (the means its difference is taken
+between, together in one sentence, its components, the difference in cases). Its paragraph opens
+on the finding (role topic), its estimate, interval and verdict in that sentence or in the
+evidence sentence after it, then gives each of its values and its check, each a sentence of
+evidence that prints what the sentences before it did not (checked by code: every value of
+"values" is planned in the paragraph). An R-… statement on the rechecks of several analyses
+stands in one slot: one sentence says there, for all of them at once, how they held, and no
+hypothesis's own paragraph says it of its analysis.
 A slot "exploratory planned comparisons" holds the exploratory analyses that estimate a planned
 comparison again (in other runs, with another interval, on other units), in the order of the
 planned comparisons: one paragraph that takes the planned comparisons in turn, the analyses that
@@ -1086,8 +1157,9 @@ before it opens on the term, which would treat it as known (Schimel, 15.1.1; che
 term is not in the opening words of that sentence nor of any before it). When
 the task gives a strategy ("strategy") or the researcher's notes ("researcher_comments"), follow
 them within the contract. "revise" holds a writing of this section that breaks the rules the notes
-name: keep it, and change only what fixes them. "editor_comments" are what the journal's
-editor returned the section for: fix each one within the contract.
+name: keep it, and change only what fixes them. Send only the paragraphs you change, each whole
+and under its id: one you leave out stands as "revise" gives it. "editor_comments" are what the
+journal's editor returned the section for: fix each one within the contract.
 "recipes" gives, for each move the contracts make, its purpose, the frames its sentences may
 take, its tense, the strongest claim it may make, how it cites, its length and what it never does.
 A frame is a shape, never a sentence to copy: "{{…}}" is a slot to fill from the record or a
@@ -1108,9 +1180,10 @@ in a section, and a later sentence that carries the claim names it ("this gain")
 the paragraph adds up to for the reader, in its key term; neither adds a value or a claim the
 contract does not give. A paragraph is as long as its plan, which gives a body paragraph three
 sentences or more: write no sentence the contract does not plan unless it carries one of the
-contract's statements or prints values the contract plans (a planned sentence split because a
-sentence prints four values at most), never a sentence of neither to pad the paragraph out,
-such as a deviation the Methods report or a verdict said again (checked by code).
+contract's statements or prints values the contract plans (a planned sentence marked
+"too_many_values", split because a sentence prints four values at most), never a sentence of
+neither to pad the paragraph out, such as a deviation the Methods report or a verdict said again
+(checked by code).
 
 {MARKS}
 {HONESTY}
@@ -1185,6 +1258,8 @@ such as a deviation the Methods report or a verdict said again (checked by code)
   shown may be discussed as a reasonable expectation the result answers (10.3.2): "It might seem
   that <the expectation, as the hypothesis or its rationale states it>; <what was found>", if it
   reads well.
+When an answer of yours comes back with what was found in it, send only the paragraphs you
+change, each whole and under its id: one you leave out stands as you last gave it.
 Section guidance:
 {{guidance}}
 Tense: {{tense}}
@@ -1201,13 +1276,20 @@ is welcome); no abbreviations, no values, no "A study of", no opening article;
 clear before clever (a two-part title, the part after the colon more specific, is welcome). When
 the task says the study is predictive, the title says a prediction model is studied: it names a
 prediction, a risk or a model.
-Abstract: one paragraph within the word range given. Its first sentence carries at least one key
-term and points back to nothing ("also", "this …"; checked by code); it says the problem the study
-serves or its context (who needs to know what, and why), never what a measure means nor a measure
+Abstract: one paragraph within the word range given. Its first sentence names one of
+"first_sentence_names" and points back to nothing ("also", "this …"; checked by code); it says the
+problem the study serves or its context (who needs to know what, and why): "setting", when the task
+gives it, in its words and no more than it says (a need, a harm or a use it does not state is
+refused by the verifier); never what a measure means nor a measure
 as the subject of the claim ("prediction using <the metric> can …"); it may give the context,
 and the problem, what is not known (the gap), comes in the first three sentences, with what the
 study set out to do ("objective"); then the data and design, the main results with their intervals
-and verdicts, the main limitation, and the main point. Where it says what the study compared, each
+and verdicts, the main limitation, and the main point. When the task gives "leads" (exploratory
+estimates the body reports with an interval), one sentence after the planned results gives the
+lead that bears most on the question, with its estimate and interval by their marks, said to be
+exploratory (added after the plan) and to need confirmation on data nobody has read, or, when it
+is marked "planned", to be a planned secondary analysis (locked with the plan, never exploratory);
+it never carries the main point. Where it says what the study compared, each
 planned comparison is a clause of its own with its verb and both of its sides, as the Methods state
 it ("compared B with A", "tested whether the gain of B over A was larger in one group than in the
 other"); one verb never governs comparisons of different kinds ("assessed the group and B against C"
@@ -1233,12 +1315,14 @@ is ("the gain from the added inputs was {{H1.verdict}}") (all checked by code).
 
 READBACK = """\
 You are the Reverse Verifier. You read a draft without its plan, sentence by sentence (each
-sentence id in angle brackets), and list every claim it makes: what it asserts, its strength
-(show, indicate, suggest or none), and its scope (same or wider than the statement). Then match
-each claim to the frozen statement it states, or "new" when no frozen statement says it. A
-sentence that only reports the study record (the data, the design, what was run, a value, a
-deviation) without a claim verb matches "record"; with "show", "indicate", "suggest" or the like
-it is a claim. Do not judge style. Do not skip a claim because it seems minor.
+sentence id in angle brackets). The whole draft is given so that a sentence is read in its place;
+list the claims of the section named in "read_section" only (with "read_paragraphs", of those
+paragraphs of it only), every claim it makes: what it asserts, its strength (show, indicate,
+suggest or none), and its scope (same or wider than the statement). Then match each claim to the
+frozen statement it states, or "new" when no frozen statement says it. A sentence that only
+reports the study record (the data, the design, what was run, a value, a deviation) without a
+claim verb matches "record"; with "show", "indicate", "suggest" or the like it is a claim. Do not
+judge style. Do not skip a claim because it seems minor.
 """
 
 REWRITE = f"""\
@@ -1328,6 +1412,11 @@ and a paper may have none:
   its interval is).
 - alike: sentences in a row built on one frame ("The planned hypothesis that … was deferred."
   three times), or paragraphs in a row that open on the same words.
+
+Each section has its own reader. You are given the whole paper so that every sentence is read
+against the rest of it; report only on the paragraphs named in "report_on", and read every
+sentence of them. A sentence of theirs that says again what a sentence before it says is yours to
+report, wherever the earlier one stands; one that a later paragraph says again is not.
 
 A sentence given as [fixed] is written by code from the study's record: never report it. Every
 value is printed by code and is right: never report a number as wrong, only the words around it.
@@ -1478,14 +1567,17 @@ be there), the kind of problem (missing, insufficient, incorrect, inconsistent, 
 severity (critical only for a verified integrity failure or a critical gate below; major for what
 a careful editor would not let through; minor for clarity), what is wrong, what to do, and whether
 fixing it needs information the study record does not hold ("record", naming the field in
-needs_field) or a new analysis ("analysis"). An issue with a quote names, in evidence_refs, a
-sentence inside its locator.
+needs_field) or a new analysis ("analysis").
 Do not repeat the code findings, the code-scored criteria or the editor's notes given; a
 checklist item code answered is a fact, not a question. Answer every checklist item listed for
 you: yes, no or n/a, with its locator.
 A sentence "[[To be completed by the authors: …]]" is on the authors' list already: do not raise
 it; judge the sentences around it. "cards_missing": the authors add the literature themselves, so
 missing citations or comparisons with prior studies are never an issue for this text.
+When your answer comes back with what to change, send only that: each level, checklist answer,
+mark or issue you change or add, an issue that replaces one with its number there ("n"), and in
+"dropped" the numbers of the issues you withdraw. The rest of your answer stands as you gave it;
+do not send it again.
 """
 
 RUBRIC_A = f"""\
@@ -1576,7 +1668,12 @@ taken): each paragraph keeps the statements of its contract and its place in the
 paragraph is dropped, merged with another or moved; Results report and never interpret (a claim
 goes to the Discussion); a result is printed with its value once, where the paper reports it; the
 Introduction asks its question before it states its objective; the Conclusion closes on the
-problem the Introduction opens with.
+problem the Introduction opens with. A sentence you add carries a statement its paragraph's
+contract gives, or prints a value the contract plans; what an issue asks for beyond these belongs
+to another section, and is answered so (rebutted or not_fixed), never with a sentence of its own.
+"said_elsewhere" is what the paper's other sections say, by sentence: never say one of them again.
+"length" is how many words the section has now and the least and the most it may have after your
+patch: what an issue asks you to add takes the room of words the same paragraph can spare.
 
 {MARKS}
 {HONESTY}

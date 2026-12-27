@@ -15,7 +15,9 @@ import textwrap
 from dataclasses import dataclass, field
 from typing import Any
 
-from logos_contract.artifacts.experiment_result import ExperimentResultPackage, FigureData
+from logos_contract.artifacts.experiment_result import Axis, ExperimentResultPackage, FigureData
+
+from logos_writing import studies
 
 INK, INK2, MUTED, RULE = "#1a1a1a", "#4a4a48", "#8a8984", "#e4e3df"
 BLUE, ORANGE, GREY, AQUA = "#2a78d6", "#eb6834", "#a3a29c", "#1baf7a"
@@ -67,6 +69,12 @@ WORDS: dict[str, dict[str, str]] = {
         "observed": "observed",
         "panel_spec": "Estimate for every subset of the adjustment set",
         "panel_null": "Permutation null of the exposure's t statistic",
+        "perfect": "predicted = observed",
+        "supported": "supported",
+        "not_shown": "not shown",
+        "contradicted": "contradicted",
+        "region": "where the whole interval must lie",
+        "untested": "not tested",
     },
     "vi": {
         "explore": "Vòng 1 · nửa khám phá",
@@ -110,6 +118,12 @@ WORDS: dict[str, dict[str, str]] = {
         "observed": "quan sát",
         "panel_spec": "Ước lượng cho mọi tập con của các biến hiệu chỉnh",
         "panel_null": "Phân phối hoán vị của thống kê t của phơi nhiễm",
+        "perfect": "dự đoán = quan sát",
+        "supported": "được ủng hộ",
+        "not_shown": "chưa cho thấy",
+        "contradicted": "bị bác bỏ",
+        "region": "vùng mà cả khoảng phải nằm trong",
+        "untested": "không kiểm định",
     },
 }
 
@@ -164,6 +178,19 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "estimate moves with the adjustment and decides nothing ({round}).",
         "null": "(b) The t statistic of the exposure in each permutation of the residuals "
         "(Freedman-Lane); the line is the observed t.",
+        "decisions_title": "The comparisons that decide each hypothesis, study by study, on the "
+        "sealed rows of each study.",
+        "decisions": "Each panel is one hypothesis and each row one study: the point is the "
+        "estimate, the first model minus the second, and the bar its {interval}; the vertical "
+        "line marks no difference. The shaded part is where the locked rule needs the whole "
+        "interval to lie for the hypothesis to be supported. The panels have scales of their own, "
+        "and no estimate combines studies.",
+        "calibration_title": "Predicted probabilities against observed shares on the sealed rows "
+        "of each study.",
+        "calibration": "Each panel is one study. Each point is one of {k} groups of about equal "
+        "size, formed by predicted probability: its mean predicted probability against the share "
+        "of positive outcomes observed in it. On the dashed line the two are equal; below it, the "
+        "probabilities are too high. The figure describes the models and decides no hypothesis.",
         "round_tag": "round 2, confirmatory{n}",
         "n_rows": ", n = {n} rows",
     },
@@ -210,6 +237,18 @@ CAPTIONS: dict[str, dict[str, str]] = {
         "sao theo hiệu chỉnh và không quyết định điều gì ({round}).",
         "null": "(b) Thống kê t của phơi nhiễm trong từng hoán vị của phần dư (Freedman-Lane); "
         "đường dọc là t quan sát được.",
+        "decisions_title": "Các so sánh quyết định từng giả thuyết, theo từng nghiên cứu, trên "
+        "phần dữ liệu niêm phong của nghiên cứu đó.",
+        "decisions": "Mỗi ô là một giả thuyết, mỗi hàng là một nghiên cứu: điểm là ước lượng, mô "
+        "hình thứ nhất trừ mô hình thứ hai, và thanh là {interval}; đường dọc đánh dấu không có "
+        "khác biệt. Phần tô là vùng mà quy tắc đã khóa đòi cả khoảng phải nằm trong để giả thuyết "
+        "được ủng hộ. Mỗi ô có thang riêng, và không ước lượng nào gộp các nghiên cứu.",
+        "calibration_title": "Xác suất dự đoán so với tỉ lệ quan sát trên phần dữ liệu niêm phong "
+        "của từng nghiên cứu.",
+        "calibration": "Mỗi ô là một nghiên cứu. Mỗi điểm là một trong {k} nhóm có cỡ gần bằng "
+        "nhau, chia theo xác suất dự đoán: xác suất dự đoán trung bình so với tỉ lệ dương tính "
+        "quan sát được. Trên đường gạch, hai giá trị bằng nhau; dưới đường này, xác suất dự đoán "
+        "quá cao. Hình mô tả các mô hình và không quyết định giả thuyết nào.",
         "round_tag": "vòng 2, xác nhận{n}",
         "n_rows": ", n = {n} dòng",
     },
@@ -229,7 +268,8 @@ class Exhibit:
     """One figure of the paper: the package figures it draws as panels, in order."""
 
     key: str  # fig:<id of the first panel's figure>
-    layout: str  # result | data | robustness | proportion | tree | balance | plain
+    #: result | data | robustness | proportion | tree | balance | calibration | decisions | plain
+    layout: str
     panels: tuple[FigureData, ...]
     appendix: bool = False
     #: Values only this figure shows (the exploration estimates, the E-value): not in a table.
@@ -242,6 +282,8 @@ class Exhibit:
     @property
     def title(self) -> str:
         """What the outline calls it: the title of the package figure that names the exhibit."""
+        if self.layout in ("calibration", "decisions"):
+            return CAPTIONS["en"][f"{self.layout}_title"].rstrip(".")
         return next((p for p in self.panels if f"fig:{p.figure_id}" == self.key), self.lead).title
 
 
@@ -256,6 +298,16 @@ def _estimates(rows: list[dict]) -> list[dict]:
     ]
 
 
+def _curves(figure: FigureData) -> dict[str, list[tuple[float, float]]]:
+    """Each model's points, in the order of their predicted probability."""
+    out: dict[str, list[tuple[float, float]]] = {}
+    for r in figure.rows:
+        x, y = _num(r, "predicted"), _num(r, "observed")
+        if x is not None and y is not None and r.get("treatment_id"):
+            out.setdefault(str(r["treatment_id"]), []).append((x, y))
+    return {k: sorted(v) for k, v in out.items()}
+
+
 def _is_forks(row: dict) -> bool:
     return row.get("role") == "robustness" and row.get("round", "confirm") == "confirm"
 
@@ -267,6 +319,92 @@ def tree_rows(figure: FigureData) -> tuple[list[dict], int]:
     with_numbers = _estimates(figure.rows)
     kept = [r for r in with_numbers if r["ci_low"] <= r["estimate"] <= r["ci_high"]]
     return kept, len(with_numbers) - len(kept)
+
+
+def decision_figures(pkg: ExperimentResultPackage) -> tuple[FigureData, ...]:
+    """The comparisons that decide each shared hypothesis of several studies, one figure a
+    hypothesis and one row a study, from the results the package carries: where each interval
+    lies against the margin, which the table of the same comparisons gives as numbers only."""
+    if not studies.several(pkg):
+        return ()
+    rules = {a.analysis_id: a.decision for a in pkg.analyses()}
+    verdicts = {c: v.verdict for v in pkg.results.verdicts for c in v.comparison_ids}
+    metrics = {m.metric_id: m for m in pkg.protocol.specification.metrics}
+    decided = studies.deciding(pkg)
+    out = []
+    for f in pkg.families:
+        rows: list[dict[str, Any]] = []
+        for s in pkg.studies:
+            c = next(
+                (
+                    c
+                    for c in decided
+                    if studies.study_of(c) == s.study_id
+                    and studies.family_of(pkg)[_decides(pkg, c)].family_id == f.family_id
+                ),
+                None,
+            )
+            rule = rules.get(c.analysis_id) if c is not None else None
+            if c is None or rule is None or None in (c.estimate, c.ci_low, c.ci_high):
+                rows.append({"study": s.name})
+                continue
+            low, high = _region(rule, f.claim)
+            rows.append(
+                {
+                    "study": s.name,
+                    "estimate": c.estimate,
+                    "ci_low": c.ci_low,
+                    "ci_high": c.ci_high,
+                    "region_low": low,
+                    "region_high": high,
+                    "verdict": verdicts.get(c.comparison_id),
+                }
+            )
+        if f.target_treatment_id is None or not _estimates(rows):
+            continue
+        out.append(
+            FigureData(
+                figure_id=f"decisions-{f.family_id}",
+                title=f.family_id,
+                chart="interval",
+                x=Axis(
+                    field="estimate",
+                    label=f"{f.target_treatment_id} {MINUS} {f.control_treatment_id}",
+                    unit=metrics[f.metric_id].name,
+                ),
+                y=Axis(field="study", label="Study", unit=None),
+                group=None,
+                rows=rows,
+                source_ids=[
+                    c.comparison_id
+                    for c in decided
+                    if studies.family_of(pkg)[_decides(pkg, c)] is f
+                ],
+                kind="estimates",
+                reference=0.0,
+            )  # fmt: skip
+        )
+    return tuple(out)
+
+
+def _decides(pkg: ExperimentResultPackage, comparison: Any) -> str:
+    """The hypothesis a deciding comparison decides."""
+    return next(
+        v.hypothesis_id
+        for v in pkg.results.verdicts
+        if comparison.comparison_id in v.comparison_ids
+    )
+
+
+def _region(rule: Any, claim: str | None) -> tuple[float | None, float | None]:
+    """Where the locked rule needs the whole interval to lie: within the margin for a claim of
+    equivalence, beyond it on the side the claim names otherwise. None: no bound on that side."""
+    size = rule.min_effect or 0.0
+    if claim == "equivalence":
+        return rule.null_value - size, rule.null_value + size
+    if rule.direction == "less":
+        return None, rule.null_value - size
+    return rule.null_value + size, None
 
 
 def plan(pkg: ExperimentResultPackage) -> list[Exhibit]:
@@ -283,6 +421,12 @@ def plan(pkg: ExperimentResultPackage) -> list[Exhibit]:
     def stats(f: FigureData) -> bool:
         return any(k in f.rows[0] for k in ("median", "q25"))
 
+    if decisions := decision_figures(pkg):
+        # the plan of a paper on several studies asks for it (approved 25 December 2026); what it
+        # shows and the table does not is where each interval lies against its margin
+        main.append(
+            Exhibit("fig:decisions", "decisions", decisions, marks=frozenset({"decisions#regions"}))
+        )
     est = next((f for f in of("estimates") if _estimates(f.rows) and not _is_subgroups(f)), None)
     ev = next((f for f in of("sensitivity") if _evalue_rows(f)), None)
     rows = _estimates(est.rows) if est else []
@@ -311,6 +455,13 @@ def plan(pkg: ExperimentResultPackage) -> list[Exhibit]:
         key = f"fig:{ev.figure_id}" if ev else f"fig:{est.figure_id}-variations"
         marks = frozenset({f"{ev.figure_id}#evalue"} if ev else ())
         main.append(Exhibit(key, "robustness", panels, marks=marks))
+    if curves := tuple(f for f in of("calibration") if _curves(f)):
+        # the studies' curves are one figure, a panel each: a table of the points would hold them
+        main.append(
+            Exhibit(
+                "fig:calibration", "calibration", curves, marks=frozenset({"calibration#curves"})
+            )
+        )
     for f in of("tree"):
         if tree_rows(f)[0]:
             appendix.append(Exhibit(f"fig:{f.figure_id}", "tree", (f,), appendix=True))
@@ -847,6 +998,170 @@ class _Bars(_Panel):
         ax.set_axisbelow(True)
 
 
+#: One model's marks in every panel, told apart by colour, shape and line: two curves may lie on
+#: each other, so the later ones are hollow and the ones under them stay in sight.
+CURVE_MARKS = (
+    {"color": BLUE, "marker": "o", "ls": "-", "mfc": BLUE, "ms": 4.5},
+    {"color": ORANGE, "marker": "s", "ls": "-", "mfc": ORANGE, "ms": 4},
+    {"color": AQUA, "marker": "^", "ls": "--", "mfc": "none", "ms": 7},
+    {"color": INK2, "marker": "D", "ls": ":", "mfc": "none", "ms": 6},
+)
+
+
+#: Inches between two panels side by side: room for the last tick of one and the first of the next.
+GAP = 0.32
+
+
+class _Calibration(_Panel):
+    """The studies side by side on one scale: predicted probability against observed share."""
+
+    def __init__(self, figures: tuple[FigureData, ...], order: list[str], w: dict[str, str]):
+        self.figures, self.w, self.title = figures, w, ""
+        held = {t for f in figures for t in _curves(f)}
+        self.marks = dict(zip([t for t in order if t in held], CURVE_MARKS, strict=False))
+        self.across = min(len(figures), 3)
+        self.side = (TEXT_W - 0.6 - GAP * (self.across - 1)) / self.across
+        self.rows = -(-len(figures) // self.across)
+        self.height = 0.3 + self.rows * (self.side + 0.65)
+
+    def draw(self, fig, top: float, total: float) -> None:
+        handles: dict[str, Any] = {}
+        for i, f in enumerate(self.figures):
+            row, col = divmod(i, self.across)
+            left = 0.5 + col * (self.side + GAP)
+            down = top + 0.52 + row * (self.side + 0.65)
+            ax = fig.add_axes(self.frame(down, self.side, left, self.side, total))
+            (line,) = ax.plot([0, 1], [0, 1], color=MUTED, lw=0.8, ls=(0, (4, 3)), zorder=1)
+            for t, points in _curves(f).items():
+                if t in self.marks:
+                    (handles[t],) = ax.plot(
+                        *zip(*points, strict=True), lw=1.4, mew=1.1, zorder=3, **self.marks[t]
+                    )
+            handles.setdefault("", line)
+            ax.set(xlim=(0, 1), ylim=(0, 1), xticks=(0, 0.5, 1), yticks=(0, 0.5, 1))
+            ax.set_title(f"({chr(97 + i)})  {f.title}", fontsize=8.5, loc="left", color=INK)
+            ax.set_xlabel(f.x.label)
+            if col == 0:
+                ax.set_ylabel(f.y.label)
+            else:
+                ax.set_yticklabels([])
+            ax.grid(color=RULE, lw=0.5)
+            ax.set_axisbelow(True)
+        named = [t for t in self.marks if t in handles]
+        fig.legend(
+            [*(handles[t] for t in named), handles[""]],
+            [*named, self.w["perfect"]],
+            loc="upper left",
+            bbox_to_anchor=(0.5 / TEXT_W - 0.01, 1 - top / total),
+            ncols=len(named) + 1,
+            handlelength=2.6,
+            borderaxespad=0,
+        )
+
+
+class _Decisions(_Panel):
+    """The deciding comparisons, a panel a hypothesis side by side and a row a study, each panel
+    on its own scale with the part shaded where the rule needs the whole interval to lie."""
+
+    LABELS = 1.05  # inches for the names of the studies, said once at the left
+    ROW = 0.3
+
+    def __init__(self, figures: tuple[FigureData, ...], w: dict[str, str]):
+        self.figures, self.w, self.title = figures, w, ""
+        self.studies = [str(r["study"]) for r in figures[0].rows]
+        self.across = min(len(figures), 3)
+        self.wide = (TEXT_W - self.LABELS - 0.1 - GAP * (self.across - 1)) / self.across
+        self.body = self.ROW * len(self.studies)
+        self.lines = -(-len(figures) // self.across)
+        self.height = 0.1 + self.lines * (self.body + 0.85)
+
+    def draw(self, fig, top: float, total: float) -> None:
+        from matplotlib.lines import Line2D
+        from matplotlib.patches import Patch
+        from matplotlib.ticker import MaxNLocator
+
+        seen: list[str] = []
+        for i, f in enumerate(self.figures):
+            line, col = divmod(i, self.across)
+            left = self.LABELS + col * (self.wide + GAP)
+            down = top + 0.5 + line * (self.body + 0.85)
+            ax = fig.add_axes(self.frame(down, self.body, left, self.wide, total))
+            held = _estimates(f.rows)
+            points = [r[k] for r in held for k in ("ci_low", "ci_high")] + [0.0]
+            points += [
+                r[k] for r in held for k in ("region_low", "region_high") if r[k] is not None
+            ]
+            pad = 0.08 * (max(points) - min(points) or 1)
+            lo, hi = min(points) - pad, max(points) + pad
+            ax.set(xlim=(lo, hi), ylim=(len(f.rows) - 0.5, -0.5))
+            for y, r in enumerate(f.rows):
+                if _num(r, "estimate") is None:
+                    ax.text(
+                        (lo + hi) / 2, y, self.w["untested"],
+                        fontsize=7, color=MUTED, ha="center", va="center", zorder=4,
+                        bbox={"fc": "white", "ec": "none", "pad": 1.5},
+                    )  # fmt: skip
+                    continue
+                # each study's own margin, over its own row: plans may differ in it
+                a = lo if r["region_low"] is None else r["region_low"]
+                b = hi if r["region_high"] is None else r["region_high"]
+                ax.fill_between([a, b], y - 0.5, y + 0.5, color=RULE, lw=0, zorder=0)
+                verdict = VERDICT_AS.get(str(r["verdict"]), str(r["verdict"]))
+                seen += [verdict] if verdict not in seen else []
+                ax.plot(
+                    [r["ci_low"], r["ci_high"]], [y, y], color=BLUE, lw=1.6, solid_capstyle="butt",
+                    zorder=2,
+                )  # fmt: skip
+                ax.plot(r["estimate"], y, zorder=3, **self._mark(verdict))
+            ax.axvline(f.reference or 0.0, color=INK2, lw=0.7, zorder=1)
+            ax.spines["left"].set_visible(False)
+            ax.tick_params(axis="y", length=0)
+            ax.set_yticks(range(len(f.rows)), self.studies if col == 0 else [""] * len(f.rows))
+            ax.xaxis.set_major_locator(MaxNLocator(3, steps=[1, 2, 5, 10]))
+            ax.xaxis.set_major_formatter(lambda v, _: _tick(v))
+            ax.set_title(
+                f"({chr(97 + i)})  {f.title}: {f.x.unit}", fontsize=8, loc="left", color=INK
+            )
+            ax.set_xlabel(f.x.label, fontsize=7)
+        handles = [
+            Line2D([], [], color=BLUE, lw=1.6, label=self.w.get(v, v), **self._mark(v))
+            for v in ("supported", "not_shown", "contradicted")
+            if v in seen
+        ]
+        handles.append(Patch(color=RULE, lw=0, label=self.w["region"]))
+        fig.legend(
+            handles=handles,
+            loc="upper left",
+            bbox_to_anchor=(self.LABELS / TEXT_W - 0.01, 1 - top / total),
+            ncols=len(handles),
+            handlelength=2.2,
+            borderaxespad=0,
+        )
+
+    @staticmethod
+    def _mark(verdict: str) -> dict[str, Any]:
+        """Filled where the rule gave the hypothesis its support, hollow where it did not, so the
+        verdict reads without colour."""
+        full = verdict == "supported"
+        return {
+            "marker": "x" if verdict == "contradicted" else "o",
+            "ms": 5.5,
+            "mew": 1.4,
+            "mec": BLUE,
+            "mfc": BLUE if full else "white",
+        }
+
+
+#: The verdict words of a package that the figure reads as another one.
+VERDICT_AS = {"equivalent": "supported", "inconclusive": "not_shown"}
+
+
+def _tick(value: float) -> str:
+    """A tick in as few digits as it needs, with the minus sign the text prints."""
+    text = f"{value:.4f}".rstrip("0").rstrip(".")
+    return (text if text not in ("", "-0") else "0").replace("-", MINUS)
+
+
 class _Love(_Panel):
     """Standardised differences before and after adjustment, one covariate per row."""
 
@@ -1168,6 +1483,13 @@ def _evalue_rows(figure: FigureData) -> list[tuple[str, float, float]]:
     return out
 
 
+def _role(treatment_id: str, pkg: ExperimentResultPackage) -> int:
+    """The compared-against models first, so a model keeps its mark whatever else is drawn."""
+    given = pkg.protocol.specification.treatments
+    role = next((t.role for t in given if t.treatment_id == treatment_id), "")
+    return 0 if role in ("control", "baseline", "reference") else 1
+
+
 def panels_of(ex: Exhibit, pkg: ExperimentResultPackage, language: str) -> list[_Panel]:
     w = words(language)
     if ex.layout == "result":
@@ -1202,6 +1524,11 @@ def panels_of(ex: Exhibit, pkg: ExperimentResultPackage, language: str) -> list[
         return [_Love(ex.lead, w)]
     if ex.layout == "subgroups":
         return [_subgroup_panel(ex.lead, w)]
+    if ex.layout == "decisions":
+        return [_Decisions(ex.panels, w)]
+    if ex.layout == "calibration":
+        order = [t.treatment_id for t in pkg.protocol.specification.treatments]
+        return [_Calibration(ex.panels, sorted(order, key=lambda t: _role(t, pkg)), w)]
     if ex.layout == "specification":
         titled = len(ex.panels) > 1
         out = []
@@ -1295,6 +1622,13 @@ def caption(ex: Exhibit, pkg: ExperimentResultPackage, language: str = "en") -> 
     elif ex.layout == "balance":
         paired = any(_num(r, "smd_before") is not None for r in ex.lead.rows)
         parts.append(c["balance"] if paired else c["balance_one"].format(n=nn))
+    elif ex.layout == "decisions":
+        parts[0] = c["decisions_title"]
+        parts.append(c["decisions"].format(interval=interval))
+    elif ex.layout == "calibration":
+        parts[0] = c["calibration_title"]
+        most = max(len(points) for f in ex.panels for points in _curves(f).values())
+        parts.append(c["calibration"].format(k=most))
     elif ex.layout == "subgroups":
         ref = ex.lead.reference if ex.lead.reference is not None else 0.0
         parts.append(

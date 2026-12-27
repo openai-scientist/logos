@@ -7,13 +7,20 @@ from __future__ import annotations
 from logos_engine import RunContext, StepResult
 
 from logos_writing.argument import build_graph
-from logos_writing.steps.common import GRAPH, GRAPH_EVIDENCE, frame_of, stage_event
+from logos_writing.steps.common import (
+    GRAPH,
+    GRAPH_EVIDENCE,
+    frame_of,
+    in_researcher_words,
+    stage_event,
+)
 from logos_writing.steps.debate import exchanges_of
 from logos_writing.steps.toulmin import cards_of
 
 
 def run(ctx: RunContext) -> StepResult:
     frame = frame_of(ctx, frozen=False)
+    frame.statements = in_researcher_words(ctx, frame.statements)
     graph = build_graph(list(frame.statements.values()), cards_of(ctx), exchanges_of(ctx))
     evidence_map = [
         {

@@ -11,9 +11,13 @@ from logos_writing.engine import build_spec
 from logos_writing.paper import DraftParagraph, Sentence
 from logos_writing.reader_edit import (
     Edited,
+    EditedOnFinding,
     EditedParagraph,
+    ParagraphOnFindings,
     edited_paragraph,
     form_problems,
+    not_carried_out,
+    said_by_one,
     same,
 )
 
@@ -58,6 +62,30 @@ def test_a_paragraph_given_back_as_it_is_breaks_nothing_and_is_the_same_paragrap
     out = _edit(*_as_written())
     assert form_problems(PARAGRAPH, FIXED, out) == []
     assert same(PARAGRAPH, edited_paragraph(PARAGRAPH, out))
+
+
+def test_a_claim_said_by_one_sentence_is_said_by_one_after_the_edit():
+    """An edit that parts the sentence of the main point gave it to both halves, and the paper
+    then "says the main point again": a finding of the researcher's was lost for it."""
+    parted = _edit(
+        ("The wards differ in size.", [1]),
+        ("The results suggest that the added inputs help in every ward.", [1]),
+        *[(s.text, [n]) for n, s in enumerate(PARAGRAPH.sentences[1:], start=2)],
+    )
+    after = edited_paragraph(PARAGRAPH, parted)
+    assert [("C1" in s.statements) for s in after.sentences[:2]] == [True, True]
+    claims = {"C1": "The added inputs help in the wards studied."}
+    told = said_by_one(PARAGRAPH, after, claims)
+    assert [s.statements for s in told.sentences[:2]] == [[], ["C1"]]
+    # what the other sentences carry stays theirs, and no word is changed
+    assert told.sentences[2:] == after.sentences[2:]
+    assert told.text == after.text
+    # a claim two sentences stated before the edit, or no claim, is left as it is
+    twice = PARAGRAPH.model_copy(
+        update={"sentences": [*PARAGRAPH.sentences, PARAGRAPH.sentences[0]]}
+    )
+    assert said_by_one(twice, after, claims) == after
+    assert said_by_one(PARAGRAPH, after, {}) == after
 
 
 def test_two_sentences_joined_carry_the_statements_of_both_and_are_read_again():
@@ -124,6 +152,36 @@ def test_two_sentences_joined_carry_the_statements_of_both_and_are_read_again():
 def test_an_edit_that_loses_adds_or_changes_what_the_paragraph_holds_is_told_why(items, told):
     problems = form_problems(PARAGRAPH, FIXED, _edit(*items(_as_written())))
     assert any(told in p for p in problems), problems
+
+
+def test_a_cited_sentence_is_not_split_from_its_sources():
+    """COIL's Introduction: the editor split "…; simulation studies found … [@a; @b]" and the
+    sentence on the simulation studies stood with no source."""
+    paragraph = DraftParagraph(
+        paragraph_id="introduction-1",
+        sentences=[
+            Sentence(
+                text="One study rarely saw it assessed; simulation studies found the beta map "
+                "best [@smith2019; @lee2020].",
+                role="evidence",
+                statements=["BG1"],
+            )
+        ],
+    )
+    parted = [
+        ("One study rarely saw it assessed [@smith2019; @lee2020].", [1]),
+        ("Simulation studies found the beta map best.", [1]),
+    ]
+    problems = form_problems(paragraph, set(), _edit(*parted))
+    assert len(problems) == 1 and "“Simulation studies found the beta map …”" in problems[0]
+    # a sentence added for a finding goes with the cited one and rests on a statement of its own
+    added = ParagraphOnFindings(
+        sentences=[
+            EditedOnFinding(text=paragraph.sentences[0].text, says=[1]),
+            EditedOnFinding(text="Our study fits no map.", says=[1], rests_on=["Q1"]),
+        ]
+    )
+    assert form_problems(paragraph, set(), added) == []
 
 
 def test_a_mark_printed_more_often_than_before_is_refused():
@@ -201,3 +259,34 @@ async def test_with_the_edit_switched_off_no_editor_is_asked(tmp_path):
         await h.stop()
     assert not [c for c in script.calls if "reader_edit" in c]
     assert "As the section shows, " not in files["Draft_1.md"][1].decode()
+
+
+def test_a_wording_the_researcher_gives_is_looked_for_in_the_revised_text():
+    before = "The profile check is told here. The rerun gave the same result."
+    ask = (
+        "Replace “The profile check is told here.” by “In a later check, {{E5-14}} of the "
+        "{{E2-1}} sealed rows matched a development row on all predictors.” Drop “the rerun”, "
+        "and mend “The profile check … result”."
+    )
+    # The sentence to replace stands in the text, one is a term, one is cut short: none is given.
+    assert len(not_carried_out(ask, before, before)) == 1
+    unmarked = "In a later check, some sealed rows matched a development row on all predictors."
+    (told,) = not_carried_out(ask, before, unmarked)
+    assert "{{E2-1}}, {{E5-14}} not printed" in told or "{{E5-14}}, {{E2-1}} not printed" in told
+    joined = (
+        "However, in a later check {{E5-14}} of the {{E2-1}} sealed rows matched a development "
+        "row on all of the predictors, and the rerun gave the same result."
+    )
+    assert not_carried_out(ask, before, joined) == []
+    assert not_carried_out("Say it more plainly.", before, before) == []
+
+
+def test_a_sentence_added_for_a_finding_carries_the_statement_it_says():
+    """I16's Conclusion: the sentence on why the loss arose was read only against the statements
+    of the sentence beside it, never against the claim it said."""
+    kept = [EditedOnFinding(text=t, says=n) for t, n in _as_written()]
+    added = EditedOnFinding(text="A shift removed most of it.", says=[4], rests_on=["C2"])
+    out = ParagraphOnFindings(sentences=[*kept, added])
+    edit = edited_paragraph(PARAGRAPH, out)
+    assert edit.sentences[-1].statements == ["LIM-1", "C2"]
+    assert edit.sentences[:-1] == PARAGRAPH.sentences

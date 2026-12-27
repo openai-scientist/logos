@@ -120,12 +120,10 @@ def structure_problems(paper: Paper, frame: Frame, tree: ManuscriptTree | None =
     out = []
     opening, open_text, closing, close_text = _ends(paper)
     terms = [t for t in frame.key_terms if t]
-    if (
-        terms
-        and open_text
-        and close_text
-        and not set(width(open_text, terms)) & set(width(close_text, terms))
-    ):
+    # held only to the key terms the opening names: an opening that names none leaves the end
+    # nothing to share, and no Conclusion could pass (C01 v4)
+    opened = set(width(open_text, terms)) if terms and open_text else set()
+    if opened and close_text and not opened & set(width(close_text, terms)):
         out.append(
             f"{closing}: the Conclusion's last paragraph shares no key term with the "
             "Introduction's first sentence; close on the problem the paper opened with"
@@ -203,11 +201,29 @@ def paper_wide_problems(paper: Paper, frame: Frame) -> list[str]:
                     "Conclusion and the closing of the Limitations, nowhere else"
                 )
     limits = {k for k, v in frame.statements.items() if v.type == "limitation"}
+    # A limit's home is the paragraph of its threat in the Limitations, which the plan gives it;
+    # a section before it that states the limit too is the one that says it again (C01 v2, v4:
+    # the Discussion, read first, became the home, and the Limitations failed six hard rules no
+    # rewriting of it could clear).
     homes: dict[str, str] = {}
-    for _, _, p, sid, s in sentences:
+    for section_id, _, p, _, s in sentences:
+        if section_id == "limitations":
+            for x in s.statements:
+                if x in limits:
+                    homes.setdefault(x, p.paragraph_id)  # its first paragraph there
+    for section_id, _, p, sid, s in sentences:
+        if section_id == "limitations":
+            continue
         for x in s.statements:
-            if x not in limits:
-                continue
+            if x in limits and x in homes and homes[x] != p.paragraph_id:
+                out.append(
+                    f"{sid}: states the limit {x}, which {homes[x]} states: a limit is said "
+                    "once, in the paragraph of its threat"
+                )
+    for section_id, _, p, sid, s in sentences:
+        for x in s.statements:
+            if x not in limits or (section_id != "limitations" and x in homes):
+                continue  # a section before the Limitations was held to its home above
             home = homes.setdefault(x, p.paragraph_id)
             if home != p.paragraph_id:
                 out.append(
@@ -550,10 +566,21 @@ def _first_use(paper: Paper, frame: Frame, term: str):
 
 def definition_problems(paper: Paper, frame: Frame, define: list[str]) -> list[str]:
     """A term readers must be told is never first met in a sentence's opening, where readers
-    take what they read as known (Schimel, 12.1-12.3, 15.1.1)."""
+    take what they read as known (Schimel, 12.1-12.3, 15.1.1). While a section before the one
+    that uses it is still being written, nobody can tell its first use: Related work, written
+    beside the Introduction, was sent back twice for a term the Introduction defines (COIL run
+    52a0fa62). The whole paper is held to it once every section stands."""
     out = []
+    unwritten: set[str] = set()
+    open_before = False
+    for section in paper.sections:
+        if open_before:
+            unwritten |= {p.paragraph_id for p in section.paragraphs}
+        open_before = open_before or not section.paragraphs
     for term in define:
         sid, s = _first_use(paper, frame, term)
+        if sid is not None and sid.rpartition(".s")[0] in unwritten:
+            continue
         if s is not None and craft.has_term(" ".join(plain(s.text).split()[:7]), term):
             out.append(
                 f"{sid}: “{term}” is first used in the sentence's opening, as if readers knew it; "

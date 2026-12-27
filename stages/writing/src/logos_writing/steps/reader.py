@@ -15,6 +15,7 @@ from logos_engine import RunContext
 
 from logos_writing.bank.guidance import LEVEL_ORDER, ordered
 from logos_writing.edits import Faults
+from logos_writing.free import mend_edit
 from logos_writing.paper import (
     DraftParagraph,
     Frame,
@@ -35,7 +36,7 @@ from logos_writing.reader_edit import (
 from logos_writing.steps.bank_writing import _bank
 from logos_writing.steps.common import ask, glossary, side_by_side
 from logos_writing.steps.readback import as_code_wrote, contracts_of
-from logos_writing.tokens import render
+from logos_writing.tokens import TOKEN, render
 from logos_writing.verbalize import HELD
 
 #: The levels of a bank rule an edit of one paragraph can follow: those below the section.
@@ -81,7 +82,11 @@ def section_rules(ctx: RunContext, section_id: str) -> list[dict[str, Any]]:
 
 
 def _reads(text: str, frame: Frame) -> str:
-    labels = {k: k for k in frame.labels}
+    # A mark the ledger does not hold stays as written, as ``free.reads`` keeps it: the checks
+    # report it, and an abstract still under repair is read here too.
+    labels = {k: k for k in frame.labels} | {
+        m[1]: m[0] for m in TOKEN.finditer(text) if m[1] not in frame.ledger
+    }
     return render(text, frame.ledger, labels, lambda keys: "(" + "; ".join(keys) + ")")
 
 
@@ -140,6 +145,7 @@ def _edit(
         problems = form_problems(paragraph, fixed, out)
         if problems:
             return problems
+        mend_edit(out, frame)
         edit = written(out)
         new = refused_by.counted(paragraph_problems(edit, contract, frame)) - refused_by.counted(
             before

@@ -222,3 +222,80 @@ def test_both_readers_are_told_an_analysis_may_answer_several_kinds():
     first = " ".join(QUESTION_READ.split())
     assert 'list every kind of "asked" its result answers' in first
     assert 'leave out a kind of "asked" its result answers' in " ".join(SECOND_READ.split())
+
+
+def test_an_answer_a_second_reader_bears_out_stands_beside_one_it_does_not():
+    """A second reader who disagrees that a comparison also answers the predictive kind still
+    bears out its comparative answer: that kind is answered, the other stays unsettled."""
+    from logos_writing.question_reading import answering, unanswered, unsettled
+
+    table = {
+        "asked": [
+            {"claim_type": "ct.predictive", "name": "Predictive", "words": "at", "agreed": True},
+            {"claim_type": "ct.comparative", "name": "Comparative", "words": "add", "agreed": True},
+        ],
+        "missed": [],
+        "analyses": [
+            {"analysis_id": "A2", "class": "confirmatory", "answers": ["ct.predictive"],
+             "borne": ["ct.predictive"], "agreed": True, "second_why": ""},
+            {"analysis_id": "A4", "class": "confirmatory",
+             "answers": ["ct.comparative", "ct.predictive"], "borne": ["ct.comparative"],
+             "agreed": False, "second_why": "it does not show the forest's own AUC"},
+        ],
+    }  # fmt: skip
+    assert answering(table, "ct.comparative", True) == ["A4"]
+    assert unanswered(table) == []
+    assert any("A4" in line for line in unsettled(table))
+
+
+def test_a_causal_kind_is_read_from_the_design_both_readers_are_given():
+    """The merged paper on three benchmarks asked "do balanced class weights make ... less
+    accurate". The study gave the weights itself, to one model on the same rows; the second
+    reader saw only what a Brier score supports, and said no test answered it."""
+    from logos_writing.question_reading import QUESTION_READ, SECOND_READ
+
+    seen: list = []
+    pkg = _pkg(confirmatory_predicts=True, exploratory_predicts=True)
+    kinds, metrics = _bank()
+    read_question(_ask(seen=seen), CTX, pkg, kinds, metrics)
+    for _, task in seen:
+        design = task["design"]
+        assert {"name": "Model and inputs", "role": "treatment"} in design["factors"]
+        assert [t["name"] for t in design["treatments"]] == [
+            t.name for t in pkg.protocol.specification.treatments
+        ]
+        assert design["rows"] == pkg.design.randomization.method
+        assert all(a["comparison"] for a in task["analyses"])
+    for prompt in (QUESTION_READ, SECOND_READ):
+        assert "how the compared sides came to differ" in " ".join(prompt.split())
+
+
+def test_words_answered_as_one_kind_and_open_as_another_are_not_called_unanswered():
+    """The paper's own main result must not be denied: the words are answered as a comparison,
+    and only the causal kind of them is left open."""
+    from logos_writing.question_reading import open_parts
+    from logos_writing.steps.axis import scope_sentence
+
+    pkg = _pkg(confirmatory_predicts=False, exploratory_predicts=False)
+    table = {
+        "asked": [
+            {"claim_type": "ct.comparative", "name": "Comparative claim",
+             "words": "Do weights make it worse, and is it cheaper", "agreed": True},
+            {"claim_type": "ct.causal", "name": "Causal claim",
+             "words": "do weights make it worse", "agreed": True},
+        ],
+        "analyses": [
+            {"analysis_id": "A3", "class": "confirmatory", "agreed": False,
+             "answers": ["ct.comparative", "ct.causal"], "borne": ["ct.comparative"]},
+        ],
+    }  # fmt: skip
+    said = (
+        "“do weights make it worse” as a causal claim (the locked analyses answer it as a "
+        "comparative claim)"
+    )
+    assert open_parts(table) == said
+    assert said in question_scope(pkg, table).what and said in scope_sentence(pkg, False, table)
+    # nothing else answers those words: only the kind they ask is named
+    table["analyses"][0]["borne"] = []
+    table["asked"][0]["agreed"] = False
+    assert open_parts(table) == "“do weights make it worse” as a causal claim"

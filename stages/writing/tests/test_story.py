@@ -147,6 +147,20 @@ def test_the_story_reads_the_main_point_and_its_reasons_off_the_locked_argument(
     assert story.reader.field == "education"
 
 
+def test_why_the_study_expected_its_hypotheses_is_no_common_ground():
+    from logos_writing.journal import REASONS_BACKGROUND
+
+    frame = _frame()
+    frame.statements[REASONS_BACKGROUND] = Statement(
+        statement_id=REASONS_BACKGROUND,
+        type="background",
+        text="We expected the first-semester record to help.",
+        status="established",
+    )
+    story = build_story(frame, CASE, _graph(), [], [], _choice())
+    assert story.problem.context == ["BG1"] and story.ocar.opening == ["BG1"]
+
+
 def test_a_consequence_is_copied_from_a_premise_or_left_out_never_invented():
     frame = _frame()
     premises = consequence_premises(frame, CASE)
@@ -300,6 +314,24 @@ def test_every_concession_is_acknowledged_and_the_discussion_takes_three_at_most
     assert placed["F2.power"] == ("limitations", 5)  # a concession is granted in full
     assert placed["C1.alternative"][0] == "discussion"
     assert {o.item for o in story.omissions} >= {"C1.risks"}
+
+
+def test_an_answer_the_researcher_gave_at_the_lock_takes_a_place_in_the_discussion():
+    frame = _frame()
+    exchanges = [
+        _x("C1", cq, "answered", reply=cq) for cq in ("alternative", "definition", "subgroups")
+    ]
+    mine = _x("F2", "size", "answered", reply="mine", reply_grounds=["A2"], reworded=True)
+    story = build_story(frame, CASE, _graph(), [], [*exchanges, mine], _choice())
+    said = {a.exchange_id: a for a in story.acknowledgments}
+    assert (said["F2.size"].place, said["F2.size"].answer) == ("discussion", "mine")
+    made = argued(story, frame.ledger)
+    assert made["ACK-F2.size"].approved_by == "researcher"
+    assert made["ACK-C1.alternative"].approved_by is None
+    # the same answer from the model gives way to the three on the main point
+    theirs = mine.model_copy(update={"reworded": False})
+    story = build_story(frame, CASE, _graph(), [], [*exchanges, theirs], _choice())
+    assert "F2.size" not in {a.exchange_id for a in story.acknowledgments}
 
 
 def test_an_objection_a_limitation_answers_with_its_own_check_is_said_there_once():
@@ -935,7 +967,7 @@ def test_a_gap_worded_from_a_deferred_hypothesis_is_that_hypothesis_s():
         "point are considered."
     )
     assert deferred_gap(untested, asked, deferred) == {
-        "H3": ["cohort", "entry", "later", "test", "year"]
+        "H3": ["cohorts", "entry", "later", "test", "year"]
     }
     assert deferred_gap(asked_gap, asked, deferred) == {}
 

@@ -68,6 +68,10 @@ add_words(
             "nộp thay bạn."
         ),
         w.STILL_OPEN: "Còn mở ngoài chữ ký của bạn:",
+        w.PUT_BACK: (
+            "Các đoạn bước kiểm cuối trả về câu chữ trước đó, nên thay đổi được yêu cầu ở đó không "
+            "có trong bài:"
+        ),
         w.DECIDE_ISSUES: (
             "Hãy quyết định từng vấn đề phản biện lớn còn mở (params.issues: {id: {decision, "
             "reason}}), kể cả khi để nó mở; bài chưa được ký khi còn một vấn đề chưa quyết định:"

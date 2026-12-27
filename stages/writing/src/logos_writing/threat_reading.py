@@ -38,11 +38,15 @@ its authority: a limitation is worded as the study's own reasoning on the record
 from __future__ import annotations
 
 import re
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
+from logos_writing.parallel import side_by_side
 from logos_writing.threat_signals import RECORD_KEY, holding, study_facts
+
+#: How many threats one reader reads.
+THREATS_A_CALL = 5
 
 THREAT_READ = """\
 You read the threats to validity a Writing Bank ties to a study's design and to the steps of its
@@ -97,7 +101,9 @@ they change, with their reason, is read again on that reason, which you cite by 
 
 "added": a threat the list lacks that the record shows applies to this study, with its name, its
 mechanism, the check that would test it ("mitigation"), and ground, refs, checks and direction as
-above. Only a threat the record bears out; an empty list is a good answer.
+above. Only a threat the record bears out; an empty list is a good answer. The threats of
+"listed_elsewhere" are read beside you: never add one of them. When "adds" is false, another reader
+looks for what the list lacks: leave "added" and "added_standards" empty.
 
 "added_standards": a reporting guideline that a study of this kind is asked to follow (by its
 name) which the design's entries ("bank_design") do not name, with "why" it applies and its
@@ -105,8 +111,9 @@ ground and refs as above. Only one the record bears out; an empty list is a good
 
 SECOND_READ = """\
 You check another reader's reading of threats to validity against the same record, as a second
-methodologist who did not write it. For each reading (threats of the list by id, added ones by
-name):
+methodologist who did not write it. Give one verdict for every item of "verdict_on" (threats of
+the list by id; the threats and the reporting guidelines the reader added, by name; checked by
+code). For each reading:
 - "reading": "agree" when the record its refs cite gives its answer; "disagree" when it does
   not, when a "no" rests on the record saying nothing of the threat's conditions, or when the
   answer mistakes whether an analysis addressed the threat for whether the threat applies, or
@@ -180,6 +187,8 @@ class SecondVerdict(BaseModel):
 
 
 class SecondRead(BaseModel):
+    ENTRIES: ClassVar = ("verdicts", "threat")
+
     verdicts: list[SecondVerdict]
 
 
@@ -198,7 +207,7 @@ def check_catalogue(pkg: Any) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = [
         {
             "id": a.analysis_id,
-            "kind": f"analysis, {a.analysis_class}",
+            "kind": f"analysis, {'planned secondary' if a.secondary else a.analysis_class}",
             "estimand": a.estimand,
             "method": a.method,
             "multiplicity": getattr(a, "multiplicity", None),
@@ -418,7 +427,6 @@ def read_threats(
             t["signals"] = signs[t["id"]]
     task = {
         "kind": "threat_read",
-        "threats": given,
         "facts": facts,
         STUDY: study,
         "bank_design": list(designs),
@@ -426,43 +434,78 @@ def read_threats(
         LEDGER: list(ledger_lines),
         **({"researcher_comments": list(comments)} if comments else {}),
     }
-    first, _ = ask(
-        ctx,
-        "threat-read",
-        role="stage",
-        system=THREAT_READ,
-        task=task,
-        schema=ThreatRead,
-        check=lambda o, final: read_problems(
-            o, threats, ids, record, ledger, hypotheses, signs, named
-        ),
-    )
-    wanted = {t["id"] for t in threats}
-    readings = {r.threat: r for r in first.readings if r.threat in wanted}
-    added = {f"new.{_slug(a.name)}": a for a in first.added}
-    proposed = {s.name: s for s in first.added_standards}
-    shown = [
-        *(r.model_dump(mode="json") for r in readings.values()),
-        *({"threat": a.name, **a.model_dump(mode="json")} for a in added.values()),
-        *(
-            {"threat": s.name, "kind": "reporting guideline", **s.model_dump(mode="json")}
-            for s in proposed.values()
-        ),
+    # Each threat is read against the record, never against another threat: they are read in
+    # parts, at once, each by its reader and then its second reader; the first part's reader also
+    # looks for what the whole list lacks.
+    parts = [
+        list(range(n, min(n + THREATS_A_CALL, len(threats))))
+        for n in range(0, len(threats), THREATS_A_CALL)
     ]
-    second, _ = ask(
-        ctx,
-        "threat-read-check",
-        role=ctx.settings.verify_model_role,
-        system=SECOND_READ,
-        task={**task, "kind": "threat_read_check", "readings": shown},
-        schema=SecondRead,
-        check=lambda o, final: [
-            f"give a verdict on {r['threat']}"
-            for r in shown
-            if r["threat"] not in {v.threat for v in o.verdicts}
-        ],
-    )
-    verdicts = {v.threat: v for v in second.verdicts}
+
+    def read(k: int, places: list[int]):
+        mine = [threats[i] for i in places]
+        elsewhere = [t.get("name") or t["id"] for i, t in enumerate(threats) if i not in places]
+
+        def job() -> tuple[ThreatRead, list[SecondVerdict]]:
+            part = {
+                **task,
+                "threats": [given[i] for i in places],
+                "listed_elsewhere": elsewhere,
+                "adds": k == 0,
+            }
+            first, _ = ask(
+                ctx,
+                f"threat-read-{k + 1}",
+                role="stage",
+                system=THREAT_READ,
+                task=part,
+                schema=ThreatRead,
+                check=lambda o, final: read_problems(
+                    o, mine, ids, record, ledger, hypotheses, signs, named
+                ),
+            )
+            wanted = {t["id"] for t in mine}
+            first = first.model_copy(
+                update={
+                    "readings": [r for r in first.readings if r.threat in wanted],
+                    **({} if k == 0 else {"added": [], "added_standards": []}),
+                }
+            )
+            shown = [
+                *(r.model_dump(mode="json") for r in first.readings),
+                *({"threat": a.name, **a.model_dump(mode="json")} for a in first.added),
+                *(
+                    {"threat": s.name, "kind": "reporting guideline", **s.model_dump(mode="json")}
+                    for s in first.added_standards
+                ),
+            ]
+            second, _ = ask(
+                ctx,
+                f"threat-read-check-{k + 1}",
+                role=ctx.settings.verify_model_role,
+                system=SECOND_READ,
+                task={
+                    **part,
+                    "kind": "threat_read_check",
+                    "readings": shown,
+                    "verdict_on": [r["threat"] for r in shown],
+                },
+                schema=SecondRead,
+                check=lambda o, final: [
+                    f"give a verdict on {r['threat']}"
+                    for r in shown
+                    if r["threat"] not in {v.threat for v in o.verdicts}
+                ],
+            )
+            return first, list(second.verdicts)
+
+        return job
+
+    answers = side_by_side(ctx, [read(k, x) for k, x in enumerate(parts)])
+    readings = {r.threat: r for first, _ in answers for r in first.readings}
+    added = {f"new.{_slug(a.name)}": a for first, _ in answers for a in first.added}
+    proposed = {s.name: s for first, _ in answers for s in first.added_standards}
+    verdicts = {v.threat: v for _, got in answers for v in got}
     table = [
         _row(t, readings.get(t["id"]), verdicts.get(t["id"]), record, ledger, ids, hypotheses)
         | {"signals": signs[t["id"]]}
@@ -611,11 +654,12 @@ FIELD_LIMITS = {"protocol.exclusion_rule": "LIM-exclusion"}
 _CONDITION = re.compile(r"assurance\.conditions\.(\d+)(?:\.|$)")
 
 
-def stating(refs: list[str], limits: set[str]) -> list[str]:
+def stating(refs: list[str], limits: set[str], carrying: dict[str, str] | None = None) -> list[str]:
     """The record's own limitation statements a reading cites (``limits``: the limitation
     statements the record gives): a condition of the evidence by its place in the assurance, a
     violated check, a deviation or a flag by its id, the exclusion rule by its field. A threat
-    whose ground is one of them is that limitation read as a threat: the paper states it once."""
+    whose ground is one of them is that limitation read as a threat: the paper states it once.
+    ``carrying``: the statement of each obligation, for a condition a flag's statement says."""
     out: list[str] = []
     for ref in refs:
         ref = ref.removeprefix(f"{STUDY}.")
@@ -627,6 +671,13 @@ def stating(refs: list[str], limits: set[str]) -> list[str]:
                 x
                 for x in sorted(limits)
                 if x.startswith(lead) and place in x.removeprefix(lead).split("-")
+            ]
+            out += [
+                sid
+                for o, sid in (carrying or {}).items()
+                if o.startswith("condition-")
+                and place in o.removeprefix("condition-").split("-")
+                and sid in limits
             ]
         elif FIELD_LIMITS.get(ref) in limits:
             out.append(FIELD_LIMITS[ref])
@@ -641,6 +692,23 @@ def stated_in(t: dict[str, Any]) -> str:
     return (t.get("stated_by") or [statement_id(t["threat"])])[0]
 
 
+#: What opens the check that would test a threat, at the end of what its limitation says.
+WOULD_TEST = "What would test it:"
+#: The ids of hypotheses and analyses a judge names, which tell apart answers that say one thing.
+ANY_ID = re.compile(r"\b[A-Z]{1,3}\d+(?:-[A-Za-z0-9]+)*\b")
+
+
+def left_open(untested: str) -> str:
+    """What the checks leave open, each point once: a judge answers for each check, so one point
+    comes back for H1, H2 and H3 in turn."""
+    points: dict[str, str] = {}
+    for point in re.split(r"\.?\s*;\s*", untested.strip().rstrip(".")):
+        if point:
+            words = " ".join(sorted(set(re.findall(r"[a-z]{4,}", ANY_ID.sub("", point).lower()))))
+            points.setdefault(words, point)
+    return "; ".join(points.values())
+
+
 def limitation_text(t: dict[str, Any], ledger: Any = ()) -> str:
     """The limitation a threat that applies states, for the statement writer to word: what can be
     wrong and why, on the ground the record gives, which way it would move the result, and what
@@ -650,7 +718,7 @@ def limitation_text(t: dict[str, Any], ledger: Any = ()) -> str:
     text = f"The threat '{t['name']}' applies to this study{ground}: {t['mechanism']}"
     direction = (t.get("direction") or "").strip()
     if direction and direction.lower() != "unknown":
-        text += f" If it holds, {direction[0].lower()}{direction[1:]}"
+        text += f" Its direction if it holds: {direction[0].lower()}{direction[1:]}"
         text += "" if text.endswith(".") else "."
     if t["coverage"] == "partial":
         marks = [
@@ -662,9 +730,10 @@ def limitation_text(t: dict[str, Any], ledger: Any = ()) -> str:
         ]
         text += f" The study checks it in part ({', '.join(t['checks'])}"
         text += f": {' and '.join(marks)})" if marks else ")"
-        text += f"; {t['untested']} stays untested." if t["untested"] else "."
-        return f"{text} {t['mitigation']}"
-    return f"{text} The study holds no analysis that checks it; {t['mitigation']}"
+        text += f", which leaves open: {left_open(t['untested'])}." if t["untested"] else "."
+    else:
+        text += " The study holds no analysis that checks it."
+    return f"{text} {WOULD_TEST} {t['mitigation']}"
 
 
 def checklist_items(table: list[dict[str, Any]]) -> list[str]:

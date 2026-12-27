@@ -1,4 +1,5 @@
-"""Data and Methods in prose, written once at the outline and fixed for the run.
+"""Data and Methods in prose, written once and fixed for the run: beside the statements, since
+nothing they decide is read for it, and at the outline where that left a paragraph undone.
 
 Each paragraph code writes from the package is said again by a model as an author says it, kept
 only when code finds every name and value of the fixed sentences in it and a second reader finds
@@ -119,11 +120,8 @@ def record_prose(ctx: RunContext, frame: Frame) -> tuple[dict[str, Any], list[st
     if not ctx.settings.record_prose:
         return {"paragraphs": {}}, []
     fixed = code_sections(frame.evidence, frame.sources, headings(frame.profile))
-    before = (
-        ctx.read_json("outline", RECORD_PROSE)["paragraphs"]
-        if ctx.exists("outline", RECORD_PROSE)
-        else {}
-    )
+    held = next((step for step in ("outline", "axis") if ctx.exists(step, RECORD_PROSE)), None)
+    before = ctx.read_json(held, RECORD_PROSE)["paragraphs"] if held else {}
     bank = bank_frame_of(ctx)
     # The writing guide's rules of each section, read once: the prose follows them as an edit of
     # the section's text would.
@@ -142,8 +140,10 @@ def record_prose(ctx: RunContext, frame: Frame) -> tuple[dict[str, Any], list[st
         for p in section.paragraphs:
             facts = [s.text for s in p.sentences]
             mine = before.get(p.paragraph_id)
-            if mine and mine.get("sentences") and mine["facts"] == facts:
-                kept[p.paragraph_id] = mine  # written from these very sentences: it stands
+            # Written from these very sentences, it stands. One the statements' step could not
+            # put in prose has had its writings: the outline that follows keeps code's sentences.
+            if mine and mine["facts"] == facts and (mine.get("sentences") or held == "axis"):
+                kept[p.paragraph_id] = mine
                 continue
             steps = section_steps(sid, [p.move], bank.blueprint) if bank and p.move else []
             elsewhere = [q.text for q in section.paragraphs if q is not p]

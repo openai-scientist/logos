@@ -96,8 +96,11 @@ SAMENESS = re.compile(
     r"\b(similar|comparable|equivalent|no difference|the same as)\b",
     re.I,
 )
-#: Words that deny what follows them in their clause ("cannot be treated as comparable").
-DENIES = re.compile(r"\b(not|cannot|never|neither|nor)\b[^,;:.]*$", re.I)
+#: Words that deny what follows them in their clause ("cannot be treated as comparable"), set it
+#: aside ("rather than treating similar ranking as …") or ask it ("whether … similar ranking").
+DENIES = re.compile(
+    r"\b(not|cannot|never|neither|nor|whether|rather than|instead of)\b[^,;:.]*$", re.I
+)
 #: The openers that state a view a reader might wrongly hold, which the next sentence answers
 #: ("A natural first reading is that no clear difference means no difference exists"): the
 #: words after them are the reader's, not the paper's claim.
@@ -109,8 +112,9 @@ READER_VIEW = re.compile(
 
 
 def sameness_claimed(text: str) -> re.Match | None:
-    """The first word that claims two things are the same, unless its clause denies it ("cannot
-    be treated as comparable") or the sentence states a reader's view the paper answers."""
+    """The first word that claims two things are the same, unless its clause denies or asks it
+    ("cannot be treated as comparable", "whether … similar") or the sentence states a reader's
+    view the paper answers."""
     if READER_VIEW.match(text):
         return None
     return next((m for m in SAMENESS.finditer(text) if not DENIES.search(text[: m.start()])), None)
@@ -162,10 +166,11 @@ WEAK_END = re.compile(
 
 def _open(text: str, pattern: re.Pattern[str]) -> bool:
     """The match sits in a question or a denial ("whether X outperformed Y", "did not
-    outperform"), so the sentence does not claim it."""
+    outperform", "rather than that either predicts better than …"), so the sentence does not
+    claim it."""
     found = pattern.search(text)
     before = text[: found.start()].lower().split()[-6:] if found else []
-    return any(w in ("whether", "if", "not", "no", "never") for w in before)
+    return any(w in ("whether", "if", "not", "no", "never", "rather") for w in before)
 
 
 def positive_wording_allowed(supported: bool, exploratory: bool) -> bool:
@@ -191,8 +196,10 @@ def hard_problems(
     conclusion: bool = False,
     robustness: bool = False,
     names: Iterable[str] = (),
+    reported: bool = False,
 ) -> list[str]:
-    """What makes a sentence wrong, whatever its section. ``supported``: every hypothesis the
+    """What makes a sentence wrong, whatever its section. ``reported``: it says what a cited study
+    found, and nothing of this one's results. ``supported``: every hypothesis the
     sentence carries was supported; ``exploratory``: it carries an exploratory analysis;
     ``robustness``: it carries or prints a robustness analysis of the record; ``names``: the
     names of the treatments the record compares;
@@ -245,7 +252,10 @@ def hard_problems(
             f"“{CONSENSUS.search(text)[0]}” claims a consensus no checked source shows; say how "
             "many sources report it, or drop it"
         )
-    if not supported and OUTPERFORM.search(text) and not _open(text, OUTPERFORM):
+    # What a cited study found is that study's comparison, said in its terms ("self-organizing
+    # maps outperformed k-means [@…]"): this study's hypotheses decide nothing of it.
+    beaten = OUTPERFORM.search(text) and not _open(text, OUTPERFORM)
+    if beaten and not supported and not reported:
         out.append(
             f"“{OUTPERFORM.search(text)[0]}” is said only of a comparison whose hypothesis was "
             "supported"
@@ -369,16 +379,32 @@ COUNT_NUMERALS = {
         ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), start=2
     )
 }
-#: A count word inside a sentence: after a word or a comma, never opening the sentence, and
-#: not part of a compound ("two-sided").
-COUNT_WORD = re.compile(rf"(?<=[a-z0-9,;:)] )({'|'.join(COUNT_NUMERALS)})\b(?!-)", re.I)
+#: A count word inside a sentence: after a word or a comma, never opening the sentence, not
+#: part of a compound ("two-sided"), and not before another number, where one of the two stays a
+#: word ("three 1:1 correction strategies" printed "3 1:1", run 4d857d45).
+COUNT_WORD = re.compile(rf"(?<=[a-z0-9,;:)] )({'|'.join(COUNT_NUMERALS)})\b(?!-| \d)", re.I)
+
+
+#: A count word that stands for the things themselves ("the two are read as equivalent"): after a
+#: determiner, with no noun after it but the clause's next grammatical word or its end.
+STANDS_FOR = re.compile(
+    rf"\b(?:the|these|those|all) (?P<count>{'|'.join(COUNT_NUMERALS)})"
+    r"(?=\s*[.,;:)]|\s+(?:is|are|was|were|be|as|has|have|had|do|does|did|may|might|can|could|must|"
+    r"shall|should|will|would|not|and|or|but|if|when|while|which|that|to|in|on|at|by|with|from)\b|$)",
+    re.I,
+)
 
 
 def numerals(text: str, terms: list[str] = ()) -> str:
     """Counts as numerals inside a sentence (the scientific style of the Council of Science
     Editors): "compared four models" prints "compared 4 models"; a sentence still never opens
-    on a numeral, "one" stays a word, and a name keeps its own words."""
+    on a numeral, "one" stays a word, a name and a quotation keep their own words, and a count
+    that stands for the things themselves stays a word ("reads the two as equivalent"; I16
+    printed "the 2")."""
     kept = [m.span() for t in terms if t for m in re.finditer(re.escape(t), text, re.I)]
+    kept += [m.span("count") for m in STANDS_FOR.finditer(text)]
+    # Quoted words stay as their source has them ("“They are the three studies …”").
+    kept += [m.span() for m in re.finditer(r"“[^”]*”", text)]
 
     def swap(m: re.Match[str]) -> str:
         if any(a <= m.start() < b for a, b in kept):
@@ -1508,6 +1534,13 @@ def _demonstrated(text: str) -> tuple[str, list[str], bool] | None:
     return found.group(1).lower(), phrase, found.group(0).lower() != found.group(1).lower()
 
 
+def opens_pointing_back(text: str) -> bool:
+    """A sentence opens on a demonstrative ("This gap …", "In these data, …") that names what the
+    sentence before it named, not the paper itself ("In this study, …")."""
+    found = _demonstrated(text)
+    return found is not None and not (found[1] and OWN_WORK & set(found[1]))
+
+
 #: A demonstrative with the kind of thing a sentence would point back to: "that value", "these
 #: results". Singular with "this" and "that" (as a determiner, never "showed that results …"),
 #: plural with "these" and "those".
@@ -1518,6 +1551,8 @@ EARLY_DEMONSTRATIVE = re.compile(
     r"improvements|patterns|changes)\b",
     re.I,
 )
+#: A demonstrative determiner inside a clause ("tested this proposed trade-off").
+INNER_DEMONSTRATIVE = re.compile(r"\b(this|these|those|such)\s+", re.I)
 #: Words a sentence opens with before a demonstrative in it can point to something it said.
 EARLY_WORDS = 8
 
@@ -1533,7 +1568,7 @@ def back_reference(text: str, before: str = "") -> str | None:
     body = plain(_bare(text)).strip()
     found = _demonstrated(text)
     if not before.strip():
-        if found is not None and not (found[1] and found[1][-1] in OWN_WORK):
+        if found is not None and not (found[1] and OWN_WORK & set(found[1])):
             return " ".join([found[0], *found[1][:3]])
         point = POINTS_BACK.search(FIRST_CLAUSE_END.split(body, maxsplit=1)[0])
         if point:
@@ -1543,6 +1578,22 @@ def back_reference(text: str, before: str = "") -> str | None:
         early = EARLY_DEMONSTRATIVE.search(body)
         if early and len(body[: early.start()].split()) < EARLY_WORDS:
             return early.group(0)
+        # Any demonstrative of the first clause heads a thing nothing before has named, unless
+        # it names the study itself: "We tested this proposed trade-off" (I05's abstract).
+        clause = FIRST_CLAUSE_END.split(body, maxsplit=1)[0]
+        for m in INNER_DEMONSTRATIVE.finditer(clause):
+            if found is not None and m.start() < len(found[0]) + 12 and m.start() <= 12:
+                continue  # the opening demonstrative, read above
+            phrase: list[str] = []
+            for w in clause[m.end() :].split(",", 1)[0].split()[:6]:
+                word = w.strip(",;:.()").lower()
+                # a participle right after the determiner describes the thing ("this proposed
+                # trade-off"); a verb after the noun ends the phrase
+                if not word or word in FUNCTION_WORDS or (phrase and VERB.fullmatch(word)):
+                    break
+                phrase.append(word)
+            if phrase and not OWN_WORK & set(phrase):
+                return " ".join([m.group(1).lower(), *phrase[:3]])
         return None
     if found is None or not found[2] or not found[1] or found[1][-1] in OWN_WORK:
         return None
@@ -1601,18 +1652,33 @@ def _masked(words: set[str]) -> frozenset[str]:
     return frozenset("#" if RECORD_ID.match(w) else w for w in words)
 
 
+#: A value of the record a sentence prints ("{{A3b}}", "{{A3b.ci}}", "{{P1c-6|+.2f}}"), by the
+#: result it belongs to; a table or a figure it points to is no value.
+VALUE_MARK = re.compile(r"\{\{(?!(?:tab|fig):)([^}|.]+)[^}]*\}\}")
+
+
+def _values(text: str) -> frozenset[str]:
+    return frozenset(m[1].strip() for m in VALUE_MARK.finditer(text))
+
+
 def near_repeats(sentences: list[tuple[str, str, bool]]) -> list[Issue]:
     """Pairs anywhere in the paper where one sentence says again what another said: their shared
     content words over those of the shorter reach 0.6, both having at least eight. A short
     sentence repeats one of the two before it when it says nothing that one did not ("H4 was not
     shown." after "…, and H4 was not shown"), and three sentences in a row that say one thing of
     different ids ("The rerun for A1 left its verdict unchanged.") say it three times. A pair of
-    sentences code wrote is left alone: code prints each result where the plan puts it.
+    sentences code wrote is left alone: code prints each result where the plan puts it. Nor do two
+    sentences repeat each other that each print results of the record and share none: what a
+    sentence says new is read by its values too (WR-1810), and parallel sentences of different
+    values are no repeat (WR-2502). The Results of a paper on three studies were sent back seven
+    times for the ROC AUC of one study beside that of another.
     ``sentences``: (id, text, written by code)."""
     seen: list[tuple[str, set[str], bool]] = []
+    printed: dict[str, frozenset[str]] = {}
     out = []
     for sid, text, code in sentences:
         ws = content_words(text)
+        printed[sid] = here_values = _values(text)
         recent = seen[-2:]
         if 2 <= len(ws) < NEAR_REPEAT_WORDS and not code:
             twin = next((o for o, os, _ in reversed(recent) if ws <= os), None)
@@ -1666,6 +1732,7 @@ def near_repeats(sentences: list[tuple[str, str, bool]]) -> list[Issue]:
                     for other, os, _ in seen
                     if len(os) >= NEAR_REPEAT_WORDS
                     and len(ws & os) / min(len(ws), len(os)) >= NEAR_REPEAT
+                    and not (here_values and printed[other] and not here_values & printed[other])
                 ),
                 None,
             )

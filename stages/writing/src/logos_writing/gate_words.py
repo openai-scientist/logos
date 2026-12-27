@@ -34,6 +34,12 @@ SIGN_ASK = (
     "it is never submitted for you."
 )
 STILL_OPEN = "Still open besides your signature:"
+#: The final check may refuse a revised paragraph: the researcher hears that the change they
+#: asked for is not in the paper, and why.
+PUT_BACK = (
+    "Paragraphs the final check put back to their earlier words, so a change asked for there is "
+    "not in the paper:"
+)
 DECIDE_ISSUES = (
     "Decide each open major review issue (params.issues: {id: {decision, reason}}), even to "
     "leave it open; the paper is not signed while one is undecided:"
@@ -79,6 +85,11 @@ def _unchecked(t: dict[str, Any]) -> bool:
 
 #: The hard rules of the argument plan that fail: approving does not lock a plan that breaks
 #: one; with a send-back left, the plan goes back to the statements with them.
+#: What the researcher decided at an earlier lock that the plan could not take, each with why.
+REFUSED_HEAD = (
+    "Your decisions the plan did not take, so the claims below stand as they were (decide them "
+    "again in words that meet the reason):"
+)
 PLAN_FAILS_HEAD = (
     "Hard rules of the argument plan that fail (approving does not lock the plan while one fails; "
     "it goes back to the statements with them):"
@@ -157,6 +168,10 @@ def lock_prompt(labels: dict[str, Any], lacks: list[tuple[str, str]] | None = No
     ``lacks``: what the experiment package still lacks for a paper, each a need and its reason."""
     rows = labels.get("labels", [])
     lines = [LOCK_ASK, LOCK_REFUSE]
+    refused = labels.get("refused", [])
+    if refused:
+        lines.append(REFUSED_HEAD)
+        lines += [f"- {x}" for x in refused]
     if lacks:
         lines.append(READINESS_HEAD)
         lines += [READINESS_LINE.format(need=need, reason=reason) for need, reason in lacks]

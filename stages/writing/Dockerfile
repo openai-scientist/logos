@@ -26,7 +26,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH="/app/runtime-env/bin:$PAT
     HOME=/app MPLCONFIGDIR=/app/.cache/matplotlib
 WORKDIR /app
 # pandoc converts the paper to a Word file for journals that ask for one.
+# fonts-noto-cjk: a source's author written in Korean, Japanese or Chinese prints in the PDF.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fontconfig pandoc \
+       fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --system app && useradd --system --gid app --home-dir /app app
 COPY --from=tectonic /usr/local/bin/tectonic /usr/local/bin/tectonic
@@ -35,8 +37,10 @@ COPY --chown=app:app stages/writing /app/project
 WORKDIR /app/project
 RUN mkdir -p /app/project/runs /app/.cache && chown -R app:app /app/project /app/.cache
 USER app
-RUN cd /tmp && cp /app/project/docker/warm.tex /app/project/docker/warm.bib . \
-    && tectonic --chatter minimal --reruns 2 warm.tex && rm -f warm.* \
+RUN cd /tmp && cp /app/project/docker/warm.tex /app/project/docker/warm.bib \
+       /app/project/docker/warm-cjk.tex . \
+    && tectonic --chatter minimal --reruns 2 warm.tex && tectonic --chatter minimal warm-cjk.tex \
+    && rm -f warm.* warm-cjk.* \
     && python -c "import matplotlib.pyplot"
 EXPOSE 8000
 CMD ["python", "-m", "logos_writing.main"]

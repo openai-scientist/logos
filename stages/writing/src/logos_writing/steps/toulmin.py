@@ -34,6 +34,7 @@ from logos_writing.steps.common import (
 from logos_writing.steps.common import (
     ask,
     frame_of,
+    in_researcher_words,
     ledger_lines,
     sources_brief,
     stage_event,
@@ -208,6 +209,7 @@ def threat_rebuttals(threats: list[dict], said: list[str]) -> list[str]:
 
 def run(ctx: RunContext) -> StepResult:
     frame = frame_of(ctx, frozen=False)
+    frame.statements = in_researcher_words(ctx, frame.statements)
     exchanges = exchanges_of(ctx)
     claims = {
         s.statement_id: s
@@ -346,8 +348,17 @@ def run(ctx: RunContext) -> StepResult:
         concessions, qualifier = merge_concessions(
             claim.text, c.qualifier, [x for x in mine if x.outcome == "conceded"]
         )
-        rebuttals = list(c.rebuttals) + [
-            x.challenge for x in mine if x.outcome == "upheld" and x.challenge not in c.rebuttals
+        # A challenge to the warrant's form (``warrant_*``: does the warrant cover the reason,
+        # is it the field's kind) questions this argument, not the study: upheld, it weakens the
+        # qualifier, and is no condition of the world the claim fails under (C01 v5's
+        # Limitations printed "formal warrant coverage cannot be assessed").
+        form = {x.challenge for x in mine if x.cq_id.startswith("warrant_")}
+        rebuttals = [r for r in c.rebuttals if r not in form] + [
+            x.challenge
+            for x in mine
+            if x.outcome == "upheld"
+            and not x.cq_id.startswith("warrant_")
+            and x.challenge not in c.rebuttals
         ]
         rebuttals += threat_rebuttals(threats.get(c.claim_id, []), rebuttals)
         source = c.warrant_source if c.warrant_source in frame.keys else None

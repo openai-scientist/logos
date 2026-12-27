@@ -9,6 +9,9 @@ main message, is the claim the researcher approved, in its approved words.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
+from logos_writing.edits import paired
 from logos_writing.paper import Paper
 
 TO_COMPLETE = "[[To be completed by the authors: {}]]"
@@ -109,25 +112,54 @@ def submission_checklist(
     return "\n".join(lines)
 
 
-def changes_since(before: Paper | None, after: Paper, reasons: dict[str, str]) -> str:
+def changes_since(
+    before: Paper | None,
+    after: Paper,
+    reasons: dict[str, str],
+    printed: Callable[[str], str] = str,
+) -> str:
     """Sentence by sentence, what changed between two versions, with why when an issue or a
-    comment asked for it. ``reasons``: the issue each changed sentence answers, by sentence id."""
+    comment asked for it. ``reasons``: the issue each changed sentence answers, by sentence id.
+    ``printed``: a sentence as the paper prints it (the file showed "{{P1-8}}" where the paper
+    shows a value: COIL run 1356f196)."""
     lines = ["# Changes since the last version", ""]
     if before is None:
         return "\n".join([*lines, "This is the first version.", ""])
-    old = dict((sid, s.text) for sid, s in before.sentences())
-    new = dict((sid, s.text) for sid, s in after.sentences())
-    old |= {"title": before.title, "abstract": before.abstract}
-    new |= {"title": after.title, "abstract": after.abstract}
-    added = [k for k in new if k not in old]
-    removed = [k for k in old if k not in new]
-    changed = [k for k in new if k in old and new[k] != old[k]]
+    changed = [
+        (k, was, now)
+        for k, was, now in (
+            ("title", before.title, after.title),
+            ("abstract", before.abstract, after.abstract),
+        )
+        if was != now
+    ]
+    added: list[tuple[str, str]] = []
+    removed: list[tuple[str, str]] = []
+    old, new = (
+        {
+            p.paragraph_id: [s.text for s in p.sentences]
+            for part in x.sections
+            for p in part.paragraphs
+        }
+        for x in (before, after)
+    )
+    for pid in [*new, *(k for k in old if k not in new)]:
+        was, now = old.get(pid, []), new.get(pid, [])
+        for i, j in paired(was, now):
+            if j is None:
+                removed.append((pid, was[i]))
+            elif i is None:
+                added.append((f"{pid}.s{j + 1}", now[j]))
+            elif was[i] != now[j]:
+                changed.append((f"{pid}.s{j + 1}", was[i], now[j]))
     lines += [f"{len(changed)} changed, {len(added)} added, {len(removed)} removed.", ""]
-    for k in changed:
+    for k, was, now in changed:
         why = f" (for {reasons[k]})" if k in reasons else ""
-        lines += [f"- **{k}** changed{why}", f"  - before: {old[k]}", f"  - after: {new[k]}"]
-    for k in added:
-        lines.append(f"- **{k}** added: {new[k]}")
-    for k in removed:
-        lines.append(f"- **{k}** removed: {old[k]}")
+        lines += [
+            f"- **{k}** changed{why}",
+            f"  - before: {printed(was)}",
+            f"  - after: {printed(now)}",
+        ]
+    lines += [f"- **{k}** added: {printed(x)}" for k, x in added]
+    lines += [f"- **{k}** removed a sentence: {printed(x)}" for k, x in removed]
     return "\n".join(lines).rstrip() + "\n"

@@ -30,6 +30,7 @@ from logos_contract.artifacts import ExperimentResultPackage
 from logos_engine import RunContext
 from pydantic import BaseModel, Field
 
+from logos_writing import studies
 from logos_writing.argument import rested_on
 from logos_writing.feedback import Feedback
 from logos_writing.gates import GateResult
@@ -253,10 +254,20 @@ def essentials(pkg: ExperimentResultPackage) -> list[Essential]:
     else:
         outcome_value = None
     splits = pkg.design.randomization.splits
-    grids = any(t.grid for t in spec.treatments)
+    grids = any(t.grid for t in spec.treatments) or any(s.tuned for s in pkg.studies)
     tuning = tuning_of(pkg)
-    if tuning == "none" and not grids:
-        tuned: tuple[Applicability, str | None] = ("not_applicable", "none")
+    if studies.several(pkg):
+        each = [
+            f"{s.name}: {told}"
+            for s in pkg.studies
+            if (told := "none" if s.tuning == "none" else _tuning_text(s.tuning))
+        ]
+        tuned: tuple[Applicability, str | None] = (
+            "applicable" if grids else "not_applicable",
+            "; ".join(each) if len(each) == len(pkg.studies) else None,
+        )
+    elif tuning == "none" and not grids:
+        tuned = ("not_applicable", "none")
     elif grids:
         tuned = ("applicable", _tuning_text(tuning))
     else:
@@ -294,7 +305,11 @@ def essentials(pkg: ExperimentResultPackage) -> list[Essential]:
             "how the data were split",
             "design.randomization.splits",
             "applicable" if splits else "unknown",
-            f"{len(splits)} splits: {splits[0].method}" if splits else None,
+            (pkg.design.randomization.method or None)
+            if studies.several(pkg)
+            else f"{len(splits)} splits: {splits[0].method}"
+            if splits
+            else None,
             "out-of-sample evaluation",
         ),
         Essential(
@@ -646,10 +661,13 @@ def paragraph_section(locator: str) -> str | None:
 def from_gate(g: GateResult) -> list[Checked]:
     """A fatal gate that failed: one reason for each problem, quoted from the gate, sent back to
     the section that holds the paragraph it names."""
+    from logos_writing.package.reporting import front_fault
+
     fix = {"revision": "draft"}.get(g.fix_at or "", g.fix_at)
     out = []
     for p in g.problems:
-        loc = problem_locator(p)
+        front = front_fault(p) if g.gate == "reporting_checklist" else None
+        loc = front or problem_locator(p)
         section = paragraph_section(loc)
         out.append(
             Checked(
@@ -660,7 +678,9 @@ def from_gate(g: GateResult) -> list[Checked]:
                 reason_type=reason_type("form", g.gate),
                 evidence=[{"locator": loc, "quote": p}],
                 evidence_checked=[True],
-                fix_at=fix,
+                # a checklist item the title or the abstract answers is mended where they are
+                # written, the draft step, whatever the gate's own place
+                fix_at="draft" if front else fix,
                 gate=g.gate,
                 source="gate",
             )

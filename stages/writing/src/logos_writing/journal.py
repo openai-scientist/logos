@@ -128,6 +128,9 @@ class JournalProfile(BaseModel):
     #: choice). None: a journal's measured profile fixes it and the generic one does not; a
     #: profile built from the Writing Bank sets False, since the bank states no structure.
     structure_fixed: bool | None = None
+    #: Whether the Introduction holds the paper's only review of prior work, its section of
+    #: related work taken in (``with_review_in_introduction``).
+    review_in_introduction: bool = False
     #: What the frame tells the researcher about where the profile comes from, when it is not
     #: the generic one (the bank release and how much of it is still a draft: logos spec 11,
     #: WB-104).
@@ -404,6 +407,40 @@ GENERIC = JournalProfile(
     class_options=["11pt", "a4paper"],
 )
 
+#: What the frame tells the researcher of it.
+REVIEW_NOTE = (
+    "This paper joins several studies: its Introduction holds the review of prior work, and "
+    "there is no section of related work."
+)
+
+
+def with_review_in_introduction(profile: JournalProfile) -> JournalProfile:
+    """The profile with its prior work reviewed in the Introduction alone: the Introduction keeps
+    its own moves (its niche says what prior studies report before the gap), takes the guidance
+    and the words of the section it takes in, and that section goes. The venue's own order and
+    every other section stay as they are."""
+    intro, related = profile.section("introduction"), profile.section("related_work")
+    if intro is None or related is None:
+        return profile
+    joined = intro.model_copy(
+        update={
+            "words": (
+                intro.words[0] + (related.words[0] if related.required else 0),
+                intro.words[1] + related.words[1],
+            ),
+            "guidance": f"{intro.guidance} It is the paper's only review of prior work: "
+            f"{related.guidance}",
+        }
+    )
+    return profile.model_copy(
+        update={
+            "sections": [joined if s is intro else s for s in profile.sections if s is not related],
+            "review_in_introduction": True,
+            "note": " ".join(x for x in (profile.note, REVIEW_NOTE) if x),
+        }
+    )
+
+
 PROFILES = {GENERIC.profile_id: GENERIC}
 
 #: Where each statement type is carried, first by its home section.
@@ -458,7 +495,7 @@ def use_bounds(statements: Mapping[str, Any]) -> tuple[str, ...]:
 def stated_as_limit(statements: Mapping[str, Any]) -> set[str]:
     """The flags whose limit a condition of the evidence, or a question put off for it, says
     again: the Limitations state that threat, so the flag is said there with it, once, and the
-    implication keeps only its own condition."""
+    implication keeps only its own condition. A flag that carries the condition says both."""
     from logos_writing.blueprint import same_limit
 
     limits = {sid: st for sid, st in statements.items() if st.type == "limitation"}
@@ -477,7 +514,8 @@ def stated_as_limit(statements: Mapping[str, Any]) -> set[str]:
     return {
         sid
         for sid, st in flags.items()
-        if getattr(st, "text", "") and any(same_limit(st.text, o) for o in others)
+        if any(o.startswith("condition-") for o in st.obligations)
+        or (getattr(st, "text", "") and any(same_limit(st.text, o) for o in others))
     }
 
 
@@ -513,6 +551,11 @@ def verdict_free(pkg, dev) -> bool:
     )
 
 
+#: The background that says why the study expected what its hypotheses state: read where they
+#: are, before any result.
+REASONS_BACKGROUND = "BG-reasons"
+
+
 def homes_of(
     statement_id: str,
     statement_type: str,
@@ -529,6 +572,8 @@ def homes_of(
         return ["discussion", "limitations"]
     if statement_id in settled:
         return ["methods"]
+    if statement_id == REASONS_BACKGROUND:
+        return ["introduction"]
     return PLACEMENT[statement_type]
 
 

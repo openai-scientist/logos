@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from logos_writing.argument import Exchange, Graph, Statement, ToulminCard
 from logos_writing.paper import known_part, own_words
+from logos_writing.tokens import token_keys
 
 Role = Literal[
     "question",
@@ -309,6 +310,34 @@ def apply_decisions(
             item.status = "accepted"
         item.decided_by = by
     return dropped
+
+
+def as_decided(exchanges: list[Exchange], plan: ArgumentPlan) -> list[Exchange]:
+    """The debate as the researcher left it at the lock: an objection they dropped is gone, and
+    an answer they reworded is the paper's answer, resting on the values it prints. Before, only
+    a dropped objection reached the paper: a reworded answer was taken by the plan, shown as
+    edited, and never written (I16 run 6)."""
+    items = {i.item_id: i for i in plan.items}
+    out = []
+    for x in exchanges:
+        objection = items.get(id_of("objection", x.exchange_id))
+        if objection is not None and objection.status == "dropped":
+            continue
+        answer = items.get(id_of("response", x.exchange_id))
+        if answer is None or answer.status != "edited" or not answer.text.strip():
+            out.append(x)
+            continue
+        said = answer.text.strip()
+        rests = list(dict.fromkeys(k for k, _ in token_keys(said))) or list(x.reply_grounds)
+        update = {"reply": said, "reply_grounds": rests, "by": "researcher", "reworded": True}
+        # a concession answers by what it grants; any other answer is not narrowed by the words
+        # of the one it replaces
+        if x.outcome == "conceded":
+            update["qualifier"] = said
+        else:
+            update |= {"ruling": said, "qualifier": ""}
+        out.append(x.model_copy(update=update))
+    return out
 
 
 def plan_report(

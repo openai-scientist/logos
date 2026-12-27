@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 from logos_writing.bank.converge import claim_style, journal_styles_of, matrix_discipline
 from logos_writing.bank.data import Bank, BankQueryError
 from logos_writing.bank.strength import allowed_from_matrix, matrix_for
+from logos_writing.studies import grid_of, study_of
 
 Source = Literal["code", "proposed", "person"]
 
@@ -436,7 +437,13 @@ def _code_modifiers(
         for c in comparisons:
             target = _treatment(pkg, c.target_treatment_id)
             control = _treatment(pkg, c.control_treatment_id)
-            if target and control and target.grid and not control.grid:
+            letter = study_of(c)
+            if (
+                target
+                and control
+                and grid_of(pkg, target.treatment_id, letter)
+                and not grid_of(pkg, control.treatment_id, letter)
+            ):
                 weak.append(c)
         if weak:
             out.append(

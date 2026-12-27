@@ -246,3 +246,13 @@ def test_a_name_inside_a_sentence_keeps_the_capitals_of_a_proper_name():
         running("Poisson regression on calendar inputs") == "Poisson regression on calendar inputs"
     )
     assert running("MAE") == "MAE"
+
+
+@pytest.mark.parametrize(
+    ("one", "many"),
+    [("score", "scores"), ("study", "studies"), ("class", "classes"), ("analysis", "analysis")],
+)
+def test_a_word_and_its_plural_share_a_stem(one, many):
+    """COIL run 52a0fa62: an abstract that opened on "Brier scores" was told four times that it
+    carried no key term."""
+    assert style.stem(one) == style.stem(many)

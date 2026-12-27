@@ -18,6 +18,7 @@ from typing import Literal
 from logos_contract.artifacts.experiment_result import ExperimentResultPackage
 from pydantic import BaseModel
 
+from logos_writing.studies import several
 from logos_writing.tokens import UNRESOLVED_OPEN
 
 Level = Literal["must", "should", "may"]
@@ -321,6 +322,9 @@ class StudyProfile(BaseModel):
     time: bool  # the data have an order in time a model could exploit
     groups: str | None  # the group units are nested in, or None
     split: Literal["random", "time", "group", "none"]
+    #: The split keeps each group whole as well (a later block "with every col0 on one side"):
+    #: one label cannot say both a time split and a grouped one.
+    split_grouped: bool = False
     uncertainty: Literal["unit", "group"]  # the unit an interval resamples
     metric: Literal["ranking", "classification", "regression", "estimate"]
     plan: Literal["before", "after"]  # locked before or after the outcome data were analysed
@@ -415,7 +419,7 @@ def check_record(values: dict[str, str], na: dict[str, str], p: StudyProfile) ->
                 "groups-ignored",
                 f"Units share a {p.groups}, but neither the split nor the intervals respect it.",
             )
-        elif p.claim == "predictive" and p.split != "group":
+        elif p.claim == "predictive" and p.split != "group" and not p.split_grouped:
             flag(
                 "E.2",
                 "warn",
@@ -529,6 +533,14 @@ def spans_years(population: str) -> bool:
     return bool(m) and m[1] != m[2]
 
 
+def split_kind(text: str) -> str:
+    if re.search(r"time|temporal|rolling|chronolog|later", text):
+        return "time"
+    if re.search(r"group|leave[- ]one|cluster", text):
+        return "group"
+    return "random" if text else "none"
+
+
 def derive_profile(
     pkg: ExperimentResultPackage, cite_only: int, metrics: list[dict] = ()
 ) -> Derived:
@@ -542,15 +554,15 @@ def derive_profile(
     design = "experiment" if methods & {"controlled_experiment", "online_ab"} else "observational"
     nested = next((u.nested_in for u in spec.units if u.nested_in), None)
     # Each seed has its own split, mostly by the same method: each method is named once.
-    split_text = "; ".join(dict.fromkeys(s.method for s in pkg.design.randomization.splits)).lower()
-    if re.search(r"time|temporal|rolling|chronolog|later", split_text):
-        split = "time"
-    elif re.search(r"group|leave[- ]one|cluster", split_text):
-        split = "group"
-    elif split_text:
-        split = "random"
-    else:
-        split = "none"
+    split_methods = [s.method.lower() for s in pkg.design.randomization.splits]
+    split_text = "; ".join(dict.fromkeys(split_methods))
+    # A record whose runs were split by a rule it names no split of (rolling origins of an
+    # exploration, with no sealed part) is split by that rule: read as "none", I08's study of
+    # contacts scored only after those the model learned on was warned its test set "is not later".
+    split_text = split_text or (pkg.design.randomization.method or "").lower()
+    split = split_kind(split_text)
+    if several(pkg) and len({split_kind(m) for m in split_methods}) > 1:
+        split = "random"  # what no study does of all of them is claimed of none
     # An interval respects the grouping when it resamples by the group: the planned interval
     # itself (whole days resampled together), or a robustness check of it (courses resampled).
     by_group = bool(nested) and any(
@@ -570,6 +582,11 @@ def derive_profile(
         "phase": "results" if pkg.results.observations else "proposal",
         "groups": nested,
         "split": split,
+        # A split by time that keeps each group on one side, as its method says (C01: "the last
+        # 140 rows in arrival order …, with every col0 on one side" read as a split that "does
+        # not group by it", a limitation the record contradicts).
+        "split_grouped": bool(nested)
+        and bool(re.search(rf"\b{re.escape(nested.lower())}\b", split_text)),
         "uncertainty": "group" if by_group else "unit",
         "metric": metric,
         "plan": plan,

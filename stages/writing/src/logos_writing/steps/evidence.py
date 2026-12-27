@@ -32,14 +32,19 @@ from logos_writing.steps.common import (
     frame_of,
     stage_event,
 )
-from logos_writing.tokens import render_value
+from logos_writing.tokens import printed
 
 TOLERANCE = 5e-4
 
 
 def _own_series(figure, comparisons, records) -> bool:
     """Whether ``figure`` is a series computed for the figure itself: it names no comparison,
-    descriptive or observation of the package and no row names a node or a comparison."""
+    descriptive or observation of the package and no row names a node or a comparison. The points
+    of a calibration curve are its own: the records it names are the intercepts and slopes that
+    sum the curves up (the first paper on three studies: three figures "MISMATCH", each point of
+    them the one its study's package holds)."""
+    if figure.kind == "calibration":
+        return True
     named = [sid for sid in figure.source_ids if sid in comparisons or sid in records]
     return not named and not any(r.get("node_id") or r.get("comparison_id") for r in figure.rows)
 
@@ -157,7 +162,7 @@ def ledger_body(ctx: RunContext) -> dict:
     sources = [quoted.get(s.key, s) for s in all_sources(ctx)]
     return {
         "ledger": [
-            {"key": k, "printed": render_value(e, None), "label": e.label, "record": e.source}
+            {"key": k, "printed": printed(frame.ledger, k), "label": e.label, "record": e.source}
             for k, e in frame.ledger.items()
         ],
         "spans": spans(sources),

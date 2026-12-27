@@ -231,7 +231,9 @@ RECIPES: tuple[MoveRecipe, ...] = (
     MoveRecipe(
         "discussion",
         "open_questions",
-        "What the study leaves open and what would settle it.",
+        "What the study leaves open and what would settle it. An exploratory result of the "
+        "record that bears on the question is weighed here with its estimate and interval, said "
+        "to be exploratory and to need confirmation on data nobody has read.",
         (
             "Whether {question} remains open; {test} would answer it.",
             "We cannot rule out that …",
@@ -291,7 +293,9 @@ RECIPES: tuple[MoveRecipe, ...] = (
     MoveRecipe(
         "conclusion",
         "next_step",
-        "After the point's new significance, the specific research the study leaves open, last.",
+        "After the point's new significance, the specific research the study leaves open, last. "
+        "When an exploratory result of the record bears on the question, its confirmation is "
+        "that research: name the result, marked exploratory, and the test that would confirm it.",
         ("Whether {question} remains open; {test} would answer it.",),
         "Present",
         "none",

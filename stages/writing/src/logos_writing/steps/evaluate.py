@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 from logos_contract import InteractionMode
 from logos_engine import RunContext, StepResult
@@ -50,6 +50,7 @@ from logos_writing.paper import (
     typed_verdict_problems,
     untested_use_problems,
 )
+from logos_writing.parallel import side_by_side
 from logos_writing.prompts import APPROVE
 from logos_writing.steps.bank_claims import BANK_CLAIMS_FILE, bank_view, person_choices, read_claims
 from logos_writing.steps.common import (
@@ -68,17 +69,22 @@ from logos_writing.steps.common import (
     package_of,
     reading_lines,
     research_decision,
+    reworded_in,
     stage_event,
 )
-from logos_writing.steps.debate import exchanges_of, grounds_of
+from logos_writing.steps.debate import exchanges_of, grounds_of, unargued
 from logos_writing.steps.toulmin import cards_of
 from logos_writing.story import main_point
 from logos_writing.structure import IMPLICATION_LAST, left_open
+from logos_writing.studies import HYPOTHESIS
 from logos_writing.tokens import TOKEN as TOKEN_TEXT
 from logos_writing.tokens import render, token_keys
 
 #: Where the researcher's decisions on the argument plan are kept between passes.
 PLAN_GATE = "plan_decisions"
+#: The feedback key of the claims taken in the researcher's words: each with those words and the
+#: qualifier they were held to.
+TAKEN = "plan_taken"
 #: Claim strengths, weakest first.
 ORDER = ["none", "suggest", "indicate", "show"]
 #: Claims that reach past the data: worded at their strength exactly, and tested by their
@@ -86,7 +92,10 @@ ORDER = ["none", "suggest", "indicate", "show"]
 INTERPRETIVE = ("conclusion", "implication")
 
 
-_VERDICT = r"H\d+(?:(?:,\s*|,?\s+and\s+)H\d+)*\s+(?:was|were)\s+\{\{H\d+\.verdict\}\}"
+_VERDICT = (
+    rf"{HYPOTHESIS}(?:(?:,\s*|,?\s+and\s+){HYPOTHESIS})*\s+(?:was|were)\s+"
+    rf"\{{\{{{HYPOTHESIS}\.verdict\}}\}}"
+)
 #: A clause that only prints verdicts by their marks: the record's decisions, said flat after
 #: the claim they follow ("…; H1 was {{H1.verdict}}, whereas H2 and H4 were {{H2.verdict}}").
 RECORDED_VERDICT = re.compile(
@@ -103,6 +112,8 @@ class Approved(BaseModel):
 
 
 class Approvals(BaseModel):
+    ENTRIES: ClassVar = ("claims", "statement_id")
+
     claims: list[Approved]
 
 
@@ -194,10 +205,13 @@ def approval_problems(
             "what the claim is about"
         )
     # A conclusion or an implication is worded with its qualifier set before it: the two say a
-    # thing they share once. The names the paper calls things by (a metric, a key term) may
-    # stand in both: what is said twice is a limit, never a name.
+    # thing they share once. The names the paper calls things by (a metric, a key term, a
+    # treatment the study compares) may stand in both: what is said twice is a limit, never a
+    # name. At this step the key terms are not chosen yet: "logistic", in the name of every
+    # model compared, sent the wording back (COIL run 52a0fa62).
     spec = frame.evidence.pkg.protocol.specification
-    names = own_words(" ".join([*frame.key_terms, *(m.name for m in spec.metrics)]))
+    called = [*(m.name for m in spec.metrics), *(t.name for t in spec.treatments)]
+    names = own_words(" ".join([*frame.key_terms, *called]))
     shared = (words & own_words(st.text)) - names if st.type in INTERPRETIVE else set()
     twice = said_twice(text, shared)
     if twice:
@@ -220,8 +234,12 @@ def approval_problems(
         else:
             turned = x.negation.strip()
             out += one_sentence_problems(f"{where} (negation)", turned)
-            claim = own_words(st.text)
-            if claim and len(claim & style.stems(turned)) < CONSEQUENCE_OVERLAP * len(claim):
+            # the negation turns the statement or the wording being approved (I16: a researcher's
+            # rewording of C1 was refused until its negation kept the statement's old words)
+            claims = [c for c in (own_words(st.text), own_words(text)) if c]
+            if claims and all(
+                len(c & style.stems(turned)) < CONSEQUENCE_OVERLAP * len(c) for c in claims
+            ):
                 out.append(f"{where}: the negation turns this claim, in most of its words")
             if len(NEGATIVE.findall(turned)) == len(NEGATIVE.findall(text)):
                 out.append(
@@ -418,19 +436,35 @@ def inconsistencies(ctx: RunContext, pkg, statements: list[dict], claims: Any = 
     return out
 
 
-def place_limits(
+def weigh(
     ctx: RunContext, statements: list[dict], cards: dict, frame, comments: list = ()
+) -> tuple[list[dict], list[str]]:
+    """The weighing of the limitations and the limits that change no claim (``weigh_limits``).
+    ``comments``: the researcher's comments at the claims lock; a limit they name stays in the
+    Limitations."""
+    from logos_writing.limit_weighing import weigh_limits
+
+    return weigh_limits(
+        ask,
+        ctx,
+        statements,
+        cards,
+        reading_lines(frame.evidence),
+        threat_rows(ctx),
+        comments,
+        together=lambda jobs: side_by_side(ctx, jobs),
+    )
+
+
+def place_limits(
+    ctx: RunContext, weights: list[dict], minor: list[str]
 ) -> tuple[list[dict], list[str], dict | None]:
     """The weighing of the limitations, the limits that go to the supplementary table, and the
-    researcher's decision on the split (none when no limit changes no claim). ``comments``: the
-    researcher's comments at the claims lock; a limit they name stays in the Limitations."""
+    researcher's decision on the split (none when no limit changes no claim: ``minor``)."""
     from logos_engine.context import AskOption, OptionFact
 
-    from logos_writing.limit_weighing import ASIDE_TABLE, weigh_limits
+    from logos_writing.limit_weighing import ASIDE_TABLE
 
-    weights, minor = weigh_limits(
-        ask, ctx, statements, cards, reading_lines(frame.evidence), threat_rows(ctx), comments
-    )
     if not minor:
         return weights, [], None
     stated = [w["statement"] for w in weights if w["statement"] not in minor]
@@ -570,19 +604,29 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     rounds = feedback.load(ctx, PLAN_GATE) or []
     decisions = {k: Decision.model_validate(v) for r in rounds for k, v in r["decisions"].items()}
     by = {k: r["by"] for r in rounds for k in r["decisions"]}
+    taken: dict[str, dict[str, str]] = dict(feedback.load(ctx, TAKEN) or {})
 
     def check(item: PlanItem, d: Decision) -> list[str]:
         where = item.item_id
         sid = where.split(":", 1)[1]
         if item.role in ("claim", "contribution") and sid in claims:
             st, level, qualifier = claims[sid]
+            # Words already taken keep the qualifier they were held to: the debate that argues
+            # them again may word its concession another way, and the researcher's words were
+            # then dropped for not saying it, unseen (COIL run 31aa998e). What it concedes now
+            # stays on the claim's card.
+            if (held := taken.get(sid)) and held["text"] == d.text:
+                qualifier = held["qualifier"]
             old = next(e for e in statements if e["statement_id"] == sid)
             x = Approved(
                 statement_id=sid,
                 approved_text=d.text,
                 negation=d.negation or old.get("negation", ""),
             )
-            return approval_problems(x, st, level, qualifier, frame)
+            found = approval_problems(x, st, level, qualifier, frame)
+            if not found:
+                taken[sid] = {"text": d.text, "qualifier": qualifier}
+            return found
         out = one_sentence_problems(where, d.text) + frame.text_problems(
             where, d.text, statements=[sid]
         )
@@ -597,6 +641,15 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         if d.bank_only():
             continue
         gone += apply_decisions(plan, {item_id: d}, check, by[item_id])
+    if taken:
+        feedback.save(ctx, TAKEN, taken)
+    # Words the plan has just taken are argued before the claims are read and shown again: the
+    # lock would only be asked to pass them on (COIL run fef1934e: 2.8 minutes and one more
+    # question between the rewording and the debate). Words it refused are shown at once.
+    if not plan.refused and ctx.passes_left("debate"):
+        view = plan.model_dump(mode="json")
+        if unargued(ctx, reworded_in(view["items"])):
+            return StepResult(next="debate", outputs={ARGUMENT_PLAN: view})
     if plan.central in gone:
         rest = {k: v for k, v in written.items() if f"claim:{k}" not in gone}
         plan.central = f"claim:{main_point(rest, frame)}" if main_point(rest, frame) else None
@@ -610,34 +663,8 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     for r in plan.relations:
         if r.kind == "supports" and r.status != "dropped":
             supports.setdefault(r.target.split(":", 1)[1], []).append(r.source.split(":", 1)[1])
-    read = read_claims(
-        ctx,
-        frame.evidence,
-        written,
-        plan.central.split(":", 1)[1] if plan.central else None,
-        supports,
-        strength,
-        person_choices(decisions, by),
-        "agent" if ctx.mode == InteractionMode.auto else "researcher at the lock",
-        {sid for sid in claims if sid not in dropped_ids},
-    )
-    if read is not None:
-        plan.report.append(
-            RuleResult(
-                rule="bank-claims-complete",
-                kind="M",
-                passed=not read.open,
-                detail="; ".join(read.open),
-            )
-        )
-    card = checkpoints.plan_scorecard(plan.report)
-    checkpoints.evaluated(
-        ctx, feedback, "P1", card, checkpoints.digest(plan.model_dump(mode="json"))
-    )
-    if ctx.mode == InteractionMode.auto:
-        # the agent takes the plan with a failing hard rule kept as a limit, as the researcher
-        # keeps one; a written section still stops on its own
-        checkpoints.answered(ctx, feedback, "P1", "agent", keep_failing=True)
+    # the level each claim may be worded at, before the researcher's drops are taken out of it
+    ceilings = dict(strength)
     # What the researcher decided reaches the paper: a dropped claim is not written, a reworded
     # one is stated in their words, and a reworded warrant is the card's.
     out_of_plan = {i.split(":", 1)[1] for i in gone}
@@ -653,9 +680,17 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         if entry["type"] not in CLAIM_TYPES:
             entry["text"] = item.text
             continue
+        if (sid := entry["statement_id"]) in taken and sid in cards:
+            held = taken[sid]["qualifier"]
+            cards[sid] = cards[sid].model_copy(update={"main_qualifier": held})
+            if "carried" in entry:
+                entry["carried"] = held
         entry["approved_text"] = (
             scoped_gap(item.text, studies) if entry["type"] == "gap" else item.text
         )
+        # the drafted words are gone: a section given both wrote the old ones (I16 run 5: the
+        # contracts framed C1 "as compatible with the findings", its drafted words)
+        entry["text"] = entry["approved_text"]
         entry["negation"] = decisions[item.item_id].negation or entry.get("negation", "")
     for entry in statements:
         if entry["statement_id"] in edited and entry["type"] in CLAIM_TYPES:
@@ -682,13 +717,47 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         for e in statements
         if e["type"] == "gap" and e.get("label") != "OUT"
     }
-    answered = contradicted_gaps(ask, ctx, gap_texts, all_sources(ctx)) if gap_texts else []
+    # The claims against the bank's matrix, the gaps against the sources and the limitations
+    # against the claims: none reads another's answer, so the three are read at once.
+    read, answered, weighed = side_by_side(
+        ctx,
+        [
+            lambda: read_claims(
+                ctx,
+                frame.evidence,
+                written,
+                plan.central.split(":", 1)[1] if plan.central else None,
+                supports,
+                ceilings,
+                person_choices(decisions, by),
+                "agent" if ctx.mode == InteractionMode.auto else "researcher at the lock",
+                {sid for sid in claims if sid not in dropped_ids},
+            ),
+            lambda: contradicted_gaps(ask, ctx, gap_texts, all_sources(ctx)) if gap_texts else [],
+            lambda: weigh(ctx, statements, cards, frame, feedback.load(ctx, "lock_claims") or []),
+        ],
+    )
+    if read is not None:
+        plan.report.append(
+            RuleResult(
+                rule="bank-claims-complete",
+                kind="M",
+                passed=not read.open,
+                detail="; ".join(read.open),
+            )
+        )
+    card = checkpoints.plan_scorecard(plan.report)
+    checkpoints.evaluated(
+        ctx, feedback, "P1", card, checkpoints.digest(plan.model_dump(mode="json"))
+    )
+    if ctx.mode == InteractionMode.auto:
+        # the agent takes the plan with a failing hard rule kept as a limit, as the researcher
+        # keeps one; a written section still stops on its own
+        checkpoints.answered(ctx, feedback, "P1", "agent", keep_failing=True)
     inconsistent = inconsistencies(ctx, package_of(ctx), statements, read)
     # Each limitation weighed by whether it could change a claim: those that change none go to a
     # supplementary table, with why, as the researcher approves; the rest are the Limitations.
-    weights, aside, placed = place_limits(
-        ctx, statements, cards, frame, feedback.load(ctx, "lock_claims") or []
-    )
+    weights, aside, placed = place_limits(ctx, *weighed)
     aside_entries = [
         {**e, "weight": next(w for w in weights if w["statement"] == e["statement_id"])}
         for e in statements
@@ -758,6 +827,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 "answered_gaps": answered,
                 "inconsistent": inconsistent,
                 "threats": threat_rows(ctx),
+                "refused": list(plan.refused),
                 "plan_fails": [
                     f"{r.rule}: {r.note}" for r in card.rows if r.kind == "H" and not r.passed
                 ],

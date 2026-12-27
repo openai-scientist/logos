@@ -14,7 +14,8 @@ Each item ends in one of four states: ``reported`` (with where), ``placeholder``
 complete it), ``not_applicable`` (with the reason the record gives) or ``missing``. A missing item
 the record could answer is a fault of the paper; one the record cannot answer is the authors'.
 Where an item asks for an argument rather than a fact (why this population, why this model),
-code finds the place that carries it and the method reviewer judges it.
+code finds the place that carries it, and a reader judges it: the method reviewer, then the
+authors.
 """
 
 from __future__ import annotations
@@ -24,8 +25,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from logos_writing.evidence import Obligation
 from logos_writing.paper import MODEL_TITLE, Frame, Paper, WrittenSection, met, obligation_text
-from logos_writing.tokens import TOKEN
+from logos_writing.tokens import TOKEN, token_keys
 
 State = Literal["reported", "placeholder", "not_applicable", "missing"]
 #: The checklists, with the version each item list follows. A change is a new version.
@@ -60,6 +62,8 @@ class Row:
     note: str = ""
     #: Whether the record holds what the item asks: a missing item it holds is a fault.
     record: bool = False
+    #: ``where`` as a reader of the paper finds it ("Methods, paragraph 4, sentence 2").
+    place: str = ""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -84,7 +88,7 @@ REFORMS = _items(
         ("1a", "Study goals", "Who or what the claim is about", "population"),
         ("1b", "Study goals", "Why that population was chosen", "intro"),
         ("1c", "Study goals", "Why machine learning suits the question", "intro"),
-        ("2a", "Reproducibility", "The data, with a link or identifier", "data_source"),
+        ("2a", "Reproducibility", "The data, with a link or identifier", "data_link"),
         ("2b", "Reproducibility", "The code that produced the results, with its version", "code"),
         ("2c", "Reproducibility", "The computing environment", "environment"),
         ("2d", "Reproducibility", "How to regenerate the results from the data and code", "code"),
@@ -187,7 +191,12 @@ TRIPOD_AI = _items(
         ("9a", "Predictors", "How the candidate predictors were chosen", "inputs"),
         ("9b", "Predictors", "Every predictor defined, with when it was measured", "inputs"),
         ("9c", "Predictors", "Who judged a subjective predictor", "author"),
-        ("10", "Sample size", "How the sample size was reached and why it is enough", "sample"),
+        (
+            "10",
+            "Sample size",
+            "How the sample size was reached and why it is enough",
+            "sample_size",
+        ),
         ("11", "Missing data", "How missing data were handled", "missing"),
         ("12a", "Analysis", "How the data were used and split", "splits"),
         (
@@ -202,7 +211,7 @@ TRIPOD_AI = _items(
             "The model type, why, every building step with tuning, and internal validation",
             "tuning",
         ),
-        ("12d", "Analysis", "Heterogeneity across clusters, handled and measured", "dependence"),
+        ("12d", "Analysis", "Heterogeneity across clusters, handled and measured", "clusters"),
         ("12e", "Analysis", "Every performance measure and plot, and why", "metrics"),
         ("12f", "Analysis", "Updating of an evaluated model", "evaluation_only"),
         (
@@ -226,8 +235,8 @@ TRIPOD_AI = _items(
             "evaluation_only",
         ),
         ("17", "Ethics", "The ethics approval and consent, or the waiver", "ethics"),
-        ("18a", "Open science", "Funding and the funder's role", "declaration"),
-        ("18b", "Open science", "Conflicts of interest", "declaration"),
+        ("18a", "Open science", "Funding and the funder's role", "funding"),
+        ("18b", "Open science", "Conflicts of interest", "interests"),
         ("18c", "Open science", "Where the protocol is, or that none was written", "protocol"),
         (
             "18d",
@@ -254,7 +263,7 @@ TRIPOD_AI = _items(
             "Performance with intervals, overall and for key groups",
             "performance",
         ),
-        ("23b", "Model performance", "Heterogeneity of performance across clusters", "dependence"),
+        ("23b", "Model performance", "Heterogeneity of performance across clusters", "clusters"),
         ("24", "Model updating", "The results of any updating", "evaluation_only"),
         (
             "25",
@@ -325,30 +334,56 @@ class Context:
             lambda m: ledger[m[1]].label.replace("_", " ") if m[1] in ledger else m[0], text
         )
 
-    def find(self, pattern: str, sections: tuple[str, ...] = ()) -> str | None:
-        """The first sentence whose text matches, in these sections (any when empty). A
+    def find(
+        self, pattern: str, sections: tuple[str, ...] = (), without: tuple[str, ...] = ()
+    ) -> str | None:
+        """The first sentence whose text matches, in these sections in this order (all of them,
+        in the paper's order, when empty), read without the words of ``without``. A
         paragraph of the record printed in prose holds every fact of the sentences code wrote
         for it (the stage keeps the prose only then), so it reports what those sentences say,
         in whatever words the prose says it (v142: "we fitted one-hot encoding … on its training
         part" reported the preprocessing a search for "fitted on" missed)."""
         rx = re.compile(pattern, re.I)
         facts = getattr(self.frame, "record_facts", {}) or {}
-        for s in self.sections:
-            if sections and s.section_id not in sections:
-                continue
+        named = {s.section_id: s for s in self.sections}
+
+        def shown(text: str) -> str:
+            text = self.words(text)
+            for w in without:
+                text = text.replace(w, " ")
+            return text
+
+        for s in [named[i] for i in sections if i in named] if sections else self.sections:
             for p in s.paragraphs:
                 for n, x in enumerate(p.sentences, start=1):
-                    shown = self.words(x.text)
-                    if rx.search(shown) and not PLACEHOLDER.fullmatch(x.text.strip()):
+                    if rx.search(shown(x.text)) and not PLACEHOLDER.fullmatch(x.text.strip()):
                         return f"{p.paragraph_id}.s{n}"
-                if p.paragraph_id in facts and rx.search(self.words(facts[p.paragraph_id])):
+                if p.paragraph_id in facts and rx.search(shown(facts[p.paragraph_id])):
                     return p.paragraph_id
         return None
 
-    def placeholder(self, pattern: str) -> str | None:
+    def place(self, where: str) -> str:
+        """A locator as a reader finds it: its section's heading, with the paragraph and the
+        sentence counted from the section's start (COIL run 1356f196: "methods-7.s18")."""
+        if where in ("title", "abstract"):
+            return where.capitalize()
+        name, _, sentence = where.partition(".s")
+        for s in self.sections:
+            if s.section_id == name:
+                return s.heading
+            for at, p in enumerate(s.paragraphs, start=1):
+                if p.paragraph_id == name:
+                    return ", ".join(
+                        [s.heading]
+                        + ([f"paragraph {at}"] if len(s.paragraphs) > 1 else [])
+                        + ([f"sentence {sentence}"] if sentence else [])
+                    )
+        return where
+
+    def placeholder(self, pattern: str, sections: tuple[str, ...] = ()) -> str | None:
         rx = re.compile(pattern, re.I)
         for s in self.sections:
-            for p in s.paragraphs:
+            for p in s.paragraphs if not sections or s.section_id in sections else ():
                 for n, x in enumerate(p.sentences, start=1):
                     if any(rx.search(m) for m in PLACEHOLDER.findall(x.text)):
                         return f"{p.paragraph_id}.s{n}"
@@ -358,10 +393,28 @@ class Context:
         s = next((x for x in self.sections if x.section_id == section_id), None)
         return bool(s and s.paragraphs)
 
+    def said(self, o: Obligation) -> str:
+        """Where the text prints a value an obligation asks for, its own section first; the
+        section itself when only an exhibit prints it."""
+        keys = {k for group in o.requires for k in group}
+        own = sorted(self.sections, key=lambda s: s.section_id != o.section)
+        return next(
+            (
+                f"{p.paragraph_id}.s{n}"
+                for s in own
+                for p in s.paragraphs
+                for n, x in enumerate(p.sentences, start=1)
+                if keys & {k for k, _ in token_keys(x.text)}
+            ),
+            o.section,
+        )
+
     def met(self, prefix: str) -> list[tuple[str, bool]]:
+        """Each obligation of a kind that a printed value meets: where the text says it, and
+        whether the paper meets it."""
         return [
             (
-                o.obligation_id,
+                self.said(o),
                 met(
                     o,
                     obligation_text(self.paper, o, self.body),
@@ -398,12 +451,12 @@ def _objective(c: Context) -> tuple[State, str, str, bool]:
                 kinds = {getattr(c.frame.statements.get(i), "type", "") for i in x.statements}
                 if "objective" in kinds:
                     return "reported", f"{p.paragraph_id}.s{n}", "", True
-    return _found(c, r"\bobjective\b", ("methods", "introduction"))
+    return _found(c, r"\bobjective\b", ("introduction", "methods"))
 
 
 def _section(c: Context, section_id: str, what: str) -> tuple[State, str, str, bool]:
     if c.has(section_id):
-        return "reported", section_id, f"{what}: the method reviewer judges it", True
+        return "reported", section_id, f"{what}, which only a reader can judge", True
     return "missing", "", f"no {section_id} section", True
 
 
@@ -416,7 +469,7 @@ def _essential(c: Context, path: str, sentence: str, gap: str) -> tuple[State, s
         return (
             ("reported" if where else "not_applicable"),
             where or "",
-            "the record says none",
+            "the study has none" + (", and the text says so" if where else ""),
             True,
         )
     if e.missing:
@@ -435,21 +488,105 @@ def _held(found: tuple[State, str, str, bool], record: bool) -> tuple[State, str
     return state, where, note, record
 
 
+#: How a text says how far its findings reach: the one setting they come from, or others they were
+#: not tried in.
+REACH = (
+    r"\b(external\w*|generali[sz]\w*|(?:one|single|this) (?:public )?(?:institution|site|setting|"
+    r"source|cent(?:re|er)|benchmark|data ?set)|other (?:institutions|sites|settings|sources|"
+    r"populations|benchmarks|data ?sets|data)|carry over|elsewhere)\b"
+)
+
+
 def _external(c: Context) -> tuple[State, str, str, bool]:
     """The limits of external validity the record names ("one institution; no external
-    dataset"), found in the Limitations or the Discussion by their own words."""
-    for o in c.frame.evidence.obligations:
-        if o.obligation_id.startswith("condition-"):
-            words = [w for w in re.findall(r"[A-Za-z]{5,}", o.what)]
-            if words:
-                where = c.find(
-                    r"\b(" + "|".join(map(re.escape, words)) + r")\w*\b",
-                    ("limitations", "discussion"),
-                )
-                if where:
-                    return "reported", where, o.what, True
-            return "missing", "", f"the record's condition is not said: {o.what}", True
-    return RESOLVERS["external_text"](c, REFORMS[0])
+    dataset"), found in the Limitations or the Discussion by their own words; a record that names
+    none is read by how a text says such a limit. A condition on something else is no such limit
+    (COIL run 1356f196: the item stood at the sentence on when the sealed rows were read)."""
+    own = [
+        o.what
+        for o in c.frame.evidence.obligations
+        if o.obligation_id.startswith("condition-") and re.search(REACH, o.what, re.I)
+    ]
+    for what in own:
+        words = "|".join(map(re.escape, re.findall(r"[A-Za-z]{5,}", what)))
+        if words and (where := c.find(rf"\b({words})\w*\b", ("limitations", "discussion"))):
+            return "reported", where, what, True
+    if own:
+        return "missing", "", f"the record's condition is not said: {own[0]}", True
+    return _found(c, REACH, ("limitations", "discussion"))
+
+
+#: A number as the record's checks and the text print it.
+_NUMBER = r"\d[\d,]*(?:\.\d+)?"
+
+
+def _dependence(c: Context, item: Item) -> tuple[State, str, str, bool]:
+    """How a dependence or duplicates that the record's checks found were handled: the robustness
+    comparison the text reports, or the sentence that gives what a check counted. COIL run
+    1356f196: "not applicable", though the record and the paper say that 1,277 of the 6,875
+    scoring rows have the values of a training row."""
+    if ok := [where for where, done in c.met("check-") if done]:
+        return "reported", ok[0], "a robustness check", True
+    violated = [k for k in c.pkg.results.checks if k.status == "violated"]
+    if not violated:
+        return "not_applicable", "", "the record's checks found none", True
+    for k in violated:
+        counted = re.findall(_NUMBER, re.split(r"(?<=[.;])\s", k.evidence)[0])
+        together = "".join(rf"(?=.*(?<![\d.,]){re.escape(n)}(?![\d,]))" for n in counted)
+        if together and (where := c.find(together, ("methods", "results", "limitations"))):
+            return "reported", where, "what the record's check counted", True
+    return "missing", "", "what the record's check found is not reported", True
+
+
+def _clusters(c: Context, item: Item) -> tuple[State, str, str, bool]:
+    """Heterogeneity across clusters: the robustness comparison the text reports. A record that
+    nests its units in no other names no cluster to compare."""
+    checked = c.met("check-")
+    if ok := [where for where, done in checked if done]:
+        return "reported", ok[0], "a robustness check", True
+    if not any(u.nested_in for u in c.pkg.protocol.specification.units):
+        return "not_applicable", "", "the record names no cluster the units belong to", True
+    return "missing", "", "no comparison by cluster is reported", bool(checked)
+
+
+def _dates(c: Context, item: Item) -> tuple[State, str, str, bool]:
+    """The dates the data cover: a year the Data give that is no part of a data set's own name
+    (COIL run 1356f196: "COIL 2000" was read as the dates). Where the record gives none either,
+    the authors state them."""
+    names = [d.name for d in c.pkg.provenance.data]
+    # a population names the data by part of that name ("customers in the COIL 2000 data")
+    names += [short for n in names for short in re.findall(rf"[\w-]+ {_YEAR}", n)]
+    if where := c.find(_YEAR, ("data",), without=tuple(names)):
+        return "reported", where, "", True
+    if where := c.placeholder(r"date"):
+        return "placeholder", where, "the authors complete it", False
+    held = c.pkg.protocol.specification.population or ""
+    for n in names:
+        held = held.replace(n, " ")
+    if re.search(_YEAR, held):
+        return "missing", "", "the record's population gives them", True
+    return _author(c, item)
+
+
+#: A year.
+_YEAR = r"\b(?:19|20)\d\d\b"
+
+
+def _data_link(c: Context, item: Item) -> tuple[State, str, str, bool]:
+    """The data by a link or an identifier: an address, a DOI or a reference where the text names
+    the data, else the reference the authors are asked for."""
+    if where := c.find(r"https?://|\bdoi\b|\[@", ("data", "data_availability")):
+        return "reported", where, "", True
+    if where := c.placeholder(r"\breference of\b", ("data", "data_availability")):
+        return "placeholder", where, "the authors complete it", False
+    return RESOLVERS["data_source"](c, item)
+
+
+def _declared(c: Context, what: str) -> tuple[State, str, str, bool]:
+    """A declaration only the authors can make: theirs to complete until they give it."""
+    if where := c.placeholder(what):
+        return "placeholder", where, "the authors complete it", False
+    return _held(_found(c, rf"\b({what})", ("declarations",)), False)
 
 
 def _author(c: Context, item: Item) -> tuple[State, str, str, bool]:
@@ -557,9 +694,10 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     "data_source": lambda c, i: _found(
         c,
         r"\b(data|dataset|record)\b.*\b(from|available|"
-        r"licen[cs]e|version|doi)\b",
+        r"licen[cs]e|version|release|doi)\b",
         ("data", "data_availability"),
     ),
+    "data_link": _data_link,
     "code": lambda c, i: _found(
         c, r"\b(reproduced by|script|code|run_all|command)\b", ("code_availability", "methods")
     ),
@@ -568,6 +706,11 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     ),
     "outcome": lambda c, i: _found(c, _either(r"outcome|class", _outcome_words(c)), ("data",)),
     "sample": lambda c, i: _found(c, r"\b(rows|records|left)\b", ("data",)),
+    "sample_size": lambda c, i: (
+        ("reported", where, "", True)
+        if (where := c.find(r"\b(sample size|power analysis)\b", ("methods", "data")))
+        else RESOLVERS["sample"](c, i)
+    ),
     "missing": lambda c, i: _held(
         _found(c, r"\bmissing\b", ("data", "methods"), gap=r"missing"),
         any("missing" in k for d in c.pkg.provenance.data for k in d.facts),
@@ -587,7 +730,8 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         r"hyperparameter",
     ),
     "models": lambda c, i: _found(c, r"\b(model|treatment|regression|boosting)\b", ("methods",)),
-    "splits": lambda c, i: _found(c, r"\bsplit\w*\b", ("methods",)),
+    # said by its name, or as what it is: "used 5 folds repeated 5 times"
+    "splits": lambda c, i: _found(c, r"\b(?:split\w*|folds)\b", ("methods",)),
     "selection": lambda c, i: _found(
         c, r"\b(selected|chosen|selection|primary metric)\b", ("methods",), gap=r"select"
     ),
@@ -595,20 +739,18 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
     "leakage": lambda c, i: _essential(
         c, "protocol.specification.preprocessing", r"\bfitted on\b|training part", r"preprocessing"
     ),
-    "dependence": lambda c, i: (
-        ("reported", ok[0][0], "a robustness check", True)
-        if (ok := [x for x in c.met("check-") if x[1]])
-        else ("not_applicable", "", "the record states no dependence between units", True)
-        if not c.met("check-")
-        else ("missing", "", "the robustness check is not reported", True)
-    ),
+    "dependence": _dependence,
+    "clusters": _clusters,
     "inputs": lambda c, i: _found(
         c,
         _either(r"known at|group|input|predictor|covariate|adjust", _input_words(c)),
-        ("methods", "data"),
+        ("data", "methods"),
     ),
     "metrics": lambda c, i: _found(c, r"\bmetric\b", ("methods",)),
-    "uncertainty": lambda c, i: _found(c, r"\b(interval|bootstrap|resampl)\w*\b", ("methods",)),
+    # not "resampling" alone: a study may compare ways of resampling its classes
+    "uncertainty": lambda c, i: _found(
+        c, r"\b(interval|bootstrap|standard (?:error|deviation))\w*\b", ("methods",)
+    ),
     "assumptions": lambda c, i: (
         ("reported", ok[0][0], "the record's checks of assumptions", True)
         if (ok := [x for x in c.met("check-") if x[1]])
@@ -623,12 +765,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         if [x for x in c.met("condition-") if x[1]]
         else _external(c)
     ),
-    "external_text": lambda c, i: _found(
-        c,
-        r"\b(one (?:institution|site|setting|source|centre|center)|single|external|"
-        r"other (?:institutions|sites|settings|sources|populations))\b",
-        ("limitations", "discussion"),
-    ),
+    "external_text": lambda c, i: _found(c, REACH, ("limitations", "discussion")),
     "conditions": lambda c, i: (
         ("reported", "limitations", "the conditions the record names", True)
         if all(ok for _, ok in c.met("condition-")) and c.met("condition-")
@@ -640,13 +777,13 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         else ("missing", "", "the title does not say a prediction model is studied", True)
     ),
     "abstract": lambda c, i: (
-        ("reported", "abstract", "the abstract checklist is the method reviewer's", True)
+        ("reported", "abstract", "its own items are for a reader to judge", True)
         if c.paper.abstract
         else ("missing", "", "", True)
     ),
     "intended_use": lambda c, i: _found(
         c,
-        r"\b(intended|support|decision|users?)\b",
+        r"\b(intended|meant for|support|decision|users?)\b",
         ("introduction", "discussion", "methods"),
     ),
     "fairness": lambda c, i: _held(
@@ -658,7 +795,7 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         False,
     ),
     "objective": lambda c, i: _objective(c),
-    "dates": lambda c, i: _found(c, r"\b(19|20)\d\d\b", ("data",), gap=r"date"),
+    "dates": _dates,
     "imbalance": lambda c, i: _found(
         c, r"\b(imbalance|base rate|rate of|class)\b", ("methods", "data", "results")
     ),
@@ -676,11 +813,8 @@ RESOLVERS: dict[str, Callable[[Context, Item], tuple[State, str, str, bool]]] = 
         if (where := c.placeholder(r"ethic"))
         else _found(c, r"\bethic\w*\b", ("declarations",))
     ),
-    "declaration": lambda c, i: (
-        ("placeholder", where, "the authors complete it", False)
-        if (where := c.placeholder(r"funding|competing"))
-        else ("missing", "", "", False)
-    ),
+    "funding": lambda c, i: _declared(c, r"fund"),
+    "interests": lambda c, i: _declared(c, r"competing|conflict"),
     "protocol": lambda c, i: _found(
         c, r"\b(protocol|plan)\b.*\b(lock|fixed|before)\w*\b", ("methods",)
     ),
@@ -712,8 +846,28 @@ def checklist(paper: Paper, frame: Frame, matter: list[WrittenSection]) -> list[
     out = []
     for i in items:
         state, where, note, record = RESOLVERS[i.how](c, i)
-        out.append(Row(i, state, where, note, record))
+        out.append(Row(i, state, where, note, record, c.place(where)))
     return out
+
+
+#: How a checklist item the title or the abstract answers is resolved (``Item.how``).
+FRONT_HOW = ("title", "abstract")
+
+
+def front_fault(problem: str) -> str | None:
+    """Which of the title and the abstract answers a missing item (as ``faults`` words it), or
+    None: it is mended where they are written, and no paragraph of the body is planned again for
+    it (C01 v5: a title without "prediction" sent the whole paper back to its contracts, some 50
+    minutes of the run)."""
+    return next(
+        (
+            i.how
+            for items in (REFORMS, TRIPOD_AI)
+            for i in items
+            if i.how in FRONT_HOW and problem.startswith(f"{i.standard} {i.item_id} (")
+        ),
+        None,
+    )
 
 
 def faults(rows: list[Row]) -> list[str]:
@@ -755,7 +909,7 @@ def markdown(rows: list[Row]) -> str:
         ]
         lines += [
             f"| {r.item.item_id} | {r.item.topic} | {r.item.text} | {r.state.replace('_', ' ')} "
-            f"| {r.where} | {r.note.replace('|', '/')} |"
+            f"| {r.place} | {r.note.replace('|', '/')} |"
             for r in own
         ]
         counts = {

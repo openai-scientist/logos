@@ -1,3 +1,5 @@
+import re
+
 from logos_contract.artifacts import ExperimentResultPackage
 
 from logos_writing.evidence import build_evidence
@@ -198,6 +200,41 @@ def test_a_hyphenated_abbreviation_is_introduced_once_and_then_used():
     assert texts[3] == "The SHA-256 checksum of the code is fixed."
 
 
+def _printed_once(*texts: str) -> list[str]:
+    para = DraftParagraph(paragraph_id="methods-1", sentences=[Sentence(text=t) for t in texts])
+    section = WrittenSection(section_id="methods", heading="Methods", paragraphs=[para])
+    paper = Paper(title="", abstract="", keywords=[], sections=[section])
+    return [s.text for s in defined_once(paper).sections[0].paragraphs[0].sentences]
+
+
+def test_an_abbreviation_of_two_words_is_introduced_once_whatever_the_order_of_its_words():
+    # COIL run c8ae194c printed "The supporting metric is the ROC AUC (ROC AUC)".
+    curve = "receiver operating characteristic area under the curve"
+    said = _printed_once(
+        f"Ranking is read by the {curve} (ROC AUC).",
+        "Studies tracked the area under the receiver operating characteristic curve (ROC AUC).",
+        "We chose receiver operating characteristic (ROC) area under the curve (AUC) for ranking.",
+        f"The supporting metric is the {curve} (ROC AUC) of the predicted probabilities.",
+    )
+    assert said == [
+        f"Ranking is read by the {curve} (ROC AUC).",
+        "Studies tracked the ROC AUC.",
+        "We chose ROC AUC for ranking.",
+        "The supporting metric is the ROC AUC of the predicted probabilities.",
+    ]
+    # Its parts introduced first: the whole is not put in a bracket after itself.
+    parts = _printed_once(
+        "We chose receiver operating characteristic (ROC) area under the curve (AUC).",
+        f"The supporting metric is the {curve} (ROC AUC).",
+    )
+    assert parts[1] == "The supporting metric is the ROC AUC."
+    # A supplementary table named twice is a pointer, never an abbreviation said again.
+    named = _printed_once(
+        "Each run is listed (Supplementary Table S1).", "So is it (Supplementary Table S1)."
+    )
+    assert named[1] == "So is it (Supplementary Table S1)."
+
+
 def test_a_long_form_is_read_back_from_the_letters_of_its_abbreviation():
     from logos_writing.render import long_form
 
@@ -255,7 +292,7 @@ def test_the_supplementary_tables_are_set_after_the_paper_with_columns_that_fit(
     assert "\\textbf{Run} & \\textbf{Note}" in tex
     # Text is escaped, and the column of prose is wider than the column of ids.
     assert "\\& its 50\\% share" in tex
-    widths = [float(w) for w in __import__("re").findall(r"p\{([0-9.]+)\\linewidth\}", tex)]
+    widths = [float(w) for w in re.findall(r"p\{([0-9.]+)\\linewidth\}", tex)]
     assert len(widths) == 2 and widths[1] > widths[0] and sum(widths) < 1
     # A table of many columns whose words alone overrun the page is set on a page turned.
     wide = "| " + " | ".join(f"Heading{i}long" for i in range(10)) + " |"
@@ -350,7 +387,7 @@ def test_a_table_and_a_figure_are_set_where_their_paragraph_ends_with_the_kernel
         sections=[WrittenSection(section_id="results", heading="Results", paragraphs=[para])],
     )
     preamble = latex(paper, {}, {}, {}, {}, PROFILES["generic"]).split("\\begin{document}")[0]
-    assert "float" not in preamble and "\\emergencystretch" in preamble
+    assert "{float}" not in preamble and "\\emergencystretch" in preamble
 
 
 def test_the_supplement_keeps_a_checksum_in_its_column_and_a_heading_with_its_table():
@@ -598,3 +635,150 @@ def test_a_source_named_with_and_colleagues_takes_its_year_after_the_whole_name(
         "Berens and colleagues report accuracy [@berens2019].", {}, {}, {"berens2019": b}
     )
     assert tex == "\\citet{berens2019} report accuracy."
+
+
+def test_a_long_cell_wraps_and_a_tall_table_leaves_no_blank_page():
+    """One name of 94 characters put COIL's tables in type of under 5 points; and a table of 34
+    rows set where it was named left three quarters of a page blank."""
+    from logos_writing.exhibits import Table
+    from logos_writing.render import TALL, table_latex
+
+    name = "Logistic regression with balanced class weights, corrected for the training prior"
+    table = Table(
+        "tab:main", "Means.", ["Id", "Model", "Brier score"], [["A", name, "0.05"]], "llr"
+    )
+    tex = table_latex(table)
+    assert f"\\parbox[t]{{20em}}{{\\raggedright {name}\\strut}}" in tex
+    assert "A & \\parbox" in tex and "& 0.05 \\\\" in tex
+    # a table narrower than the page keeps the size of its type
+    assert "\\ifdim\\width>\\textwidth" in tex and "\\begin{table}" not in tex
+    rows = [[f"A{n}", "a", "0.1"] for n in range(TALL + 1)]
+    tall = table_latex(Table("tab:main", "Means.", ["Id", "Model", "x"], rows, "llr", parts=[3]))
+    # never above a table with a lower number set on the same page
+    assert tall.startswith("\\suppressfloats[t]\n\\begin{table}[tp]")
+    assert tall.endswith("\\end{table}")
+    assert tall.index("A2 & a") < tall.index("\\midrule\nA3 & a")
+
+
+def test_a_table_after_a_tall_one_keeps_its_turn():
+    """COIL's Table 1, too tall for its place, waited for the next page, and Table 2, set where
+    it was named, was printed before it."""
+    from logos_writing.exhibits import Table
+    from logos_writing.journal import PROFILES
+    from logos_writing.render import AFTER_TALL, TALL, TALL_FLOAT, latex
+
+    def paper(first: int) -> str:
+        paras = [
+            DraftParagraph(
+                paragraph_id=f"results-{n}", sentences=[Sentence(text=f"See {{{{{key}}}}}.")]
+            )
+            for n, key in enumerate(("tab:one", "tab:two"), 1)
+        ]
+        whole = Paper(
+            title="T",
+            abstract="A.",
+            keywords=[],
+            sections=[WrittenSection(section_id="results", heading="Results", paragraphs=paras)],
+        )
+        tables = {
+            key: Table(key, "Means.", ["Id"], [[f"A{i}"] for i in range(size)], "l")
+            for key, size in (("tab:one", first), ("tab:two", 2))
+        }
+        return latex(whole, {}, tables, {}, {}, PROFILES["generic"])
+
+    # both are floats, which LaTeX keeps in their order
+    tex = paper(TALL + 1)
+    one, two = tex.index("\\label{tab:one}"), tex.index("\\label{tab:two}")
+    assert tex.index(TALL_FLOAT) < one < tex.index(AFTER_TALL) < two
+    # with no tall table before it, a table stands in its place
+    assert AFTER_TALL not in paper(2) and TALL_FLOAT not in paper(2)
+
+
+def test_a_line_that_leads_a_table_in_stays_with_it_and_long_prose_gets_the_room():
+    from logos_writing.render import LEAD_LINES, ROOM, ROOM_ASKED, supplement_latex
+
+    long = "a cell of prose that is long enough to wrap over several lines of its column " * 2
+    tex = supplement_latex(
+        "## Supplementary Table S3: Inputs\n\nThe grid:\n\n| Id | Short | Long |\n|---|---|---|\n"
+        f"| A | a cell of forty-five characters, no more text | {long} |\n\n"
+        "The groups of input columns:\n\n| Group | Known |\n|---|---|\n| g | before |\n"
+    )
+    # The first line stands in its heading's room; the second asks its own.
+    assert tex.count(ROOM_ASKED) == 2 and tex.count(ROOM % LEAD_LINES) == 1
+    assert tex.index(ROOM_ASKED) < tex.index("\\subsection*") < tex.index("The grid:")
+    assert tex.index("The grid:") < tex.index(ROOM % LEAD_LINES)
+    assert tex.index(ROOM % LEAD_LINES) < tex.index("The groups of input columns")
+    widths = [float(w) for w in re.findall(r"p\{([0-9.]+)\\linewidth\}", tex)][:3]
+    assert widths[2] > 2 * widths[1] > widths[0]
+
+
+def test_the_room_a_heading_asks_holds_the_first_row_of_its_table():
+    """COIL's Supplementary Table S5 opened with a row of twenty lines: the heading stood alone at
+    the foot of a page and the table on the next."""
+    from logos_writing.render import (
+        KEEP_LINES,
+        MOST_LINES,
+        ROOM,
+        ROOM_ASKED,
+        lines_of,
+        supplement_latex,
+    )
+
+    def asked(cell: str) -> int:
+        tex = supplement_latex(
+            f"## Supplementary Table S5: Deviations\n\n| Id | What | Why |\n|---|---|---|\n"
+            f"| D1 | {cell} | {cell} |\n"
+        )
+        [line] = [x for x in tex.split("\n") if x.startswith(ROOM_ASKED)]
+        return int(line[len(ROOM_ASKED) :].split("\\", 1)[0])
+
+    assert asked("short") == KEEP_LINES and ROOM.startswith(ROOM_ASKED)
+    assert KEEP_LINES < asked("a word " * 80) < asked("a word " * 120) <= MOST_LINES
+    assert asked("a word " * 2000) == MOST_LINES
+    assert lines_of(["a" * 95, "b"], [10.0, 10.0]) == 10 and lines_of([], []) == 1
+
+
+def test_words_joined_by_hyphens_break_at_their_hyphens():
+    from logos_writing.render import BREAK_HERE, _breaking
+
+    word = "model-versus-training-prevalence-constant"
+    assert _breaking(f"Report {word} differences") == f"Report {word} differences"
+    assert BREAK_HERE in _breaking("c1fd1ef3e7b6a97a91b288ff9ea76676551447f91474daa9")
+
+
+def test_the_parts_of_an_abbreviation_are_met_with_it():
+    """COIL's Introduction introduced "ROC AUC", its Methods "ROC" and its Results "AUC"."""
+
+    def said(*texts: str) -> list[str]:
+        paper = Paper(
+            title="T",
+            abstract="A.",
+            keywords=[],
+            sections=[
+                WrittenSection(
+                    section_id=f"s{n}",
+                    heading="H",
+                    paragraphs=[
+                        DraftParagraph(paragraph_id=f"s{n}-1", sentences=[Sentence(text=text)])
+                    ],
+                )
+                for n, text in enumerate(texts)
+            ],
+        )
+        return [
+            s.text
+            for sec in defined_once(paper).sections
+            for p in sec.paragraphs
+            for s in p.sentences
+        ]
+
+    first = "The receiver operating characteristic area under the curve (ROC AUC) reads ranking."
+    assert said(
+        first,
+        "The receiver operating characteristic (ROC) AUC measures ranking.",
+        "They had no clear difference in ROC area under the curve (AUC) here.",
+    ) == [
+        first,
+        "The ROC AUC measures ranking.",
+        "They had no clear difference in ROC AUC here.",
+    ]

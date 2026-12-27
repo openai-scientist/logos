@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from logos_contract.artifacts import ExperimentResultPackage
 
 from logos_writing.argument import Statement
@@ -485,6 +487,41 @@ def test_the_record_seeds_a_note_for_the_robustness_checks_of_each_planned_analy
     assert set(notes) == {"R-A1", "R-A3"}
     assert notes["R-A1"].keys == ["A1-course"] and notes["R-A1"].status == "established"
     assert notes["R-A1"].obligations == ["check-independence"]
+    # a record that holds no reading of the locked rule has none made up for it
+    assert notes["R-A1"].text == ""
+
+
+def _read_as(readings: dict[str, str]):
+    """The rechecks of A1 with what the locked rule read each as."""
+    from logos_writing.steps.axis import rechecks_read
+
+    def one(cid: str, read: str):
+        role = "robustness" if "-" in cid else "primary"
+        return SimpleNamespace(
+            comparison_id=cid, analysis_id="A1", role=role, model_extra={"read_as": read}
+        )
+
+    held = [one(cid, read) for cid, read in readings.items()]
+    return rechecks_read(SimpleNamespace(results=SimpleNamespace(comparisons=held)), "A1")
+
+
+def test_the_note_of_the_rechecks_says_what_the_locked_rule_read_of_them():
+    """COIL run 8e6e2995: the note was empty, so "the checked contrasts remained within the
+    margin" was planned, written, refused by the verifier and written again."""
+    same, other = "the two practically equivalent", "inconclusive"
+    assert _read_as({"A1": same, "A1-R1": same, "A1-R2": same}) == (
+        "The locked rule reads every recheck of A1 as it reads A1: the two practically equivalent."
+    )
+    # one that reads otherwise is named, never folded into "every"
+    assert _read_as({"A1": same, "A1-R1": same, "A1-R2": other}) == (
+        "The locked rule reads A1 and its rechecks alike (the two practically equivalent), "
+        "except A1-R2 (inconclusive)."
+    )
+    assert _read_as({"A1": same, "A1-R1": other}) == (
+        "The locked rule reads no recheck of A1 as it reads A1 (the two practically "
+        "equivalent): A1-R1 (inconclusive)."
+    )
+    assert _read_as({"A1": same, "A1-R1": ""}) == ""
 
 
 def test_the_comparison_with_prior_studies_opens_on_the_claim_it_bears_on():
@@ -538,11 +575,12 @@ def _gathering_frame():
     return NS(
         limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
+            pkg=NS(families=[]),
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
                 NS(hypothesis_id="H2", verdict="not_shown"),
                 NS(hypothesis_id="H3", verdict="not_shown"),
-            ]
+            ],
         ),
         statements={
             "C1": statement("F1"),
@@ -590,10 +628,11 @@ def test_a_conclusion_of_its_own_is_argued_from_the_finding_it_is_drawn_from():
     frame = NS(
         limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
+            pkg=NS(families=[]),
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
                 NS(hypothesis_id="H3", verdict="supported"),
-            ]
+            ],
         ),
         statements={
             "C1": NS(links_from=["F1"], type="conclusion"),
@@ -625,10 +664,11 @@ def test_a_doubt_about_an_unsettled_result_is_answered_where_the_result_is_read(
     frame = NS(
         limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
+            pkg=NS(families=[]),
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
                 NS(hypothesis_id="H2", verdict="not_shown"),
-            ]
+            ],
         ),
         statements={
             "C1": NS(links_from=["F1"], type="conclusion"),
@@ -680,11 +720,12 @@ def test_results_the_study_could_not_settle_are_read_with_the_conclusion_drawn_f
     frame = NS(
         limits=NS(paragraph_sentences=(3, 7)),
         evidence=NS(
+            pkg=NS(families=[]),
             judgements=[
                 NS(hypothesis_id="H1", verdict="supported"),
                 NS(hypothesis_id="H2", verdict="not_shown"),
                 NS(hypothesis_id="H3", verdict="not_shown"),
-            ]
+            ],
         ),
         statements={
             "C1": NS(links_from=["F1"], type="conclusion"),
@@ -1466,3 +1507,101 @@ def test_limits_the_weighing_read_as_threats_to_one_kind_of_validity_share_a_par
     # With no weighing the skeleton is the one the record's kinds give.
     frame.validity = {}
     assert len(limitation_slots(lims, frame, ["scope", "conditions"])) == len(ids)
+
+
+def _read_record(**readings: str) -> ExperimentResultPackage:
+    """The test record with what the locked rule read of its comparisons."""
+    pkg = ExperimentResultPackage.model_validate_json(erp_bytes())
+    held = [
+        c.model_copy(update={"read_as": readings[c.comparison_id.replace("-", "_")]})
+        if c.comparison_id.replace("-", "_") in readings
+        else c
+        for c in pkg.results.comparisons
+    ]
+    return pkg.model_copy(update={"results": pkg.results.model_copy(update={"comparisons": held})})
+
+
+BETTER, SAME = "the first of the pair better", "the two practically equivalent"
+
+
+def _recheck_notes(pkg) -> dict[str, Statement]:
+    from logos_writing.steps.axis import seed
+
+    return {
+        s.statement_id: s for s in seed(build_evidence(pkg), []) if s.statement_id.startswith("R-")
+    }
+
+
+def test_rechecks_that_all_kept_their_reading_are_one_note():
+    """COIL run 7: a note for each of three hypotheses had three sentences say alike that every
+    recheck held; each was refused for the words of the last, and cut again by the reader."""
+    held = {"A1": BETTER, "A1_course": BETTER, "A3": SAME, "A3_course": SAME}
+    notes = _recheck_notes(_read_record(**held))
+    assert set(notes) == {"R-planned"}
+    note = notes["R-planned"]
+    assert note.analysis_ids == ["A1", "A3"] and note.keys == ["A1-course", "A3-course"]
+    assert note.text == (
+        "The locked rule reads every recheck of A1 and A3 as it reads the analysis itself "
+        f"(A1: {BETTER}; A3: {SAME})."
+    )
+    # One whose recheck read otherwise says so in a note of its own, never folded into "every".
+    apart = _recheck_notes(_read_record(**{**held, "A3_course": "inconclusive"}))
+    assert set(apart) == {"R-A1", "R-A3"}
+    assert "reads no recheck of A3 as it reads A3" in apart["R-A3"].text
+
+
+def _with_shared_note(*more: str) -> tuple[Frame, OutlineSection]:
+    frame = _frame()
+    frame.statements["F1"] = _st("F1", "finding", hypothesis_id="H1", analysis_ids=["A1"])
+    frame.statements["F2"] = _st("F2", "finding", hypothesis_id="H2", analysis_ids=["A2"])
+    shared = _st("R-planned", "note", analysis_ids=["A1", "A2"], status="established")
+    frame.statements["R-planned"] = shared
+    for sid in more:
+        frame.statements[sid] = _st(
+            sid, "note", analysis_ids=[sid.removeprefix("R-")], status="established"
+        )
+    plan = _results()
+    plan.statements += ["R-planned", *more]
+    return frame, plan
+
+
+def test_one_note_on_the_rechecks_of_several_hypotheses_is_said_once():
+    frame, plan = _with_shared_note()
+    slots = {s.name: s for s in skeleton(plan, frame).slots}
+    # Nothing planned follows: it closes the last of those hypotheses' paragraphs.
+    assert "robustness" not in slots
+    assert slots["hypothesis H1"].statements == ["F1"]
+    assert slots["hypothesis H2"].statements == ["F2", "R-planned"]
+    # A check no hypothesis of the section stands for keeps its paragraph, which the note opens.
+    frame, plan = _with_shared_note("R-A9")
+    slots = {s.name: s for s in skeleton(plan, frame).slots}
+    assert slots["hypothesis H2"].statements == ["F2"]
+    assert slots["robustness"].statements == ["R-planned", "R-A9"]
+
+
+def test_a_hypothesis_paragraph_plans_the_two_means_its_difference_is_taken_between():
+    """COIL run 7: the reader of the whole paper asked for the two scores of H1's sentence, which
+    its plan did not hold."""
+    from logos_writing.evidence import means_compared
+
+    pkg = ExperimentResultPackage.model_validate_json(erp_bytes())
+    means = {d.descriptive_id: d.value for d in pkg.results.descriptives}
+    pair = ["mean-GB-ES1-recall_at_20", "mean-GB-E-recall_at_20"]
+    held = [
+        c.model_copy(update={"estimate": means[pair[0]] - means[pair[1]]})
+        if c.comparison_id in ("A1", "A2")
+        else c
+        for c in pkg.results.comparisons
+    ]
+    results = pkg.results.model_copy(update={"comparisons": held})
+    pkg = pkg.model_copy(update={"results": results})
+    of = {c.comparison_id: c for c in held}
+    assert means_compared(pkg, of["A1"]) == pair
+    # A difference no pair of means gives names none.
+    assert means_compared(pkg, of["A2-below"]) == []
+    frame, plan = _with_shared_note()
+    frame.evidence = build_evidence(pkg)
+    slots = {s.name: s for s in skeleton(plan, frame).slots}
+    assert slots["hypothesis H1"].values[:2] == pair
+    # Each mean is said once, where the first hypothesis that compares it is reported.
+    assert not set(pair) & set(slots["hypothesis H2"].values)

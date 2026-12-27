@@ -8,6 +8,7 @@ what the paper says, so the researcher decides it."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import Literal
 
@@ -28,6 +29,7 @@ from logos_writing.paper import (
     with_core,
     with_placeholder,
 )
+from logos_writing.parallel import even_parts
 from logos_writing.prompts import READBACK, REWRITE
 from logos_writing.render import markdown
 from logos_writing.steps.common import (
@@ -41,11 +43,12 @@ from logos_writing.steps.common import (
     case_of,
     frame_of,
     latest_paper,
-    ledger_lines,
     planned_paragraphs,
+    side_by_side,
     sources_brief,
     stage_event,
     statements_brief,
+    writing_ledger,
 )
 from logos_writing.steps.draft import figure_titles, neutralize
 from logos_writing.steps.guard import faults_of
@@ -69,6 +72,15 @@ class ReadClaim(BaseModel):
 
 class ReadbackOut(BaseModel):
     claims: list[ReadClaim]
+
+
+def each_match(claim: ReadClaim, frame: Frame) -> list[ReadClaim]:
+    """A claim that states several statements, matched to them in one answer ("H1;H2;H3"), once
+    for each: the reader told which they are, and is not asked again (COIL run 7: 54 seconds)."""
+    ids = [x for x in re.split(r"[\s;,]+", claim.match) if x]
+    if claim.match in frame.statements or len(ids) < 2 or set(ids) - set(frame.statements):
+        return [claim]
+    return [claim.model_copy(update={"match": x}) for x in dict.fromkeys(ids)]
 
 
 class Rewritten(BaseModel):
@@ -150,7 +162,7 @@ def rewrite(
                 {k: v for k, v in frame.statements.items() if k in carried}
             ),
             "wording": {k: VERB_OF[v] for k, v in frame.strength.items() if k in carried},
-            "ledger": ledger_lines(frame.evidence),
+            "ledger": writing_ledger(frame),
             "study": brief(frame.evidence, case_of(ctx)),
             "sources": sources_brief(
                 [s for s in frame.sources if contract and s.key in contract.cites]
@@ -230,48 +242,153 @@ def derived_only(said, frame) -> bool:
     return bool(carried) and bool(values) and all(from_carried(k) for k in values)
 
 
+#: The body as the drafting step read it back, for this step to find: what each sentence said
+#: then, the claims found in it, and what the reading left open.
+READ_AHEAD = "ReadAhead.json"
+
+
+def said_in(paper: Paper) -> dict[str, str]:
+    """Each sentence of the body by its id, whatever scale a value of it is printed at (the paper
+    settles one scale per value once its abstract stands: ``unify_scales``)."""
+    from logos_writing.tokens import TOKEN
+
+    return {
+        sid: TOKEN.sub(lambda m: f"{{{{{m.group(1)}}}}}", s.text) for sid, s in paper.sentences()
+    }
+
+
+def qualifiers_of(ctx: RunContext, frame: Frame) -> dict[str, str]:
+    """The limit a claim's own sentence carries (the card's main qualifier), as the claim was
+    approved with it; the other concessions are acknowledged where the paper discusses them."""
+    return {
+        c["claim_id"]: c.get("main_qualifier") or c["qualifier"]
+        for c in ctx.read_json("evaluate", FROZEN)["cards"]
+        if c["claim_id"] in frame.statements
+    }
+
+
+#: How many sentences one reading of the claims takes, about: a longer section is read in parts,
+#: all at once. A reading takes as long as its answer, and COIL's Results took 48 seconds in one
+#: while every other section was read in half of that.
+READ_TOGETHER = 10
+
+
+def parts_of(paragraphs: list[tuple[str, set[str]]]) -> list[list[tuple[str, set[str]]]]:
+    """The paragraphs of a section, each with its sentences' ids, in as many parts as their
+    sentences ask for, each about as long as the others."""
+    sentences = sum(len(ids) for _, ids in paragraphs)
+    count = min(len(paragraphs), -(-sentences // READ_TOGETHER))
+    if count <= 1:
+        return [paragraphs]
+    return even_parts(paragraphs, -(-len(paragraphs) // count), lambda p: len(p[1]))
+
+
+def read_claims(
+    ctx: RunContext, frame: Frame, paper: Paper, call: str = "readback", ahead: dict | None = None
+) -> tuple[list[ReadClaim], list[str]]:
+    """The claims each section makes, matched to the frozen statements, and what the reading
+    left open. ``ahead``: an earlier reading of the same body, which holds for every section
+    that still says what it said then."""
+    shared = {
+        "kind": "readback",
+        "draft": annotated(paper, frame),
+        "frozen": statements_brief(frame.statements),
+        "qualifiers": qualifiers_of(ctx, frame),
+    }
+    held = (ahead or {}).get("said") or {}
+    said = said_in(paper)
+
+    def part(section_id: str, n: int, only: list[tuple[str, set[str]]]):
+        """One reading: the section whole, or (``n``) one part of its paragraphs."""
+        ids = {x for _, mine in only for x in mine}
+
+        def check(out: ReadbackOut, final: bool) -> list[str]:
+            out.claims = [x for c in out.claims for x in each_match(c, frame)]
+            problems = []
+            bad = sorted({c.sentence_id for c in out.claims} - ids)
+            if bad:
+                problems.append(f"not sentences of {section_id}: {bad}")
+            bad = sorted({c.match for c in out.claims} - set(frame.statements) - {"new", "record"})
+            if bad:
+                problems.append(f"match a frozen statement id, record or new, not {bad}")
+            return problems
+
+        return lambda: ask(
+            ctx,
+            f"{call}-{section_id}" + (f"-{n}" if n else ""),
+            role="review",
+            system=READBACK,
+            task={
+                **shared,
+                "read_section": section_id,
+                **({"read_paragraphs": [pid for pid, _ in only]} if n else {}),
+            },
+            schema=ReadbackOut,
+            check=check,
+        )
+
+    # A claim is matched sentence by sentence against the locked statements, so each section is
+    # read by its own call with the whole draft before it, all at once: one call over the whole
+    # paper took up to five minutes (I16). A section code wrote whole holds no claim to match.
+    parts = [
+        (
+            sec.section_id,
+            [
+                (
+                    p.paragraph_id,
+                    {f"{p.paragraph_id}.s{n}" for n in range(1, len(p.sentences) + 1)},
+                )
+                for p in sec.paragraphs
+            ],
+        )
+        for sec in paper.sections
+        if any(not frame.trusted(s) for p in sec.paragraphs for s in p.sentences)
+    ]
+    every = {sid: {x for _, ids in paragraphs for x in ids} for sid, paragraphs in parts}
+    claims: list[ReadClaim] = []
+    left: list[str] = []
+    stands = {
+        sid
+        for sid, ids in every.items()
+        if held
+        and {x: held.get(x) for x in ids} == {x: said.get(x) for x in ids}
+        and not any(x.rsplit("-", 1)[0] == sid and x not in ids for x in held)
+    }
+    if stands:
+        ids_of = {x for sid in stands for x in every[sid]}
+        claims += [
+            c
+            for raw in ahead["claims"]
+            if (c := ReadClaim.model_validate(raw)).sentence_id in ids_of
+        ]
+        parts = [x for x in parts if x[0] not in stands]
+        left += [x for x in ahead.get("left") or [] if x.split(":", 1)[0] in stands]
+    readings = [
+        (sid, n if len(pieces) > 1 else 0, only)
+        for sid, paragraphs in parts
+        for pieces in [parts_of(paragraphs)]
+        for n, only in enumerate(pieces, start=1)
+    ]
+    for (sid, _, only), (read, problems) in zip(
+        readings, side_by_side(ctx, [part(*x) for x in readings]), strict=True
+    ):
+        ids = {x for _, mine in only for x in mine}
+        claims += [c for c in read.claims if c.sentence_id in ids]
+        left += [f"{sid}: {x}" for x in problems]
+    place = {sid: n for n, (sid, _) in enumerate(paper.sentences())}
+    return sorted(claims, key=lambda c: place.get(c.sentence_id, len(place))), left
+
+
 def read_back(
-    ctx: RunContext, frame, paper, call: str = "readback"
+    ctx: RunContext, frame, paper, call: str = "readback", ahead: dict | None = None
 ) -> tuple[dict[str, list[dict]], dict[str, list[str]], list[dict], list[str]]:
     """The paper read back against the frozen claims: each claim a sentence makes, matched to a
     locked statement, the record or nothing, with whether it is wider or stronger than the
     locked claim and whether the sentence that first states a claim in a section keeps its
     qualifier. Returns the delta, what to fix by paragraph, the widened claims and the gaps."""
-    cards = {c["claim_id"]: c for c in ctx.read_json("evaluate", FROZEN)["cards"]}
-    # The limit a claim's own sentence carries (the card's main qualifier), as the claim was
-    # approved with it; the other concessions are acknowledged where the paper discusses them.
-    qualifiers = {
-        k: c.get("main_qualifier") or c["qualifier"]
-        for k, c in cards.items()
-        if k in frame.statements
-    }
+    qualifiers = qualifiers_of(ctx, frame)
     order = [sid for sid, _ in paper.sentences()]
-    sentence_ids = {sid for sid, _ in paper.sentences()}
-
-    def check(out: ReadbackOut, final: bool) -> list[str]:
-        problems = []
-        bad = sorted({c.sentence_id for c in out.claims} - sentence_ids)
-        if bad:
-            problems.append(f"unknown sentence ids {bad}")
-        bad = sorted({c.match for c in out.claims} - set(frame.statements) - {"new", "record"})
-        if bad:
-            problems.append(f"match a frozen statement id, record or new, not {bad}")
-        return problems
-
-    read, left = ask(
-        ctx,
-        call,
-        role="review",
-        system=READBACK,
-        task={
-            "kind": "readback",
-            "draft": annotated(paper, frame),
-            "frozen": statements_brief(frame.statements),
-            "qualifiers": qualifiers,
-        },
-        schema=ReadbackOut,
-        check=check,
-    )
+    claims, left = read_claims(ctx, frame, paper, call, ahead)
     gaps = [f"readback: {p}" for p in left]
     sentences = dict(paper.sentences())
     delta: dict[str, list[dict]] = {
@@ -283,12 +400,12 @@ def read_back(
     # there that states the claim; a later one names the claim without it.
     first: dict[tuple[str, str], str] = {}
     for c in sorted(
-        read.claims,
+        claims,
         key=lambda c: order.index(c.sentence_id) if c.sentence_id in order else len(order),
     ):
         if c.match in frame.statements:
             first.setdefault((c.sentence_id.split("-", 1)[0], c.match), c.sentence_id)
-    for c in read.claims:
+    for c in claims:
         if c.sentence_id not in sentences:
             continue
         pid = c.sentence_id.rsplit(".s", 1)[0]
@@ -333,7 +450,8 @@ def run(ctx: RunContext) -> StepResult:
     frame = frame_of(ctx)
     paper = latest_paper(ctx, "draft")
     contracts = contracts_of(ctx)
-    delta, to_fix, widened, gaps = read_back(ctx, frame, paper)
+    ahead = ctx.read_json("draft", READ_AHEAD) if ctx.exists("draft", READ_AHEAD) else None
+    delta, to_fix, widened, gaps = read_back(ctx, frame, paper, ahead=ahead)
     for sec in paper.sections:
         if sec.section_id in CODE_SECTIONS:
             continue  # written by code from the package; no contract slip to fix
@@ -388,14 +506,27 @@ def run(ctx: RunContext) -> StepResult:
             kept.append(w)
     fixed = []
     faults = faults_of(ctx, frame)
-    for pid, problems in to_fix.items():
+    # The paragraphs are rewritten at once against the drafted paper, then each is taken in turn
+    # against the paper as it stands by then.
+    base = paper
+    items = [
+        (pid, problems, para)
+        for pid, problems in to_fix.items()
+        if (para := base.paragraph(pid)) is not None
+    ]
+    written_all = side_by_side(
+        ctx,
+        [
+            (
+                lambda pid=pid, problems=problems, para=para: rewrite(
+                    ctx, para, contracts.get(pid), problems, frame, f"readback-{pid}", paper=base
+                )
+            )
+            for pid, problems, para in items
+        ],
+    )
+    for (pid, problems, _), (new, left) in zip(items, written_all, strict=True):
         ctx.checkpoint()
-        para = paper.paragraph(pid)
-        if para is None:
-            continue
-        new, left = rewrite(
-            ctx, para, contracts.get(pid), problems, frame, f"readback-{pid}", paper=paper
-        )
         # A rewrite that breaks the paper's form is not taken: the paragraph stays as drafted,
         # with what the read-back found listed.
         why = broken_form(faults(paper), paper.replace_paragraph(new), faults)

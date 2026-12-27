@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from typing import Any, ClassVar
 
 from logos_contract import InteractionMode
 from logos_engine import AskOption, RunContext, StepResult
@@ -33,7 +34,7 @@ from logos_writing.paper import (
     qualifier_problems,
     source_spans,
 )
-from logos_writing.parallel import in_order
+from logos_writing.parallel import in_order, side_by_side
 from logos_writing.prompts import CRITIC, JUDGE, REPLY
 from logos_writing.steps.common import (
     DEBATE,
@@ -42,13 +43,17 @@ from logos_writing.steps.common import (
     RULINGS,
     ask,
     bank_frame_of,
+    checks_brief,
     frame_of,
+    in_researcher_words,
     ledger_lines,
     package_of,
+    reworded,
     show_draft,
     sources_brief,
     stage_event,
     statements_brief,
+    without_empties,
 )
 
 ROUNDS = 2
@@ -327,6 +332,8 @@ class Challenge(BaseModel):
 
 
 class CriticOut(BaseModel):
+    ENTRIES: ClassVar = ("challenges", "exchange_id")
+
     challenges: list[Challenge]
 
 
@@ -338,6 +345,8 @@ class Reply(BaseModel):
 
 
 class ReplyOut(BaseModel):
+    ENTRIES: ClassVar = ("replies", "exchange_id")
+
     replies: list[Reply]
 
 
@@ -354,19 +363,25 @@ class Ruling(BaseModel):
 
 
 class JudgeOut(BaseModel):
+    ENTRIES: ClassVar = ("rulings", "exchange_id")
+
     rulings: list[Ruling]
 
 
+def dealt_by_claim(exchanges: list[Exchange]) -> list[list[Exchange]]:
+    """The exchanges in parts to be asked at once: each claim's own together, in their order. A
+    ruling is held to what the same claim was granted before it (``check_rulings``), so a claim
+    is never dealt between two parts."""
+    parts: dict[str, list[Exchange]] = {}
+    for x in exchanges:
+        parts.setdefault(x.claim_id, []).append(x)
+    return list(parts.values())
+
+
 def _ids(want: list[Exchange], got: list[str]) -> list[str]:
-    missing = [x.exchange_id for x in want if x.exchange_id not in got]
-    extra = sorted(set(got) - {x.exchange_id for x in want})
-    out = []
-    # One problem per missing answer, so an answer that drops many counts as worse than one
-    # that words a few badly.
-    out += [f"answer every exchange, the ones already accepted too: missing {x}" for x in missing]
-    if extra:
-        out.append(f"unknown exchanges {extra}")
-    return out
+    """One problem per missing answer, so an answer that drops many counts as worse than one
+    that words a few badly. An answer to an exchange nobody asked is read by no one."""
+    return [f"answer {x.exchange_id} too" for x in want if x.exchange_id not in got]
 
 
 def restated_problems(
@@ -385,6 +400,47 @@ def restated_problems(
         + (f"{named}, naming it in grounds," if named else "the claim's own scope")
         + " and give no qualifier"
     ]
+
+
+def granted_before(asked: dict[str, Exchange], exchanges: dict[str, Exchange]) -> dict[str, list]:
+    """The concessions each claim holds already, outside the exchanges being ruled on."""
+    out: dict[str, list[str]] = {}
+    for x in exchanges.values():
+        if x.exchange_id not in asked and x.outcome == "conceded" and x.qualifier:
+            out.setdefault(x.claim_id, []).append(x.qualifier)
+    return out
+
+
+def limits_of(r: Ruling, x: Exchange, frame: Frame) -> list[Statement]:
+    """The stated limitations an exchange and its ruling rest on."""
+    return [
+        frame.statements[g]
+        for g in dict.fromkeys([*x.challenge_grounds, *x.reply_grounds, *r.grounds])
+        if g in frame.statements and frame.statements[g].type == "limitation"
+    ]
+
+
+def answer_restated(
+    o: JudgeOut, open_: list[Exchange], exchanges: dict[str, Exchange], frame: Frame
+) -> JudgeOut:
+    """A concession whose qualifier says nothing new (``restated_problems``) is a challenge the
+    stated limitation, or the claim's own scope, answers: code rules it so, in place, naming the
+    limitation, and the judge's reason stays its own. Told of two such rulings the judge wrote
+    all nine again to say what it had been told to (COIL run 52a0fa62: 47 s)."""
+    asked = {x.exchange_id: x for x in open_}
+    granted = granted_before(asked, exchanges)
+    for r in o.rulings:
+        x = asked.get(r.exchange_id)
+        if x is None or r.outcome != "conceded" or not r.qualifier.strip():
+            continue
+        claim, limits = frame.statements.get(x.claim_id), limits_of(r, x, frame)
+        said = granted.setdefault(x.claim_id, [])
+        if restated_problems(r.exchange_id, r.qualifier, claim.text if claim else "", said, limits):
+            r.outcome, r.qualifier = "answered", ""
+            r.grounds = list(dict.fromkeys([*r.grounds, *(s.statement_id for s in limits)]))
+        else:
+            said.append(r.qualifier)
+    return o
 
 
 def upheld_on_result_problems(r: Ruling, x: Exchange | None, frame: Frame) -> list[str]:
@@ -413,10 +469,7 @@ def check_rulings(
     problems = _ids(open_, [r.exchange_id for r in o.rulings])
     asked = {x.exchange_id: x for x in open_}
     # The concessions each claim holds already: outside this call, then those ruled before.
-    granted: dict[str, list[str]] = {}
-    for x in exchanges.values():
-        if x.exchange_id not in asked and x.outcome == "conceded" and x.qualifier:
-            granted.setdefault(x.claim_id, []).append(x.qualifier)
+    granted = granted_before(asked, exchanges)
     for r in o.rulings:
         if r.outcome not in ("answered", "conceded", "upheld", "undecided"):
             problems.append(f"{r.exchange_id}: outcome is answered, conceded, upheld or undecided")
@@ -436,17 +489,12 @@ def check_rulings(
         if x is None or r.outcome != "conceded" or not r.qualifier.strip():
             continue
         claim = frame.statements.get(x.claim_id)
-        limits = [
-            frame.statements[g]
-            for g in dict.fromkeys([*x.challenge_grounds, *x.reply_grounds, *r.grounds])
-            if g in frame.statements and frame.statements[g].type == "limitation"
-        ]
         problems += restated_problems(
             r.exchange_id,
             r.qualifier,
             claim.text if claim else "",
             granted.get(x.claim_id, []),
-            limits,
+            limits_of(r, x, frame),
         )
         granted.setdefault(x.claim_id, []).append(r.qualifier)
     return problems
@@ -544,6 +592,7 @@ def ask_objections(
 
 def run(ctx: RunContext) -> StepResult:
     frame = frame_of(ctx, frozen=False)
+    frame.statements = in_researcher_words(ctx, frame.statements)
     statements = frame.statements
     valid = grounds_of(frame)
     claims = [
@@ -594,13 +643,17 @@ def run(ctx: RunContext) -> StepResult:
         "claims": statements_brief({c.statement_id: c for c in claims}),
         "statements": statements_brief(statements),
         "ledger": ledger_lines(frame.evidence),
-        "sources": sources_brief(frame.sources),
+        "sources": sources_brief(frame.sources, by_span=True),
         # What each source states, sentence by sentence: a claim about a source holds only what
         # the sentences it rests on (its spans) say.
         "source_sentences": source_spans(frame.sources),
-        "checks": [c.model_dump(mode="json") for c in frame.evidence.pkg.results.checks],
-        "deviations": [d.model_dump(mode="json") for d in frame.evidence.pkg.protocol.deviations],
-        "flags": [f.model_dump(mode="json") for f in frame.evidence.pkg.results.flags],
+        "checks": checks_brief(frame.evidence.pkg.results.checks),
+        "deviations": without_empties(
+            [d.model_dump(mode="json") for d in frame.evidence.pkg.protocol.deviations]
+        ),
+        "flags": without_empties(
+            [f.model_dump(mode="json") for f in frame.evidence.pkg.results.flags]
+        ),
         "settled_by_record": [
             x.model_dump(mode="json") for x in exchanges.values() if x.by == "record"
         ],
@@ -621,7 +674,7 @@ def run(ctx: RunContext) -> StepResult:
         bank_frame_of(ctx), record_design(package_of(ctx)), study_facts(package_of(ctx))
     )
     if threats:
-        context["threats"] = threats
+        context["threats"] = threats_brief(threats)
     compared = [c for c in claims if c.type == "comparison"]
     if compared:
         # A comparison is argued on what the two studies measured, on whom and how: this study's
@@ -712,31 +765,42 @@ def run(ctx: RunContext) -> StepResult:
         if not open_:
             break
         ctx.checkpoint()
-        replies, left = ask(
-            ctx,
-            f"reply-{round_}",
-            role="stage",
-            system=REPLY,
-            task={
-                "kind": "reply",
-                "round": round_,
-                "exchanges": [x.model_dump(mode="json") for x in open_],
-                **context,
-            },
-            schema=ReplyOut,
-            check=lambda o, final, open_=open_: (
-                _ids(open_, [r.exchange_id for r in o.replies])
-                + [p for r in o.replies for p in frame.text_problems(r.exchange_id, r.qualifier)]
-                + [p for r in o.replies for p in qualifier_problems(r.exchange_id, r.qualifier)]
-                + [
-                    p
-                    for r in o.replies
-                    for p in measure_only_problems(r.exchange_id, r.qualifier, frame)
-                ]
-            ),
-        )
-        gaps += [f"reply: {p}" for p in left]
-        for r in replies.replies:
+        # Each exchange is answered and ruled on its own words and grounds: the exchanges are
+        # dealt out by claim, one claim's together, and the parts asked at once.
+        parts = dealt_by_claim(open_)
+
+        def reply(part: list[Exchange], round_: int = round_):
+            return lambda: ask(
+                ctx,
+                f"reply-{round_}-{part[0].claim_id}",
+                role="stage",
+                system=REPLY,
+                task={
+                    "kind": "reply",
+                    "round": round_,
+                    "exchanges": [x.model_dump(mode="json") for x in part],
+                    **context,
+                },
+                schema=ReplyOut,
+                check=lambda o, final: (
+                    _ids(part, [r.exchange_id for r in o.replies])
+                    + [
+                        p
+                        for r in o.replies
+                        for p in (
+                            *frame.text_problems(r.exchange_id, r.qualifier),
+                            *qualifier_problems(r.exchange_id, r.qualifier),
+                            *measure_only_problems(r.exchange_id, r.qualifier, frame),
+                        )
+                    ]
+                ),
+            )
+
+        replies = []
+        for got, left in side_by_side(ctx, [reply(x) for x in parts]):
+            replies += got.replies
+            gaps += [f"reply: {p}" for p in left]
+        for r in replies:
             if r.exchange_id in exchanges:
                 exchanges[r.exchange_id] = exchanges[r.exchange_id].model_copy(
                     update={
@@ -748,22 +812,31 @@ def run(ctx: RunContext) -> StepResult:
                 )
         show(f"reply-{round_}", round_)
         open_ = [exchanges[x.exchange_id] for x in open_]
-        rulings, left = ask(
-            ctx,
-            f"judge-{round_}",
-            role="review",
-            system=JUDGE,
-            task={
-                "kind": "judge",
-                "round": round_,
-                "exchanges": [x.model_dump(mode="json") for x in open_],
-                **context,
-            },
-            schema=JudgeOut,
-            check=lambda o, final, open_=open_: check_rulings(o, open_, exchanges, frame),
-        )
-        gaps += [f"judge: {p}" for p in left]
-        for r in rulings.rulings:
+        parts = [[exchanges[x.exchange_id] for x in part] for part in parts]
+
+        def rule(part: list[Exchange], round_: int = round_):
+            return lambda: ask(
+                ctx,
+                f"judge-{round_}-{part[0].claim_id}",
+                role="review",
+                system=JUDGE,
+                task={
+                    "kind": "judge",
+                    "round": round_,
+                    "exchanges": [x.model_dump(mode="json") for x in part],
+                    **context,
+                },
+                schema=JudgeOut,
+                check=lambda o, final: check_rulings(
+                    answer_restated(o, part, exchanges, frame), part, exchanges, frame
+                ),
+            )
+
+        rulings = []
+        for got, left in side_by_side(ctx, [rule(x) for x in parts]):
+            rulings += got.rulings
+            gaps += [f"judge: {p}" for p in left]
+        for r in rulings:
             if r.exchange_id in exchanges and r.outcome in (
                 "answered",
                 "conceded",
@@ -842,6 +915,8 @@ def run(ctx: RunContext) -> StepResult:
                 "exchanges": [x.model_dump(mode="json") for x in exchanges.values()],
                 "refused_objections": refused,
                 "basis": basis,
+                # the words each claim was argued in, so the lock knows a claim it rewords
+                "argued": {c.statement_id: c.text for c in claims},
             },
             RULINGS: {"claims": list(by_claim.values())},
             DECISIONS: {"decisions": decisions},
@@ -858,6 +933,33 @@ def json_digest(value: object) -> str:
     return hashlib.sha256(
         json.dumps(value, sort_keys=True, default=str, ensure_ascii=False).encode()
     ).hexdigest()
+
+
+#: What a critic reads of a threat, and of one read as not applying, which it never raises.
+OF_A_THREAT = (
+    *("threat", "id", "name", "type", "applies", "ground", "refs", "mechanism", "mitigation"),
+    *("coverage", "checks", "untested", "direction", "bears_on", "why", "status"),
+)
+OF_A_THREAT_APART = ("threat", "id", "name", "applies", "ground", "refs")
+
+
+def threats_brief(threats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The threats as the critics read them: how each would work and how it is met, what the
+    record says of it and what its checks leave untested. One the two readers agree does not
+    apply here is named with the reason, for it is not raised."""
+    return without_empties(
+        [
+            {
+                k: t.get(k)
+                for k in (
+                    OF_A_THREAT_APART
+                    if t.get("applies") == "no" and t.get("second_reader") == "agree"
+                    else OF_A_THREAT
+                )
+            }
+            for t in threats
+        ]
+    )
 
 
 def basis_of(claims: list[Statement], context: dict) -> dict[str, str]:
@@ -890,6 +992,19 @@ def carried_exchanges(ctx: RunContext, basis: dict[str, str]) -> dict[str, Excha
         for x in (Exchange.model_validate(e) for e in before.get("exchanges") or [])
         if x.claim_id in same and x.outcome != "undecided"
     }
+
+
+def unargued(ctx: RunContext, words: dict[str, str] | None = None) -> list[str]:
+    """The claims the researcher reworded at the lock that the debate has not argued in those
+    words: their objections and replies answer words the paper no longer says. ``words``: the
+    rewordings of a plan just built; the plan on file without them."""
+    if not ctx.exists("debate", DEBATE):
+        return []
+    argued = ctx.read_json("debate", DEBATE).get("argued")
+    if argued is None:
+        return []
+    words = reworded(ctx) if words is None else words
+    return [k for k, text in words.items() if k in argued and argued[k] != text]
 
 
 def exchanges_of(ctx: RunContext) -> list[Exchange]:

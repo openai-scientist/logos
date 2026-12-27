@@ -15,6 +15,8 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
+from logos_writing.studies import grid_of, study_of
+
 #: Where the facts are kept in the record a reader of the threats cites: ``signals.<fact>``.
 RECORD_KEY = "signals"
 
@@ -27,9 +29,10 @@ def _compared(pkg: Any) -> set[str]:
 
 def runs_per_condition(pkg: Any) -> int | None:
     """The fewest runs any compared condition has in the design (each job is one run)."""
-    count = Counter(j.treatment_id for j in pkg.design.jobs)
-    compared = _compared(pkg) or set(count)
-    found = [count[t] for t in compared if t in count]
+    # within a study: the runs of another study repeat nothing of this one
+    count = Counter((study_of(j), j.treatment_id) for j in pkg.design.jobs)
+    compared = _compared(pkg) or {t for _, t in count}
+    found = [n for (_, t), n in count.items() if t in compared]
     return min(found) if found else None
 
 
@@ -83,19 +86,20 @@ def unplanned_analyses(pkg: Any) -> int:
     return len(pkg.results.added_analyses)
 
 
-def _tuned(treatment: Any) -> bool:
-    return any(len(values) > 1 for values in (treatment.grid or {}).values())
-
-
 def untuned_comparisons(pkg: Any) -> int:
-    """The compared pairs in which one condition was tuned and the other was not."""
-    tuned = {t.treatment_id: _tuned(t) for t in pkg.protocol.specification.treatments}
+    """The compared pairs in which one condition was tuned and the other was not, counted in each
+    study."""
+    known = {t.treatment_id for t in pkg.protocol.specification.treatments}
     pairs = {
-        frozenset((c.target_treatment_id, c.control_treatment_id))
+        (study_of(c), frozenset((c.target_treatment_id, c.control_treatment_id)))
         for c in pkg.results.comparisons
-        if c.target_treatment_id in tuned and c.control_treatment_id in tuned
+        if c.target_treatment_id in known and c.control_treatment_id in known
     }
-    return sum(1 for p in pairs if len({tuned[t] for t in p}) == 2)
+
+    def tuned(treatment: str, study: str | None) -> bool:
+        return any(len(values) > 1 for values in grid_of(pkg, treatment, study).values())
+
+    return sum(1 for study, p in pairs if len({tuned(t, study) for t in p}) == 2)
 
 
 #: How each fact the bank names is computed from the package.

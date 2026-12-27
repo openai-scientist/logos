@@ -76,6 +76,13 @@ def test_the_paper_closes_on_the_problem_it_opens_with():
         ],
     )
     assert not any("shares no key term" in p for p in structure_problems(wide, frame))
+    # an opening that names no key term holds the end to none (C01 v4: no Conclusion could pass)
+    plain = _s("Classifiers have been compared on many datasets.", "topic")
+    bare = _paper(
+        introduction=[[plain, _s("Whether first-semester records help is open.", "topic", ["Q1"])]],
+        conclusion=[[_s("The ranking held across seeds.", "point", ["C1"])]],
+    )
+    assert not any("shares no key term" in p for p in structure_problems(bare, frame))
 
 
 def test_an_end_narrower_than_its_opening_promises_too_much():
@@ -389,6 +396,29 @@ def test_what_only_the_whole_paper_shows_is_a_fault_of_the_paper():
     assert any(p.startswith("limitations-2.s1: states the limit LIM1") for p in found)
 
 
+def test_a_limit_s_home_is_its_paragraph_in_the_limitations_not_the_section_read_first():
+    # C01 v2 and v4: the Discussion, read first, stated a limit the plan gives the Limitations;
+    # the Limitations paragraph that carried it failed the rule, and no rewriting cleared it.
+    from logos_writing.structure import paper_wide_problems
+
+    frame = _story_frame()
+    frame.statements["LIM2"] = Statement(statement_id="LIM2", type="limitation", status="bounded")
+    paper = _paper(
+        introduction=[[OPENING]],
+        results=[[_s("The gain was {{A1}}.", "topic", ["F1"])]],
+        discussion=[[_s("Power was low, so a small gain may be missed.", "topic", ["LIM2"])]],
+        limitations=[
+            [_s("One site bounds the claim.", "topic", ["LIM1"])],
+            [_s("Planned power was low.", "topic", ["LIM2"])],
+        ],
+    )
+    found = [p for p in paper_wide_problems(paper, frame) if "states the limit" in p]
+    assert found == [
+        "discussion-1.s1: states the limit LIM2, which limitations-2 states: a limit is said "
+        "once, in the paragraph of its threat"
+    ]
+
+
 def test_two_sentences_of_a_section_that_share_a_run_of_words_say_one_thing_twice():
     from logos_writing.structure import paper_wide_problems
 
@@ -436,3 +466,27 @@ def test_two_sentences_of_a_section_that_share_a_run_of_words_say_one_thing_twic
         ]
     )
     assert not [p for p in paper_wide_problems(named, frame) if "says again" in p]
+
+
+def test_a_terms_first_use_is_judged_once_the_sections_before_it_stand():
+    """COIL run 52a0fa62: Related work, written beside the Introduction, was sent back twice for
+    a term the Introduction defines."""
+
+    def paper(first: list[DraftParagraph]) -> Paper:
+        opening = Sentence(text="Recall at 20% flagged was the measure of two studies.")
+        related = DraftParagraph(paragraph_id="related_work-1", sentences=[opening])
+        return Paper(
+            title="",
+            abstract="",
+            keywords=[],
+            sections=[
+                WrittenSection(section_id="introduction", heading="Introduction", paragraphs=first),
+                WrittenSection(section_id="related_work", heading="R", paragraphs=[related]),
+            ],
+        )
+
+    frame, term = _frame(), ["recall at 20% flagged"]
+    assert definition_problems(paper([]), frame, term) == []
+    other = Sentence(text="Dropout is costly to schools.")
+    stands = [DraftParagraph(paragraph_id="introduction-1", sentences=[other])]
+    assert definition_problems(paper(stands), frame, term)

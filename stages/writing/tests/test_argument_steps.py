@@ -24,6 +24,7 @@ from logos_writing.steps.axis import (
     StatementOut,
     comparison_statement_problems,
     from_gap_problems,
+    only_possible_problems,
     open_in_conclusion_problems,
     seed,
 )
@@ -977,3 +978,66 @@ def test_a_finding_with_prior_results_beside_it_is_compared_or_the_writer_says_w
     # A blocked comparison compares nothing.
     given["CMP2"].status = "blocked"
     assert uncompared_problems(given, pairs, {}) == [told]
+
+
+def test_a_conclusion_says_what_was_shown_never_only_what_can_be():
+    """COIL runs c8ae194c and 8e6e2995 proposed these two as the paper's main claim."""
+    for said in (
+        "The findings suggest that probability accuracy and ranking can respond differently to "
+        "class weighting on COIL 2000, as the hypothesized shift predicts.",
+        "The findings suggest that the consequences of balanced weighting can be addressed by a "
+        "correction without refitting the model; H1 was {{H1.verdict}}.",
+        "The results suggest that, on these rows, the two measures may differ.",
+    ):
+        (told,) = only_possible_problems(said)
+        assert "not what can be" in told
+    assert not only_possible_problems(
+        "The results suggest that, on the evaluated rows, balanced class weights worsened the "
+        "probability accuracy of the model and left its ranking within the margin, whereas a "
+        "correction that anyone can apply brought the score back; H1 was {{H1.verdict}}."
+    )
+
+
+def test_code_rules_a_concession_that_says_nothing_new_answered():
+    """COIL run 52a0fa62: told of two such rulings, the judge wrote all nine again to say what it
+    had been told to, 47 seconds."""
+    from logos_writing.steps.debate import answer_restated
+
+    frame = _frame()
+    x = _x("C1", "representative", challenge_grounds=["LIM-condition-1", "LIM-time-split"])
+    y = _x("C1", "size")
+    known = {e.exchange_id: e for e in (x, y)}
+
+    def ruled(first: str, second: str) -> JudgeOut:
+        return JudgeOut(
+            rulings=[
+                Ruling(exchange_id=e.exchange_id, outcome="conceded", reason="r", qualifier=q)
+                for e, q in ((x, first), (y, second))
+            ]
+        )
+
+    own = "for students who sat a first-semester evaluation"
+    out = answer_restated(
+        ruled("within this institution and the evaluated splits", own), [x, y], known, frame
+    )
+    first, second = out.rulings
+    assert (first.outcome, first.qualifier) == ("answered", "")
+    assert first.grounds == ["LIM-condition-1", "LIM-time-split"]
+    # One that says a limit of its own stands, and a later one that repeats it is answered.
+    assert (second.outcome, second.qualifier) == ("conceded", own)
+    assert check_rulings(out, [x, y], known, frame) == []
+    out = answer_restated(ruled(own, own), [x, y], known, frame)
+    assert [r.outcome for r in out.rulings] == ["conceded", "answered"]
+
+
+def test_a_threat_that_does_not_apply_is_named_to_the_critics_with_its_reason_alone():
+    from logos_writing.steps.debate import threats_brief
+
+    read = {"mechanism": "m", "mitigation": "x", "ground": "g", "refs": ["protocol"], "why": ""}
+    applies = {"threat": "a", "name": "A", "applies": "yes", **read}
+    apart = {"threat": "b", "name": "B", "applies": "no", "second_reader": "agree", **read}
+    doubted = {**apart, "threat": "c", "second_reader": "disagree"}
+    told = {t["threat"]: t for t in threats_brief([applies, apart, doubted])}
+    assert "mechanism" in told["a"] and "why" not in told["a"]
+    assert "mechanism" not in told["b"] and told["b"]["ground"] == "g"
+    assert "mechanism" in told["c"]

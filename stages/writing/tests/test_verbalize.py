@@ -37,7 +37,8 @@ def test_methods_states_what_the_package_holds_and_leaves_the_rest_to_the_author
         "Hyperparameters were selected by grid search with five-fold cross-validation on the "
         "training part of each split, by recall at 20% flagged" in methods
     )
-    assert "One-hot encoding of the categorical columns was fitted on the training part" in methods
+    assert "These steps were fitted on the training part" in methods
+    assert "one-hot encoding of the categorical columns" in methods.lower()
     assert "[[To be completed by the authors: whether" not in methods
     assert (
         "locked on 27 October 2026 at 10:50 Coordinated Universal Time, before the first run"
@@ -397,3 +398,165 @@ def test_a_phrase_that_opens_on_an_identifier_keeps_its_case_inside_a_sentence()
     assert _lower("AUROC on the test set") == "AUROC on the test set"
     assert _lower("Mean gain in recall") == "mean gain in recall"
     assert _lower("A flag can only be early") == "a flag can only be early"
+
+
+def _with(change) -> dict:
+    data = json.loads(erp_bytes())
+    change(data)
+    return data
+
+
+def _said(section, data: dict) -> str:
+    ev = build_evidence(ExperimentResultPackage.model_validate(data))
+    return render(" ".join(p.text for p in section(ev, [])), ev.ledger, {}, lambda k: "")
+
+
+def test_the_data_say_what_the_outcome_is_and_how_many_rows_are_positive():
+    def change(data):
+        data["protocol"]["specification"]["outcome"] = {
+            "column": "caravan",
+            "meaning": "Holds a caravan policy",
+            "positive_class": "1",
+            "positive_word": "class 1",
+            "definition": "Holds a caravan policy (column caravan).",
+        }
+        data["provenance"]["data"][0]["facts"] |= {"positive_rows": 586, "positive_rate": 0.0597}
+
+    said = _said(data_section, _with(change))
+    assert (
+        "The outcome was caravan, which the data dictionary defines as “Holds a caravan policy”, "
+        "with class 1 counted as the positive class." in said
+    )
+    assert "Of these rows, 6.0% are in the positive class (586 positive rows)." in said
+    # said once: not again among the other counts and shares
+    assert said.count("586") == 1 and "positive rate" not in said
+
+
+def test_a_letter_in_the_outcome_s_name_keeps_the_case_of_the_dictionary():
+    from types import SimpleNamespace
+
+    from logos_writing.verbalize import outcome_sentence
+
+    def said(column, meaning):
+        named = {"column": column, "meaning": meaning, "definition": meaning}
+        return outcome_sentence(SimpleNamespace(outcome=named))
+
+    assert said("letter_z", "Whether the image is a Z").startswith("The outcome was letter Z,")
+    assert said("seven_rings", "1 when it has 7").startswith("The outcome was seven_rings,")
+
+
+def test_a_record_that_defines_no_outcome_says_nothing_of_it():
+    assert "The outcome was" not in _text("data")
+
+
+def test_methods_tell_the_order_of_the_lock_and_the_first_run_as_the_record_has_it():
+    late = _with(lambda d: d["protocol"]["lock"].update(frozen_at="2027-01-01T05:47:00+00:00"))
+    said = _said(methods_section, late)
+    assert "after the first run on" in said and "before the first run" not in said
+
+
+def test_methods_tell_a_plan_locked_again_after_the_first_run():
+    again = {"hypothesis_id": "H2", "at": "2027-01-01T05:47:00+00:00", "before_seal": True}
+    said = _said(methods_section, _with(lambda d: d["protocol"]["lock"].update(relocked=[again])))
+    assert "before the first run" in said
+    assert (
+        "The plan of H2 was locked again after the first run, on 1 January 2027, before the "
+        "sealed rows were opened." in said
+    )
+
+
+def test_a_second_lock_is_said_next_to_what_it_changed():
+    """COIL run c8ae194c: ten lines of what the team knew at the first lock stood between the
+    second lock and the deviation that tells what it changed."""
+
+    def change(data):
+        data["protocol"]["lock"]["relocked"] = [
+            {"hypothesis_id": "H2", "at": "2027-01-01T05:47:00+00:00", "before_seal": True}
+        ]
+        data["protocol"]["specification"]["prior_knowledge"] = ["a pilot was run on the same rows"]
+
+    said = _said(methods_section, _with(change))
+    known, again = said.index("Before the lock the team"), said.index("was locked again after")
+    assert known < again < said.index("we found deviation")
+    assert "we found deviation" not in said[:again]
+
+
+def test_methods_say_a_check_of_the_design_for_leakage_that_was_not_met():
+    """Said once for the hypotheses that share it, without the advice the check gives the
+    researcher; an assumption of a test that failed is a result, not said in Methods."""
+
+    def change(data):
+        analysis = data["results"]["checks"][0]["analysis_id"]
+        data["results"]["checks"] += [
+            {
+                "check_id": f"{h}-L4",
+                "analysis_id": analysis,
+                "concerns": "leakage",
+                "assumption": "No row of the scoring fold is a copy of a training row.",
+                "status": "violated",
+                "evidence": "1,277 of the 6,875 scoring rows have the same values as a training "
+                "row. If they are the same unit measured again, ask the data stage.",
+            }
+            for h in ("H1", "H2")
+        ]
+
+    said = _said(methods_section, _with(change))
+    assert (
+        said.count(
+            "One check of the design for leakage was not met, that no row of the scoring fold is a "
+            "copy of a training row: 1,277 of the 6,875 scoring rows have the same values as a "
+            "training row."
+        )
+        == 1
+    )
+    assert "ask the data stage" not in said
+    assert "check of the design for leakage" not in _said(methods_section, _with(lambda d: None))
+
+
+def test_an_estimand_names_its_models_by_the_ids_methods_gave_them():
+    from types import SimpleNamespace as N
+
+    from logos_writing.verbalize import by_id
+
+    models = [
+        N(name="Logistic regression", treatment_id="LR"),
+        N(name="Logistic regression, probabilities corrected", treatment_id="LR-PC"),
+        N(name="A bare number", treatment_id="T1"),
+    ]
+    assert (
+        by_id(
+            "the difference between Logistic regression, probabilities corrected and logistic "
+            "regression, beside a bare number",
+            models,
+        )
+        == "the difference between LR-PC and LR, beside a bare number"
+    )
+
+
+def test_methods_say_what_was_not_tuned_and_the_plan_s_reason():
+    def change(data):
+        spec = data["protocol"]["specification"]
+        spec["tuning"], spec["tuning_reason"] = "none", "All models use one fixed penalty (C = 1)."
+        for t in spec["treatments"]:
+            t["grid"] = {}
+
+    said = _said(methods_section, _with(change))
+    assert (
+        "No hyperparameters were tuned in the main comparisons. All models use one fixed penalty "
+        "(C = 1)." in said
+    )
+
+
+def test_a_difference_prints_at_the_decimals_its_interval_needs_wherever_it_stands():
+    # COIL: "+0.00060" beside its interval, "+0.001" in the table and for each recheck
+    from logos_writing.evidence import Entry
+    from logos_writing.tokens import printed
+
+    ledger = {
+        "A6": Entry("A6", 0.000597, "estimate", "difference", "A6"),
+        "A6.ci": Entry("A6.ci", (-0.00011, 0.00133), "interval", "interval", "A6"),
+        "A3": Entry("A3", -0.1415, "estimate", "difference", "A3"),
+        "A3.ci": Entry("A3.ci", (-0.1507, -0.1326), "interval", "interval", "A3"),
+    }
+    assert render("{{A6}}", ledger, {}, lambda k: "") == "+0.00060"
+    assert printed(ledger, "A6") == "+0.00060" and printed(ledger, "A3") == "−0.141"

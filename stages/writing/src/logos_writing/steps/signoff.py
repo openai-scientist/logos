@@ -16,6 +16,7 @@ from logos_engine import RunContext, StepResult
 from logos_writing.argument_plan import ArgumentPlan, change_requests
 from logos_writing.checkpoints import STATE, open_checkpoints
 from logos_writing.compile import Compiled, compile_pdf
+from logos_writing.craft import content_words
 from logos_writing.decisions import apply as apply_decisions
 from logos_writing.decisions import entries as decision_entries
 from logos_writing.decisions import undecided as undecided_issues
@@ -61,6 +62,7 @@ from logos_writing.steps.common import (
     frame_of,
     glossary,
     latest_paper,
+    locked_plans_of,
     package_of,
     planned_paragraphs,
     prior_keys,
@@ -68,6 +70,7 @@ from logos_writing.steps.common import (
     prior_summary,
     profile_of,
     record_sections,
+    side_by_side,
     skeletons_of,
     stage_event,
     threat_checklist,
@@ -77,8 +80,9 @@ from logos_writing.steps.draft import appendix_of, figure_titles
 from logos_writing.steps.guard import faults_of
 from logos_writing.steps.revision import rulings_of
 from logos_writing.structure import definition_problems, structure_problems
+from logos_writing.studies import several
 from logos_writing.style import stems
-from logos_writing.tokens import render_value, token_keys
+from logos_writing.tokens import printed, token_keys
 from logos_writing.verbalize import what_made
 from logos_writing.verify import back_to_checked, name_every_exhibit, verify_paper
 
@@ -143,6 +147,16 @@ def body_placeholders(paper: Paper) -> list[str]:
     )
 
 
+def data_line(d) -> str:
+    """One data set as the availability statement names it: its name and version, its licence
+    and its reference, each left to the authors when the record does not hold it (C01 printed
+    "breast-cancer-wisconsin (None), None, cited as None")."""
+    named = f"{d.name} ({d.version})" if d.version else d.name
+    licence = d.license or TO_COMPLETE.format(f"the licence of {d.name}")
+    cited = d.citation or TO_COMPLETE.format(f"the reference of {d.name}")
+    return f"{named}, {licence}, cited as {cited}"
+
+
 def _and(items: list[str]) -> str:
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
@@ -193,19 +207,22 @@ def back_matter(
         states = (asked or {}).get(kind, "").strip().rstrip(".")
         return TO_COMPLETE.format(f"{name} ({states[0].lower()}{states[1:]})" if states else name)
 
-    data = "; ".join(
-        f"{d.name} ({d.version}), {d.license}, cited as {d.citation}" for d in pkg.provenance.data
-    )
+    data = "; ".join(data_line(d) for d in pkg.provenance.data)
+    # The studies of one paper are rerun by the same commands, each on its own data: a command
+    # and its code are named once.
+    ran = list({(c.command, c.sha256): c for c in pkg.provenance.code}.values())
     code = "; ".join(
-        f"`{c.command}`" + (f" ({made})" if (made := what_made(c)) else f" ({c.entrypoint})")
-        for c in pkg.provenance.code
+        dict.fromkeys(
+            f"`{c.command}`" + (f" ({made})" if (made := what_made(c)) else f" ({c.entrypoint})")
+            for c in ran
+        )
     )
     # A lockfile or a runtime several environments share is named once.
     locks = list(dict.fromkeys(e.lockfile for e in pkg.provenance.environments))
     runtimes = list(dict.fromkeys(e.runtime for e in pkg.provenance.environments))
     envs = f"{_and(locks)}, run under {_and(runtimes)}"
     pinned = [f"the data {d.name} ({d.sha256[:12]}…)" for d in pkg.provenance.data]
-    pinned += [f"the code of `{c.command}` ({c.sha256[:12]}…)" for c in pkg.provenance.code]
+    pinned += [f"the code of `{c.command}` ({c.sha256[:12]}…)" for c in ran]
     pinned += [
         f"the lockfile ({digest[:12]}…)"
         for digest in dict.fromkeys(e.lockfile_sha256 for e in pkg.provenance.environments)
@@ -215,13 +232,32 @@ def back_matter(
         "the package's provenance record."
     )
     personal = any(d.personal_data for d in pkg.provenance.data)
+    # A prediction about people answers TRIPOD+AI item 17 (ethics approval, consent or waiver)
+    # whether or not its data are personal: the authors state it, the system never does.
+    predictive = "TRIPOD+AI" in reporting.standards_for(pkg.protocol.specification)
     placeholders = [name for _, name, _ in AUTHORS_DECLARE if not declared.get(name)]
     if personal and not declared.get(ETHICS):
         placeholders.append("ethics approval or exemption for the personal data")
+    elif predictive and not declared.get(ETHICS):
+        placeholders.append("ethics approval, or why none was needed, for the data used")
     declarations = [
         _para(f"decl-{n}", f"{heading}: {to_give(name, kind)}")
         for n, (heading, name, kind) in enumerate(AUTHORS_DECLARE, start=1)
     ]
+    if predictive and not personal:
+        declarations.append(
+            _para(
+                "decl-4",
+                "Ethics: "
+                + (
+                    declared.get(ETHICS)
+                    or TO_COMPLETE.format(
+                        "ethics approval and consent, or the waiver, or why none was needed for "
+                        "the data used"
+                    )
+                ),
+            )
+        )
     if personal:
         declarations.append(
             _para(
@@ -240,7 +276,8 @@ def back_matter(
         WrittenSection(
             section_id="data_availability",
             heading="Data availability",
-            paragraphs=[_para("data-1", f"The data are openly available: {data}.")],
+            # its own id: "data-1" is the first paragraph of the Data
+            paragraphs=[_para("availability-1", f"The data are openly available: {data}.")],
         ),
         WrittenSection(
             section_id="code_availability",
@@ -248,7 +285,8 @@ def back_matter(
             paragraphs=[
                 _para(
                     "code-1",
-                    f"The analysis is reproduced by {code}. The packages are pinned in {envs}. "
+                    f"The analysis {'of each study ' if several(pkg) else ''}is reproduced by "
+                    f"{code}. The packages are pinned in {envs}. "
                     f"{checksums}",
                 )
             ],
@@ -455,7 +493,7 @@ def check(
         {
             "where": where,
             "key": key,
-            "printed": render_value(frame.ledger[key], form),
+            "printed": printed(frame.ledger, key, form),
             "record": frame.ledger[key].source,
         }
         for where, text in paper.texts()
@@ -538,7 +576,11 @@ def printed_texts(
         )
 
     supplied = supplement.supplementary(
-        frame.evidence, prior_rows(ctx, frame), frame.aside, prior_summary(ctx, frame)
+        frame.evidence,
+        prior_rows(ctx, frame),
+        frame.aside,
+        prior_summary(ctx, frame),
+        locked_plans_of(ctx),
     )
     return md, supplied, source(supplied), source(None)
 
@@ -547,7 +589,11 @@ def supplement_tables(ctx: RunContext, frame: Frame) -> list[dict[str, str]]:
     """The tables of the paper's supplementary material, each by the name the text points to
     it by and what it holds, as the paper will print them."""
     supplied = supplement.supplementary(
-        frame.evidence, prior_rows(ctx, frame), frame.aside, prior_summary(ctx, frame)
+        frame.evidence,
+        prior_rows(ctx, frame),
+        frame.aside,
+        prior_summary(ctx, frame),
+        locked_plans_of(ctx),
     )
     return [
         {"name": m[1], "holds": m[2]}
@@ -596,19 +642,78 @@ def render_files(
 
 #: The claims read back on the paper as it is signed.
 FINAL_DELTA = "FinalGraphDelta.json"
+#: In that file, the paragraphs whose revision did not stand, each with why.
+UNDONE = "undone"
 
 
-def lost_in_revision(delta: dict, paper: Paper, before: Paper) -> dict[str, list[str]]:
+#: The share of a sentence's content words an earlier sentence holds when it said the same.
+SAID_BEFORE = 0.8
+
+
+def put_back(ctx: RunContext) -> list[str]:
+    """The paragraphs the last final check put back to earlier words, each with why."""
+    if not ctx.exists("signoff", FINAL_DELTA):
+        return []
+    return ctx.read_json("signoff", FINAL_DELTA).get(UNDONE) or []
+
+
+def stood_before(text: str, before: DraftParagraph, whole: bool) -> bool:
+    """Whether the paragraph said this sentence before it was revised: word for word (``whole``),
+    or in most of its words."""
+    if any(text == s.text for s in before.sentences):
+        return True
+    mine = content_words(text)
+    return not whole and any(
+        len(mine & content_words(s.text)) >= SAID_BEFORE * len(mine) for s in before.sentences
+    )
+
+
+#: The share of a qualifier's content words a paragraph holds when it carries the qualifier.
+QUALIFIER_HELD = 0.5
+
+
+def held_qualifier(qualifier: str, paragraph: DraftParagraph) -> bool:
+    """Whether a paragraph carried a claim's qualifier, in these words or in others near them."""
+    wanted = content_words(qualifier)
+    return len(wanted & content_words(paragraph.text)) >= QUALIFIER_HELD * len(wanted)
+
+
+def lost_in_revision(
+    delta: dict, paper: Paper, before: Paper, qualifiers: dict[str, str] | None = None
+) -> dict[str, list[str]]:
     """The paragraphs the revision changed whose read-back finds a locked claim without its
     qualifier or a claim no locked statement makes, with what was found; a paragraph the
-    revision left as the review received it is not the revision's to undo."""
+    revision left as the review received it is not the revision's to undo, nor is a sentence the
+    paragraph said before: going back would keep that sentence and lose the rest (I16: four
+    paragraphs the researcher had asked to change went back for sentences they had always held).
+    A claim was said before when its sentence or the claim itself was, in these words or in most
+    of them (Results 4 of the same joint paper went back for a count its earlier sentence gave
+    beside another fact, which the revision had moved to a sentence of its own); a qualifier
+    counts as lost unless the sentence stands word for word, another sentence of the paragraph
+    states the claim with it, or the paragraph never carried it (``qualifiers``): two paragraphs
+    of the joint paper of 25 December 2026 went back, one whose next sentence gave the
+    assumption and one that had never given it, and a request of the researcher went with each."""
     out: dict[str, list[str]] = {}
+    qualified = {
+        (str(c.get("sentence_id", "")).rsplit(".s", 1)[0], c.get("match"))
+        for c in delta.get("matched", [])
+        if c.get("caveat_present")
+    }
     for kind in ("missing_caveat", "new"):
         for c in delta.get(kind, []):
             pid = str(c.get("sentence_id", "")).rsplit(".s", 1)[0]
             now, then = paper.paragraph(pid), before.paragraph(pid)
             if now is None or then is None or now.text == then.text:
                 continue
+            said = dict(paper.sentences()).get(str(c.get("sentence_id", "")))
+            if said is not None and stood_before(said.text, then, whole=kind == "missing_caveat"):
+                continue
+            if kind == "new" and stood_before(str(c.get("claim", "")), then, whole=False):
+                continue
+            if kind == "missing_caveat":
+                own = (qualifiers or {}).get(str(c.get("match")), "")
+                if (pid, c.get("match")) in qualified or (own and not held_qualifier(own, then)):
+                    continue
             what = (
                 f"states {c.get('match')} without its qualifier"
                 if kind == "missing_caveat"
@@ -618,21 +723,63 @@ def lost_in_revision(delta: dict, paper: Paper, before: Paper) -> dict[str, list
     return out
 
 
+def read_as_received(ctx: RunContext, frame, paper: Paper) -> dict | None:
+    """The claims of the paper as it reaches sign-off, read while the verifier reads it: the
+    reading holds for every section the verifier leaves as it was (``read_claims``)."""
+    from logos_writing.steps.readback import read_claims, said_in
+
+    if not ctx.exists("evaluate", FROZEN):
+        return None
+    claims, left = read_claims(ctx, frame, paper, "readback-final")
+    return {
+        "said": said_in(paper),
+        "claims": [c.model_dump(mode="json") for c in claims],
+        "left": left,
+    }
+
+
 def read_back_final(
-    ctx: RunContext, frame, paper: Paper, before: Paper
+    ctx: RunContext, frame, paper: Paper, before: Paper, ahead: dict | None = None
 ) -> tuple[Paper, dict, list[str]]:
     """The paper's claims read back as it is signed, and each paragraph the revision changed so
-    that it lost a qualifier or gained a claim put back to the words the review received."""
-    from logos_writing.steps.readback import read_back
+    that it lost a qualifier or gained a claim put back to the words the review received.
+    ``ahead``: the reading made of the paper as it arrived (``read_as_received``)."""
+    from logos_writing.steps.readback import qualifiers_of, read_back
 
     if not ctx.exists("evaluate", FROZEN):
         return paper, {}, []
-    delta, _, _, _ = read_back(ctx, frame, paper, "readback-final")
+    delta, _, _, _ = read_back(ctx, frame, paper, "readback-final", ahead)
     undone = []
-    for pid, why in lost_in_revision(delta, paper, before).items():
+    for pid, why in lost_in_revision(delta, paper, before, qualifiers_of(ctx, frame)).items():
         paper = paper.replace_paragraph(before.paragraph(pid))
         undone.append(f"{pid}: the revision was undone: {'; '.join(why)}")
     return paper, delta, undone
+
+
+def checked_before(ctx: RunContext) -> dict | None:
+    """The verifier's last report before this sign-off: the last sign-off's, else the draft's."""
+    from logos_writing.steps.whole import CHECKED, WHOLE_READ_JSON
+
+    if ctx.exists("signoff", VERIFIER):
+        return ctx.read_json("signoff", VERIFIER)
+    if ctx.exists("draft", WHOLE_READ_JSON):
+        return ctx.read_json("draft", WHOLE_READ_JSON).get(CHECKED)
+    return None
+
+
+def paper_before(ctx: RunContext, feedback: Feedback) -> Paper | None:
+    """The paper a paragraph of the last revision goes back to when the final check undoes it:
+    what the researcher read at sign-off when they sent it back, which an earlier final check
+    had let stand, else the paper as the review received it. The third pass of the joint paper
+    of 26 December 2026 put a paragraph nobody had asked to change back to its words before the
+    review, and lost what the review and two passes had mended there."""
+    from logos_writing.steps.revision import SIGNED
+
+    signed = (feedback.load(ctx, "last") or {}).get(SIGNED)
+    if signed:
+        return Paper.model_validate(signed)
+    received = [x for x in ("journal_fit", "readback") if ctx.exists(x, PAPER_JSON)]
+    return latest_paper(ctx, *received) if received else None
 
 
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
@@ -655,32 +802,60 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     paper = with_rulings(paper, rulings_of(ctx, feedback), frame)
     faults = faults_of(ctx, frame)
     case = brief(frame.evidence, case_of(ctx))["case"]
-    paper, report = verify_paper(
-        ctx, frame, unify_scales(paper, frame), ask, case=case, faults=faults
+    # What the check before this one let stand, in the same words against the same record, is
+    # not asked again: the one of the last sign-off, when the researcher sent the paper back,
+    # else the one the draft ended on; then the one just made.
+    earlier = checked_before(ctx)
+    arrived = unify_scales(paper, frame)
+    before = paper_before(ctx, feedback)
+    # The verifier and the read-back read the same paper and never each other's answer: at once.
+    # A section the verifier then changes is read back again (``read_claims``).
+    (paper, report), *read = side_by_side(
+        ctx,
+        [
+            lambda: verify_paper(
+                ctx, frame, arrived, ask, case=case, faults=faults, earlier=earlier
+            ),
+            *([lambda: read_as_received(ctx, frame, arrived)] if before is not None else []),
+        ],
     )
     # A paragraph a revision left with a sentence that does not follow goes back to its checked
     # words, and the paper as it then stands is checked again.
     undone: list[str] = []
-    received = [x for x in ("journal_fit", "readback") if ctx.exists(x, PAPER_JSON)]
-    if received:  # the paper as the review received it
-        paper, undone = back_to_checked(paper, latest_paper(ctx, *received), report, faults)
+    if before is not None:
+        paper, undone = back_to_checked(paper, before, report, faults)
         if undone:
             paper, report = verify_paper(
-                ctx, frame, unify_scales(paper, frame), ask, case=case, faults=faults
+                ctx,
+                frame,
+                unify_scales(paper, frame),
+                ask,
+                case=case,
+                faults=faults,
+                earlier=report.as_json(),
+                just_checked=True,
             )
     # The claims read back once more on the paper as it is signed: a paragraph the revision
     # changed so that it drops a locked claim's qualifier or makes a claim no locked statement
-    # makes goes back to the words the review received (v142's caveats were read back only
+    # makes goes back to the words before that revision (v142's caveats were read back only
     # before the review).
     final_delta: dict = {}
-    if received:
-        before = latest_paper(ctx, *received)
-        paper, final_delta, reverted = read_back_final(ctx, frame, paper, before)
+    if before is not None:
+        paper, final_delta, reverted = read_back_final(ctx, frame, paper, before, read[0])
         undone += reverted
         if reverted:
             paper, report = verify_paper(
-                ctx, frame, unify_scales(paper, frame), ask, case=case, faults=faults
+                ctx,
+                frame,
+                unify_scales(paper, frame),
+                ask,
+                case=case,
+                faults=faults,
+                earlier=report.as_json(),
+                just_checked=True,
             )
+    if undone:  # told at the signature: what was asked for there is not in the paper
+        final_delta = {**final_delta, UNDONE: undone}
     paper = unify_scales(paper, frame)  # a rewrite of the verifier keeps its marks, not their scale
     verifier = report.as_json()
     # The printed document read whole, one part against another, before it is handed over.

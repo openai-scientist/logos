@@ -16,7 +16,14 @@ from logos_writing.journal import JournalProfile
 from logos_writing.paper import Paper
 from logos_writing.sources import Source, short_authors
 from logos_writing.style import FUNCTION_WORDS
-from logos_writing.tokens import CITE, MINUS, TOKEN, ranges_once, render, render_value
+from logos_writing.tokens import (
+    CITE,
+    MINUS,
+    TOKEN,
+    before_marks,
+    printed,
+    render,
+)
 
 #: The paper's typeface: STIX Two Text and STIX Two Math under XeTeX (as Tectonic runs), the
 #: stix2 package under pdfTeX.
@@ -27,12 +34,34 @@ STIX = (
 )
 
 
-#: An abbreviation introduced after its long form: "mean absolute error (MAE)", "neural basis
-#: expansion analysis for time series (N-BEATS)". Two capitals at least, so a hypothesis's or an
-#: analysis's id ("(H1)") is not taken for one.
-INTRODUCED = re.compile(
-    r"(?<=[a-z0-9])\s+\(((?=(?:[^()]*?[A-Z]){2})[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\)"
+#: The font of the scripts STIX Two does not hold (Chinese, Japanese, Korean), under XeTeX only
+#: and only when the system has it (``fonts-noto-cjk`` in the image).
+CJK = (
+    r"\ifXeTeX\IfFontExistsTF{Noto Serif CJK KR}{\usepackage{xeCJK}"
+    r"\setCJKmainfont{Noto Serif CJK KR}}{}\fi"
 )
+#: A character of those scripts.
+CJK_CHAR = re.compile(r"[\u1100-\u11ff\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+
+
+def needs_cjk(paper: Paper, sources: Iterable[Source]) -> bool:
+    """Whether the paper or a source it may list holds a character STIX Two lacks."""
+    text = paper.model_dump_json() + " ".join(
+        " ".join([*(s.authors or []), s.title or "", s.venue or ""]) for s in sources
+    )
+    return bool(CJK_CHAR.search(text))
+
+
+#: An abbreviation introduced after its long form: "mean absolute error (MAE)", "neural basis
+#: expansion analysis for time series (N-BEATS)", "receiver operating characteristic area under
+#: the curve (ROC AUC)". Two capitals at least, so a hypothesis's or an analysis's id ("(H1)") is
+#: not taken for one; one of several words is all capitals, so "(Supplementary Table S8)" is not.
+INTRODUCED = re.compile(
+    r"(?<=[a-z0-9])\s+\(((?=(?:[^()]*?[A-Z]){2})[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*"
+    r"|[A-Z]{2,}(?: [A-Z]{2,})+)\)"
+)
+#: An abbreviation in a bracket after itself: "ROC AUC (ROC AUC)".
+TWICE = re.compile(r"\b([A-Z]{2,}(?:[ -][A-Z0-9]{2,})*)\s+\(\1\)")
 #: Words an abbreviation leaves out of its letters ("analysis for time series").
 UNLETTERED = frozenset(["a", "an", "and", "for", "in", "of", "on", "the", "to", "with"])
 WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|\d+")
@@ -40,21 +69,28 @@ WORD = re.compile(r"[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*|\d+")
 
 def long_form(before: str, abbreviation: str) -> str | None:
     """The words just before an abbreviation that it stands for, read back letter by letter:
-    "mean absolute error" for MAE, "Secure Hash Algorithm 256" for SHA-256. None when the words
-    do not spell it, so nothing is taken for its long form by guess."""
+    "mean absolute error" for MAE, "Secure Hash Algorithm 256" for SHA-256. An abbreviation of
+    several words may take them in another order ("area under the receiver operating
+    characteristic curve (ROC AUC)"). None when the words do not spell it, so nothing is taken
+    for its long form by guess."""
     letters = [c.lower() for c in abbreviation if c.isalpha()]
+    several = " " in abbreviation
     words = list(WORD.finditer(before))
-    i, k, start = len(words) - 1, len(letters) - 1, None
+    i, start = len(words) - 1, None
     while i >= 0 and words[i][0].isdigit() and start is None:
         i -= 1  # a number the abbreviation carries ("256")
-    while k >= 0 and i >= 0:
-        w = words[i][0]
-        if w[0].lower() == letters[k]:
-            start, k = i, k - 1
-        elif w.lower() not in UNLETTERED or start is None:
+    while letters and i >= 0:
+        w = words[i][0].lower()
+        if w[0] == letters[-1]:
+            start = i
+            letters.pop()
+        elif several and w not in UNLETTERED and w[0] in letters:
+            start = i
+            letters.remove(w[0])
+        elif w not in UNLETTERED or start is None:
             return None
         i -= 1
-    if k >= 0 or start is None:
+    if letters or start is None:
         return None
     return before[words[start].start() :].strip()
 
@@ -87,27 +123,42 @@ def checks_once(paper: Paper) -> Paper:
 def defined_once(paper: Paper) -> Paper:
     """The body as printed, each abbreviation introduced once, where it is first used, and used
     from there on (Gastel and Day: define an abbreviation once, then use it): a later "long form
-    (ABBR)" and a later long form alone are printed as "ABBR", as a reader already has it; a
-    later "(ABBR)" whose long form cannot be read is dropped. The abstract introduces its own,
-    read apart from the body. The sentences stay as written; only what is printed changes."""
+    (ABBR)" and a later long form alone are printed as "ABBR", as a reader already has it, also
+    where its words stand in another order or carry an abbreviation of their own ("receiver
+    operating characteristic (ROC) area under the curve (AUC)" after "ROC AUC"); a later
+    "(ABBR)" whose long form cannot be read is dropped. The abstract introduces its own, read
+    apart from the body. The sentences stay as written; only what is printed changes."""
     seen: set[str] = set()
     spelled: dict[str, re.Pattern[str]] = {}
 
     def once(text: str) -> str:
         for abbreviation, pattern in spelled.items():
             text = pattern.sub(abbreviation, text)
-
-        def keep(m: re.Match[str]) -> str:
-            if m[1] in seen:
-                return ""
-            seen.add(m[1])
-            words = long_form(text[: m.start()], m[1])
-            if words:
-                body = r"\s+".join(re.escape(w) for w in words.split())
-                spelled[m[1]] = re.compile(rf"\b{body}\b(?:\s+\({re.escape(m[1])}\))?", re.I)
-            return m[0]
-
-        return INTRODUCED.sub(keep, text)
+        # Where its parts were introduced before it, its long form is itself already.
+        seen.update(m[1] for m in TWICE.finditer(text))
+        text = TWICE.sub(r"\1", text)
+        out, at = [], 0
+        for m in INTRODUCED.finditer(text):
+            before = text[at : m.start()]
+            words = long_form(before, m[1])
+            if m[1] not in seen:
+                # who has met "ROC AUC" has met its parts: COIL's Methods went on to introduce
+                # "ROC" and its Results "AUC"
+                seen.update([m[1], *m[1].split(" ")])
+                if words:
+                    # A part of it may carry its own abbreviation: "(ROC)" between two words.
+                    own = r"(?:\s+\([A-Z][A-Za-z0-9-]*\))?"
+                    body = rf"{own}\s+".join(re.escape(w) for w in words.split())
+                    last = "|".join(re.escape(x) for x in [m[1], *m[1].split(" ")])
+                    spelled[m[1]] = re.compile(rf"\b{body}\b(?:\s+\((?:{last})\))?", re.I)
+                out += [before, m[0]]
+            elif words:
+                out += [before[: before.rindex(words)], m[1]]
+            else:
+                # Said again: the bracket goes, and what stands before it stays.
+                out.append(before)
+            at = m.end()
+        return "".join([*out, text[at:]])
 
     sections = [
         sec.model_copy(
@@ -411,7 +462,7 @@ def markdown(
         def value(m: re.Match[str]) -> str:
             if m[1] in labels:
                 return labels[m[1]]
-            return f"{render_value(view[m[1]], m[2])}\u27e8{m[1]}\u27e9"
+            return f"{printed(view, m[1], m[2])}\u27e8{m[1]}\u27e9"
 
         return CITE.sub(
             lambda m: cite([k.strip().lstrip("@") for k in m[1].split(";")]), TOKEN.sub(value, text)
@@ -562,7 +613,7 @@ def paragraph_latex(
         slots.append(tex)
         return f"\x00{len(slots) - 1}\x00"
 
-    text, named = narrated(ranges_once(text, ledger), sources or {})
+    text, named = narrated(before_marks(text, ledger), sources or {})
     for key, words in named.items():
         text = text.replace(words, keep(f"\\citet{{{key}}}"))
 
@@ -571,7 +622,7 @@ def paragraph_latex(
         if key in labels:
             kind = "Figure" if key.startswith("fig:") else "Table"
             return keep(f"{kind}~\\ref{{{key}}}")
-        return keep(escape(render_value(ledger[key], m[2])))
+        return keep(escape(printed(ledger, key, m[2])))
 
     def citation(m: re.Match[str]) -> str:
         keys = ",".join(k.strip().lstrip("@") for k in m[1].split(";"))
@@ -614,33 +665,77 @@ def set_here(kind: str, lines: list[str]) -> str:
     )
 
 
-def table_latex(table: Table) -> str:
+#: The most characters a cell of words asks room for on one line: a longer one wraps. A table is
+#: scaled to the page's width, so its widest cell sets the size of its type: one name of 94
+#: characters put COIL's two tables in type of under 5 points.
+CELL_WORDS = 40
+
+
+#: The most rows of a table set in place. A longer one takes most of a page, and the place it
+#: is named at rarely has that much left: set there, it left three quarters of a page blank.
+TALL = 20
+
+
+def _cell(text: str, wraps: bool) -> str:
+    """A cell of a table, wrapped in a column that holds a longer text than ``CELL_WORDS``. The
+    kernel's box does it, with no package."""
+    if not wraps or len(text) <= CELL_WORDS:
+        return escape(text)
+    # a character of this type is half an em wide on average
+    return f"\\parbox[t]{{{CELL_WORDS / 2:g}em}}{{\\raggedright {escape(text)}\\strut}}"
+
+
+#: How a tall table is set, and how a table is set that stands after one: only a float keeps its
+#: turn behind a float that waits for its page, so the tables come in the order of their numbers
+#: (COIL's Table 2, set in place, stood on the page before Table 1).
+TALL_FLOAT = r"\begin{table}[tp]"
+AFTER_TALL = r"\begin{table}[htp]"
+
+
+def table_latex(table: Table, after_tall: bool = False) -> str:
+    """The table with its caption. ``after_tall``: a tall table comes before it in the text."""
+    wraps = [a == "l" for a in table.align]
     head = " & ".join(f"\\textbf{{{escape(h)}}}" for h in table.header) + r" \\"
-    body = [" & ".join(escape(c) for c in row) + r" \\" for row in table.rows]
-    return set_here(
-        "table",
-        [
-            r"\centering\small",
-            f"\\caption{{{escape(table.caption)}}}",
-            f"\\label{{{table.key}}}",
-            # The class sets no space under a caption that stands above its table.
-            r"\vspace{0.4em}",
-            r"\resizebox{\textwidth}{!}{%",
-            f"\\begin{{tabular}}{{{table.align}}}",
-            r"\toprule",
-            head,
-            r"\midrule",
-            *body,
-            r"\bottomrule",
-            r"\end{tabular}}",
-        ],
-    )
+    body = [
+        (r"\midrule" + "\n" if n in table.parts else "")
+        + " & ".join(_cell(c, w) for c, w in zip(row, wraps, strict=True))
+        + r" \\"
+        for n, row in enumerate(table.rows)
+    ]
+    lines = [
+        r"\centering\small",
+        f"\\caption{{{escape(table.caption)}}}",
+        f"\\label{{{table.key}}}",
+        # The class sets no space under a caption that stands above its table.
+        r"\vspace{0.4em}",
+        # the kernel's gap between two columns is wide beside type this small
+        r"\setlength{\tabcolsep}{4pt}",
+        # a wide table is set to the page's width; a narrow one keeps the size of its type
+        r"\resizebox{\ifdim\width>\textwidth\textwidth\else\width\fi}{!}{%",
+        f"\\begin{{tabular}}{{{table.align}}}",
+        r"\toprule",
+        head,
+        r"\midrule",
+        *body,
+        r"\bottomrule",
+        r"\end{tabular}}",
+    ]
+    if len(table.rows) > TALL:
+        # the text goes on where it is named, and the table stands at the head of the next page:
+        # never at the head of this one, above a table with a lower number set in its place
+        return "\n".join([r"\suppressfloats[t]", TALL_FLOAT, *lines, r"\end{table}"])
+    if after_tall:
+        return "\n".join([AFTER_TALL, *lines, r"\end{table}"])
+    return set_here("table", lines)
 
 
 #: The packages the supplementary tables need beside the paper's own.
 SUPPLEMENT_PREAMBLE = r"\usepackage{longtable,array,lscape}"
-#: The most characters a column of a supplementary table asks room for: a line of prose.
+#: The characters of a line of prose in a supplementary table: a longer cell wraps.
 SUPPLEMENT_PROSE = 40
+#: The most characters a column asks room for: a column of long prose is given more of the line
+#: than one of short words, or its rows run down the page beside empty cells.
+SUPPLEMENT_LONG = 160
 #: The longest word a column keeps whole; a longer one (a checksum, a path) breaks the margin.
 SUPPLEMENT_WORD = 14
 #: The share of a line one character takes in the small type of the tables, a bold one too,
@@ -650,13 +745,28 @@ SUPPLEMENT_CHAR, SUPPLEMENT_SEP = 0.0115, 0.027
 SUPPLEMENT_TURNED = 1.5
 
 
-#: A word a column cannot hold on one line (a checksum, a path): where it may break.
-UNBROKEN = re.compile(r"(?<![\w./:+-])[\w./:+-]{40,}(?![\w./:+-])")
+#: A word a column cannot hold on one line (a checksum, a path): where it may break. Words
+#: joined by hyphens break at their hyphens by themselves ("model-versus-training-prevalence").
+UNBROKEN = re.compile(r"(?<![\w./:+])[\w./:+]{40,}(?![\w./:+])")
 #: The mark of a place a long word may break at, until the text is LaTeX.
 BREAK_HERE = "\u200b"
-#: A heading is not left at the foot of a page with its table on the next: room for this many
-#: lines is asked before it (the kernel's own glue and penalty; no package).
+#: A heading is not left at the foot of a page with its table on the next: room for at least this
+#: many lines is asked before it (the kernel's own glue and penalty; no package).
 KEEP_LINES = 9
+#: The same for a line that leads a table in and stands under no heading of its own.
+LEAD_LINES = 7
+#: The characters a line of the supplement's running text holds.
+PROSE_LINE = 100
+#: The most lines asked: a first row taller than most of a page is left to break the page itself.
+MOST_LINES = 40
+#: The page is ended here, now, when less room is left than what follows needs. A break left for
+#: TeX to take later is taken inside the table, whose own page routine then sets its head above
+#: the heading.
+ROOM = (
+    "\\par\\penalty-100\\ifdim\\dimexpr\\pagegoal-\\pagetotal\\relax<%d\\baselineskip\\newpage\\fi"
+)
+#: How every such line begins, whatever room it asks.
+ROOM_ASKED = ROOM.split("%d")[0]
 
 
 #: The two hyphens that open an option of a command ("--onehot"), at the start of a word: in
@@ -670,6 +780,13 @@ def _breaking(cell: str) -> str:
     a column is narrower than such a word, which would run past the margin."""
     return UNBROKEN.sub(
         lambda m: BREAK_HERE.join(m[0][i : i + 8] for i in range(0, len(m[0]), 8)), cell
+    )
+
+
+def lines_of(cells: list[str], widths: list[float]) -> int:
+    """The lines a row takes, from the characters each of its columns holds on one."""
+    return max(
+        -(-len(c) // max(1, int(w))) for c, w in zip([*cells, " "], [*widths, 1], strict=False)
     )
 
 
@@ -694,18 +811,17 @@ def supplement_latex(markdown: str, polish: Callable[[str], str] = str) -> str:
     lines = markdown.splitlines()
     i = 0
     head_at: int | None = None  # where the open heading stands in ``out``, until a table follows
+    room_at: int | None = None  # where the room for the next table is asked
+    above = 0  # the lines set between that place and the table
     while i < len(lines):
         line = lines[i].strip()
         if not line or line.startswith("# "):
             i += 1
         elif line.startswith("## "):
-            head_at = len(out)
+            head_at = room_at = len(out)
+            above = 3
             out += [
-                # The page is ended here, now, when less room is left than the heading and the
-                # first lines of its table need. A break left for TeX to take later is taken
-                # inside the table, whose own page routine then sets its head above the heading.
-                f"\\par\\penalty-100\\ifdim\\dimexpr\\pagegoal-\\pagetotal\\relax<{KEEP_LINES}"
-                "\\baselineskip\\newpage\\fi",
+                ROOM % KEEP_LINES,
                 f"\\subsection*{{{_inline(spelled(line[3:]))}}}",
                 "",
             ]
@@ -726,7 +842,7 @@ def supplement_latex(markdown: str, polish: Callable[[str], str] = str) -> str:
             word = [max((len(w) for c in col for w in c.split()), default=1) for col in column]
             word = [min(w, SUPPLEMENT_WORD) for w in word]
             prose = [
-                max(0, min(SUPPLEMENT_PROSE, max((len(c) for c in col[1:]), default=0)) - w)
+                max(0, min(SUPPLEMENT_LONG, max((len(c) for c in col[1:]), default=0)) - w)
                 for col, w in zip(column, word, strict=True)
             ]
             # A table whose columns' words alone overrun the page is set on a page turned
@@ -766,6 +882,15 @@ def supplement_latex(markdown: str, polish: Callable[[str], str] = str) -> str:
                 r"\bottomrule",
                 r"\end{longtable}",
             ]
+            if room_at is not None and rows[1:]:
+                # a row does not break: its table begins on the next page, and the heading stays
+                # behind, unless room is asked for the heading, the table's head and that row
+                widths = [
+                    (a + b) * scale / SUPPLEMENT_CHAR for a, b in zip(least, share, strict=True)
+                ]
+                need = above + sum(lines_of(r, widths) for r in rows[:2]) + 3
+                least_room = KEEP_LINES if head_at is not None else LEAD_LINES
+                out[room_at] = ROOM % min(max(need, least_room), MOST_LINES)
             if turned and head_at is not None:
                 # A turned table starts a page: its heading and the lines under it go with it.
                 out[head_at:] = [r"\begin{landscape}", *out[head_at + 1 :], *table]
@@ -774,8 +899,13 @@ def supplement_latex(markdown: str, polish: Callable[[str], str] = str) -> str:
                 out += [r"\begin{landscape}", *table, r"\end{landscape}", ""]
             else:
                 out += [*table, ""]
-            head_at = None
+            head_at = room_at = None
         else:
+            following = next((x.strip() for x in lines[i + 1 :] if x.strip()), "")
+            if head_at is None and following.startswith("|"):
+                room_at, above = len(out), 0
+                out.append(ROOM % LEAD_LINES)
+            above += 1 + len(line) // PROSE_LINE
             out += [OPTION.sub("-{}-", _inline(spelled(line))), ""]
             i += 1
     return "\n".join([*out, r"\normalsize"])
@@ -827,13 +957,15 @@ def latex(
     )
     after = first_mentions(paper, labels)
     body: list[str] = []
+    tall = False  # whether a tall table stands before this place
     for section in paper.sections:
         body.append(f"\\section{{{escape(section.heading)}}}")
         for p in section.paragraphs:
             body += [paragraph_latex(polish(p.text), ledger, labels, by_key), ""]
             for key in after.get(p.paragraph_id, []):
                 if key in tables:
-                    body += [table_latex(tables[key]), ""]
+                    body += [table_latex(tables[key], tall), ""]
+                    tall = tall or len(tables[key].rows) > TALL
                 elif key in figure_files:
                     body += [figure_latex(key, figures[key], figure_files[key]), ""]
     for section in paper.back_matter:
@@ -882,10 +1014,17 @@ def latex(
             # STIX Two, the typeface made for scientific publishing, in the text and the
             # mathematics alike: the page the researcher reads on screen is set in it too.
             STIX,
+            # A name in a script STIX Two does not hold (a Korean author of a source) is set in
+            # a font that holds it, when the paper has one: C01's PDF printed 임진수 as boxes.
+            *([CJK] if needs_cjk(paper, sources) else []),
             r"\usepackage{booktabs,graphicx}",
             *([SUPPLEMENT_PREAMBLE] if supplement else []),
             f"\\usepackage[{natbib}]{{natbib}}",
             r"\usepackage[hidelinks]{hyperref}",
+            # A tall table shares its page with the text: the kernel gives one that takes over
+            # seven tenths of a page a page of its own, the rest of it blank.
+            r"\renewcommand{\topfraction}{0.9}\renewcommand{\textfraction}{0.05}",
+            r"\renewcommand{\floatpagefraction}{0.9}",
             # A line that cannot be broken well (a long hyphenated word at its end) takes more
             # space between its words and stays inside the margin.
             r"\setlength{\emergencystretch}{3em}",

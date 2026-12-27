@@ -533,3 +533,74 @@ def test_each_comparison_says_its_own_stance_and_only_results_that_run_alike_agr
     (split,) = mixed_stance_plan_problems("discussion-4", [["CMP1", "CMP3"]], plan)
     assert "plan each comparison in a sentence of its own" in split
     assert mixed_stance_plan_problems("discussion-4", [["CMP1"], ["CMP3"]], plan) == []
+
+
+def _studies():
+    from logos_writing.citing import Studies
+
+    def of(key, authors, year, abstract):
+        return Source(
+            key=key, citation=key, status="verified", note="", title="", authors=authors, year=year,
+            abstract=abstract,
+        )  # fmt: skip
+
+    return Studies.of(
+        [
+            of(
+                "saerens2002",
+                ["Saerens, Marco", "Latinne, Patrice", "Decaestecker, Christine"],
+                2002,
+                "Adjusting the outputs of a classifier to new priors improved classification "
+                "accuracy in the experiments.",
+            ),
+            of(
+                "rahayu2026",
+                ["Rahayu, Slamet"],
+                2026,
+                "Weighting and oversampling increased uncalibrated Brier scores in online purchase "
+                "prediction.",
+            ),
+            of("ahn2025", ["Ahn, Chiwon", "Park, Yeonkyung"], 2025, "Nurses were surveyed."),
+            of("ahn2026", ["Ahn, Chiwon", "Park, Yeonkyung"], 2026, "Class weighting hurt."),
+        ]
+    )
+
+
+def test_a_study_named_by_its_authors_is_dated_by_code():
+    """COIL run 7: every sentence that named its authors was sent back for the year."""
+    mend = _studies().mend
+    assert mend("Saerens et al. adjusted outputs [@saerens2002].") == (
+        "Saerens et al. (2002) adjusted outputs [@saerens2002]."
+    )
+    # Two works of the same authors: the one the sentence cites; named with neither, it stays.
+    assert mend("Ahn and Park found harm [@ahn2026].").startswith("Ahn and Park (2026) found")
+    assert mend("Ahn and Park found harm.") == "Ahn and Park found harm."
+    # Dated already, or not the study's own name: as written.
+    for said in (
+        "Saerens et al. (2002) adjusted outputs [@saerens2002].",
+        "The method follows Saerens's rule.",
+    ):
+        assert mend(said) == said
+
+
+def test_each_study_is_cited_where_the_sentence_says_what_it_found():
+    """COIL run 7: "… reported by Saerens et al. (2002) (Rahayu, 2026)", a bracket of another
+    study behind the name of the one the clause speaks of."""
+    mend = _studies().mend
+    assert mend(
+        "In an online purchase study, weighting and oversampling increased uncalibrated Brier "
+        "scores, whereas adjusting classifier outputs improved classification accuracy in the "
+        "experiments of Saerens et al. (2002) [@rahayu2026; @saerens2002]."
+    ) == (
+        "In an online purchase study, weighting and oversampling increased uncalibrated Brier "
+        "scores [@rahayu2026], whereas adjusting classifier outputs improved classification "
+        "accuracy in the experiments of Saerens et al. (2002) [@saerens2002]."
+    )
+    # What both show together stays cited together, and so does what code cannot place.
+    for said in (
+        "Weighting and prior adjustment both change what a classifier says "
+        "[@rahayu2026; @saerens2002].",
+        "One study looked at harm, while another looked at nothing of the kind here "
+        "[@ahn2025; @saerens2002].",
+    ):
+        assert mend(said) == said

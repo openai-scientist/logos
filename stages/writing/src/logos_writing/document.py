@@ -31,10 +31,12 @@ from logos_writing.package.supplement import (
     PRIOR_TITLE,
 )
 from logos_writing.paper import Frame, bracketed_ids
+from logos_writing.render import AFTER_TALL, ROOM_ASKED, TALL_FLOAT
+from logos_writing.tokens import MINUS
 
 REFERENCES = "\n## References"
 #: A study code a reader of the abstract cannot know: a hypothesis's label, an analysis id.
-STUDY_CODE = re.compile(r"\b(?:H[1-9]|[A-Z]{2,}-[A-Z0-9]+|A[1-9](?:-[a-z]+)?)\b")
+STUDY_CODE = re.compile(r"\b(?:H[1-9][a-z]?|[A-Z]{2,}-[A-Z0-9]+|A[1-9][a-z]?(?:-[a-z]+)?)\b")
 
 
 def body_of(md: str) -> str:
@@ -109,6 +111,12 @@ def _rows(table: str) -> list[list[str]]:
     return [r for r in rows if not all(set(c) <= set("-: ") for c in r)]
 
 
+def _value(cell: str) -> float | None:
+    """A cell that holds one decimal number, with the sign the tables print."""
+    said = cell.replace(MINUS, "-")
+    return float(said) if re.fullmatch(r"-?\d+\.\d+", said) else None
+
+
 def whole(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, list[str]]:
     """What only the whole document shows."""
     references = md.split(REFERENCES, 1)[1] if REFERENCES in md else ""
@@ -129,7 +137,12 @@ def whole(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, list[st
     # In the text, an id that cannot be read as a word of the field.
     plain = [x for x in ids if "-" in x or len(re.match(r"[A-Za-z]*", x)[0]) >= 2]
     text_of_tex = tex.split("\\bibliography")[0].split("\\section*{Appendix}")[0]
+    set_apart = "\n".join(x for x in body.split("\n") if x.startswith("|")) + "\n" + supplement
     return {
+        # The prose is read by ``scans``: here the tables and the supplementary material.
+        "a mark left unrendered in a table or the supplementary material": list(
+            dict.fromkeys(re.findall(r"\{\{[^}\n]*\}\}|\[@[^\]\n]*\]", set_apart))
+        )[:8],
         "a study the supplementary comparison names is missing from the references": missing,
         "a statement's id printed in the supplementary table of limits": sorted(
             set(printed_ids(aside, ids))
@@ -137,8 +150,10 @@ def whole(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, list[st
         "a statement's id printed in the text": sorted(
             set(printed_ids(body, plain)) | set(bracketed_ids(body, frame.statements))
         ),
+        # A tall table, and one after it, is a float by design (``render.table_latex``).
         "a table or figure that may move away from its paragraph": sorted(
             set(re.findall(r"\\begin\{(?:table|figure)\*?\}(?:\[[^\]]*\])?", text_of_tex))
+            - {TALL_FLOAT, AFTER_TALL}
         ),
     }
 
@@ -175,8 +190,18 @@ def cross_checks(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, 
         if rows and rows[0][:2] == ["Id", "Comparison"]:
             kind = rows[0].index("Kind") if "Kind" in rows[0] else None
             named += [r[0] for r in rows[1:] if kind is None or r[kind] != "component"]
+
+    def stands(x: str) -> bool:
+        return re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", methods) is not None
+
+    def described(x: str) -> bool:
+        """Under its own id, or as one of the ways a group of analyses was repeated: "we
+        repeated each of A3 and A6 in 5 ways ... without the column (R2)" describes A6-R2."""
+        analysis, _, way = x.rpartition("-")
+        return stands(x) or bool(analysis and stands(analysis) and stands(way))
+
     out["an analysis the results report that the Methods do not describe"] = [
-        x for x in named if not re.search(rf"(?<![\w-]){re.escape(x)}(?![\w-])", methods)
+        x for x in named if not described(x)
     ]
     # Every supplementary table is named in the text, or in a table the text names.
     reached = {k for k in tables if f"Supplementary Table {k}" in body}
@@ -196,12 +221,14 @@ def cross_checks(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, 
     out["this study's own row says a thing is not reported"] = [
         " | ".join(r)[:160] for r in own if NOT_REPORTED in r
     ]
-    # The main table's means are the means of the runs the supplement lists.
+    # The main table's means are the means of the runs the supplement lists. Both name a metric by
+    # its name; the supplement gives four decimals, so a mean is held to the table's own decimals
+    # and to that rounding.
     runs: dict[tuple[str, str], list[float]] = {}
     for r in _rows(tables.get("S1", "")):
-        if len(r) >= 6 and re.fullmatch(r"-?\d+\.\d+", r[5]):
-            runs.setdefault((r[1], r[4]), []).append(float(r[5]))
-    metrics = [m.metric_id for m in spec.metrics]
+        if len(r) >= 6 and (value := _value(r[5])) is not None:
+            runs.setdefault((r[1], r[4]), []).append(value)
+    metrics = [m.name for m in spec.metrics]
     wrong = []
     for block in re.findall(r"(?:^\|.*\n)+", body, re.M):
         rows = _rows(block)
@@ -209,11 +236,13 @@ def cross_checks(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, 
             continue
         for r in rows[1:]:
             for metric, printed in zip(metrics, r[2 : 2 + len(metrics)], strict=False):
-                mine = runs.get((r[0], metric))
-                if mine and f"{sum(mine) / len(mine):.3f}" != printed:
-                    wrong.append(
-                        f"{r[0]} {metric}: table {printed}, runs {sum(mine) / len(mine):.3f}"
-                    )
+                mine, shown = runs.get((r[0], metric)), _value(printed)
+                if not mine or shown is None:
+                    continue
+                places = len(printed.partition(".")[2])
+                mean = sum(mine) / len(mine)
+                if abs(mean - shown) > 0.5 * 10**-places + 0.00005 + 1e-9:
+                    wrong.append(f"{r[0]} {metric}: table {printed}, runs {mean:.{places}f}")
     out["a mean of the main table is not the mean of its runs"] = wrong
     out["an interval is named two ways"] = (
         ["“95% CI” and “95% interval”"] if "95% CI" in body and "95% interval" in body else []
@@ -233,7 +262,7 @@ def cross_checks(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, 
     out["a word wider than its column, with no place to break"] = sorted(
         {
             m[0][:40]
-            for m in re.finditer(r"(?<![\\\w./:+-])[\w./:+-]{40,}", after)
+            for m in re.finditer(r"(?<![\\\w./:+])[\w./:+]{40,}", after)
             if "linewidth" not in m[0]
         }
     )[:4]
@@ -243,12 +272,14 @@ def cross_checks(frame: Frame, md: str, supplement: str, tex: str) -> dict[str, 
     out["two hyphens of a command that print as a dash"] = sorted(
         set(re.findall(r"(?<![\w-])--(?=[A-Za-z])\S*", running))
     )[:4]
-    asked = after.count("\\baselineskip\\newpage\\fi") + after.count("\\begin{landscape}")
-    out["a heading that may stand apart from its table"] = (
-        []
-        if after.count("\\subsection*") <= asked
-        else ["a supplementary heading has no room asked before it"]
-    )
+    # Room is asked right before each heading, or it opens the page of a turned table.
+    set_lines = after.split("\n")
+    out["a heading that may stand apart from its table"] = [
+        line[:80]
+        for before, line in zip(["", *set_lines], set_lines, strict=False)
+        if line.startswith("\\subsection*")
+        and not before.startswith((ROOM_ASKED, "\\begin{landscape}"))
+    ]
     return out
 
 

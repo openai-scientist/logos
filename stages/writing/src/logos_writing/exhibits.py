@@ -18,9 +18,19 @@ from dataclasses import dataclass, field
 from logos_contract.artifacts.experiment_result import ExperimentResultPackage, FigureData
 
 from logos_writing import figures as pf
-from logos_writing.evidence import VERDICT_WORDS, Evidence, level_words, part_words
+from logos_writing.evidence import (
+    Evidence,
+    _joined,
+    level_words,
+    margins_of,
+    part_words,
+    role_said,
+    shared_places,
+    verdict_cell,
+)
+from logos_writing.studies import several
 from logos_writing.style import PROPER
-from logos_writing.tokens import MINUS
+from logos_writing.tokens import MINUS, places_for
 
 
 @dataclass
@@ -32,13 +42,42 @@ class Table:
     align: str  # one letter per column: l, r or c
     #: The ledger keys whose values the table shows: a sentence pointing at it prints one.
     keys: set[str] = field(default_factory=set)
+    #: The rows a new part of the table starts at, each set apart by a line.
+    parts: list[int] = field(default_factory=list)
 
 
 def _num(value: float | None, places: int = 3, signed: bool = False) -> str:
     if value is None:
         return ""
+    places = places_for([value], places)
+    if round(value, places) == 0:
+        value = 0.0  # never "−0.000": a value that rounds to zero has no sign
     text = f"{value:+.{places}f}" if signed else f"{value:.{places}f}"
     return text.replace("-", MINUS)
+
+
+#: The order the comparisons are read in: what decides the hypotheses, then what checks it, then
+#: what decides nothing.
+KIND_ORDER = ("planned", "component", "robustness", "secondary", "exploratory")
+
+
+def in_reading_order(
+    comparisons: list, rows: list[list[str]], analyses: list[str]
+) -> tuple[list[list[str]], list[int]]:
+    """The rows of the comparisons with those that decide a hypothesis first, their rechecks next
+    and the exploratory ones last, each recheck after its analysis in the plan's order
+    (``analyses``), with the row each kind starts at. In the record's order COIL's three planned
+    comparisons stood third, sixth and ninth of 34 rows, and the rechecks of one analysis stood
+    apart."""
+    place = {a: i for i, a in enumerate(analyses)}
+    ordered = sorted(
+        zip(comparisons, rows, strict=True),
+        key=lambda x: (KIND_ORDER.index(x[1][3]), place.get(x[0].analysis_id, len(place))),
+    )
+    kinds = [row[3] for _, row in ordered]
+    return [row for _, row in ordered], [
+        n for n in range(1, len(kinds)) if kinds[n] != kinds[n - 1]
+    ]
 
 
 def main_table(evidence: Evidence) -> Table | None:
@@ -50,7 +89,7 @@ def main_table(evidence: Evidence) -> Table | None:
     verdict_of: dict[str, str] = {}
     for j in evidence.judgements:
         for cid in j.comparison_ids:
-            verdict_of[cid] = VERDICT_WORDS[j.verdict]
+            verdict_of[cid] = verdict_cell(j.verdict)
     # a run that explored first says which round each result came from: every comparison here was
     # computed on the confirmation rows, the search's own estimates are in the methods
     searched = bool((pkg.model_extra or {}).get("research_tree"))
@@ -58,32 +97,63 @@ def main_table(evidence: Evidence) -> Table | None:
     # The table's level is the one most of its intervals have.
     levels = [c.ci_level for c in comparisons if c.ci_level]
     level = max(set(levels), key=levels.count) if levels else None
+    # Comparisons in more than one metric (one hypothesis read in the Brier score, another in
+    # ROC AUC) say their metric in their own row: a caption naming one metric would give the
+    # others its direction (I08's second table was captioned "Comparisons in Brier score").
+    named = {m.metric_id: m for m in pkg.protocol.specification.metrics}
+    several = [named[k] for k in dict.fromkeys(c.metric_id for c in comparisons) if k in named]
+    # the adjusted p-value of each comparison a hypothesis is decided by (``<id>-p``): a paper
+    # that says its decisions follow adjusted p-values prints them (I05, C01 printed none)
+    held = {d.descriptive_id: d for d in pkg.results.descriptives}
+    p_of = {
+        c.comparison_id: held[f"{c.comparison_id}-p"].value
+        for c in comparisons
+        if f"{c.comparison_id}-p" in held
+    }
+    decimals = shared_places(pkg.results.comparisons, margins_of(pkg))
     for c in comparisons:
         a = analyses.get(c.analysis_id)
         hyp = ", ".join(a.hypothesis_ids) if a and a.hypothesis_ids else ""
         kind = (
-            "exploratory"
+            "secondary"
+            if a and a.secondary
+            else "exploratory"
             if a and a.analysis_class == "exploratory"
             else {"primary": "planned", "robustness": "robustness", "component": "component"}[
                 c.role
             ]
         )
-        interval = f"[{_num(c.ci_low)}, {_num(c.ci_high)}]" if c.ci_low is not None else ""
+        # at the decimals the text prints the analysis and its rechecks at
+        ends = decimals[c.comparison_id]
+        interval = (
+            f"[{_num(c.ci_low, ends)}, {_num(c.ci_high, ends)}]" if c.ci_low is not None else ""
+        )
         if interval and c.ci_level and c.ci_level != level:
             # An interval at another level than the table's says so in its own cell.
             interval += f" ({level_words(c.ci_level)})"
+        adjusted = p_of.get(c.comparison_id)
         rows.append(
             [
                 c.comparison_id,
-                c.label,
+                # a recheck's id names its analysis ("A3-R1"): its cell says what changed
+                c.label.removeprefix(f"{c.analysis_id}, ")
+                + (
+                    f" ({named[c.metric_id].name})"
+                    if len(several) > 1 and c.metric_id in named
+                    else ""
+                ),
                 hyp,
                 kind,
-                _num(c.estimate, signed=True),
+                _num(c.estimate, ends, signed=True),
                 interval,
                 verdict_of.get(c.comparison_id, ""),
+                *([_num(adjusted)] if p_of else []),
                 *([f"confirmation, round {pkg.version}"] if searched else []),
             ]
         )
+    # an empty Verdict cell reads as a result left out unless the caption says why
+    undecided = bool(verdict_of) and any(c.comparison_id not in verdict_of for c in comparisons)
+    rows, parts = in_reading_order(comparisons, rows, list(analyses))
     width = level_words(level) if level else ""
     metric = next(
         (m for m in pkg.protocol.specification.metrics if m.primary),
@@ -91,14 +161,37 @@ def main_table(evidence: Evidence) -> Table | None:
     )
     return Table(
         "tab:main",
-        f"Comparisons in {_lowered(metric.name)}. "
-        + caption_conditions(pkg, metric, level, any(r[3] == "exploratory" for r in rows))
+        (
+            "Comparisons, each in the metric its row names. "
+            if len(several) > 1
+            else f"Comparisons in {_lowered(metric.name)}. "
+        )
+        + caption_conditions(
+            pkg,
+            metric,
+            level,
+            any(r[3] == "exploratory" for r in rows),
+            metrics=several if len(several) > 1 else None,
+        )  # fmt: skip
+        + other_units(comparisons, analyses)
         + (
             " An interval at another level gives it after the interval."
             if len(set(levels)) > 1
             else ""
         )
-        + " Verdicts follow the decision rule of the protocol."
+        + (
+            " Only the comparisons that decide a hypothesis have a verdict"
+            + (" and an adjusted p" if p_of else "")
+            + "; verdicts follow the decision rule of the protocol."
+            if undecided
+            else " Verdicts follow the decision rule of the protocol."
+        )
+        + (
+            " Adjusted p is the p-value of the test the verdict is read by, adjusted across the "
+            f"confirmatory hypotheses{p_scale(pkg, p_of)}."
+            if p_of
+            else ""
+        )
         + abbreviations_note(rows, pkg),
         [
             "Id",
@@ -108,15 +201,28 @@ def main_table(evidence: Evidence) -> Table | None:
             "Estimate",
             f"{width} interval".strip(),
             "Verdict",
+            *(["Adjusted p"] if p_of else []),
             *(["Rows"] if searched else []),
         ],
         rows,
-        "llllrcl" + ("l" if searched else ""),
+        "llllrcl" + ("r" if p_of else "") + ("l" if searched else ""),
         {
             *[k for c in comparisons for k in (c.comparison_id, *suffixed(c.comparison_id))],
+            *[f"{cid}-p" for cid in p_of],
             *[f"{j.hypothesis_id}.verdict" for j in evidence.judgements if j.comparison_ids],
         },
+        parts,
     )
+
+
+def p_scale(pkg, comparison_ids) -> str:
+    """How the record says its printed p-values are written, after the family they are adjusted
+    in ("; on the two-sided scale …"), in one voice for the table; "" when it does not say or
+    says it differently from row to row."""
+    held = {d.descriptive_id: d.basis or "" for d in pkg.results.descriptives}
+    said = {held.get(f"{c}-p", "").partition(";")[2].strip() for c in comparison_ids}
+    one = said.pop() if len(said) == 1 else ""
+    return f"; it is {one}" if one else ""
 
 
 def _lowered(text: str) -> str:
@@ -132,7 +238,9 @@ def _lowered(text: str) -> str:
 ROLE_ORDER = ("baseline", "control", "proposed", "ablation", "sensitivity")
 
 
-def caption_conditions(pkg, metric, level: float | None, explored: bool = False) -> str:
+def caption_conditions(
+    pkg, metric, level: float | None, explored: bool = False, metrics: list | None = None
+) -> str:
     """What a reader needs to read the numbers apart from the text: the sign, the direction of
     the metric, what an interval is and what each value is taken over. The design's splits are
     what the planned analyses are taken over; an exploratory row may be taken over other records
@@ -140,15 +248,14 @@ def caption_conditions(pkg, metric, level: float | None, explored: bool = False)
     said of the other rows only, which its Kind column marks."""
     splits = pkg.design.randomization.splits
     methods = {a.interval for a in pkg.analyses() if a.interval}
+    taken = taken_over(splits)
     over = (
         (
-            f" Rows not marked exploratory are each taken over {len(splits)} splits of "
-            f"{splits[0].n_test} {part_words(splits[0])[1]} records."
+            f" Rows not marked exploratory are each taken over {taken}."
             if explored
-            else f" Each value is taken over {len(splits)} splits of "
-            f"{splits[0].n_test} {part_words(splits[0])[1]} records."
+            else f" Each value is taken over {taken}."
         )
-        if splits and len({s.n_test for s in splits}) == 1
+        if taken
         else ""
     )
     interval = (
@@ -156,9 +263,38 @@ def caption_conditions(pkg, metric, level: float | None, explored: bool = False)
         if len(methods) == 1
         else (f" Intervals are {level_words(level)} intervals." if level else "")
     )
+    better = "; ".join(f"{m.direction} {_lowered(m.name)} is better" for m in (metrics or [metric]))
+    return f"Estimates are target minus control; {better}.{interval}{over}"
+
+
+def other_units(comparisons: list, analyses: dict) -> str:
+    """The exploratory rows whose unit of analysis is not the planned ones', by the record's word
+    for it: five rows of COIL's table were taken over the development folds, and its caption only
+    said what the rows not marked exploratory were taken over."""
+
+    def unit(a) -> str:
+        return (a.unit_of_analysis or "").split(",")[0].strip()
+
+    shown = [
+        analyses[k] for k in dict.fromkeys(c.analysis_id for c in comparisons) if k in analyses
+    ]
+    planned = {unit(a) for a in shown if a.analysis_class != "exploratory"}
+    apart: dict[str, list[str]] = {}
+    for a in shown:
+        if planned and a.analysis_class == "exploratory" and unit(a) and unit(a) not in planned:
+            apart.setdefault(unit(a), []).append(a.analysis_id)
+    return "".join(
+        f" The unit of analysis of {_joined(ids)} is the {u}." for u, ids in apart.items()
+    )
+
+
+def taken_over(splits) -> str:
+    """The records each value of a table is taken over, when every split scores as many."""
+    if not splits or len({s.n_test for s in splits}) != 1:
+        return ""
+    records = f"{splits[0].n_test:,} {part_words(splits[0])[1]} records"
     return (
-        f"Estimates are target minus control; {metric.direction} {_lowered(metric.name)} is "
-        f"better.{interval}{over}"
+        f"{len(splits)} splits of {records}" if len(splits) > 1 else f"the {records} of the split"
     )
 
 
@@ -194,6 +330,7 @@ def models_table(evidence: Evidence) -> Table | None:
         pkg.protocol.specification.treatments,
         key=lambda t: ROLE_ORDER.index(t.role) if t.role in ROLE_ORDER else len(ROLE_ORDER),
     )
+    extra = beside_quantities(pkg, sealed_shown=len(pkg.design.randomization.splits or []) == 1)
     for t in ordered:
         cells = [t.treatment_id, t.name]
         counts = set()
@@ -201,21 +338,45 @@ def models_table(evidence: Evidence) -> Table | None:
             vs = values.get((t.treatment_id, m.metric_id), [])
             counts.add(len(vs))
             cells.append(_num(sum(vs) / len(vs)) if vs else "")
+        cells += [_num(by[t.treatment_id]) if t.treatment_id in by else "" for *_, by in extra]
         cells.append(str(max(counts) if counts else 0))
         rows.append(cells)
     splits = pkg.design.randomization.splits
+    blank = any(c == "" for r in rows for c in r)
     return Table(
         "tab:models",
         "Mean of each treatment over its runs"
-        + (f", one run on each of {len(splits)} splits" if splits else "")
+        + (
+            (f", one run on each of {len(splits)} splits" if len(splits) > 1 else ", one run each")
+            if splits
+            else ""
+        )
+        # the rows the values are read on: the text gives the model means of the development
+        # folds and of the sealed rows, so a table that says neither leaves the reader to guess
+        + (f", over {taken}" if (taken := taken_over(splits)) and len(splits) == 1 else "")
+        + (
+            f" ({splits[0].n_test:,} {part_words(splits[0])[1]} records each)"
+            if taken and len(splits) > 1
+            else ""
+        )
         + ". "
         + "; ".join(f"{m.name}: {m.direction} is better" for m in metrics)
-        + ". Treatments are listed baseline first, then proposed, then variants.",
-        ["Id", "Treatment", *[m.name for m in metrics], "Runs"],
+        + "".join(f"; {_lowered(q)}: best at {best:g}" for q, best, _ in extra)
+        + f". Treatments are listed by role: {', '.join(dict.fromkeys(map(role_said, ordered)))}."
+        # a constant prediction has no calibration slope
+        + (" An empty cell is a value the record does not hold." if blank else ""),
+        [
+            "Id",
+            "Treatment",
+            *[m.name for m in metrics],
+            *[q[:1].upper() + q[1:] for q, _, _ in extra],
+            "Runs",
+        ],
         rows,
-        "ll" + "r" * len(metrics) + "r",
+        "ll" + "r" * (len(metrics) + len(extra)) + "r",
         {
             *[o.observation_id for o in pkg.results.observations],
+            *[k for _, _, by in extra for k in by.keys_of.values()],
             *[
                 d.descriptive_id
                 for d in pkg.results.descriptives
@@ -225,6 +386,38 @@ def models_table(evidence: Evidence) -> Table | None:
             ],
         },
     )
+
+
+class _ByTreatment(dict):
+    """A quantity's value by treatment id, with the ledger key each value comes from."""
+
+    keys_of: dict[str, str]
+
+
+def beside_quantities(
+    pkg, sealed_shown: bool, study: str | None = None
+) -> list[tuple[str, float, _ByTreatment]]:
+    """The quantities the record reports beside each treatment that have no better side but a
+    best value (a calibration slope is best at 1): descriptives that name their treatment, the
+    quantity and its best value (``treatment_id``, ``quantity``, ``best_at``), on the part the
+    table shows: the sealed rows when the table shows one run each, else the development rows.
+    An outside review of I05: the paper spoke of the accuracy of probabilities and printed no
+    calibration, though the record held it. ``study``: of one study of a package of several."""
+    want = "sealed" if sealed_shown else "development"
+    found: dict[str, tuple[float, _ByTreatment]] = {}
+    for d in pkg.results.descriptives:
+        extra = d.model_extra or {}
+        q, best, tid = extra.get("quantity"), extra.get("best_at"), extra.get("treatment_id")
+        if study is not None and extra.get("study_id") != study:
+            continue
+        if not q or best is None or not tid or extra.get("part", want) != want:
+            continue
+        by = found.setdefault(str(q), (float(best), _ByTreatment()))[1]
+        if not hasattr(by, "keys_of"):
+            by.keys_of = {}
+        by[str(tid)] = d.value
+        by.keys_of[str(tid)] = d.descriptive_id
+    return [(q, best, by) for q, (best, by) in found.items()]
 
 
 def flow_table(evidence: Evidence) -> Table | None:
@@ -248,6 +441,10 @@ def flow_table(evidence: Evidence) -> Table | None:
 
 
 def tables(evidence: Evidence) -> dict[str, Table]:
+    if several(evidence.pkg):
+        from logos_writing import exhibits_studies
+
+        return {t.key: t for t in exhibits_studies.tables(evidence)}
     out = [t for t in (main_table(evidence), models_table(evidence), flow_table(evidence)) if t]
     return {t.key: t for t in out}
 
@@ -290,6 +487,15 @@ def shown(evidence: Evidence) -> dict[str, set[str]]:
         for k in (d.descriptive_id, *suffixed(d.descriptive_id))
         if k in evidence.ledger
     }
+    if several(pkg):
+        # the comparisons no table of the text holds stand in the same supplementary table
+        printed = set().union(*(t.keys for t in tables(evidence).values()))
+        by_group |= {
+            k
+            for c in pkg.results.comparisons
+            for k in (c.comparison_id, *suffixed(c.comparison_id))
+            if k in evidence.ledger and k not in printed
+        }
     if by_group:
         out[f"Supplementary Table {BY_GROUP}"] = by_group
     return out
@@ -344,7 +550,17 @@ def exhibit_caption(pkg: ExperimentResultPackage, key: str, language: str = "en"
     e = exhibit_of(pkg, key)
     if e is None:
         return ""
-    return figure_caption(e.lead, pkg) if e.layout == "plain" else pf.caption(e, pkg, language)
+    if e.layout == "plain":
+        return figure_caption(e.lead, pkg)
+    if e.layout == "calibration":
+        # its marks are named by the models' ids, defined here as in a table
+        cells = [[str(r.get("treatment_id"))] for f in e.panels for r in f.rows]
+        return pf.caption(e, pkg, language) + abbreviations_note(cells, pkg)
+    if e.layout == "decisions":
+        return pf.caption(e, pkg, language) + abbreviations_note(
+            [[f.x.label] for f in e.panels], pkg
+        )
+    return pf.caption(e, pkg, language)
 
 
 def render_exhibit(pkg: ExperimentResultPackage, key: str, fmt: str, language: str = "en") -> bytes:
@@ -393,6 +609,16 @@ def exhibits_file(evidence: Evidence, spell: Callable[[str], str] = str) -> dict
             for t in tables(evidence).values()
         ],
         "figures": [
+            {
+                "key": key,
+                "caption": spell(exhibit_caption(pkg, key)),
+                "png": base64.b64encode(render_exhibit(pkg, key, "png")).decode(),
+            }
+            for key in figure_keys(pkg)
+            if key not in left_out
+        ]
+        if several(pkg)
+        else [
             {
                 "key": f"fig:{f.figure_id}",
                 "caption": spell(figure_caption(f, pkg)),

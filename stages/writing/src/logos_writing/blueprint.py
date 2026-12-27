@@ -11,7 +11,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from logos_writing.journal import use_bounds
+from logos_writing.evidence import means_compared
+from logos_writing.journal import REASONS_BACKGROUND, use_bounds
 from logos_writing.paper import (
     Frame,
     OutlineSection,
@@ -20,6 +21,7 @@ from logos_writing.paper import (
     reviewed_keys,
 )
 from logos_writing.story import EXPLAIN
+from logos_writing.studies import shared_ids
 from logos_writing.style import FUNCTION_WORDS, stems
 from logos_writing.synthesis import discussed
 from logos_writing.tokens import TOKEN, cite_keys
@@ -263,6 +265,12 @@ def limitation_slots(mine: list, frame: Frame, moves: list[str]) -> list[Slot]:
         if s.type == "limitation" and s.text and (s.hypothesis_id or s.statement_id in flags)
     }
     claimed = {c.statement_id for c in kin.values() if c is not None}
+    # a flag that carries the condition it repeats is that condition's limit as well
+    claimed |= {
+        s.statement_id
+        for s in mine
+        if s.statement_id in flags and any(o.startswith("condition-") for o in s.obligations)
+    }
 
     def threat(s) -> tuple[int, str, str]:
         """Its rank, the threat it belongs to and the move its paragraph makes. Limits the
@@ -481,8 +489,12 @@ def gather_discussion(out: Skeleton, frame: Frame, message: str | None) -> None:
     are said together: taken one by one each says the same thing. So are the objections that
     raise one doubt about different claims (The Craft of Research, 13.4, item 6)."""
     verdicts = {j.hypothesis_id: j.verdict for j in frame.evidence.judgements}
+    shared = shared_ids(frame.evidence.pkg)
+    # a hypothesis several studies tested is settled when one of them supports it: what the
+    # others gave is read beside it
+    supported = {shared.get(h, h) for h, v in verdicts.items() if v == "supported"}
     reasons = [s for s in out.slots if s.name.startswith("reason ") and s.opens is None]
-    unsettled = [s for s in reasons if verdicts.get(s.name.split(" ", 1)[1]) != "supported"]
+    unsettled = [s for s in reasons if s.name.split(" ", 1)[1] not in supported]
     findings = {x for s in unsettled for x in s.statements}
     following = [
         s
@@ -751,6 +763,7 @@ def skeleton(plan: OutlineSection, frame: Frame) -> Skeleton:
     message = frame.story.message if frame.story else None
     known = bool(frame.story and frame.story.known)
     order = [j.hypothesis_id for j in frame.evidence.judgements]
+    shared = shared_ids(frame.evidence.pkg)
     bounds = use_bounds(frame.statements)
     led: dict[str, Slot] = {}
     for t in spec.slots:
@@ -769,11 +782,15 @@ def skeleton(plan: OutlineSection, frame: Frame) -> Skeleton:
             and (t.exploratory is None or (s.status == "exploratory") == t.exploratory)
         ]
         if t.each == "hypothesis":
-            for h in sorted(
-                dict.fromkeys(s.hypothesis_id for s in told if s.hypothesis_id),
-                key=lambda h: order.index(h) if h in order else len(order),
+            # The hypotheses that test one shared hypothesis in several studies are one paragraph.
+            held: dict[str, list] = {}
+            for s in sorted(
+                (s for s in told if s.hypothesis_id),
+                key=lambda s: order.index(s.hypothesis_id) if s.hypothesis_id in order else 999,
             ):
-                ids = [s.statement_id for s in told if s.hypothesis_id == h]
+                held.setdefault(shared.get(s.hypothesis_id, s.hypothesis_id), []).append(s)
+            for h, of_it in held.items():
+                ids = [s.statement_id for s in of_it]
                 out.slots.append(Slot(f"{t.name} {h}", t.moves, ids, t.together, t.first))
         elif t.each == "statement":
             out.slots += [
@@ -801,6 +818,10 @@ def skeleton(plan: OutlineSection, frame: Frame) -> Skeleton:
     for slot in out.slots:
         slot.statements = [x for x in slot.statements if led.get(x, slot) is slot]
     out.slots = [x for x in out.slots if x.statements]
+    if plan.section_id == "introduction" and any(
+        s.statement_id == REASONS_BACKGROUND for s in mine
+    ):
+        reasons_with_hypotheses(out, frame)
     if plan.section_id == "results":
         with_its_checks(out, frame)
         planned_again(out, frame)
@@ -977,12 +998,16 @@ def material(slot: Slot, frame: Frame, section_id: str) -> int:
         return kinds.count("background") + gaps + (1 if gaps and consequence else 0) + response
     if section_id == "results" and slot.name.startswith("hypothesis "):
         findings = kinds.count("finding")
-        components = [k for k in slot.values if not k.endswith(".cases")]
+        described = {d.descriptive_id for d in frame.evidence.pkg.results.descriptives}
+        # The means it is taken between, its components, what it means in cases: a sentence each.
+        develops = {
+            "cases" if k.endswith(".cases") else "means" if k in described else "components"
+            for k in slot.values
+        }
         return (
             2 * findings  # the finding, then its estimate, interval and verdict
             + kinds.count("note")
-            + (1 if components else 0)
-            + (1 if len(slot.values) > len(components) else 0)
+            + len(develops)
         )
     if section_id == "discussion":
         doubts = kinds.count("acknowledgment")
@@ -992,7 +1017,12 @@ def material(slot: Slot, frame: Frame, section_id: str) -> int:
         checks = [
             x
             for x, st in frame.statements.items()
-            if st.type == "note" and x.startswith("R-") and set(st.analysis_ids) & analyses
+            if st.type == "note"
+            and x.startswith("R-")
+            and set(st.analysis_ids) & analyses
+            # one note on the rechecks of several analyses gives one paragraph a sentence, and
+            # which one is the plan's: no paragraph is asked to have it
+            and len(st.analysis_ids) == 1
         ]
         # A possible reason develops the answer: with one, the question is not said again in a
         # sentence of its own (the reader of the stored run cut that sentence as talk about the
@@ -1084,9 +1114,14 @@ def settle_lengths(out: Skeleton, frame: Frame) -> None:
 
 def with_its_checks(out: Skeleton, frame: Frame) -> None:
     """Each hypothesis's paragraph of the Results carries the robustness check of its own
-    analysis and the values that develop its finding: its components (the gain below and above
-    a median) and what its difference means in cases. A check in a paragraph of its own, apart
-    from the result it checks, leaves both paragraphs two sentences long."""
+    analysis and the values that develop its finding: the two means its difference is taken
+    between, its components (the gain below and above a median) and what its difference means in
+    cases. A check in a paragraph of its own, apart from the result it checks, leaves both
+    paragraphs two sentences long.
+
+    One note on the rechecks of several hypotheses' analyses is no hypothesis's own: it opens
+    the paragraph of the planned analyses that follows, or closes the last of those hypotheses'
+    paragraphs when nothing planned follows."""
     pkg = frame.evidence.pkg
     by_analysis: dict[str, Slot] = {}
     for slot in out.slots:
@@ -1097,36 +1132,76 @@ def with_its_checks(out: Skeleton, frame: Frame) -> None:
             for a in getattr(st, "analysis_ids", None) or []:
                 by_analysis.setdefault(a, slot)
     for slot in [s for s in out.slots if s.name == "robustness"]:
-        moved = []
+        moved, shared = [], []
         for x in slot.statements:
             st = frame.statements.get(x)
-            home = next(
-                (
-                    by_analysis[a]
-                    for a in getattr(st, "analysis_ids", None) or []
-                    if a in by_analysis
-                ),
-                None,
-            )
-            if home is not None:
-                home.statements.append(x)
-                home.moves = list(dict.fromkeys([*home.moves, *slot.moves]))
-                moved.append(x)
-        slot.statements = [x for x in slot.statements if x not in moved]
+            homes = [
+                by_analysis[a] for a in getattr(st, "analysis_ids", None) or [] if a in by_analysis
+            ]
+            if not homes:
+                continue
+            if any(h is not homes[0] for h in homes):
+                shared.append((x, max(homes, key=out.slots.index)))
+                continue
+            homes[0].statements.append(x)
+            homes[0].moves = list(dict.fromkeys([*homes[0].moves, *slot.moves]))
+            moved.append(x)
+        together = [x for x, _ in shared]
+        rest = [x for x in slot.statements if x not in moved and x not in together]
+        if rest:
+            slot.statements = [*together, *rest]
+            continue
+        for x, last in shared:
+            last.statements.append(x)
+            last.moves = list(dict.fromkeys([*last.moves, *slot.moves]))
+        slot.statements = []
     out.slots = [s for s in out.slots if s.statements]
+    said: set[str] = set()
     for a, slot in by_analysis.items():
         components = [
             c.comparison_id
             for c in pkg.results.comparisons
             if c.analysis_id == a and c.role == "component" and c.comparison_id in frame.ledger
         ]
-        primary = [
-            c.comparison_id
-            for c in pkg.results.comparisons
-            if c.analysis_id == a and c.role == "primary"
+        primary = [c for c in pkg.results.comparisons if c.analysis_id == a and c.role == "primary"]
+        cases = [
+            f"{c.comparison_id}.cases"
+            for c in primary
+            if f"{c.comparison_id}.cases" in frame.ledger
         ]
-        cases = [f"{c}.cases" for c in primary if f"{c}.cases" in frame.ledger]
-        slot.values = list(dict.fromkeys([*slot.values, *components, *cases]))
+        # Each mean is said once, where the first hypothesis that compares it is reported.
+        means = [k for c in primary for k in means_compared(pkg, c) if k in frame.ledger]
+        means = [k for k in means if k not in said]
+        said |= set(means)
+        slot.values = list(dict.fromkeys([*slot.values, *means, *components, *cases]))
+
+
+def reasons_with_hypotheses(out: Skeleton, frame: Frame) -> None:
+    """Why the study expected what its hypotheses state is said with them, before the first: in
+    the paragraph of the setting it would argue for hypotheses no reader has met."""
+    response = next(
+        (
+            s
+            for s in out.slots
+            if any(
+                (st := frame.statements.get(x)) is not None and st.type == "hypothesis"
+                for x in s.statements
+            )
+        ),
+        None,
+    )
+    if response is None:
+        return
+    # out of the setting's paragraph, which a reader who knows the problem is not even given
+    for slot in out.slots:
+        slot.statements = [x for x in slot.statements if x != REASONS_BACKGROUND]
+    out.slots = [s for s in out.slots if s.statements]
+    at = next(
+        n
+        for n, x in enumerate(response.statements)
+        if (st := frame.statements.get(x)) is not None and st.type == "hypothesis"
+    )
+    response.statements.insert(at, REASONS_BACKGROUND)
 
 
 #: The slot of the exploratory analyses that estimate a planned comparison again.

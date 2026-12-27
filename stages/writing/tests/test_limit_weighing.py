@@ -95,7 +95,29 @@ def test_with_no_limit_weighed_as_changing_none_no_second_reader_is_asked():
     seen: list = []
     first = {"weights": [_weight(e["statement_id"], "yes", bears_on=["C1"]) for e in ENTRIES[1:]]}
     rows, aside = weigh_limits(_ask(first, seen=seen), CTX, ENTRIES, {}, [], [])
-    assert aside == [] and seen == ["limit-weigh"]
+    assert aside == [] and seen == ["limit-weigh-1"]
+
+
+def test_many_limits_are_weighed_in_parts_each_read_by_a_second_reader():
+    entries = [_entry("C1", "conclusion"), *(_entry(f"LIM-condition-{n}") for n in range(1, 9))]
+    seen: list = []
+
+    def ask(ctx, name, *, role, system, task, schema, check):
+        seen.append(name)
+        # every part sees all the limitations and is asked for its own
+        assert len(task["limitations"]) == 8
+        if schema is LimitWeighing:
+            out = schema(weights=[_weight(s, "no") for s in task["weigh"]])
+        else:
+            out = schema(
+                verdicts=[{"statement": w["statement"], "agree": True} for w in task["weighed"]]
+            )
+        assert check(out, True) == []
+        return out, []
+
+    rows, aside = weigh_limits(ask, CTX, entries, {}, [], [])
+    assert [r["statement"] for r in rows] == aside == [f"LIM-condition-{n}" for n in range(1, 9)]
+    assert seen == ["limit-weigh-1", "limit-weigh-check-1", "limit-weigh-2", "limit-weigh-check-2"]
 
 
 def test_a_limit_a_claims_argument_rests_on_is_kept_by_code():
@@ -182,21 +204,44 @@ def test_the_supplement_lists_the_limits_set_aside_after_its_fixed_tables():
     assert ASIDE_TABLE not in supplementary(evidence, None)
 
 
+def test_the_supplement_prints_the_values_a_weighing_names():
+    """Three rows of the first paper on three studies printed "{{E5b-7}}" where its value belongs:
+    only the limit's own words were rendered, not why it changes no claim."""
+    from logos_writing.document import whole
+
+    evidence = build_evidence(ExperimentResultPackage.model_validate(json.loads(erp_bytes())))
+    key = next(k for k, e in evidence.ledger.items() if e.kind == "estimate")
+    told = f"the difference was {{{{{key}}}}}"
+    weight = {"why": told, "direction": told, "remedy": told}
+    aside = [{"statement_id": "LIM-condition-1", "text": "One site.", "weight": weight}]
+    text = supplementary(evidence, None, aside)
+    row = next(x for x in text.split("\n") if x.startswith("| One site. |"))
+    assert "{{" not in text and row.count("the difference was ") == 3
+
+    # A mark no value answers is found by the last check of the document, there and in a table.
+    left = "a mark left unrendered in a table or the supplementary material"
+    frame = SimpleNamespace(statements={})
+    weight["why"] = "the difference was {{Z9-9}}"
+    unknown = supplementary(evidence, None, aside)
+    assert whole(frame, "# T\n\nText.\n", unknown, "")[left] == ["{{Z9-9}}"]
+    assert whole(frame, "# T\n\n| a |\n|---|\n| {{A1}} |\n", text, "")[left] == ["{{A1}}"]
+
+
 def test_the_lock_takes_the_split_as_the_researcher_decides(monkeypatch):
     import logos_writing.limit_weighing as lw
-    from logos_writing.steps.evaluate import place_limits
+    from logos_writing.steps.evaluate import place_limits, weigh
 
     rows = [{"statement": "LIM-condition-1"}, {"statement": "LIM-threat-confounding"}]
-    monkeypatch.setattr(lw, "weigh_limits", lambda *a: (rows, ["LIM-condition-1"]))
+    monkeypatch.setattr(lw, "weigh_limits", lambda *a, **k: (rows, ["LIM-condition-1"]))
     frame = SimpleNamespace(
         evidence=build_evidence(ExperimentResultPackage.model_validate(json.loads(erp_bytes())))
     )
     light = Ctx(InteractionMode.light)
-    _, aside, decided = place_limits(light, ENTRIES, {}, frame)
+    _, aside, decided = place_limits(light, *weigh(light, ENTRIES, {}, frame))
     assert aside == ["LIM-condition-1"] and decided["by"] == "agent"
     assert decided["answer"] == "weighed" and ASIDE_TABLE in decided["options"][0]["label"]
     guided = Ctx(InteractionMode.light, stage_reviews=True, answer="all")
-    _, aside, decided = place_limits(guided, ENTRIES, {}, frame)
+    _, aside, decided = place_limits(guided, *weigh(guided, ENTRIES, {}, frame))
     assert aside == [] and decided["by"] == "researcher"
 
 

@@ -23,8 +23,10 @@ from logos_writing.paper import (
     Frame,
     Paper,
     WrittenSection,
+    abstract_side_problems,
     abstract_verdict_problems,
     citing_problems,
+    code_scales,
     exhibit_claim_problems,
     exploratory_keys,
     exploratory_label_problems,
@@ -35,6 +37,7 @@ from logos_writing.paper import (
     paper_said_once_problems,
     said_on_condition,
     unmet_obligations,
+    unmet_words,
 )
 from logos_writing.render import cited_keys
 from logos_writing.sources import Source
@@ -124,6 +127,8 @@ def look_alikes(cited: list[Source], quarantined: list[Source]) -> list[str]:
 
 
 def length_problems(paper: Paper, frame: Frame) -> list[str]:
+    """The paper's length against the profile, with the counts: the gate on the paper put
+    together says it once."""
     low, high = frame.profile.total_words
     body = sum(words(p.text) for s in paper.sections for p in s.paragraphs)
     short, long_ = frame.profile.abstract_words
@@ -133,6 +138,23 @@ def length_problems(paper: Paper, frame: Frame) -> list[str]:
         out.append(f"the body has {body} words; the profile expects {low}-{high}")
     if not short <= abstract <= long_:
         out.append(f"the abstract has {abstract} words; the profile expects {short}-{long_}")
+    return out
+
+
+def length_sides(paper: Paper, frame: Frame) -> list[str]:
+    """``length_problems`` by the side of the range alone, without the counts: what a section or
+    a change is held to while the paper is being written. A paper without its later sections is
+    short of the whole paper's range, so a count told every section that it broke the paper's
+    length whatever it wrote (C01: every section of the run held "the body has 1656 words" as its
+    hard fault); by side, only what moves the paper out of the range is a fault of its own."""
+    low, high = frame.profile.total_words
+    body = sum(words(p.text) for s in paper.sections for p in s.paragraphs)
+    out = []
+    if body < low * 0.8:
+        out.append(f"the body is under the profile's {low}-{high} words")
+    elif body > high * 1.2:
+        out.append(f"the body is over the profile's {low}-{high} words")
+    out += abstract_side_problems(paper.abstract, frame)
     return out
 
 
@@ -148,10 +170,9 @@ def exhibit_problems(paper: Paper, exhibits: Iterable[str]) -> list[str]:
 
 def obligation_problems(paper: Paper, frame: Frame) -> list[str]:
     """The obligations of the evidence the paper does not meet, and the abstract's verdicts."""
-    return [
-        f"{o.section}: obligation {o.obligation_id} is not met ({o.what})"
-        for o in unmet_obligations(paper, frame)
-    ] + abstract_verdict_problems(paper.abstract, frame)
+    return [unmet_words(o) for o in unmet_obligations(paper, frame)] + abstract_verdict_problems(
+        paper.abstract, frame
+    )
 
 
 def move_problems(paper: Paper, skeletons: Iterable[Skeleton]) -> list[str]:
@@ -206,7 +227,7 @@ def content_problems(
         style += styled
         strength += said_on_condition(strong, para, n)
         citing += cites
-    values += scale_problems(paper.texts())
+    values += scale_problems(paper.texts(), code_scales(paper, frame))
     strength += placement_problems(paper, frame)
     exploratory = exploratory_keys(frame.evidence)
     for sec in paper.sections:
@@ -237,17 +258,47 @@ def content_problems(
         "length": length_problems(paper, frame),
         "obligations": obligation_problems(paper, frame),
         "exhibits": exhibit_problems(paper, exhibits)
-        + exhibit_claim_problems(paper)
+        + exhibit_claim_problems(paper, frame)
         + aside_problems(
             "limitations",
             [t for where, t in paper.texts() if where.startswith("limitations")],
             frame.aside,
-        ),
+        )
+        + prior_table_problems(paper, frame),
         "said_once": paper_said_once_problems(paper, frame),
         "core_sentences": core_problems(paper.sections, core),
         "style_rules": style,
         "citations": citing + synthesis_problems(paper, frame),
     }
+
+
+def prior_pointer(frame: Frame) -> str:
+    """What the Discussion says of the table that sets the prior studies beside this one, in
+    code's words where its writer names the table nowhere: it holds more studies than the
+    paragraph may cite, so none of them is "these"."""
+    return f"{frame.prior_tables[0]['name']} sets prior studies beside this one."
+
+
+def prior_table_problems(paper: Paper, frame: Frame) -> list[str]:
+    """A Discussion written free that sets this study beside prior studies points the reader to
+    the supplementary table that does so, unless another section has: nothing else names it.
+    Told to its writer once as a suggestion, the pointer went with the next answer and nothing
+    asked for it again (COIL run fef1934e)."""
+    disc = paper.section("discussion")
+    compares = any(
+        s.type == "comparison" and s.status != "blocked" for s in frame.statements.values()
+    )
+    if not (compares and frame.prior_tables and disc and disc.paragraphs):
+        return []
+    if "discussion" not in free_sections(paper):
+        return []
+    if any(t["name"] in text for t in frame.prior_tables for _, text in paper.texts()):
+        return []
+    first = frame.prior_tables[0]
+    return [
+        f"discussion: point the reader to {first['name']} ({first['holds'].lower()}) where the "
+        f"section sets this study beside prior studies, as “({first['name']})”"
+    ]
 
 
 def synthesis_problems(paper: Paper, frame: Frame) -> list[str]:

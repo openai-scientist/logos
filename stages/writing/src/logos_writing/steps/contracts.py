@@ -42,8 +42,8 @@ from logos_writing.paper import (
     source_spans,
     uncrowded,
 )
-from logos_writing.parallel import in_order
-from logos_writing.prompts import CONTRACTS, OUTLINE_READ, PLAN_WORDS, SYNTHESIS
+from logos_writing.parallel import Ahead, in_order
+from logos_writing.prompts import CONTRACTS, OUTLINE_READ, PLAN_WORDS
 from logos_writing.steps import bank_writing
 from logos_writing.steps.common import (
     ARGUMENT_PLAN,
@@ -61,7 +61,6 @@ from logos_writing.steps.common import (
     erp_snapshot,
     frame_of,
     glossary,
-    ledger_lines,
     out_of_time,
     reading_lines,
     research_decision,
@@ -70,22 +69,19 @@ from logos_writing.steps.common import (
     sources_brief,
     stage_event,
     statements_brief,
+    writing_ledger,
 )
 from logos_writing.steps.outline import exhibits
+from logos_writing.steps.synthesis import synthesis_of
 from logos_writing.story import StoryPlan, story_brief
 from logos_writing.synthesis import (
     SYNTHESIS_PLAN,
-    SynthesisPlan,
-    annotate,
-    attributes_of_study,
-    locked_comparisons,
     mixed_stance_plan_problems,
-    plan_problems,
 )
 from logos_writing.synthesis import (
     brief as synthesis_brief,
 )
-from logos_writing.tokens import render_value
+from logos_writing.technique_reading import TECHNIQUE_TABLE, begin_reading, read_techniques
 from logos_writing.tree import (
     BUILDS_TO_POINT,
     GROUP_SLOTS,
@@ -112,6 +108,25 @@ def risk(paragraph, frame) -> int:
 
 
 RESTATED = ("finding", "conclusion", "implication")
+
+
+def mend_pointers(c: SectionContracts, shown: dict[str, set[str]]) -> None:
+    """The table or figure a planned sentence points at set right where the record settles it: one
+    that shows none of the values planned beside it gives way to the one that shows them all, or
+    goes. Code knows which exhibit shows a value; sent back for it, the planner wrote the whole
+    plan of the Results again (COIL run c8ae194c, thirty seconds)."""
+
+    def exhibit(k: str) -> bool:
+        return k.startswith(("fig:", "tab:"))
+
+    for s in (s for p in c.paragraphs for s in p.sentences):
+        values = {k for k in s.keys if not exhibit(k)}
+        wrong = {
+            k for k in s.keys if exhibit(k) and values and shown.get(k) and not values & shown[k]
+        }
+        if wrong:
+            holds = sorted(k for k, held in shown.items() if exhibit(k) and values <= held)
+            s.keys = list(dict.fromkeys([*(k for k in s.keys if k not in wrong), *holds[:1]]))
 
 
 def recalls(
@@ -370,7 +385,13 @@ def _as_planned(paragraphs: list[dict]) -> list[dict]:
 class Planner:
     """Plans the paragraphs of each section the model writes, from the outline and the story."""
 
-    def __init__(self, ctx: RunContext, frame, feedback: Feedback | None = None):
+    def __init__(
+        self,
+        ctx: RunContext,
+        frame,
+        feedback: Feedback | None = None,
+        ahead: Ahead | None = None,
+    ):
         self.ctx, self.frame, self.feedback = ctx, frame, feedback
         self.outline = ctx.read_json("outline", BLUEPRINT)
         self.sections = ctx.read_json("outline", SECTION_CONTRACTS)["sections"]
@@ -388,6 +409,8 @@ class Planner:
         self._alternatives: list[dict[str, Any]] | None = None
         self.done: list[str] = []  # the sections planned so far, in the order planned
         self.outline_read: list[dict] = []  # what the reader of the whole plan found
+        #: Where a section's techniques are read as soon as it is planned (``read_ahead``).
+        self.ahead = ahead
 
     def section(
         self,
@@ -451,8 +474,8 @@ class Planner:
                 obligation_brief(frame.obligations[o], frame) for o in sec["obligations"]
             ],
             "exhibits": [e for e in exhibits(frame) if e["key"] in plan.exhibits],
-            "ledger": ledger_lines(frame.evidence, prints),
-            "sources": sources_brief(frame.sources, frame.atoms),
+            "ledger": writing_ledger(frame, prints),
+            "sources": sources_brief(frame.sources, frame.atoms, by_span=True),
             # The prior studies the paper read: a gap is open among these, and cites them all.
             **({"reviewed": reviewed_keys(frame)} if frame.cards else {}),
             "cites_per_sentence": frame.profile.cites_per_bracket,
@@ -523,6 +546,7 @@ class Planner:
         }
 
         def check(c, final, plan=plan, sec=sec, restated=restated, sk=skeleton_of):
+            mend_pointers(c, frame.shown)
             return (
                 self.problems(c, plan, sec, restated, sk)
                 + (dropped_by_mend(revise[0], c.paragraphs, revise[1]) if revise else [])
@@ -994,6 +1018,26 @@ class Planner:
             if s.short is not None
         }
 
+    def techniques_of(self, planned: list[dict]) -> tuple[list[dict], list[dict], dict, Any, Any]:
+        """What the reader of the bank's techniques is given of these paragraphs."""
+        return (
+            bank_writing.technique_items(self.ctx, planned, self.step_choices),
+            [
+                {k: p.get(k) for k in ("paragraph_id", "section_id", "job", "moves")}
+                for p in planned
+            ],
+            brief(self.frame.evidence, case_of(self.ctx)),
+            self.frame.evidence.ledger,
+            reading_lines(self.frame.evidence),
+        )
+
+    def read_ahead(self, section_id: str, planned: list[dict]) -> None:
+        """The bank's techniques of a section read while the others are still planned and the
+        whole plan is read: the reading is taken up when the plan is settled, and made again
+        only where the section's plan changed."""
+        if self.ahead is not None:
+            begin_reading(self.ahead, ask, self.ctx, section_id, *self.techniques_of(planned))
+
     def editor(self, section_id: str) -> list[str]:
         return editor_comments(self.feedback, self.ctx, section_id) if self.feedback else []
 
@@ -1029,12 +1073,18 @@ class Planner:
                     return self.recheck(sid, stands)
 
                 return again
-            return lambda: self.section(
-                sec,
-                call=f"contracts-{sid}{suffix}",
-                note=note,
-                revise=(was, [note]) if was else None,
-            )
+
+            def anew() -> tuple[list[dict], list[str]]:
+                planned, left = self.section(
+                    sec,
+                    call=f"contracts-{sid}{suffix}",
+                    note=note,
+                    revise=(was, [note]) if was else None,
+                )
+                self.read_ahead(sid, planned)
+                return planned, left
+
+            return anew
 
         # Each section is planned from the outline, the story and the record, never from the
         # plan of another, so the sections are planned at once.
@@ -1128,9 +1178,13 @@ class Planner:
                     facts=explain_facts,
                 ),
             ],
-            "weigh",
-            "a finding another mechanism could produce is explained only when that mechanism is "
-            "weighed against it",
+            # The Limitations state each of these threats in the paragraph of its threat, and a
+            # limit is said once (``structure``): weighed in the Discussion too, it is said twice,
+            # and C01 v2 and v4 each lost an hour sending the Discussion back for it. The
+            # researcher may still choose to weigh them.
+            "limits_only",
+            "each threat is stated once, in the paragraph of its threat in the Limitations; "
+            "weighed in the Discussion as well, it would be said twice",
         )
         self.decisions.append(decided)
         if decided["answer"] == "weigh":
@@ -1700,86 +1754,6 @@ def sentences_card(tree: ManuscriptTree, define: list[str]) -> Scorecard:
     return Scorecard(checkpoint="P5", rows=rows)
 
 
-def indirect_studies(pkg, keys: dict[str, str]) -> list[dict[str, str]]:
-    """The cards of the plan that the record calls indirect studies: each with how far it may be
-    compared, or "level not recorded" when no stage recorded it, which is never comparable."""
-    foundation = pkg.scientific_foundation
-    return [
-        {"card_id": s.card_id, "comparable_as": s.comparable_as or "level not recorded"}
-        for cell in (foundation.pair_evidence if foundation else [])
-        for s in cell.related_studies
-        if s.card_id in keys
-    ]
-
-
-def plan_synthesis(ctx: RunContext, frame) -> tuple[SynthesisPlan | None, list[str]]:
-    """With literature cards, one structured call plans how the Discussion compares the
-    findings with the cards' studies; code checks each comparison, and one it rejects is left
-    out, so the writer is held only to comparisons that hold. None without cards, without a
-    quoted atom, or when the setting turns the plan off."""
-    keys = frame.card_keys
-    atoms = [a for a in frame.atoms if a.quoted and a.card_id in keys]
-    if not (frame.cards and atoms and ctx.settings.synthesis_plan):
-        return None, []
-    spec = frame.evidence.pkg.protocol.specification
-    planned = [h for h in spec.hypotheses if h.status == "planned"]
-    ids = {h.hypothesis_id for h in planned}
-    # Only the comparisons the argument locked set a prior result beside this study's.
-    locked = locked_comparisons(frame.statements, keys)
-
-    def classed(plan: SynthesisPlan) -> SynthesisPlan:
-        # Code, not the model, records whether two results share a measure and a data set.
-        return annotate(plan, frame.atoms, frame.evidence.pkg, frame.bank_metrics)
-
-    task = {
-        "kind": "synthesis",
-        "atoms": [a.as_json() for a in atoms],
-        "this_study": attributes_of_study(frame.evidence.pkg),
-        "locked_comparisons": [
-            {
-                "statement_id": sid,
-                "card_id": card,
-                "hypothesis_id": h,
-                "text": frame.statements[sid].approved_text or frame.statements[sid].text,
-            }
-            for (card, h), sid in locked.items()
-        ],
-        "indirect_studies": indirect_studies(frame.evidence.pkg, keys),
-        "hypotheses": [
-            {
-                "hypothesis_id": h.hypothesis_id,
-                "statement": h.statement,
-                **(
-                    {"verdict": render_value(frame.ledger[v], None)}
-                    if (v := f"{h.hypothesis_id}.verdict") in frame.ledger
-                    else {}
-                ),
-                "findings": [
-                    s.approved_text or s.text
-                    for s in frame.statements.values()
-                    if s.type == "finding" and s.hypothesis_id == h.hypothesis_id
-                ],
-            }
-            for h in planned
-        ],
-    }
-    result, left = ask(
-        ctx,
-        "synthesis",
-        role="stage",
-        system=SYNTHESIS,
-        task=task,
-        schema=SynthesisPlan,
-        check=lambda plan, final: plan_problems(classed(plan), atoms, keys, ids, locked),
-    )
-    kept: list = []
-    for c in classed(result).comparisons:
-        c = c.model_copy(update={"statement_id": locked.get((c.card_id, c.hypothesis_id), "")})
-        if not plan_problems(SynthesisPlan(comparisons=[*kept, c]), atoms, keys, ids, locked):
-            kept.append(c)
-    return SynthesisPlan(comparisons=kept), [f"synthesis: {p}" for p in left]
-
-
 def limit_weights(ctx: RunContext) -> list[dict[str, Any]]:
     """How each limitation the Limitations discuss was weighed at the lock: the claims it could
     change, which way, how much, and what would resolve it."""
@@ -1885,11 +1859,16 @@ def _decision_order(d: dict[str, Any]) -> int:
 
 
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
+    with Ahead(ctx) as ahead:
+        return plan_paragraphs(ctx, feedback, ahead)
+
+
+def plan_paragraphs(ctx: RunContext, feedback: Feedback, ahead: Ahead) -> StepResult:
     frame = frame_of(ctx)
-    synthesis, synthesis_gaps = plan_synthesis(ctx, frame)
+    synthesis, synthesis_gaps = synthesis_of(ctx, frame)
     synthesis, stance = stance_decision(ctx, synthesis)
     frame.synthesis = synthesis
-    planner = Planner(ctx, frame, feedback)
+    planner = Planner(ctx, frame, feedback, ahead)
     if stance is not None:
         planner.decisions.append(stance)
     define = list(glossary(frame.evidence.pkg)["define"])
@@ -2115,17 +2094,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         )
     # The bank's techniques of the steps the plan took, read against the plan and the record:
     # a section's writer is given only those that apply, each with its ground.
-    from logos_writing.technique_reading import TECHNIQUE_TABLE, read_techniques
-
-    techniques = read_techniques(
-        ask,
-        ctx,
-        bank_writing.technique_items(ctx, out, planner.step_choices),
-        [{k: p.get(k) for k in ("paragraph_id", "section_id", "job", "moves")} for p in out],
-        brief(frame.evidence, case_of(ctx)),
-        frame.evidence.ledger,
-        reading_lines(frame.evidence),
-    )
+    techniques = read_techniques(ask, ctx, *planner.techniques_of(out), ahead=ahead)
     return StepResult(
         outputs={
             MANUSCRIPT_TREE: tree.model_dump(mode="json"),

@@ -780,7 +780,10 @@ def convergence_of(
             and not (has_related)
         ):
             settled[f["id"]] = (
-                "the plan has no Related work (logos writes one from literature cards, where "
+                "the paper joins several studies, so its Introduction holds the review of prior "
+                "work, with what this move says of it (the setting review_in_introduction)"
+                if profile.review_in_introduction
+                else "the plan has no Related work (logos writes one from literature cards, where "
                 "the frame has it); the venue's Related work is reported, not required (Q-B16)"
             )
         if kind == "limitations-discussed" and any(

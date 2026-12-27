@@ -232,3 +232,18 @@ def test_a_gap_left_to_the_authors_is_recorded_and_never_sent_back_to_the_planne
     )
     assert sent_back == [[]] and left == [gap]
     assert [p.job for p in result.paragraphs] == ["bounds a claim"] * len(built)
+
+
+def test_one_note_on_several_rechecks_is_recalled_once_in_the_discussion():
+    frame = _limits_frame()
+    frame.statements["F1"] = _st("F1", "finding", hypothesis_id="H1", analysis_ids=["A1"])
+    frame.statements["F2"] = _st("F2", "finding", hypothesis_id="H2", analysis_ids=["A2"])
+    frame.statements["R-planned"] = _st("R-planned", "note", analysis_ids=["A1", "A2"])
+    made = _discussion(frame, ["F1", "F2"], ["R-planned"])
+    said = [
+        x["statements"]
+        for sid in ("F1", "F2")
+        for x in made.argued(Slot(f"reason {sid}", ["answer"], [sid], together=True))
+    ]
+    assert said.count(["R-planned"]) == 1
+    assert said.index(["R-planned"]) < said.index(["F2"])

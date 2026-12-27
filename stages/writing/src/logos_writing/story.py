@@ -33,7 +33,12 @@ from pydantic import BaseModel, Field
 from logos_writing import craft, style
 from logos_writing.argument import DOUBTS, WARRANTED, Exchange, Graph, Statement, ToulminCard
 from logos_writing.evidence import VERDICT_WORDS, Judgement
-from logos_writing.journal import JournalProfile, settled_deviations, use_bounds
+from logos_writing.journal import (
+    REASONS_BACKGROUND,
+    JournalProfile,
+    settled_deviations,
+    use_bounds,
+)
 from logos_writing.paper import Frame, adds_nothing, gap_qualifier
 
 # ---------- the plan ----------
@@ -101,6 +106,8 @@ class Ack(BaseModel):
     #: What the answer rests on, as the debate named it (limitations, checks, values), whatever
     #: the paper grants: the Limitations put the objection with the threat it rests on.
     rests_on: list[str] = Field(default_factory=list)
+    #: The researcher gave the answer in their own words at the claims lock.
+    reworded: bool = False
 
 
 class WarrantUse(BaseModel):
@@ -504,9 +511,11 @@ def deferred_gap(gap: str, asked: str, deferred: dict[str, str]) -> dict[str, li
     said = _concept(gap)
     found = {}
     for hypothesis_id, text in deferred.items():
-        own = sorted(said & (_concept(text) - stop))
+        own = said & (_concept(text) - stop)
         if len(own) >= DEFERRED_WORDS:
-            found[hypothesis_id] = own
+            # as the gap writes them: its writer looks for the words, not their stems
+            words = dict.fromkeys(re.findall(r"[a-z0-9-]+%?", gap.lower()))
+            found[hypothesis_id] = sorted(w for w in words if (craft.style_stems(w) | {w}) & own)
     return found
 
 
@@ -897,6 +906,8 @@ def acknowledgments(
     def rank(x: Exchange) -> tuple:
         kind = KIND_OF.get(x.cq_id, "evidence")
         return (
+            # an answer the researcher gave at the lock is one they want the reader to meet
+            not x.reworded,
             x.claim_id != message,
             x.claim_id not in core,
             kind not in PREDICTABLE and x.exchange_id not in standard,
@@ -981,7 +992,7 @@ def acknowledgments(
             for k in x.reply_grounds
             if k in known and not k.endswith(".verdict")
         } - {OF_VALUE.sub("", k) for k in own}
-        if not must and grounds and grounds <= checked:
+        if not must and not x.reworded and grounds and grounds <= checked:
             # Still one of the objections the paper answers, in the Limitations: it keeps its
             # place among the Discussion's, so the others are those the paper would answer anyway.
             if in_discussion < DISCUSSION_ACKS and x.claim_id in core and not carried:
@@ -1007,7 +1018,9 @@ def acknowledgments(
             omitted.append(Omission(item=x.exchange_id, reason="same-threat"))
             continue
         told = bool(set(x.reply_grounds) & stated) and claim.type != "comparison"
-        wanted = in_discussion < DISCUSSION_ACKS and (must or (x.claim_id in core and not carried))
+        wanted = in_discussion < DISCUSSION_ACKS and (
+            must or x.reworded or (x.claim_id in core and not carried)
+        )
         if claim.type == "comparison" and claim.sources and must:
             # Said where the comparison is drawn, as what its differences bound: outside the
             # count of the Discussion's acknowledgments, which are paragraphs of their own.
@@ -1042,6 +1055,7 @@ def acknowledgments(
                 objection=x.challenge or DOUBTS.get(x.cq_id, x.question),
                 answer=answer_of(x, claim),
                 rests_on=list(x.reply_grounds),
+                reworded=x.reworded,
             )
         )
         if claim.type == "comparison" and claim.sources and must:
@@ -1181,7 +1195,12 @@ def build_story(
         settled_deviations(frame.evidence.pkg),
     )
     gaps = [s.statement_id for s in statements.values() if s.type == "gap"]
-    background = [s.statement_id for s in statements.values() if s.type == "background"]
+    # the study's own reasons for its hypotheses are said with them, never the common ground
+    background = [
+        s.statement_id
+        for s in statements.values()
+        if s.type == "background" and s.statement_id != REASONS_BACKGROUND
+    ]
     implications = [s.statement_id for s in statements.values() if s.type == "implication"]
     deferred = [
         s.statement_id
@@ -1332,6 +1351,7 @@ def argued(story: StoryPlan, ledger: Iterable[str]) -> dict[str, Statement]:
             keys=[k for k in a.grounds if k in known],
             links_from=[a.target],
             origin="model",
+            approved_by="researcher" if a.reworded else None,
         )
     for w in story.warrants:
         sid = WARRANT.format(w.claim_id)

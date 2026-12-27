@@ -712,9 +712,14 @@ DOUBLED_END = re.compile(r"([b-df-hj-np-tv-z])\1$")
 
 
 def stem(word: str) -> str:
-    """A crude stem, enough to match "fitted" with "fit" and "selection" with "selected"."""
-    word = STEM_SUFFIX.sub("", word)
-    return DOUBLED_END.sub(r"\1", word)
+    """A crude stem, enough to match "fitted" with "fit" and "selection" with "selected". A word
+    and its plural share it whatever the word ends on: the plural of a word on "e" or "y" lost
+    more than the word did ("scor" of "scores", "score" of "score"), so an abstract that opened on
+    "Brier scores" was told four times that it carried no key term (COIL run 52a0fa62)."""
+    word = DOUBLED_END.sub(r"\1", STEM_SUFFIX.sub("", word))
+    if len(word) > 2 and word.endswith("e"):
+        word = word[:-1]
+    return f"{word[:-1]}i" if len(word) > 3 and word.endswith("y") else word
 
 
 def stems(text: str) -> set[str]:

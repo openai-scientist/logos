@@ -568,3 +568,27 @@ def test_the_reader_of_the_claims_evidence_reads_no_cell_of_table_one_but_its_gr
     assert "observations" not in claims_record(pkg)["results"]
     assert beside_table_one("H1-main-table-one-low-n") and beside_table_one("H1-main")
     assert not beside_table_one("H1-main-table-one-low-Age at enrollment-median")
+
+
+def test_the_reader_of_the_claims_is_given_the_runs_counted_not_listed():
+    """COIL run b3be2513: 165,676 characters, half of them run ids and empty fields."""
+    import json
+
+    from logos_contract.artifacts import ExperimentResultPackage
+
+    from logos_writing.steps.bank_claims import claims_record, natural, rounded
+
+    from .support.data import erp_bytes
+
+    pkg = ExperimentResultPackage.model_validate(json.loads(erp_bytes()))
+    record = claims_record(pkg)
+    of = {j.job_id: j.treatment_id for j in pkg.design.jobs}
+    runs = {r.run_id: of[r.job_id] for r in pkg.execution.runs}
+    for given, held in zip(record["results"]["comparisons"], pkg.results.comparisons, strict=True):
+        assert "run_ids" not in given
+        assert sum(given.get("runs", {}).values()) == len(held.run_ids)
+        assert set(given.get("runs", {})) == {runs[r] for r in held.run_ids}
+    plan = {x["treatment_id"]: x for x in record["design"]["jobs"]}
+    assert sum(x["jobs"] for x in plan.values()) == len(pkg.design.jobs)
+    assert sorted(["r10", "r2", "r1"], key=natural) == ["r1", "r2", "r10"]
+    assert rounded({"a": [0.123456789, 3]}) == {"a": [0.12346, 3]}

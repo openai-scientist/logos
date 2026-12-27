@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field
 
@@ -48,14 +48,24 @@ the threat of "threats" the limitation is a case of (a condition of the data tha
 threat would act here), or "" when it is a case of none; the threat's mechanism then says which
 way it would move the result. "researcher_comments",
 when given, are what the researcher said at the claims lock: weigh by their reasons where the
-record bears them out."""
+record bears them out. "weigh" names the limitations asked of you; the others are given so you
+see what else the study states, and another reader weighs them. A supplementary table prints
+"why", "size" and "remedy" as you write them, for readers told of no statement id: name a claim
+there by what it states (the comparison, the estimate), and use ids only in "statement" and
+"bears_on"."""
 
 SECOND_WEIGH = """\
 You check another reader's weighing of a study's limitations against the same record, as a
 second methodologist who did not write it. For each limitation weighed as changing no claim, say
 whether the record bears that out: "agree" when nothing in the claims or the record shows the
 limitation could reverse, remove or materially weaken one; "disagree" when it could, or when the
-reason given is not in the record. Say why, from the record."""
+reason given is not in the record. Say why, from the record, in one or two sentences. Give a
+verdict on every one of them, none left out."""
+
+
+#: How many limitations one reader weighs: each is weighed against the claims and the record, so
+#: they are read in parts, at once (23 limits in one answer took 64 to 73 seconds a lock).
+LIMITS_A_CALL = 6
 
 
 class LimitWeight(BaseModel):
@@ -80,6 +90,8 @@ class WeighVerdict(BaseModel):
 
 
 class SecondWeighing(BaseModel):
+    ENTRIES: ClassVar = ("verdicts", "statement")
+
     verdicts: list[WeighVerdict]
 
 
@@ -159,12 +171,14 @@ def weigh_limits(
     ledger_lines: list[str],
     threats: list[dict[str, Any]],
     comments: list[Any] = (),
+    together=lambda jobs: [job() for job in jobs],
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """The weighing of each limitation of the locked statements (``entries``, as the lock keeps
     them) and the limits that may go to the supplementary table: those weighed as changing no
     claim, borne out by a second reader, and not kept by code. ``ask``: the stage's structured
-    call; ``comments``: the researcher's comments at the claims lock, which the weighing reads,
-    and a limit they name stays in the Limitations. Empty with fewer than two limitations: there
+    call; ``together``: how the parts are read, at once in a run; ``comments``: the researcher's
+    comments at the claims lock, which the weighing reads, and a limit they name stays in the
+    Limitations. Empty with fewer than two limitations: there
     is nothing to set beside another."""
     limits = [e for e in entries if e["type"] == "limitation" and e.get("label") != "OUT"]
     if len(limits) < 2:
@@ -190,28 +204,32 @@ def weigh_limits(
         "ledger": ledger_lines,
         **({"researcher_comments": list(comments)} if comments else {}),
     }
-    first, _ = ask(
-        ctx,
-        "limit-weigh",
-        role="stage",
-        system=WEIGH,
-        task=task,
-        schema=LimitWeighing,
-        check=lambda o, final: weigh_problems(o, ids, claim_ids, threat_ids),
-    )
-    weights = {w.statement: w for w in first.weights if w.statement in ids}
-    minor = [s for s, w in weights.items() if w.changes == "no"]
+    weights: dict[str, LimitWeight] = {}
     verdicts: dict[str, WeighVerdict] = {}
-    if minor:
+
+    def read(k: int, mine: list[str]) -> tuple[list[LimitWeight], list[WeighVerdict]]:
+        first, _ = ask(
+            ctx,
+            f"limit-weigh-{k}",
+            role="stage",
+            system=WEIGH,
+            task={**task, "weigh": mine},
+            schema=LimitWeighing,
+            check=lambda o, final: weigh_problems(o, mine, claim_ids, threat_ids),
+        )
+        weighed = {w.statement: w for w in first.weights if w.statement in mine}
+        minor = [s for s, w in weighed.items() if w.changes == "no"]
+        if not minor:
+            return list(weighed.values()), []
         second, _ = ask(
             ctx,
-            "limit-weigh-check",
+            f"limit-weigh-check-{k}",
             role=ctx.settings.verify_model_role,
             system=SECOND_WEIGH,
             task={
                 **task,
                 "kind": "limit_weigh_check",
-                "weighed": [weights[s].model_dump(mode="json") for s in minor],
+                "weighed": [weighed[s].model_dump(mode="json") for s in minor],
             },
             schema=SecondWeighing,
             check=lambda o, final: [
@@ -220,7 +238,13 @@ def weigh_limits(
                 if s not in {v.statement for v in o.verdicts}
             ],
         )
-        verdicts = {v.statement: v for v in second.verdicts}
+        return list(weighed.values()), list(second.verdicts)
+
+    parts = [ids[n : n + LIMITS_A_CALL] for n in range(0, len(ids), LIMITS_A_CALL)]
+    jobs = [lambda k=k, mine=mine: read(k, mine) for k, mine in enumerate(parts, 1)]
+    for got, second_read in together(jobs):
+        weights |= {w.statement: w for w in got}
+        verdicts |= {v.statement: v for v in second_read}
     kept = kept_by_code(entries, cards) | named_by_researcher(ids, comments)
     rows, aside = [], []
     for s in ids:
@@ -251,6 +275,13 @@ def weigh_limits(
             }
         )
     return rows, aside
+
+
+#: What the Limitations say of that table, in code's words where their writer names it nowhere.
+ASIDE_POINTER = (
+    f"{ASIDE_TABLE} lists the limitations weighed as changing no claim, each with why it "
+    "changes none."
+)
 
 
 def aside_problems(section_id: str, texts: list[str], aside: list[Any]) -> list[str]:

@@ -7,48 +7,58 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 
+from logos_contract.artifacts.experiment_result import WITHDRAWN
 from logos_engine import AskOption, RunContext, StepResult
 from pydantic import BaseModel, Field
 
+from logos_writing import studies
 from logos_writing.argument import Statement, StatementType, Status
+from logos_writing.citing import Studies
 from logos_writing.craft import NEAR_REPEAT, content_words
 from logos_writing.evidence import (
     COMPARED,
+    EXPLORED,
+    EXPLORED_ADDED,
+    EXPLORED_WHY,
     RECORD_WORDED,
     Evidence,
     ceiling_of_package,
+    said_by_flag,
     treatment_means,
 )
 from logos_writing.feedback import Feedback
 from logos_writing.frame import BOUNDING
+from logos_writing.journal import REASONS_BACKGROUND
 from logos_writing.paper import (
     STILL_OPEN,
+    Frame,
     direction_problems,
     exploratory_keys,
     foreign_verdict_problems,
     own_words,
+    records_told,
     shared_verdict_problems,
     source_spans,
     source_statement_problems,
     typed_verdict_problems,
     untested_use_problems,
 )
+from logos_writing.parallel import Ahead, side_by_side
 from logos_writing.prompts import SOURCE_CHECK, STATEMENTS
 from logos_writing.steps.common import (
     DATA_REPORT,
     DECISIONS,
     LIFECYCLE,
+    RECORD_PROSE,
     ask,
-    bank_frame_of,
     brief,
     case_of,
     ceiling_of,
     frame_of,
     ledger_lines,
     prior_keys,
-    reading_lines,
     running,
     sources_brief,
     stage_event,
@@ -56,6 +66,8 @@ from logos_writing.steps.common import (
 from logos_writing.steps.common import (
     STATEMENTS as REGISTRY,
 )
+from logos_writing.steps.record import record_prose
+from logos_writing.steps.threats import threats_read
 from logos_writing.story import deferred_gap
 from logos_writing.structure import IMPLICATION_LAST, left_open
 from logos_writing.style import CAUSAL, places, plain, setting_nouns, split_sentences
@@ -63,7 +75,6 @@ from logos_writing.synthesis import SETS_BESIDE, comparable_results, untested_me
 from logos_writing.threat_reading import (
     bank_feedback,
     limitation_text,
-    read_threats,
     standard_items,
     statement_id,
     stating,
@@ -71,7 +82,8 @@ from logos_writing.threat_reading import (
 )
 from logos_writing.threat_reading import checklist_items as threat_checklist
 from logos_writing.threat_reading import unchecked as unchecked_threats
-from logos_writing.tokens import TOKEN, UNRESOLVED, token_keys
+from logos_writing.tokens import TOKEN, UNRESOLVED, render, token_keys
+from logos_writing.verbalize import _join as listed
 
 GATE = "lock_claims"
 NEW_PREFIX = {
@@ -82,7 +94,16 @@ NEW_PREFIX = {
     "limitation": "LIM",
     "comparison": "CMP",
 }
-STATUS_OF = {"supported": "supported", "not_shown": "inconclusive", "contradicted": "contradicted"}
+#: A finding's status from its hypothesis's verdict. An equivalence the rule shows is the claim
+#: holding (supported; the verdict's own word, "equivalent", is what the paper says); a trivial
+#: effect is a real one below the minimum that matters, so the claim of a gain is not shown.
+STATUS_OF = {
+    "supported": "supported",
+    "equivalent": "supported",
+    "not_shown": "inconclusive",
+    "trivial": "inconclusive",
+    "contradicted": "contradicted",
+}
 
 
 def exploratory_claim_problems(sid: str, statements: dict, explored: set[str]) -> list[str]:
@@ -293,7 +314,9 @@ def case_background(case) -> Statement | None:
     when (its context), and the decision the answer informs (its intent). It is the opening of
     the paper's story (Schimel, Writing Science, 4.3: the opening names the problem and its
     characters), a fact of the study's own case that cites no source; the writer words it."""
-    said = " ".join(x.strip() for x in (case.context, case.intent.text) if x and x.strip())
+    context, intent = ((x or "").strip() for x in (case.context, case.intent.text))
+    # A case whose context already states its intent says it once.
+    said = context if intent in context else " ".join(x for x in (context, intent) if x)
     if not said:
         return None
     return Statement(
@@ -330,6 +353,39 @@ def case_background_problems(text: str, case_text: str, others: dict[str, str]) 
                 "states; a new background reports what prior studies or the data's own source "
                 "report, and cites it"
             )
+    return out
+
+
+def recorded_reasoning(pkg) -> dict[str, dict[str, str]]:
+    """The reasoning each hypothesis was stated from, as recorded with it before the run."""
+    return {
+        h.hypothesis_id: held
+        for h in pkg.protocol.specification.hypotheses
+        if (held := {k: v for k in ("mechanism", "theory") if (v := (h.model_extra or {}).get(k))})
+    }
+
+
+def reasons_background(pkg) -> Statement | None:
+    """Why the study expected what its hypotheses state, when a tested one records a theory. The
+    first paper on three studies said that a constant would undo the class weights and never why
+    it should, which its reviewer asked for, while the record held the reasoning."""
+    tested = [h for h in pkg.protocol.specification.hypotheses if h.status == "planned"]
+    if not any((h.model_extra or {}).get("theory") for h in tested):
+        return None
+    return Statement(statement_id=REASONS_BACKGROUND, type="background", status="established")
+
+
+def reasons_background_problems(text: str) -> list[str]:
+    """The reasoning is the study's own, recorded before the run: no result of it, no work of
+    others."""
+    where = f"statement {REASONS_BACKGROUND}"
+    out = [
+        f"{where}: {p}" for p in source_statement_problems("background", text, [], [], {}, set())
+    ]
+    if token_keys(text):
+        out.append(
+            f"{where}: it is what was expected before the run, so it prints no value of the study"
+        )
     return out
 
 
@@ -492,12 +548,12 @@ def scope_sentence(pkg, explored: bool, reading: dict | None = None) -> str:
     analyses estimate, and that the part of the question asking that kind, in the question's own
     words, is answered only by exploratory analyses added after the lock, or not at all. No
     value: the Introduction names results, the Results report them."""
-    from logos_writing.question_reading import unanswered
+    from logos_writing.question_reading import open_parts
 
     estimands = list(
         dict.fromkeys(a.estimand for a in pkg.analyses() if a.analysis_class == "confirmatory")
     )
-    asked = "; ".join(f"“{k['words']}”" for k in unanswered(reading)) or "the rest of it"
+    asked = open_parts(reading) or "the rest of it"
     text = "This study answers the question through " + "; ".join(estimands) + ", which the "
     text += f"locked analyses estimate; it does not answer by a confirmatory analysis {asked}"
     if explored:
@@ -506,6 +562,10 @@ def scope_sentence(pkg, explored: bool, reading: dict | None = None) -> str:
             "as such."
         )
     return text + ", which the study leaves unanswered."
+
+
+#: How many estimates of each analysis a note on several of them names.
+NOTED = 2
 
 
 def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
@@ -570,6 +630,9 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
             and c.comparison_id in evidence.ledger
             and c.comparison_id not in keys
         ]
+        # what the models gain over a constant, beside an equivalence whose margin is wider
+        beside = ob.get(f"skill-{h.hypothesis_id}")
+        keys += [k for group in (beside.requires if beside else []) for k in group]
         out.append(
             Statement(
                 statement_id=f"F{findings}",
@@ -579,7 +642,7 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
                 links_from=[h.hypothesis_id],
                 hypothesis_id=h.hypothesis_id,
                 analysis_ids=j.analysis_ids,
-                obligations=[f"report-{h.hypothesis_id}"] if o else [],
+                obligations=[x.obligation_id for x in (o, beside) if x is not None],
             )
         )
     out += ceiling_statements(evidence, left_out)
@@ -590,32 +653,42 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
             Statement(statement_id="N-models", type="note", status="established", keys=means)
         )
     # The robustness checks of each planned analysis: Results reports them after the planned
-    # results, with what the check is for.
-    for a in pkg.analyses():
-        if a.analysis_class == "exploratory" or a.analysis_id in left_out:
-            continue
-        keys = [
+    # results, with what the check is for. Those of the analyses every recheck of which the locked
+    # rule reads as the analysis itself are one point, said once for all of them: a note for each
+    # had three sentences say it alike, each refused for the words of the last, and the reader of
+    # the whole paper ask for two of them to go while the plan held them (COIL run 7).
+    checked = {
+        a.analysis_id: [
             c.comparison_id
             for c in pkg.results.comparisons
             if c.analysis_id == a.analysis_id and c.role == "robustness"
         ]
-        if not keys:
+        for a in pkg.analyses()
+        if a.analysis_class != "exploratory" and a.analysis_id not in left_out
+    }
+    checked = {a: keys for a, keys in checked.items() if keys}
+    kept = [a for a in checked if rechecks_kept(pkg, a)]
+    for a in checked:
+        together = kept if len(kept) > 1 and a in kept else [a]
+        if a != together[0]:
             continue
-        checks = [
-            f"check-{c.check_id}"
-            for c in pkg.results.checks
-            if c.analysis_id == a.analysis_id and f"check-{c.check_id}" in ob
-        ]
         out.append(
             Statement(
-                statement_id=f"R-{a.analysis_id}",
+                statement_id=RECHECKS_TOGETHER if len(together) > 1 else f"R-{a}",
                 type="note",
                 status="established",
-                keys=keys,
-                analysis_ids=[a.analysis_id],
-                obligations=checks,
+                text=rechecks_read(pkg, *together),
+                keys=[k for x in together for k in checked[x]],
+                analysis_ids=together,
+                obligations=[
+                    f"check-{c.check_id}"
+                    for x in together
+                    for c in pkg.results.checks
+                    if c.analysis_id == x and f"check-{c.check_id}" in ob
+                ],
             )
         )
+    told: list[tuple[Any, list[str]]] = []
     for a in pkg.analyses():
         if a.analysis_class != "exploratory" or a.analysis_id in left_out:
             continue
@@ -623,12 +696,41 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
         keys += [
             d.descriptive_id for d in pkg.results.descriptives if d.analysis_id == a.analysis_id
         ]
+        # an analysis with no result (its code stopped, or it was withdrawn): the Methods say
+        # what it was and why it has none; no note in the Results is planned around it (I05
+        # v3: the plan opened a Results paragraph on a withdrawn analysis, twice)
+        if keys:
+            told.append((a, keys))
+    # Of several studies, a note for each question their plans held beside the hypotheses, the
+    # studies side by side, then what they explored that adds to the tests; the supplementary
+    # tables hold it all.
+    if studies.several(pkg):
+        for mine in studies.same_question([a for a, _ in told if a.secondary]):
+            ids = [a.analysis_id for a in mine]
+            out.append(
+                Statement(
+                    statement_id=f"N-{ids[0]}",
+                    type="note",
+                    status="established",
+                    # what bears on the hypotheses of each; the supplementary tables hold it all
+                    keys=[k for a in mine for k in studies.told_of(pkg, a, NOTED)],
+                    analysis_ids=ids,
+                    obligations=[x for i in ids if (x := f"secondary-{i}") in ob],
+                )
+            )
+        out += explored_note(pkg, ob, left_out)
+        out += explored_why_note(pkg, ob, left_out)
+    for a, keys in told if not studies.several(pkg) else ():
         out.append(
             Statement(
                 statement_id=f"N-{a.analysis_id}",
                 type="note",
-                status="exploratory",
-                keys=keys[:12],
+                # one locked with the plan is reported with the planned checks, before what was
+                # explored, and is not marked exploratory
+                status="established" if a.secondary else "exploratory",
+                # one locked with the plan is reported whatever it shows, so all it found may be
+                # said (COIL's P1 holds 19 values, and the twelfth ended before its calibration)
+                keys=keys if a.secondary else keys[:12],
                 analysis_ids=[a.analysis_id],
                 obligations=[f"added-{a.analysis_id}"] if f"added-{a.analysis_id}" in ob else [],
             )
@@ -657,6 +759,10 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
                 )
             )
     for d in pkg.protocol.deviations:
+        # analyses set aside and never reported limit no claim (I16: "other post-reading work
+        # included withdrawn interface probes" in the Limitations)
+        if d.ran == WITHDRAWN:
+            continue
         o = ob.get(f"deviation-{d.deviation_id}")
         out.append(
             Statement(
@@ -667,19 +773,23 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
                 obligations=[o.obligation_id] if o else [],
             )
         )
-    for f in pkg.results.flags:
-        o = ob.get(f"flag-{f.flag_id}")
+    # a condition that repeats a flag is that flag's statement: one limit, stated once
+    twice = said_by_flag(pkg, evidence.obligations)
+    for alike in studies.kin_flags(pkg):
+        ids = [f.flag_id for f in alike]
+        mine = [o for i in ids if (o := ob.get(f"flag-{i}")) is not None]
         out.append(
             Statement(
-                statement_id=f"LIM-{f.flag_id}",
+                statement_id=f"LIM-{ids[0]}",
                 type="limitation",
                 status="bounded",
-                keys=[k for group in (o.requires if o else []) for k in group[:2]],
-                obligations=[o.obligation_id] if o else [],
+                keys=[k for o in mine for group in o.requires for k in group[:2]],
+                obligations=[o.obligation_id for o in mine]
+                + [x for x, flag in twice.items() if flag in ids],
             )
         )
     for o in evidence.obligations:
-        if o.kind in (
+        if o.obligation_id not in twice and o.kind in (
             "condition",
             "missing_item",
             "failure",
@@ -700,6 +810,55 @@ def seed(evidence: Evidence, left_out: list[str]) -> list[Statement]:
     return out
 
 
+def explored_note(pkg, ob: dict, left_out: set[str]) -> list[Statement]:
+    """The one note on what several studies explored: the results its two obligations name."""
+    first = [c for c in studies.repeats_apart(pkg) if c.analysis_id not in left_out]
+    beside = [c for c in studies.beside_tests(pkg) if c.analysis_id not in left_out]
+    added = [(a, held) for a, held in studies.added_on_sealed(pkg) if a.analysis_id not in left_out]
+    if not (first or beside or added):
+        return []
+    return [
+        Statement(
+            statement_id="N-explored",
+            type="note",
+            status="exploratory",
+            keys=[
+                *(c.comparison_id for c in (*first, *beside)),
+                *(held[0].descriptive_id for _, held in added),
+            ],
+            analysis_ids=list(
+                dict.fromkeys(
+                    [
+                        *(c.analysis_id for c in (*first, *beside)),
+                        *(a.analysis_id for a, _ in added),
+                    ]
+                )
+            ),
+            obligations=[x for x in (EXPLORED, EXPLORED_ADDED) if x in ob],
+        )
+    ]
+
+
+def explored_why_note(pkg, ob: dict, left_out: set[str]) -> list[Statement]:
+    """The note on what the analyses added over the development rows found of why a result came
+    out as it did. It names no result of its own: the studies asked many things there, and the
+    one that words the note says which of their estimates it rests on."""
+    if EXPLORED_WHY not in ob:
+        return []
+    added = [(a, r) for a, r in studies.added_on_development(pkg) if a.analysis_id not in left_out]
+    if not added:
+        return []
+    return [
+        Statement(
+            statement_id="N-explored-why",
+            type="note",
+            status="exploratory",
+            analysis_ids=[a.analysis_id for a, _ in added],
+            obligations=[EXPLORED_WHY],
+        )
+    ]
+
+
 def record_key_problems(s: Statement, seeds: dict[str, Statement], evidence: Evidence) -> list[str]:
     """A limitation worded from the record's own words (a condition, a violated check, a claim
     the producer withholds) cites only the keys the record names: a number the record states is
@@ -707,7 +866,12 @@ def record_key_problems(s: Statement, seeds: dict[str, Statement], evidence: Evi
     seed = seeds.get(s.statement_id)
     own = {o.obligation_id: o for o in evidence.obligations}
     mine = [own[o] for o in seed.obligations if o in own] if seed is not None else []
-    if seed is None or not any(o.kind in RECORD_WORDED for o in mine):
+    # a flag names the results it bears on, and is worded with what it measured of them
+    if (
+        seed is None
+        or not any(o.kind in RECORD_WORDED for o in mine)
+        or any(o.kind == "flag" for o in mine)
+    ):
         return []
     named = set(seed.keys) | {k for k, _ in token_keys(seed.text)}
     named |= {k for o in mine for group in o.requires for k in group}
@@ -870,6 +1034,28 @@ META_ANSWER = re.compile(
     r"\banswering\s+affirmatively\b|\bthe\s+question\s+of\s+whether\b",
     re.I,
 )
+
+
+#: What a claim verb introduces, less an opening phrase set off by commas ("that, on these
+#: rows, …"), up to the end of its first clause.
+FIRST_CLAUSE = re.compile(r"\bthat\b(?:\s*,[^,;.]*,)?([^,;.]*)", re.I)
+ONLY_POSSIBLE = re.compile(r"\b(?:can|could|may|might)\s+(?:not\s+)?(?:\w+ly\s+)?\w+", re.I)
+
+
+def only_possible_problems(text: str) -> list[str]:
+    """A conclusion that opens on what can be ("the results suggest that accuracy and ranking can
+    respond differently", "that its cost can be addressed by a correction") answers nothing: it
+    holds of any study. Two COIL runs proposed one, and the researcher worded it again at the
+    lock, which had the whole argument made twice."""
+    clause = FIRST_CLAUSE.search(plain(TOKEN.sub(" ", text)))
+    said = ONLY_POSSIBLE.search(clause[1]) if clause else None
+    if not said:
+        return []
+    return [
+        f"a conclusion says what the findings show, not what can be (“{said[0]}”): answer the "
+        "question part by part, in the direction the findings have (“the handling worsened … and "
+        "left … within its margin”)"
+    ]
 
 
 def open_in_conclusion_problems(text: str) -> list[str]:
@@ -1124,24 +1310,33 @@ class Uncompared(BaseModel):
 
 class RegistryOut(BaseModel):
     statements: list[StatementOut] = Field(min_length=1)
-    #: Statements of the writer's own an earlier answer gave that this one takes back: every
-    #: other statement an earlier answer gave stays as last given.
+    #: Statements an earlier answer gave that this one takes back (a fixed one goes back to its
+    #: draft): every other statement an earlier answer gave stays as last given.
     withdrawn: list[str] = Field(default_factory=list)
     #: The findings with prior results beside them that the writer sets beside none, with why.
     uncompared: list[Uncompared] = Field(default_factory=list)
 
 
-def merged(out: RegistryOut, kept: dict[str, StatementOut], seeds: Iterable[str]) -> RegistryOut:
-    """The answer with the writer's own statements an earlier answer gave and this one leaves
-    out, as last given: a writer that sends only what it changes never loses the rest. A
-    statement it withdraws is gone; the fixed statements are code's to keep (``seeds``)."""
-    fixed = set(seeds)
+def merged(out: RegistryOut, kept: dict[str, StatementOut]) -> RegistryOut:
+    """The answer with the statements an earlier answer gave and this one leaves out, as last
+    given: a writer that sends only what it changes never loses the rest, its wording of a
+    fixed statement included (COIL run 31aa998e: a third answer that sent only what was refused
+    lost H1's accepted words and every link to the findings, and the whole answer was written
+    again, four minutes later). A statement it withdraws is gone."""
     given = {s.statement_id for s in out.statements}
     gone = set(out.withdrawn)
-    held = [
-        s for sid, s in kept.items() if sid not in given and sid not in gone and sid not in fixed
-    ]
+    held = [s for sid, s in kept.items() if sid not in given and sid not in gone]
     return out.model_copy(update={"statements": [*out.statements, *held], "withdrawn": []})
+
+
+def back_to_draft(
+    kept: dict[str, StatementOut], problems: list[str], drafts: Iterable[str]
+) -> list[str]:
+    """The fixed statements whose words as last given broke a rule, among those whose draft can
+    stand (``drafts``): left out of the next answer, each goes back to its draft."""
+    return [
+        sid for sid in drafts if sid in kept and any(f"statement {sid}:" in p for p in problems)
+    ]
 
 
 class SpanCheck(BaseModel):
@@ -1165,6 +1360,39 @@ class SpanChecks(BaseModel):
 OFF_SOURCE = ("unsupported", "contradicted", "already_known")
 
 
+#: How many pairs of a statement and a source sentence one reader reads.
+PAIRS_A_CALL = 6
+
+#: What names a pair of a conclusion and a finding of this study it is drawn from.
+FINDING_PAIR = "FINDING:"
+
+
+def finding_pairs(statements: Iterable[StatementOut], registry: dict, ledger: dict) -> list[dict]:
+    """Each conclusion beside each finding it is drawn from, both as the paper prints them, so
+    the second reader sees one that says other than its findings do: a conclusion "probability
+    accuracy and ranking differ" was drawn from a finding whose verdict was equivalence in
+    ranking, and stood until the researcher read it at the lock (COIL run 31aa998e)."""
+
+    def printed(text: str) -> str:
+        return render(text, ledger, {}, lambda keys: "")
+
+    return [
+        {
+            "statement_id": s.statement_id,
+            "type": s.type,
+            "statement": printed(s.text),
+            "span_id": f"{FINDING_PAIR}{x}",
+            "source_sentence": printed(registry[x].text),
+        }
+        for s in statements
+        if s.type == "conclusion" and s.status != "blocked"
+        for x in dict.fromkeys(s.links_from)
+        if x in registry and registry[x].type == "finding"
+        # a mark the ledger does not hold prints nothing; the statement is refused for it
+        if all(k in ledger for t in (s.text, registry[x].text) for k, _ in token_keys(t))
+    ]
+
+
 def source_checks(
     ctx: RunContext,
     name: str,
@@ -1172,12 +1400,14 @@ def source_checks(
     spans: dict[str, dict],
     research: dict[str, str] | None = None,
     abstracts: dict[str, str] | None = None,
+    drawn: list[dict] | None = None,
 ) -> tuple[list[SpanCheck], list[str]]:
     """Each pair of a gap or background and a source sentence it rests on, as a reader who never
     wrote it judges it, and what that reading left unlabelled. A gap worded from the hypothesis
     stage's gaps (``research``: their words by id) is also read against each of them: it may
     call unknown no more than they do. ``abstracts``: each source's abstract by its key, in
-    which the reader reads the sentence (what its "respectively" or "these models" refer to)."""
+    which the reader reads the sentence (what its "respectively" or "these models" refer to).
+    ``drawn``: each conclusion beside a finding it is drawn from (``finding_pairs``)."""
     research = research or {}
     abstracts = abstracts or {}
     pairs = [
@@ -1212,38 +1442,118 @@ def source_checks(
         for g in dict.fromkeys(s.from_gaps)
         if g in research
     ]
+    pairs += drawn or []
     if not pairs:
         return [], []
     types = {p["statement_id"]: p["type"] for p in pairs}
-    want = {(p["statement_id"], p["span_id"]) for p in pairs}
 
-    def check(out: SpanChecks, final: bool) -> list[str]:
-        got = [(c.statement_id, c.span_id) for c in out.checks]
-        problems = [f"label {sid} against {x}" for sid, x in sorted(want - set(got))]
-        problems += [f"{sid} against {x} is not a pair given" for sid, x in set(got) - want]
-        problems += [
-            f"{c.statement_id} against {c.span_id}: only a gap is already known"
-            for c in out.checks
-            if c.label == "already_known" and types.get(c.statement_id) != "gap"
-        ]
-        return problems
+    def read(k: int, mine: list[dict]):
+        want = {(p["statement_id"], p["span_id"]) for p in mine}
 
-    out, left = ask(
-        ctx,
-        name,
-        role="review",
-        system=SOURCE_CHECK,
-        task={"kind": "source_check", "pairs": pairs},
-        schema=SpanChecks,
-        check=check,
-    )
-    return [c for c in out.checks if (c.statement_id, c.span_id) in want], [
-        f"source check: {p}" for p in left
+        def check(out: SpanChecks, final: bool) -> list[str]:
+            got = [(c.statement_id, c.span_id) for c in out.checks]
+            problems = [f"label {sid} against {x}" for sid, x in sorted(want - set(got))]
+            problems += [f"{sid} against {x} is not a pair given" for sid, x in set(got) - want]
+            problems += [
+                f"{c.statement_id} against {c.span_id}: only a gap is already known"
+                for c in out.checks
+                if c.label == "already_known" and types.get(c.statement_id) != "gap"
+            ]
+            problems += [
+                f"{c.statement_id} against {c.span_id}: a conclusion says what its finding says "
+                "(supported), more besides (partial) or otherwise (contradicted)"
+                for c in out.checks
+                if c.span_id.startswith(FINDING_PAIR) and c.label == "unsupported"
+            ]
+            return problems
+
+        def job() -> tuple[list[SpanCheck], list[str]]:
+            out, left = ask(
+                ctx,
+                f"{name}-{k}",
+                role="review",
+                system=SOURCE_CHECK,
+                task={"kind": "source_check", "pairs": mine},
+                schema=SpanChecks,
+                check=check,
+            )
+            return [c for c in out.checks if (c.statement_id, c.span_id) in want], left
+
+        return job
+
+    # A pair is judged on its own words: the pairs are read in parts, at once.
+    parts = [pairs[n : n + PAIRS_A_CALL] for n in range(0, len(pairs), PAIRS_A_CALL)]
+    answers = side_by_side(ctx, [read(k, x) for k, x in enumerate(parts, 1)])
+    return [c for got, _ in answers for c in got], [
+        f"source check: {p}" for _, left in answers for p in left
     ]
 
 
 def run(ctx: RunContext, feedback: Feedback) -> StepResult:
+    """The statements, with the prose of Data and Methods written beside them: it is said from the
+    record alone, and written after the claims were locked it kept the whole paper waiting (48 s
+    of COIL run 8e6e2995). The outline writes what this leaves undone."""
     frame = frame_of(ctx, frozen=False)
+    with Ahead(ctx) as ahead:
+        ahead.begin(RECORD_PROSE, lambda: record_prose(ctx, frame_of(ctx, frozen=False)))
+        result = label_statements(ctx, feedback, frame)
+        if written := ahead.spare(RECORD_PROSE):
+            result.outputs[RECORD_PROSE] = written[0]
+    return result
+
+
+#: The note of the rechecks of several planned analyses, every one read as its analysis.
+RECHECKS_TOGETHER = "R-planned"
+
+
+def _rechecks(pkg: Any, analysis_id: str) -> tuple[str | None, dict[str, str | None]]:
+    """What the locked rule read of an analysis, and of each of its rechecks (``read_as``)."""
+    mine = [c for c in pkg.results.comparisons if c.analysis_id == analysis_id]
+    read = {c.comparison_id: (c.model_extra or {}).get("read_as") for c in mine}
+    main = next((read[c.comparison_id] for c in mine if c.role == "primary"), None)
+    return main, {c.comparison_id: read[c.comparison_id] for c in mine if c.role == "robustness"}
+
+
+def rechecks_kept(pkg: Any, analysis_id: str) -> bool:
+    """The record says the locked rule read every recheck of the analysis as the analysis."""
+    main, checks = _rechecks(pkg, analysis_id)
+    return bool(main and checks) and all(x == main for x in checks.values())
+
+
+def rechecks_read(pkg: Any, *analysis_ids: str) -> str:
+    """What the locked rule read of an analysis's rechecks beside the analysis itself, as the
+    record holds it (``read_as``); "" when it holds none. Without it "the checked contrasts
+    remained within the margin" was planned, written, refused by the verifier for want of a
+    source and written again (COIL run 8e6e2995). Of several analyses, whose rechecks all kept
+    their reading: that, and what each was read as."""
+    if len(analysis_ids) > 1:
+        by_reading: dict[str, list[str]] = {}
+        for a in analysis_ids:
+            by_reading.setdefault(_rechecks(pkg, a)[0] or "", []).append(a)
+        read = "; ".join(f"{listed(ids)}: {main}" for main, ids in by_reading.items())
+        return (
+            f"The locked rule reads every recheck of {listed(list(analysis_ids))} as it reads the "
+            f"analysis itself ({read})."
+        )
+    (analysis_id,) = analysis_ids
+    main, checks = _rechecks(pkg, analysis_id)
+    if not main or not checks or not all(checks.values()):
+        return ""
+    apart = "; ".join(f"{k} ({x})" for k, x in checks.items() if x != main)
+    if not apart:
+        return (
+            f"The locked rule reads every recheck of {analysis_id} as it reads {analysis_id}: "
+            f"{main}."
+        )
+    return (
+        f"The locked rule reads {analysis_id} and its rechecks alike ({main}), except {apart}."
+        if any(x == main for x in checks.values())
+        else f"The locked rule reads no recheck of {analysis_id} as it reads {analysis_id} "
+        f"({main}): {apart}."
+    )
+
+
+def label_statements(ctx: RunContext, feedback: Feedback, frame: Frame) -> StepResult:
     evidence = frame.evidence
     left_out = ctx.read_json("data_report", DECISIONS).get("left_out_analyses", [])
     seeds = {s.statement_id: s for s in seed(evidence, left_out)}
@@ -1268,28 +1578,20 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     setting = case_background(case)
     if setting is not None:
         seeds[setting.statement_id] = setting
+    if (reasons_given := reasons_background(evidence.pkg)) is not None:
+        seeds[reasons_given.statement_id] = reasons_given
     # The threats the bank ties to the design and the paper's steps, read against the record: one
     # that applies, or may, and that no analysis checks is a limitation the paper states.
-    from logos_writing.bank.threats import design_entries, frame_threats, record_design
-    from logos_writing.threat_signals import study_facts
-
-    bank = bank_frame_of(ctx)
-    threat_table = read_threats(
-        ask,
-        ctx,
-        frame_threats(bank, record_design(evidence.pkg), study_facts(evidence.pkg)),
-        brief(evidence, case),
-        evidence,
-        design_entries(bank, record_design(evidence.pkg)),
-        reading_lines(evidence),
-        feedback.load(ctx, GATE) or [],
-        standards := [],
-    )
-    stated = {sid for sid, s in seeds.items() if s.type == "limitation"}
+    read = threats_read(ctx, evidence, feedback.load(ctx, GATE) or [])
+    threat_table, standards = read["threats"], read["standards"]
+    limits = {sid: s for sid, s in seeds.items() if s.type == "limitation"}
+    stated = set(limits)
+    # the statement that carries each obligation: a condition may be a flag's
+    carrying = {o: sid for sid, s in limits.items() for o in s.obligations}
     for t in unchecked_threats(threat_table):
         # A threat whose ground is a limit the record states itself (a condition, a violated
         # check, the exclusion rule) is that limitation: the paper states it once, there.
-        if told := stating(t.get("refs") or [], stated):
+        if told := stating(t.get("refs") or [], stated, carrying):
             t["stated_by"] = told
             # What the record computed that tests the threat in part is that limitation's to
             # show: its statement may print those results.
@@ -1351,20 +1653,36 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
 
     def seed_problems(s: Statement) -> list[str]:
         where = f"statement {s.statement_id}"
-        return frame.text_problems(where, s.text, sources=_compared(s)) + [
+        return frame.text_problems(where, s.text, sources=_compared(s), about=records_told(s)) + [
             f"{where}: {p}" for p in typed_verdict_problems(s.text, frame.ledger)
         ]
 
-    explored = exploratory_keys(evidence)
+    explored = exploratory_keys(evidence, secondary=True)
+
+    def recorded_words(sid: str) -> list[str]:
+        """The record's own words of a limitation it states itself: their figures are the
+        record's, so the statement may give them as those words do."""
+        return frame.recorded_words(seeds[sid]) if sid in seeds else []
 
     def check(out: RegistryOut, final: bool) -> list[str]:
-        out = remember(out)
+        for s in out.statements:
+            # the year of a study it names, and which clause each study it cites stands behind
+            own = [x for x in frame.sources if x.key in s.sources]
+            s.text = Studies.of(own or frame.sources).mend(s.text)
+        problems = found_in(remember(out))
+        for sid in back_to_draft(kept, problems, [x for x in seeds if x not in to_word]):
+            del kept[sid]
+        return problems
+
+    def found_in(out: RegistryOut) -> list[str]:
         problems: list[str] = []
-        given = {s.statement_id: s for s in out.statements}
+        sent = {s.statement_id: s for s in out.statements}
+        # A fixed statement left out of the answer stands as code has it: a link to it holds.
+        given = {**seeds, **sent}
         # A fixed statement the answer leaves out stays as code has it, when its draft can stand
         # as it is; one whose draft cannot is worded by the writer.
         for sid in seeds:
-            if sid in given or sid in worded:
+            if sid in sent or sid in worded:
                 continue
             draft = seed_problems(seeds[sid])
             if draft:
@@ -1373,14 +1691,20 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                     f"({draft[0]}): word it"
                 )
         for sid, s in seeds.items():
-            got = given.get(sid)
+            got = sent.get(sid)
             if got is None:
                 continue
             elif (got.type, got.status) != (s.type, s.status):
                 problems.append(f"{sid} keeps its type {s.type} and status {s.status}")
         for s in out.statements:
             where = f"statement {s.statement_id}"
-            problems += frame.text_problems(where, s.text, sources=_compared(s))
+            problems += frame.text_problems(
+                where,
+                s.text,
+                sources=_compared(s),
+                recorded=recorded_words(s.statement_id),
+                about=records_told(seeds.get(s.statement_id, s)),
+            )
             problems += [f"{where}: {p}" for p in typed_verdict_problems(s.text, frame.ledger)]
             problems += [f"{where}: {p}" for p in shared_verdict_problems(s.text, frame.ledger)]
             problems += [f"{where}: {p}" for p in foreign_verdict_problems(s.text, frame)]
@@ -1437,6 +1761,7 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
                 problems += [f"{where}: {p}" for p in direction_problems(s.text, evidence.ledger)]
             if s.type == "conclusion" and s.status != "blocked":
                 problems += [f"{where}: {p}" for p in open_in_conclusion_problems(s.text)]
+                problems += [f"{where}: {p}" for p in only_possible_problems(s.text)]
             if s.type in ("conclusion", "implication") and s.status != "blocked":
                 problems += [
                     f"{where}: {p}"
@@ -1484,7 +1809,9 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         unknown = sorted({x for s in out.statements for x in s.links_from} - set(given))
         if unknown:
             problems.append(f"links from unknown statements {unknown}")
-        if setting is not None and (worded_setting := given.get(setting.statement_id)):
+        if worded_reasons := sent.get(REASONS_BACKGROUND):
+            problems += reasons_background_problems(worded_reasons.text)
+        if setting is not None and (worded_setting := sent.get(setting.statement_id)):
             problems += case_background_problems(
                 worded_setting.text,
                 setting.text,
@@ -1499,16 +1826,17 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             )
         return problems
 
-    # The writer's own statements as last given, across its answers and its calls: one it leaves
-    # out of a later answer stays, one it withdraws is gone.
+    # The statements as last given, across the writer's answers and its calls: one it leaves
+    # out of a later answer stays, one it withdraws is gone. A fixed one is kept with the words
+    # it was given, unless they broke a rule its draft does not.
     kept: dict[str, StatementOut] = {}
     # Why a finding with prior results beside it is set beside none, as the writer last said.
     declined: dict[str, str] = {}
 
     def remember(out: RegistryOut) -> RegistryOut:
-        whole = merged(out, kept, seeds)
+        whole = merged(out, kept)
         kept.clear()
-        kept.update({s.statement_id: s for s in whole.statements if s.statement_id not in seeds})
+        kept.update({s.statement_id: s for s in whole.statements})
         declined.update({u.finding: u.why for u in out.uncompared})
         return whole
 
@@ -1519,6 +1847,10 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         for sid, s in seeds.items()
         if sid not in worded and (found := seed_problems(s))
     }
+    # The studies the check asks for (``compared_study_problems``), told before the first answer:
+    # learned from what came back, they cost two more answers (COIL run 52a0fa62: 62 s after the
+    # first's 36).
+    to_tell = [k for k in compared if k not in unreadable]
     task = {
         "kind": "statements",
         "fixed": [s.model_dump(mode="json", exclude={"origin"}) for s in seeds.values()],
@@ -1526,14 +1858,20 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
         "obligations": [o.as_json() for o in evidence.obligations],
         "ceiling": ceiling.model_dump(mode="json"),
         "study": brief(evidence, case_of(ctx)),
+        # why each verdict is what it is, in the record's words: a hypothesis not answered for a
+        # reason of the rows (models that do not beat a constant) is concluded on by that reason
+        "verdict_reasons": {j.hypothesis_id: j.reason for j in evidence.judgements if j.reason},
+        # the reasoning each hypothesis was stated from, recorded before the run
+        "hypotheses_reasoning": recorded_reasoning(evidence.pkg),
         "ledger": ledger_lines(evidence),
-        "sources": sources_brief(frame.sources),
+        "sources": sources_brief(frame.sources, by_span=True),
         "source_sentences": list(spans.values()),
         "literature_cards": frame.cards,
         "research_gaps": [
             {"gap_id": g.gap_id, "text": g.text, "sources": g.keys} for g in research.values()
         ],
         "comparable_results": pairs,
+        **({"compared_studies": to_tell} if to_tell else {}),
         "researcher_comments": comments,
     }
     name = f"statements-{len(comments)}"
@@ -1545,9 +1883,14 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
     # statement says of it; a statement its sentences do not bear out is worded again once.
     words = {g.gap_id: g.text for g in research.values()}
     abstracts = {x.key: x.abstract for x in frame.sources if x.abstract}
-    checks, unchecked = source_checks(
-        ctx, f"source-check-{len(comments)}", out.statements, spans, words, abstracts
-    )
+
+    def read_again(name: str, out: RegistryOut) -> tuple[list[SpanCheck], list[str]]:
+        drawn = finding_pairs(
+            out.statements, {**seeds, **{s.statement_id: s for s in out.statements}}, frame.ledger
+        )
+        return source_checks(ctx, name, out.statements, spans, words, abstracts, drawn)
+
+    checks, unchecked = read_again(f"source-check-{len(comments)}", out)
     # What the writer could not mend in its repairs, or the reader found, is put to it afresh.
     if left or any(c.label in OFF_SOURCE for c in checks):
         told = [*left, *(c.finding() for c in checks if c.label in OFF_SOURCE)]
@@ -1556,14 +1899,16 @@ def run(ctx: RunContext, feedback: Feedback) -> StepResult:
             f"{name}-sources",
             role="stage",
             system=STATEMENTS,
-            task={**task, "source_findings": told},
+            task={
+                **task,
+                "source_findings": told,
+                "your_statements": [s.model_dump(mode="json") for s in kept.values()],
+            },
             schema=RegistryOut,
             check=check,
         )
         out = remember(out)
-        checks, unchecked = source_checks(
-            ctx, f"source-check-{len(comments)}-again", out.statements, spans, words, abstracts
-        )
+        checks, unchecked = read_again(f"source-check-{len(comments)}-again", out)
     labels: dict[str, dict[str, str]] = {}
     for c in checks:
         labels.setdefault(c.statement_id, {})[c.span_id] = c.label
