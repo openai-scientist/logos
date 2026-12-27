@@ -1592,7 +1592,7 @@ def _splits(state: State) -> dict[str, Any] | None:
 async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID):
     """The research package, as a committed object holding its files (text, no row of data).
     The independent reviewer reads the work first, once for what it is now (``critic``)."""
-    from management.workspace.execution import critic, initiative
+    from management.workspace.execution import critic, initiative, report_words
 
     # a review the platform started for this work is waited for, not run a second time
     await initiative.quiet(app_state, workspace.id)
@@ -1620,6 +1620,13 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         products = await _products(db, held, state)
         held_in = await contents_of(db, held, state, title)
         text = render(state, products, title, held_in["reporting"])
+        text = report_words.readable(
+            text,
+            members=f.members,
+            questions={k: p.question.text for k, p in f.protocols.items()},
+            items={r["key"]: r["item"] for r in now_read["readings"]},
+            columns={c for p in f.protocols.values() for c in p.roles},
+        )
         # a bench arm: its label heads the report, and the check it lacked is a limitation
         held_in, text = ablation.marked(held_in, text)
         arm = ablation.label()
