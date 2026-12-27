@@ -101,6 +101,9 @@ dir = "packages/question"
 [projects.logos-design]
 dir = "packages/design"
 
+[projects.logos-paper]
+dir = "packages/paper"
+
 [projects.logos-runner]
 dir = "services/runner"
 

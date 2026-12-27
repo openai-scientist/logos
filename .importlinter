@@ -19,6 +19,7 @@ root_packages =
     logos_data
     logos_question
     logos_design
+    logos_paper
     logos_execution
 
 [importlinter:contract:projects-independent]
@@ -255,3 +256,21 @@ forbidden_modules =
     logos_contract
     logos_tables
     logos_question
+
+; The Writing Workspace's core is pure: it reads a research package as data and imports no
+; service, stage or other package.
+[importlinter:contract:paper-is-a-leaf]
+name = The Writing Workspace's core imports no service, stage or other package
+type = forbidden
+source_modules =
+    logos_paper
+forbidden_modules =
+    management
+    logos_hypothesis
+    logos_writing
+    logos_execution
+    logos_design
+    logos_dataset
+    logos_engine
+    logos_contract
+    logos_agent
