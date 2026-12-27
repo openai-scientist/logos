@@ -149,7 +149,8 @@ class Treatment(_Open):
     role: Literal["proposed", "baseline", "control", "ablation", "sensitivity"]
     model: str
     inputs: list[str]  # InputGroup ids
-    grid: dict[str, list[Number]]  # the tuning grid, fixed before the lock
+    #: The tuning grid, fixed before the lock; a setting may be a name ("sqrt" features).
+    grid: dict[str, list[Number | str]]
     #: The work the model's software is cited as ("Pedregosa et al. (2011)"), first author and
     #: year as the references of the case give it; None when not given.
     reference: str | None = None
@@ -226,6 +227,9 @@ class AnalysisPlan(_Open):
     #: ``stated`` (a value), ``asked_none`` (asked, and they gave none), ``not_asked`` (no answer
     #: of theirs). None: the plan does not say.
     sesoi_state: Literal["stated", "asked_none", "not_asked"] | None = None
+    #: Why the smallest effect that matters has the size it has, in the words the locked plan gives
+    #: for it; None when the plan gives none.
+    sesoi_source: str | None = None
     #: How this analysis was made, apart from the reporting class above (which also weighs power
     #: and the limits of the diagnosis): ``confirmatory`` when code established from the lock and
     #: the run's receipts that it was fixed before any confirmation outcome was accessed and its
@@ -236,6 +240,10 @@ class AnalysisPlan(_Open):
     #: Why the plan gave this analysis its reporting class, as code wrote it at the lock; None
     #: when the plan gave no reason.
     analysis_class_reason: str | None = None
+    #: A secondary analysis locked with the plan, before any confirmation outcome was read: it is
+    #: reported whatever it shows and decides no hypothesis (its class is ``exploratory``), and
+    #: the paper calls it planned, never exploratory or added.
+    secondary: bool = False
     #: The work the method and its interval are cited as ("Efron and Tibshirani (1993)"), first
     #: author and year as the references of the case give it; None when not given.
     reference: str | None = None
@@ -330,6 +338,16 @@ class DeviationCheck(_Open):
     artifact_ids: list[str]
     results: list[CheckResult]
     verdicts_unchanged: bool
+
+
+#: What ``Deviation.ran`` says of analyses added after the lock and withdrawn after they ran:
+#: no step of the plan was changed, so the record lists them with the deviations, in the
+#: supplement, and the Methods do not tell them as departures from the plan.
+WITHDRAWN = "withdrawn"
+
+#: ``Deviation.planned`` and ``ran`` of a departure told whole in its ``description``: the two
+#: fields then add nothing, and a reader prints the description alone.
+AS_LOCKED, AS_DESCRIBED = "as locked", "as described"
 
 
 class Deviation(_Open):
@@ -434,7 +452,8 @@ class Observation(_Open):
 
     observation_id: str = Field(min_length=1)
     run_id: str
-    attempt_id: str
+    #: None when the record keeps the runs that gave a result and no attempts.
+    attempt_id: str | None
     metric_id: str
     status: Literal["recorded", "not_recorded", "failed", "censored"]
     value: float | None
@@ -983,12 +1002,22 @@ class FigureData(_Open):
     #: q95 when the group is large enough to release them), ``proportion`` (group, level, n, p,
     #: ci_low, ci_high), ``flow`` (step, rows), ``tree`` (node_id, round, kind, status, estimate,
     #: ci_low, ci_high), ``balance`` (covariate, smd; smd_before and smd_after when a figure
-    #: shows an adjustment) or ``sensitivity`` (rows of
-    #: one of: forks as estimates, a binned permutation null, an E-value point and bound). A row
+    #: shows an adjustment), ``calibration`` (treatment_id, predicted, observed, n for each bin of
+    #: the predicted probability; one figure a study, drawn side by side) or ``sensitivity`` (rows
+    #: of one of: forks as estimates, a binned permutation null, an E-value point and bound). A row
     #: holds computed values only. ``chart`` stays for readers that do not know ``kind``.
     #: Left out when absent, so a package of an older engine reads and dumps as it did.
     kind: (
-        Literal["estimates", "distribution", "proportion", "flow", "tree", "balance", "sensitivity"]
+        Literal[
+            "estimates",
+            "distribution",
+            "proportion",
+            "flow",
+            "tree",
+            "balance",
+            "sensitivity",
+            "calibration",
+        ]
         | None
     ) = Field(default=None, exclude_if=lambda value: value is None)
     #: The null or margin line the rows are read against.
@@ -1483,6 +1512,83 @@ class ScientificFoundation(_Open):
     not_available: dict[str, str] = Field(default_factory=dict)
 
 
+# ---------- several studies in one package ----------
+class StudySplit(_Open):
+    """How one study divided its rows, as counts and words a table prints."""
+
+    split_id: str = Field(min_length=1)
+    folds: int = Field(ge=1)
+    repeats: int = Field(ge=1)
+    #: How its sealed rows were drawn ("a random 30% of the rows drawn within each outcome class,
+    #: …"), None when the record does not say.
+    drawn: str | None = None
+    #: The rows the models scored on its sealed rows learned on ("every development row"), None
+    #: when the record does not say or its method fits nothing.
+    fitted_on: str | None = None
+
+
+class StudyPart(_Open):
+    """One study of a package built from several: what a reader needs to tell it from the others,
+    and which records of the package are its own. Everything it says is copied from the study's
+    own package; nothing of another study enters it."""
+
+    #: The letter its hypotheses, analyses and deviations carry ("a": H1a, A3a, D1a).
+    study_id: str = Field(pattern=r"^[a-z]$")
+    #: The name the paper calls it by, given by who chose the studies ("COIL 2000").
+    name: str = Field(min_length=1)
+    title: str
+    question: str
+    population: str
+    data_id: str
+    split: StudySplit | None = None
+    hypothesis_ids: list[str] = Field(min_length=1)
+    analysis_ids: list[str] = Field(min_length=1)
+    treatment_ids: list[str] = Field(min_length=1)
+    input_ids: list[str] = Field(default_factory=list)
+    deviation_ids: list[str] = Field(default_factory=list)
+    flag_ids: list[str] = Field(default_factory=list)
+    lock: ProtocolLock | None
+    started_at: AwareDatetime
+    decision_rule: str
+    exclusion_rule: str
+    prior_knowledge: list[str] = Field(default_factory=list)
+    #: What the study recorded of its outcome, its tuning and its preprocessing, as its own
+    #: specification holds them.
+    outcome: dict[str, Any] | None = None
+    tuning: Any = None
+    tuning_reason: str | None = None
+    preprocessing: Any = None
+    #: treatment id -> the ``grid`` its search went through and the ``chosen`` values, for each
+    #: model the study tuned.
+    tuned: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    #: Where its own package is: its checksum, never an address.
+    package_sha256: str | None = None
+
+
+class HypothesisFamily(_Open):
+    """One hypothesis several studies tested, each on its own data under its own locked plan:
+    the same metric, the same two treatments and the same kind of claim. It carries no verdict:
+    no plan locked a rule that reads the studies together."""
+
+    family_id: str = Field(pattern=r"^H\d+$")
+    metric_id: str
+    #: None for a hypothesis no analysis of its study's plan decides (one put off).
+    target_treatment_id: str | None
+    control_treatment_id: str | None
+    claim: Literal["difference", "equivalence"] | None
+    #: study letter -> the hypothesis of that study
+    members: dict[str, str] = Field(min_length=1)
+
+
+class StudyChoice(_Open):
+    """Why these studies are in one paper, in the words of who chose them, and the approved
+    studies of the same comparison that are not, each with the reason given."""
+
+    question: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    left_out: list[dict[str, str]] = Field(default_factory=list)
+
+
 class ExperimentResultPackage(_Open):
     """``status``: complete has nothing missing, every checksum verified, no gate pending or
     failed and the assurance decided; partial says in ``quality.validation`` what it lacks;
@@ -1515,6 +1621,13 @@ class ExperimentResultPackage(_Open):
     scientific_foundation: ScientificFoundation | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    #: The studies of a package built from several, the hypotheses they share and why they were
+    #: chosen. Left out of the package of one study.
+    studies: list[StudyPart] = Field(default_factory=list, exclude_if=lambda value: not value)
+    families: list[HypothesisFamily] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    study_choice: StudyChoice | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def analyses(self) -> list[AnalysisPlan]:
         """Every analysis the results may name: the planned ones, then those added later."""
@@ -1535,6 +1648,61 @@ def _unfilled_marks(node: Any, where: str = "") -> list[str]:
     if isinstance(node, dict):
         return [m for k, v in node.items() for m in _unfilled_marks(v, f"{where}/{k}")]
     return []
+
+
+def _study_problems(
+    pkg: ExperimentResultPackage,
+    hypotheses: set[str],
+    analyses: set[str],
+    treatments: set[str],
+    metrics: set[str],
+    splits: set[str],
+) -> list[str]:
+    """What breaks the studies of a package built from several: a record that belongs to no study
+    or to two, a study of its own that names what is not there, a family whose members are not
+    hypotheses of their studies. Empty for the package of one study."""
+    if not pkg.studies:
+        return ["families are given without studies"] if pkg.families else []
+    out: list[str] = []
+    if len(pkg.studies) < 2:
+        out.append("a package of several studies holds one")
+    letters = [x.study_id for x in pkg.studies]
+    if len(set(letters)) != len(letters):
+        out.append("two studies carry one letter")
+    if len({x.name.casefold() for x in pkg.studies}) != len(pkg.studies):
+        out.append("two studies carry one name")
+    data = {d.data_id for d in pkg.provenance.data}
+    for what, valid, field in (
+        ("hypothesis", hypotheses, "hypothesis_ids"),
+        ("analysis", analyses, "analysis_ids"),
+    ):
+        owned = [i for x in pkg.studies for i in getattr(x, field)]
+        if loose := sorted(valid - set(owned)):
+            out.append(f"no study owns {what}: {', '.join(loose)}")
+        if strange := sorted(set(owned) - valid):
+            out.append(f"a study names unknown {what}: {', '.join(strange)}")
+        if len(owned) != len(set(owned)):
+            out.append(f"two studies own one {what}")
+    for x in pkg.studies:
+        if x.data_id not in data:
+            out.append(f"study {x.study_id} names unknown data {x.data_id}")
+        if x.split is not None and x.split.split_id not in splits:
+            out.append(f"study {x.study_id} names unknown split {x.split.split_id}")
+        if strange := sorted(set(x.treatment_ids) - treatments):
+            out.append(f"study {x.study_id} names unknown treatment: {', '.join(strange)}")
+    own = {x.study_id: set(x.hypothesis_ids) for x in pkg.studies}
+    told = [h for f in pkg.families for h in f.members.values()]
+    if sorted(told) != sorted(hypotheses):
+        out.append("the families do not hold every hypothesis once")
+    for f in pkg.families:
+        if f.metric_id not in metrics:
+            out.append(f"family {f.family_id} names unknown metric {f.metric_id}")
+        if {f.target_treatment_id, f.control_treatment_id} - treatments - {None}:
+            out.append(f"family {f.family_id} names an unknown treatment")
+        for letter, h in f.members.items():
+            if h not in own.get(letter, set()):
+                out.append(f"family {f.family_id}: {h} is no hypothesis of study {letter}")
+    return out
 
 
 def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
@@ -1635,6 +1803,8 @@ def check_result_package(pkg: ExperimentResultPackage) -> list[str]:
             problems.append(f"primary hypothesis {h.hypothesis_id} has no confirmatory analysis")
     known("specification", "artifact", [spec.document_artifact_id], artifacts)
     known("provenance", "artifact", [pkg.provenance.trace_artifact_id], artifacts)
+
+    problems += _study_problems(pkg, hypotheses, analyses, treatments, metrics, splits)
 
     if pkg.design.ees_version not in versions:
         problems.append(f"the matrix names unknown specification v{pkg.design.ees_version}")

@@ -90,6 +90,7 @@ from .hypothesis import (
     NoveltyLog,
     Quantity,
 )
+from .locked_plans import PLATFORM_LOCKED_PLANS, LockedPlan, LockedPlans
 from .project import (
     ANSWER_KEPT,
     CARRIED,
@@ -195,7 +196,10 @@ __all__ = [
     "carried_ref",
     "FRAME_COLLECTIONS",
     "FRAME_OPTIONAL",
+    "PLATFORM_LOCKED_PLANS",
     "PLATFORM_WRITING_BANK_FRAME",
+    "LockedPlan",
+    "LockedPlans",
     "BankParity",
     "BankRelease",
     "WritingBankFrame",

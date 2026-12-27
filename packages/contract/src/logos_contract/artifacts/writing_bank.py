@@ -103,6 +103,13 @@ PARITY_PASSED: tuple[BankParity, ...] = (
         bankCommit="8efbf101749e9ef9f903add16035a8558da376f3",
         cases=8585,
     ),
+    # the Worker's redeploy of the same release (hosting and per-account data only): its parity
+    # cases, exported at this commit on 2026-12-17, are the cases above, case for case
+    BankParity(
+        release="2026.11.13",
+        bankCommit="70451cdd923137bae3972cbb07ebad7404bfc99c",
+        cases=8585,
+    ),
 )
 
 
