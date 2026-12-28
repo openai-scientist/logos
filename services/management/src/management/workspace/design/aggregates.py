@@ -22,7 +22,7 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_dataset.steps import cell_key
+from logos_data.cells import is_class, main_unit, unit_codes
 from logos_design.model import Protocol, RowFilter
 
 from management.core.errors import APIError
@@ -52,9 +52,12 @@ def key_of(protocol: Protocol) -> str | None:
         "clean": protocol.data.clean_version_id,
         "outcome": d.outcome or protocol.data.outcome,
         "groups": None if d.groups is None else d.groups.model_dump(mode="json"),
+        **({"exposure": d.exposure.column} if d.exposure is not None else {}),
         "part": protocol.strategy.part if protocol.strategy is not None else protocol.level,
         "columns": sorted(set(protocol.features) | set(protocol.adjust_for)),
         "version": 4,
+        # rows that repeat a unit: how alike they are is read too
+        **({"units": by} if (by := protocol.validation.group_by) else {}),
     }
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
@@ -64,6 +67,10 @@ def _mask(table: pd.DataFrame, filters: list[RowFilter]) -> np.ndarray:
     keep = np.ones(len(table), dtype=bool)
     for f in filters:
         column = table[f.column]
+        if f.op == "is_missing":
+            keep &= column.isna().to_numpy()
+            continue
+        keep &= column.notna().to_numpy()  # as the harness: a blank satisfies no other filter
         if f.op == "in":
             keep &= column.isin(f.value).to_numpy()
         elif f.op == "not_in":
@@ -111,10 +118,8 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
     values = explore[outcome]
     binary = protocol.data.outcome_kind == "binary"
     if binary:
-        # the class is written as text, the column may hold numbers: both compared as one key
-        positive = cell_key(protocol.data.positive_class)
         known = values.dropna()
-        share = float((known.map(cell_key) == positive).mean()) if len(known) else None
+        share = float(is_class(known, protocol.data.positive_class).mean()) if len(known) else None
         if share is not None:
             found["p_a"] = found["p_b"] = round(share, 6)
             found["share_rows"] = int(len(known))
@@ -128,8 +133,12 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
             levels = (np.arange(k) + 0.5) / k
             found["outcome_quantiles"] = _shaped(numbers.quantile(levels).to_numpy(), found["sd"])
             found["share_rows"] = int(len(numbers))  # the rows the shape was read on
-    sides = [*d.groups.a, *d.groups.b] if d.groups is not None else []
-    if any(f.column == outcome for f in sides):
+    amount = d.exposure.column if d.exposure is not None and d.groups is None else None
+    if amount in explore.columns and amount != outcome:
+        there = pd.to_numeric(explore[amount], errors="coerce").dropna()
+        if len(there):
+            found["exposure_quarters"] = [round(float(q), 6) for q in there.quantile([0.25, 0.75])]
+    if outcome in d.exposed:
         pass  # groups cut by the outcome: counting them would read it on the sealed rows
     elif protocol.question_type == "compare_groups" and d.groups is not None:
         # on the sealed part not even the presence of the outcome is read
@@ -139,14 +148,59 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
             else answered[outcome].notna().to_numpy()
         )
         found["n_a"] = int((_mask(answered, d.groups.a) & has_outcome).sum())
-        found["n_b"] = int((_mask(answered, d.groups.b) & has_outcome).sum())
+        only_b = _mask(answered, d.groups.b) & ~_mask(answered, d.groups.a)
+        found["n_b"] = int((only_b & has_outcome).sum())  # a row in both counts in the first
     else:
-        found["n"] = int(
-            len(answered) if part == "sealed_part" else answered[outcome].notna().sum()
-        )
+        there = answered if part == "sealed_part" else answered[answered[outcome].notna()]
+        found["n"] = int(there[amount].notna().sum() if amount in there.columns else len(there))
+    by = [c for c in protocol.validation.group_by if c in whole.columns]
+    if by and (found.get("n") or (found.get("n_a") and found.get("n_b"))):
+        # the outcome on the exploration rows, both groups together
+        read = numbers
+        if binary:
+            counted = is_class(known, protocol.data.positive_class)
+            read = pd.Series(counted.astype(float), index=known.index)
+        codes = unit_codes(whole, by)
+        units = pd.Series(codes[main_unit(codes)], index=whole.index)  # the one the plan splits by
+        icc = _alike(read, units.loc[read.index])
+        if icc is not None:
+            masks = [np.ones(len(answered), dtype=bool)]
+            if d.groups is not None:
+                a, b = (_mask(answered, side) for side in (d.groups.a, d.groups.b))
+                masks = [a, b & ~a]
+            found.update(_repeats(icc, units.loc[answered.index], masks))
     found["outcome_read_on"] = "exploration rows, pooled"
     found.update(_plan_facts(protocol, answered, explore, outcome, part))
     return found
+
+
+def _alike(values: pd.Series, units: pd.Series) -> float | None:
+    """How alike the outcome is within a unit: the intraclass correlation of a one-way analysis
+    of variance (Donner & Koval 1980), without the groups. None when no unit repeats."""
+    by = values.groupby(units.to_numpy())
+    sizes, n, k = by.size(), len(values), by.ngroups
+    if k < 2 or n <= k:
+        return None
+    within = float(((values - by.transform("mean")) ** 2).sum()) / (n - k)
+    between = float((sizes * (by.mean() - values.mean()) ** 2).sum()) / (k - 1)
+    size = (n - float((sizes**2).sum()) / n) / (k - 1)
+    spread = between + (size - 1) * within
+    return None if spread <= 0 else round(max(0.0, (between - within) / spread), 4)
+
+
+def _repeats(icc: float, units: pd.Series, sides: list[np.ndarray]) -> dict[str, Any]:
+    """The design effect of the rows answered on, from how many rows of each unit each side holds
+    (never their outcome): for units of one size m on one side, 1 + (m - 1) icc. What a comparison
+    inside the units may gain is not counted on."""
+    codes, names = pd.factorize(units)
+    counts = [np.bincount(codes[keep], minlength=len(names)) for keep in sides]
+    weights = counts[0] / counts[0].sum() - (counts[1] / counts[1].sum() if counts[1:] else 0)
+    ratio = float((weights**2).sum()) / sum(1 / c.sum() for c in counts)
+    return {
+        "icc": icc,
+        "units": int((sum(counts) > 0).sum()),
+        "design_effect": round(max(1.0, 1 + (ratio - 1) * icc), 4),
+    }
 
 
 def _shaped(quantiles: np.ndarray, sd: float) -> list[float]:
@@ -159,6 +213,34 @@ def _shaped(quantiles: np.ndarray, sd: float) -> list[float]:
 
 def _categorical(series: pd.Series) -> bool:
     return not pd.api.types.is_numeric_dtype(series) or pd.api.types.is_bool_dtype(series)
+
+
+#: a category held equal with more values than this is worth a word before anything runs on it
+MANY = 50
+
+
+def wordy(series: pd.Series) -> bool:
+    """Whether a column held equal is a level for each of its values: a category, and no date,
+    which the platform holds equal as a time."""
+    if not _categorical(series) or pd.api.types.is_datetime64_any_dtype(series):
+        return False
+    said = series.dropna().astype(str)
+    return not said.str.fullmatch(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}([ T].+)?").all()
+
+
+def wide(levels: dict[str, int]) -> str | None:
+    """What the assistant is told of columns held equal with very many values. The platform does
+    not read them as amounts by itself: 101 to 180 may be hospitals, and that is Data's to say."""
+    many = {c: n for c, n in levels.items() if n > MANY}
+    if not many:
+        return None
+    named = ", ".join(f"{c} ({n} values)" for c, n in many.items())
+    return (
+        f"Held equal as a category, each value is a column of its own: {named}. A trial run on it "
+        "is slow or runs out of memory. If it is an amount written as text, ask Data to make it a "
+        "number before the trial run, all such columns in one request; if it is a code, hold a "
+        "coarser grouping of it equal, or leave it out and say so."
+    )
 
 
 def _standardized_mean_difference(a: pd.Series, b: pd.Series) -> tuple[float | None, str, str]:
@@ -196,8 +278,7 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome, part: str) -> di
     column a model fits."""
     d = protocol.decisions
     columns = list(dict.fromkeys([*protocol.features, *protocol.adjust_for]))
-    if d.groups is not None:
-        columns += [f.column for f in d.groups.a + d.groups.b if f.column not in columns]
+    columns += [c for c in d.exposed if c not in columns]
     columns = [c for c in columns if c in answered.columns and c != outcome]
     missing = {c: round(float(answered[c].isna().mean()), 4) for c in columns}
     if outcome and outcome in explore.columns:
@@ -208,7 +289,25 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome, part: str) -> di
         for c in protocol.features
         if c in answered.columns and _categorical(answered[c])
     }
-    if protocol.question_type == "compare_groups" and d.groups is not None and protocol.adjust_for:
+    found["held_levels"] = {
+        c: int(answered[c].nunique()) for c in protocol.adjust_for
+        if c in answered.columns and wordy(answered[c])
+    }  # fmt: skip
+    # groups cut by the outcome, set beside the columns, would read it before any result
+    by_outcome = outcome in d.exposed
+    held = [c for c in protocol.adjust_for if c in answered.columns]
+    if held and d.exposed and not by_outcome:  # read from the blanks alone
+        among = (
+            _mask(answered, d.groups.a) | _mask(answered, d.groups.b)
+            if d.groups is not None
+            else answered[d.exposure.column].notna().to_numpy()
+        )
+        if among.any():
+            found["complete"] = round(
+                float(answered.loc[among, held].notna().all(axis=1).mean()), 4
+            )
+    if protocol.question_type == "compare_groups" and d.groups is not None \
+            and protocol.adjust_for and not by_outcome:  # fmt: skip
         a = answered[_mask(answered, d.groups.a)]
         b = answered[_mask(answered, d.groups.b)]
         balance: dict[str, Any] = {}

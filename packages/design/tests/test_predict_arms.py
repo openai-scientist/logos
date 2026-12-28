@@ -32,3 +32,12 @@ def test_a_prediction_refuses_an_unknown_arm_or_one_that_is_not_a_model():
         assert any(
             p.code == "DECISION_INVALID" and p.field == "arms" for p in _filled(arms).problems
         )
+
+
+def test_one_model_is_read_against_the_baseline():
+    filled = _filled(["random_forest"])
+    assert not [p for p in filled.problems if p.field == "arms"]
+    assert pairs(filled.protocol) == [("C2", "C1")]
+    assert [c.model for c in filled.protocol.matrix] == ["logistic_regression", "random_forest"]
+    alone = _filled(["logistic_regression"]).protocol
+    assert [c.model for c in alone.matrix] == ["constant", "logistic_regression"]

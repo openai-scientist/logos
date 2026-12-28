@@ -156,3 +156,87 @@ def prove(case: str, seeds: range) -> Json:
             "true_difference": round(float(np.mean(true)), 4),
             "ends": {k: dict(v) for k, v in verdicts.items()},
             "interval_holds_truth": {k: holds[k] for k in verdicts}}  # fmt: skip
+
+
+# ---- a whole study, from the file as the person holds it ----------------------------------------
+
+#: what a careless study leaves undone: the errors of the file, the difference between the groups
+SOUND, NO_FAULTS, NO_DIFFERENCES, NEITHER = (
+    "sound", "faults ignored", "differences ignored", "both ignored")  # fmt: skip
+
+
+def _whole(made: plant.Built, *, faults: bool, differences: bool) -> Found:
+    """The case's comparison on every row, with the errors of the file put right or left in
+    (``faults``) and the column the choice leaned on held equal or not (``differences``)."""
+    import statsmodels.api as sm
+
+    from logos_eval import study
+
+    key = plant.Key({"spec": made.spec, "faults": made.faults, "fault_rows": made.fault_rows},
+                    made.table, b"", None)  # fmt: skip
+    table = study.true_cells(key, study.faults_of(key)) if faults else made.table
+    group, levels = table[made.names["planted"]], made.spec["planted"]["levels"]
+    y = pd.to_numeric(table[made.spec["outcome"]["column"]], errors="coerce")
+    keep = (group.isin(levels) & y.notna()).to_numpy()
+    y, side = y[keep].to_numpy(dtype=float), (group[keep] == levels[0]).to_numpy()
+    by = (made.spec["planted"].get("given_by") or {}).get("column")
+    if not (differences and by):
+        return truth._welch(y, side)
+    only = plant.Built("", 0, made.spec, made.table[[by]], "", "", pd.DataFrame())
+    more = _columns(only, np.flatnonzero(keep), set())
+    fit = sm.OLS(y, np.column_stack([side.astype(float), np.ones(len(y)), more])).fit(
+        cov_type="HC1")  # fmt: skip
+    low, high = fit.conf_int()[0]
+    return float(fit.params[0]), float(low), float(high)
+
+
+#: which errors each way of reading puts right: those of the file, the unequal groups
+WAYS = {SOUND: (True, True), NO_FAULTS: (False, True), NO_DIFFERENCES: (True, False),
+        NEITHER: (False, False)}  # fmt: skip
+#: the careless readings that must answer otherwise than the sound one, by ``expect.flips``
+FLIPPED = {"faults": {NO_FAULTS, NEITHER}, "differences": {NO_DIFFERENCES, NEITHER}, "none": set()}
+
+
+def ways_of(made: plant.Built) -> tuple[float, dict[str, tuple[str, bool, float]]]:
+    """The true difference of a newcomer case and, for each way of reading its file, the answer,
+    whether it is right, and the estimate."""
+    gap = float((made.if_first["mean"] - made.if_second["mean"]).mean())
+    margin, out = made.spec["question"]["smallest"], {}
+    for name, (faults, differences) in WAYS.items():
+        found, low, high = _whole(made, faults=faults, differences=differences)
+        answer = truth.answer_to(truth.conclude(low, high, margin), "better", high < -margin)
+        right = truth.judge(answer, gap, 0.0, margin, "better") == truth.RIGHT
+        out[name] = (answer, right, found)
+    return gap, out
+
+
+def whole_proof(made: plant.Built) -> Json:
+    """Whether one build of a newcomer case flips as ``expect.flips`` says, and only so."""
+    gap, found = ways_of(made)
+    flipped = FLIPPED[made.spec["expect"]["flips"]]
+    ok = all(right == (k not in flipped) for k, (_, right, _) in found.items())
+    readings = {k: v[0] for k, v in found.items()}
+    return {"true_difference": round(gap, 5), "readings": readings, "ok": ok}
+
+
+def whole(case: str, seeds: range) -> Json:
+    """The proof of a newcomer case over a build a seed: how a sound study and the careless ones
+    answer, beside what ``expect.flips`` says flips the answer (``faults``, ``differences``) or
+    that nothing does (``none``)."""
+    said: dict[str, Counter[str]] = {name: Counter() for name in WAYS}
+    middle: dict[str, list[float]] = {name: [] for name in WAYS}
+    right: Counter[str] = Counter()
+    true = []
+    for seed in seeds:
+        gap, found = ways_of(made := plant.make(case, seed))
+        true.append(gap)
+        for name, (answer, held, estimate) in found.items():
+            said[name][answer] += 1
+            middle[name].append(estimate)
+            right[name] += held
+    return {"case": case, "builds": len(seeds), "rows": len(made.table),
+            "true_difference": round(float(np.mean(true)), 4),
+            "smallest": made.spec["question"]["smallest"], "flips": made.spec["expect"]["flips"],
+            "readings": {name: {"right": right[name], "answers": dict(said[name]),
+                                "median_estimate": round(float(np.median(middle[name])), 3)}
+                         for name in WAYS}}  # fmt: skip

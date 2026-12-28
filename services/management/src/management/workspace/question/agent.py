@@ -109,7 +109,8 @@ ASSISTANTS = frozenset({phases.GAP, phases.THEORY, phases.RIVALS})
 RECORD_ANSWER = (
     "the researcher answered in their own words: record it with question_record_answer, known "
     "false when they say they do not know: then decide it yourself on the evidence (decide, "
-    "because)"
+    "because). When the answer also asks for or adds something else (another outcome, a column, a "
+    "limit, a doubt), act on that too now, and tell them what you did with it"
 )
 SOURCES = (
     "the selected Project Documents and academic literature; a literature-only Run starts here",
@@ -1128,11 +1129,17 @@ def question_toolkit(context) -> list[ToolSpec]:
         and what answer A and answer B each lead to. Their brief, what they told the data stage
         and their answer at the goal stop all count as said: write it as soon as one of them says
         it, without asking again; never invent it. When a tie or an undecided result is
-        a likely answer, ask what they would do then and keep it in ``use``. Same action
+        a likely answer, ask what they would do then and keep it in ``use``. Leave ``if_a`` or
+        ``if_b`` blank while they have not said it, and fill it when they do. Same action
         for A and B is kept and shown as a warning."""
 
         def write(r, _d):
-            if framing.purpose(r) is not None and any(
+            old = framing.purpose(r)
+            filled = old is not None and all(
+                not was or was == now
+                for was, now in ((old.use, use), (old.if_a, if_a), (old.if_b, if_b))
+            )
+            if old is not None and not filled and any(
                 q.main and q.chosen_by for q in r.items(Question)
             ):
                 raise ValueError(
@@ -2008,7 +2015,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         replaces: str = "",
         test_json: str = "",
     ) -> Result:
-        """Propose a hypothesis for a question whose family takes them (describe takes none), as
+        """Propose a hypothesis for a question. A question that only asks how much or what is
+        there needs none: propose one there only when the researcher expects something. State it as
         the last link of a chain. ``form``: effect (a factor changes the outcome), performance
         (a model predicts at least this well), structure (the data holds these groups or this
         shape) or equivalence (two things differ by less than what matters).
@@ -2535,7 +2543,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         action = actions.get(arguments.get("stop")) or actions.get(arguments.get("subject"))
         return f"Use {action} for that Workspace decision." if action else None
 
-    def settles(stop: str) -> bool:
+    def is_the_assistants(stop: str) -> bool:
         return stop in ASSISTANTS
 
     @tool(
@@ -2544,7 +2552,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         decision=False,
         asks=ask_flow.asks_for(context.app_state, context.workspace_id, plan),
         waits=lambda arguments: (
-            not settles(str(arguments.get("stop"))) and ask_flow.waits(arguments)
+            not is_the_assistants(str(arguments.get("stop"))) and ask_flow.waits(arguments)
         ),
         refuses=operational_question,
         title="Ask you",
@@ -2563,6 +2571,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         follows_check: str | None = None,
         picture: Picture | None = None,
         pick: Pick = "one",
+        settles: str | None = None,
     ) -> Result:
         """Ask the researcher at a stop of the stage: ``stop`` is goal (what the answer is for),
         domain (what the data is about, when it is not confirmed), sensitive ("yes" or "no":
@@ -2578,7 +2587,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         entered, the column as ``subject``, when they look wrong and the answer turns on them),
         row_order (whether the rows are in time order),
         sesoi (the smallest difference that would change the decision, the hypothesis or question
-        as ``subject``: ask what acting on the answer costs them, or what gain would change what
+        as ``subject``: ask it soon after the goal, before you show any estimate; ask what
+        acting on the answer costs them, or what gain would change what
         they do, never beside the effect the data show; an amount you recommend comes from the
         literature or what is at stake; ask it once for the study: the size of a side comparison
         you set from the one they gave), gap
@@ -2595,16 +2605,18 @@ def question_toolkit(context) -> list[ToolSpec]:
         An answer of fact is checked by the independent critic against the documents and the data
         stage's handoff; when your instructions say it found the answer at odds with them, ask
         again in new words about the context, showing its evidence, with ``follows_check`` set to
-        that check's id. Never change their answer yourself."""
+        that check's id. Never change their answer yourself. When you ask again, in new words, a
+        question they put off, give its old words as ``settles``: the answer frees the work that
+        waited on it."""
         if refusal := operational_question({"stop": stop, "subject": subject}):
             raise Refused(refusal)
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         subject = _subject(stop, subject)
-        kind = "method" if settles(stop) else kind
+        kind = "method" if is_the_assistants(stop) else kind
         asked = Asked(
             question, kind, context, options, explanation, list(scope or []), list(blocks or []),
-            detail, follows_check, picture, pick, extra={"stop": stop, "subject": subject},
+            detail, follows_check, settles, picture, pick, extra={"stop": stop, "subject": subject},
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return Result(made.data, refs=made.refs)

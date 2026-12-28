@@ -48,12 +48,31 @@ def _adjusted(h: dict[str, Any], question: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(c for r in ADJUSTED_ROLES for c in held.get(r) or []))
 
 
+def targets(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """What design can plan for, by id: the handed hypotheses, or the question itself when it was
+    handed ready without one (it asks how much or what is there, and predicts nothing)."""
+    if document["hypotheses"]:
+        return {h["id"]: h for h in document["hypotheses"]}
+    q = document.get("question")
+    if not q or not document.get("ready_for_design"):
+        return {}
+    columns = {c for held in q["targets"].values() for c in held}
+    looked = any(columns & set(look["columns"]) for look in document.get("looks") or [])
+    return {
+        q["id"]: {
+            "id": q["id"], "statement": q["text"], "columns": q["targets"], "prediction": None,
+            "sesoi": None, "look": "after" if looked else "before",
+        }
+    }  # fmt: skip
+
+
 def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str, Any]:
     document = read_snapshot(snapshot)
-    approved = {h["id"]: h for h in document["hypotheses"]}
+    approved = targets(document)
     specs = fields.get("hypotheses")
     if not approved:
-        raise InputRefused("The handoff holds no hypothesis: design tests a hypothesis")
+        raise InputRefused("The handoff holds nothing to plan for: no hypothesis, and no question "
+                           "handed as ready for design")
     if not isinstance(specs, list) or not specs:
         raise InputRefused(
             "Supply the design fields for at least one approved hypothesis: send "
@@ -82,11 +101,11 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
             not isinstance(origin, dict) or origin.get("kind") != "exploration"
         ):
             raise InputRefused(f"{hypothesis_id}.origin.kind must be exploration after looking")
-        model = {
-            **spec,
-            "statement": original["statement"],
-            "falsification": original["refuted_if"],
-        }
+        model = {**spec, "statement": original["statement"]}
+        if "refuted_if" in original:
+            model["falsification"] = original["refuted_if"]
+        else:
+            _as_question(model, document["question"])
         model["rivals"] = _rivals(document, hypothesis_id, spec.get("rivals"))
         if mechanism := (original.get("chain") or {}).get("mechanism"):
             model.setdefault("mechanism", mechanism)
@@ -95,7 +114,7 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
         if asked:
             model["test"] = asked
         given = original["prediction"] or test.get("supports") or test.get("direction")
-        if given and "prediction" not in spec:
+        if given and "prediction" not in model:
             model["prediction"] = given
         if test.get("against"):
             model["contrast"] = _against(test["against"], original["columns"]["predictors"])
@@ -107,11 +126,43 @@ def build(snapshot: Handed, fields: dict[str, Any], *, at: datetime) -> dict[str
                 "source": f"{size['source']} (in {size['metric']})",
             }
         model["asked"] = asked_of(document, original)
+        _amount(model, document.get("question") or {}, original, fields)
         if model.get("question_type") == "compare_groups":
             _adjust(model, _adjusted(original, document.get("question") or {}), fields)
         _defaults(model, model["asked"])
         hypotheses.append(model)
     return _validated(fields, snapshot, at, hypotheses)
+
+
+def _as_question(model: dict[str, Any], question: dict[str, Any]) -> None:
+    """The target is the question itself: it predicts nothing and says when it is answered."""
+    for name in ("prediction", "falsification"):
+        model.pop(name, None)
+    model |= {"kind": "question", "answered_when": question["done_when"]}
+    if question["family"] in ("describe", "monitor", "measure"):
+        model |= {"question_type": "describe", "direction": "none"}
+        model.setdefault("contrast", {"kind": "none", "text": "No comparison"})
+
+
+def _amount(
+    model: dict[str, Any], question: dict[str, Any], h: dict[str, Any], fields: dict[str, Any]
+) -> None:
+    """Whether one amount goes with the outcome ("does study time go with grades?") has no two
+    groups to state: the comparison is more against less of it, unless whoever fills the design
+    fields chose groups."""
+    held = {**(question.get("targets") or {}), **(h.get("columns") or {})}
+    names = [c for r in ("exposure", "x") for c in held.get(r) or []]
+    kinds = {c.get("name"): c.get("kind")
+             for c in (fields.get("data") or {}).get("dictionary") or []}  # fmt: skip
+    if question.get("family") not in ("associate", "effect") or len(names) != 1:
+        return
+    contrast = model.get("contrast") or {"kind": "amount"}
+    if kinds.get(names[0]) != "numeric" or contrast.get("kind") != "amount":
+        return
+    model.setdefault("question_type", "compare_groups")
+    model["contrast"] = {
+        "text": f"More against less of {names[0]}", "exposure": {"column": names[0]}, **contrast
+    }  # fmt: skip
 
 
 def _adjust(model: dict[str, Any], columns: list[str], fields: dict[str, Any]) -> None:

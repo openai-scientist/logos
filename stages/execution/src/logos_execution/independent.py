@@ -133,8 +133,9 @@ def platform_numbers(
         add(ev.get("estimate"), label, True, totals.get(item.get("compared"), []))
         if ev.get("method") == "registered_interval" and ev.get("se") and ev.get("estimate"):
             q = Z95 if ev.get("df") is None else float(stats.t.ppf(0.975, ev["df"]))
-            add(ev["estimate"] - q * ev["se"], f"{label}, low end", True, [])
-            add(ev["estimate"] + q * ev["se"], f"{label}, high end", True, [])
+            middle = ev["estimate"] if ev.get("centre") is None else ev["centre"]
+            add(middle - q * ev["se"], f"{label}, low end", True, [])
+            add(middle + q * ev["se"], f"{label}, high end", True, [])
     return out
 
 

@@ -23,12 +23,14 @@ from logos_data.objects import (
     DatasetVersion,
     Document,
     Finding,
+    Limitation,
     Multiverse,
     ParamsChange,
     Run,
     Seal,
     Step,
     Stored,
+    Verification,
 )
 from logos_data.params import INTEGRITY, Params, ParamsRefused, change_params, params_of
 from logos_dataset import charts, structured_text, worklist
@@ -156,7 +158,7 @@ def _check(
     seal_text: str | None,
     allow_unsealed: bool = False,
     dataset_name: str | None = None,
-    unreadable: dict[str, int] | None = None,
+    unreadable: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     had_prior_version = any(True for _ in record.items(DatasetVersion))
     with tempfile.TemporaryDirectory() as folder:
@@ -213,7 +215,7 @@ def run_checks(
     positive: str | None,
     allow_unsealed: bool = False,
     dataset_name: str | None = None,
-    unreadable: dict[str, int] | None = None,
+    unreadable: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Layers 0 and 1, the profile and the suite of a platform dataset version. With
     ``allow_unsealed`` (a Workspace opened with a purpose) and no seal, the checks that read the
@@ -605,6 +607,10 @@ def code_rows(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     return cleaning(record).code_rows(step_id)
 
 
+def examples(record: WorkspaceRecord, step_id: str) -> list[dict[str, str]]:
+    return cleaning(record).examples(step_id)
+
+
 def preview(record: WorkspaceRecord, step_id: str) -> dict[str, Any]:
     return cleaning(record).preview(step_id)
 
@@ -700,6 +706,26 @@ def verify(record: WorkspaceRecord, version_id: str | None) -> dict[str, Any]:
     version: CleanVersion = work.clean_version(core_id(version_id)) if version_id else work.head()
     result = verify_version(work, version)
     return {**dump(result), "clean_version": version.id}  # type: ignore[dict-item]
+
+
+def decided_since_verified(record: WorkspaceRecord) -> bool:
+    """Whether a finding was judged or a limitation written after the last verification of the
+    clean version, which still says what the decision settled; False for one never verified."""
+    if not any(True for _ in record.items(DatasetVersion)):
+        return False
+    head, since = cleaning(record).head().id, None
+    for item in record.items():
+        if isinstance(item, Verification) and item.clean_version == head:
+            since = False
+        elif isinstance(item, Finding | Limitation) and since is not None:
+            since = True
+    return bool(since)
+
+
+def verify_newer_decisions(record: WorkspaceRecord) -> None:
+    """Verifies the clean version again when a decision is newer than its verification."""
+    if decided_since_verified(record):
+        verify(record, None)
 
 
 #: The Skill that says how to read the findings of each kind of error of the coverage card.
@@ -1091,6 +1117,21 @@ def research_contract(record: WorkspaceRecord) -> dict[str, Any]:
         # what a Workspace downstream reads of this one: the package, never the record
         "facts": data_facts(record),
     }
+
+
+#: what a contract says of itself, not of the data: the objects it was made from
+_REFERENCES = frozenset({"id", "based_on", "limitation", "evidence", "clean_version", "facts",
+                         "critic_findings", "critic_review"})  # fmt: skip
+
+
+def contract_content(contract: Any) -> Any:
+    """What the next stage reads of a research contract, without the ids of the objects behind
+    it: two contracts of equal content say the same of the data."""
+    if isinstance(contract, dict):
+        return {k: contract_content(v) for k, v in contract.items() if k not in _REFERENCES}
+    if isinstance(contract, list):
+        return [contract_content(v) for v in contract]
+    return contract
 
 
 def readiness_of(record: WorkspaceRecord) -> dict[str, Any] | None:

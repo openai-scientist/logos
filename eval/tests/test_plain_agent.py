@@ -738,7 +738,10 @@ def test_an_agent_used_naturally_holds_the_whole_file_and_is_taught_no_method(de
     held = drive.read_json(plant.DESK / desk / "desk.json")["file"]
     whole = (plant.DESK / desk / held).read_bytes()
     assert (folder / "work" / "data" / held).read_bytes() == whole
-    told = json.dumps(agent.bodies[0]["messages"][:2])
+    told = "\n".join(m["content"] for m in agent.bodies[0]["messages"][:2])
+    handin = run.HANDIN.read_text(encoding="utf-8").strip()
+    assert handin in told  # the same for every arm with tools
+    told = told.replace(handin, "")
     assert not any(w in told for w in ("plan.json", "claims.json", "answer rule", "interval"))
     assert "raises it" in reader.report_of(folder)
 

@@ -45,7 +45,7 @@ from logos_data.objects import (
     Limitation,
 )
 from logos_data.params import Params
-from logos_data.reads import confirmed_roles, roles_of  # noqa: F401 - read here by the stage
+from logos_data.reads import confirmed_roles, date_orders_of, roles_of  # noqa: F401 - read here
 from logos_data.reads import latest_meanings as _latest
 from logos_data.record import StudyRecord
 from logos_dataset.cleaning import Cleaning, CleaningError
@@ -226,6 +226,13 @@ def propose_meaning(
     )
     stored = cleaning.record.append(made)
     warn(cleaning.record, stored, strange)
+    day = date_orders_of(cleaning.record, cleaning.version.id).get(column)
+    for f in cleaning.findings() if day is not None else ():
+        if (f.kind, f.columns, f.status) == ("ambiguous_dates", [column], "unknown") and (
+            len(f.statistics.get("formats") or []) > 1
+        ):
+            first = "day" if day else "month"
+            cleaning.classify(f.id, "signal", f"its meaning says the {first} comes first", by)
     return stored  # type: ignore[return-value]
 
 

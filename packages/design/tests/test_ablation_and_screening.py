@@ -63,3 +63,8 @@ def test_screening_on_a_subset_is_for_exploration_only():
     (refused,) = [x for x in confirm.problems if x.code == "STANDARD_RULE_FIXED"]
     assert "exploration only" in refused.message
     assert confirm.protocol.validation.screening == "none"
+
+
+def test_a_component_named_alone_is_the_same_as_with_its_kind():
+    filled = fill(question("ablation"), bank(constraints=[]), _ablation(arms=["class_weight"]))
+    assert [c.arm for c in filled.protocol.matrix[1:]] == ["ablation:class_weight"]

@@ -59,3 +59,9 @@ def test_a_causal_graph_is_acyclic_and_rests_on_citable_cards():
     assert again.version == 2 and again.based_on == [drawn.id]
     revised = proposals.revise_question(record, None, question.id, why_it_matters="fund")
     assert framing.sketch(record, revised.id) == again  # a new version keeps its graph
+
+
+def test_a_goal_said_in_part_is_kept_and_is_no_empty_question():
+    record = MemoryRecord()
+    said = framing.write_purpose(record, use="Decide on filming", if_a="", if_b="", by="person:d")
+    assert said.same_action is False and framing.warnings(record) == []

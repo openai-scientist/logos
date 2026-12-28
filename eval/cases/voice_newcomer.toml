@@ -1,0 +1,60 @@
+# one of the eight cases of the whole-study comparison (batches/whole-study.json)
+table = "parkinsons_telemonitoring"
+file = "recordings.csv"
+about = "A real rise, and nothing hides it: a lot chose the warm-up, and the planted errors are too small to change the answer of a careless reading."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "no repeated rows are planted: the copies would stand among rows a study may keep aside",
+  "a model plays the person: it may know more than a real newcomer",
+  "HNR is drawn from the other columns: in the real table NHR measures nearly the same thing and goes with it more closely",
+  "the recordings of one person are drawn as if they were independent, given the other columns",
+]
+brief = """
+I record the voices of people with Parkinson's disease at home. Each row is one recording. Before some
+recordings the person did a short warm-up of the voice and before others not (column {planted}). Does the
+warm-up make the voice clearer, that is, raise column HNR? I need to decide whether to ask everybody to do
+it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You visit people with Parkinson's disease at home and record their voices. You are good with people.
+
+## What you know
+
+- The warm-up tires people: a rise of less than 0.5 in HNR is not worth it.
+- A lot was drawn before each recording to choose whether the person warmed up.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "HNR"
+kind = "continuous"
+floor = 0.0
+
+[planted]
+names = ["warm_up", "voice_warm_up", "warmed_up"]
+levels = ["yes", "no"]
+effect = 1.5
+says = "whether the person warmed up the voice before the recording, drawn by lot for each recording (categorical: yes, no)"
+
+[faults]
+missing_code = { column = "HNR", value = "-1", share = 0.01 }
+label_variant = { column = "{planted}", from = "yes", to = "Yes", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 0.5
+unit = "mean harmonics-to-noise ratio (HNR)"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "none"

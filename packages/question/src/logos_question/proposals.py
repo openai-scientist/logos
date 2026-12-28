@@ -37,6 +37,8 @@ def find(record: StudyRecord, question_id: str) -> Question:
     for item in current:
         if item.id == question_id:
             return item
+    if same := hypothesis_candidates.latest_of(record, question_id, current):
+        return same
     by_id = {q.id: q for q in record.items(Question)}
     for item in current:
         prior = item
@@ -44,7 +46,7 @@ def find(record: StudyRecord, question_id: str) -> Question:
             prior = by_id[prior.based_on[0]]
             if prior.id == question_id:
                 raise ValueError(
-                    f"{question_id} is an earlier version: the latest version of this "
+                    f"{question_id} asked something else: the latest version of this "
                     f"question is {item.id}, use that id"
                 )
     raise ValueError(f"no question {question_id}: name the latest version of a question")
@@ -463,7 +465,10 @@ def new_hypothesis(
     if data is not None and data.version is not None:
         named = {c for cs in columns.values() for c in cs}
         if unknown := sorted(named - data.columns):
-            raise ValueError(f"these columns are not in the data version: {unknown}")
+            raise ValueError(
+                f"these columns are not in the data version: {unknown}. Name columns it holds, or "
+                "ask Data for them with question_record_data_need"
+            )
     sized = not fields.get("rival") and fields.get("form") != "structure"
     if not sized and not fields.get("sesoi") and replaced is not None and replaced.sesoi:
         fields["sesoi"] = replaced.sesoi

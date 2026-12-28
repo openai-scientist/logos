@@ -788,7 +788,6 @@ PLAN = replace(
         for name in names
         if name
         not in {
-            "question_propose_hypothesis",
             "question_request_handoff",
             "run_final_review",
         }
@@ -1790,9 +1789,8 @@ def _hypothesis_row(
     by_person = any(d.stop == RIVALS and d.known for d in decisions)
     known = {q.id for q in questions}
     orphan = [h.id for h in hypotheses if h.question not in known]
-    # a question whose type takes hypotheses holds one, or the researcher agreed on a card to
-    # carry it forward without (the row then does not apply): none is not a pass by default
-    empty = [q.id for q in questions if HYPOTHESES[q.family][1] > 0
+    # a question whose type needs a hypothesis holds one: none is not a pass by default
+    empty = [q.id for q in questions if HYPOTHESES[q.family][0] > 0
              and not any(h.question == q.id for h in hypotheses)]  # fmt: skip
     found: dict[str, Criterion] = {
         "standing": check(not unsettled and not orphan and not empty,
@@ -1904,9 +1902,9 @@ def _hypothesis_row(
     if threatened and not reviewed:
         work.append(_work("settle the rivals and the graph",
                           "ask_researcher (stop rivals)"))  # fmt: skip
-    # a question that may hold hypotheses but holds none yet: its strongest exploratory candidate
+    # a question that needs a hypothesis but holds none yet: its strongest exploratory candidate
     # is grown into one, labelled for what it lacks, rather than the phase passing empty-handed
-    ungrown = [q.id for q in questions if HYPOTHESES[q.family][1] > 0
+    ungrown = [q.id for q in questions if HYPOTHESES[q.family][0] > 0
                and not any(h.question == q.id for h in hypotheses)
                and hypothesis_candidates.view(record, q.id)]  # fmt: skip
     if ungrown and not unsettled:
@@ -2210,7 +2208,9 @@ def _rows(
     focus = [chosen] if chosen else questions
     checks = {q.id: feasibility(q, hypotheses, data) for q in focus}
     infeasible = [k for k, items in checks.items() if not feasible(items)]
-    applies = not focus or any(HYPOTHESES[q.family][1] > 0 for q in focus)
+    applies = not focus or any(
+        HYPOTHESES[q.family][0] > 0 or any(h.question == q.id for h in hypotheses) for q in focus
+    )
     return {
         "context": _context_row(record, data, decisions, questions, sensitive, context),
         "question": _question_row(record, data, questions),

@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date
 from typing import Any, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request, Response
 from logos_agent.glossary import terms_in
@@ -24,6 +24,7 @@ from logos_design import (
     inputs,
     load,
     lock_hash,
+    reviewed,
     submit_problems,
 )
 from logos_design import check as dry_check
@@ -33,7 +34,6 @@ from logos_design.brief import label as field_label
 from logos_design.ceiling import check_pinnable
 from logos_design.fill import Filled
 from logos_design.model import DataLimit, Protocol
-from logos_design.standard import standard_of
 from logos_design.steps import steps
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -289,6 +289,7 @@ async def _view(
     if design.data.sealed is not None and spent is None:
         limits.append(facts.SPENT_UNKNOWN)
     running = run.running(design)
+    stale = any(p.code == "REVIEW_STALE" for p in problems)
     return {
         "id": design.object_id,
         "title": design.title,
@@ -320,7 +321,13 @@ async def _view(
         else (
             page := _said(
                 protocol,
-                brief(protocol, alone=design.alone, accepted=design.accepted, whys=design.whys),
+                brief(
+                    protocol,
+                    alone=design.unasked,
+                    accepted=design.accepted,
+                    whys=design.whys,
+                    size_from=service.size_from(design),
+                ),
             )
         )
         | {"terms": terms_in(page)},
@@ -339,10 +346,12 @@ async def _view(
             "budget": 1 + int(load().budgets["dry_run_fixes"]),
         },
         "critique": {
-            "runs": 0
-            if protocol is None
-            else service.critique_attempts(design, dry_check.content_hash(protocol)),
-            "stale": any(p.code == "REVIEW_STALE" for p in problems),
+            "runs": 0 if stale else design.critic_runs,
+            "stale": stale,
+            #: what changed since beside the main number: the review holds, and these are listed
+            "changed_after": []
+            if protocol is None or stale
+            else service.changed_after(design, reviewed.reading(protocol)),
             "skills": (design.critic or {}).get("skills", {}),
             "budget": int(load().budgets["critique_runs"]),
         },
@@ -358,13 +367,10 @@ async def _view(
 
 
 def _fix_checks(design: Design, protocol: Protocol | None) -> dict[str, Any]:
-    """The critic's verdict on each item marked fixed, when it read this version of the plan."""
+    """The critic's verdict on each item it checked, while the main part is what it read."""
     if protocol is None or not design.verified:
         return {}
-    now = dry_check.content_hash(protocol)
-    return (
-        dict(design.verified.get("checks", {})) if design.verified.get("plan_hash") == now else {}
-    )
+    return service.checks_now(design, protocol, reviewed.reading(protocol))
 
 
 async def _family_light(db: AsyncSession, workspace: Workspace, design: Design):
@@ -974,7 +980,9 @@ async def list_designs(
     its status, versions and level; rejected ones stay."""
     workspace, _ = await _workspace(db, principal, project_id, workspace_id)
     out = []
-    for design in await service.designs_of(db, workspace.id):
+    designs = await service.designs_of(db, workspace.id)
+    gone = service.replaced(designs)
+    for design in designs:
         made = None
         if design.decisions is not None:
             try:
@@ -989,6 +997,8 @@ async def list_designs(
                 "id": design.object_id,
                 "title": design.title,
                 "status": design.status,
+                # an open draft a later package of its question took the place of: not the plan
+                "replaced_by": gone.get(design.object_id),
                 "version": design.latest["version"],
                 "created_by": design.created_by,
                 "question": {"key": _question_key(design), "text": design.question.text},
@@ -1697,8 +1707,9 @@ async def run_critique(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The independent critique: a model of another family reads the Protocol alone (not the
-    assistant's reasoning) and notes what it finds; once per version to submit. With
-    no independent model it records "not reviewed independently"."""
+    assistant's reasoning) and notes what it finds, once. When what makes the main number changed
+    since, it reads that change and the points still open; when nothing there changed, the plan
+    comes back as it is. With no independent model it records "not reviewed independently"."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_reads(request.app.state, workspace.id) as reads:
@@ -1714,48 +1725,32 @@ async def run_critique(
 
 
 async def critique_design(app_state, workspace, design, made, user_id):
-    """Review the exact draft read by the caller and save it only if still current; the review
-    saved, or why none was made (``independent`` false)."""
+    """Have the reviewer read the plan: whole the first time, then only what changed in the main
+    part (``check_fixes``). When nothing there changed since its last reading, that reading is the
+    answer. Returns the review, or why none was made (``independent`` false)."""
     design_id = design.object_id
-    plan_hash = dry_check.content_hash(made.protocol)
-    budget = int(standard_of(made.protocol).budgets["critique_runs"])
-    if service.critique_attempts(design, plan_hash) >= budget:
-        raise APIError(
-            409,
-            "CRITIQUE_BUDGET",
-            "The critique already ran on this version: answer its items",
-            reason="RETRY_LIMIT_REACHED",
-        )
-    told = service.told_before(design)
-    found = await critic.run_critic(app_state, workspace, design_id, made.protocol, user_id, told)
+    now = reviewed.reading(made.protocol)
+    if design.read is not None:
+        if service.read_independently(design, made.protocol, now):
+            return design.critic
+        return await check_fixes(app_state, workspace, design_id, user_id)
+    found = await critic.run_critic(app_state, workspace, design_id, made.protocol, user_id)
     async with study_writes(app_state, workspace.id) as writes:
         await writes.get(Workspace, workspace.id, with_for_update=True)
         current = await _design(writes, workspace, design_id)
         _ensure_editable(current)
-        latest = await _filled_or_refused(writes, workspace.project_id, current)
-        if dry_check.content_hash(latest.protocol) != plan_hash:
-            raise APIError(409, "REVIEW_STALE", "The plan changed while the critique was running.")
-        if service.critique_attempts(current, plan_hash) >= budget:
-            raise APIError(409, "CRITIQUE_BUDGET", "This version was already reviewed.")
-        if current.critic is not None:
-            review_id = uuid4().hex[:12]
-            retained = service.kept_notes(current, plan_hash, found.get("gone", ()))
-            found["told"] = told
-            found["carried_from"] = {
-                item["id"]: service.finding_basis(current, item["id"]) for item in retained
-            }
-            found["items"] = [
-                *retained,
-                *[
-                    {**item, "id": f"critic:{review_id}:{index}"}
-                    for index, item in enumerate(found["items"], start=1)
-                ],
-            ]
+        if current.read is not None:  # another request had it read meanwhile
+            return current.critic
         await append_record(
             writes,
             workspace.id,
             kind=service.CRITIQUE,
-            payload={"summary": "Independent review of the plan.", "plan_hash": plan_hash, **found},
+            payload={
+                "summary": "Independent review of the plan.",
+                "plan_hash": dry_check.content_hash(made.protocol),
+                **found,
+                **now,
+            },
             actor_kind="agent" if found["independent"] else "user",
             actor_user_id=user_id,
             actor_label=f"critic:{found['model']}" if found.get("model") else None,
@@ -1966,16 +1961,6 @@ async def answer_critique(
     if item is None:
         raise APIError(404, "NOT_FOUND", "No such critique item on this version")
     found = review.answer_problems(item, body.resolution, body.reason)
-    if not found and item.source == "critic" and body.resolution == "fixed":
-        now = dry_check.content_hash(made.protocol)
-        if service.finding_basis(design, item_id) == now:
-            raise APIError(
-                409,
-                "NOTHING_CHANGED",
-                "Nothing in the plan changed since the critique: change the part this item "
-                "points at, then mark it fixed.",
-                reason="SUBMISSION_NOT_READY",
-            )
     if found:
         return error_response(
             422,
@@ -2024,7 +2009,7 @@ async def verify_critique_fixes(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[dict[str, Any]]:
     """The critic reads the plan as it is now and says, for each of its items the researcher
-    marked fixed, whether the plan addresses it; the answer holds for this plan hash only."""
+    marked fixed, whether the plan addresses it; the answer holds until the main part changes."""
     workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
     await db.commit()
     async with study_reads(request.app.state, workspace.id) as reads:
@@ -2039,41 +2024,68 @@ async def verify_critique_fixes(
 
 
 async def check_fixes(app_state, workspace: Workspace, design_id: str, user_id: UUID) -> dict:
-    """Ask the critic whether the plan as it is now settles each of its items answered as fixed,
-    and record what it says: an answer alone settles none, whoever gave it."""
+    """Ask the reviewer whether the plan as it is now settles the points answered as fixed or with
+    evidence, and record what it says: an answer alone settles none, whoever gave it. When what
+    makes the main number changed since it last read the plan, the same check reads that difference
+    too, with every point of the review: it takes the place of a second review. With nothing new
+    to read, its last check is the answer."""
     async with study_reads(app_state, workspace.id) as reads:
         design = await _design(reads, workspace, design_id)
         made = await _filled_or_refused(reads, workspace.project_id, design)
-    # a verdict that found a fix resolved is shown again, so a re-check overturns it only when
-    # the plan changed where it pointed (live run v5: the same fix flipped between two checks)
-    earlier = (design.verified or {}).get("checks", {})
-    items = [
-        {
-            "id": i.id,
-            "text": i.text,
-            "answer": design.answers[i.id]["resolution"],
-            "reason": i.reason or "",
-            "earlier": earlier.get(i.id) if (earlier.get(i.id) or {}).get("resolved") else None,
-        }
-        for i in (made.protocol.critique.items if made.protocol.critique else [])
-        if i.source == "critic"
-        and design.answers.get(i.id, {}).get("resolution") in ("fixed", "answered")
-    ]
-    if not items:
-        raise APIError(409, "NOTHING_TO_CHECK", "Mark an item of the critic fixed first")
-    plan_hash = dry_check.content_hash(made.protocol)
+    now = reviewed.reading(made.protocol)
+    moved = design.read is not None and not service.read_independently(
+        design, made.protocol, now
+    )  # fmt: skip
+    before = design.verified or {}
+    valid = service.checks_now(design, made.protocol, now)
+    asked, answers = [], {}
+    for item in (design.critic or {}).get("items", []):
+        answer = design.answers.get(item["id"])
+        given = (answer or {}).get("resolution") or "none given"
+        if not moved and given not in ("fixed", "answered"):
+            continue
+        said = review.text_hash(service.answer_text(answer))
+        earlier = before.get("checks", {}).get(item["id"]) or {}
+        same = before.get("answers", {}).get(item["id"]) == said
+        if not moved and same and item["id"] in valid and earlier.get("resolved"):
+            continue  # settled with this very answer
+        answers[item["id"]] = said
+        asked.append(
+            {
+                "id": item["id"],
+                "text": item["text"],
+                "answer": given,
+                "reason": (answer or {}).get("reason") or "",
+                # a verdict that found a point settled is shown again, so a re-check overturns it
+                # only when the plan changed where it pointed (live run v5: the same fix flipped
+                # between two checks)
+                "earlier": earlier if earlier.get("resolved") else None,
+            }
+        )
+    if not asked and not moved:
+        return {"items": [], "independent": True, **before, "checks": valid}
     found = await critic.verify_fixes(
-        app_state, workspace, design_id, made.protocol, items, user_id
-    )
+        app_state, workspace, design_id, made.protocol, asked, user_id,
+        change=service.main_change(design, now) if moved else None,
+    )  # fmt: skip
+    if not found["independent"] and not moved:
+        return found  # nobody read it: what was checked before still stands
+    if not moved:
+        found["checks"] = {**valid, **found["checks"]}
+        answers = {**before.get("answers", {}), **answers}
     async with study_writes(app_state, workspace.id) as writes:
         await append_record(
             writes,
             workspace.id,
             kind=service.VERIFIED,
             payload={
-                "summary": "The reviewer checked what was repaired.",
-                "plan_hash": plan_hash,
+                "summary": "The reviewer read what changed since the review."
+                if moved
+                else "The reviewer checked what was repaired.",
+                "plan_hash": dry_check.content_hash(made.protocol),
+                "answers": answers,
                 **found,
+                **(now if moved else {"main_sha256": now["main_sha256"]}),
             },
             actor_kind="agent" if found["independent"] else "platform",
             actor_user_id=user_id,

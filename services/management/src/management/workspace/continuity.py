@@ -1,20 +1,26 @@
 """What keeps the work going when no person is there to say so.
 
 - ``resume``: a turn cut off by the model's provider, a restart of the server or the safety net of
-  model calls goes on by itself, a few times and later each time.
-- ``recover``: at the start of the server, a turn its process took with it is ended on the record
-  and its session given back, so a Workspace is never left busy with no turn.
+  model calls goes on by itself, a few times and later each time; one a usage limit stopped goes
+  on when the limit is lifted, a restart in between or not.
+- ``recover``: at the start of the server, every job and turn its process took with it is ended on
+  the record, so nothing reads as running that no process runs, and what the platform had started
+  by itself starts again.
 - ``deliver``: a request between Workspaces, and its answer, reach the assistant that can act on
   them. What a person decides (approvals, the link to the next Workspace) is not touched."""
 
 import asyncio
 import inspect
+import itertools
+import json
 import logging
 import re
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from logos_agent import Refused, Result, Role, ToolSpec, tool
-from logos_agent.events import FINISHED, TURN_FINISHED, VERSION
+from logos_agent.events import FINISHED, TURN_FINISHED, USER_MESSAGE_DELIVERED, VERSION
 from sqlalchemy import select
 
 from management.core.errors import APIError
@@ -28,6 +34,10 @@ logger = logging.getLogger(__name__)
 CUT = ("interrupted", "incomplete")
 #: How long each try waits, in seconds; after the last one the turn waits for the researcher.
 DELAYS = (15.0, 60.0, 180.0)
+#: How long a usage limit is waited for when the provider does not say, and how many times in a row.
+LIMIT_WAIT, LIMIT_TRIES = 600.0, 12
+#: The longest limit waited for: past it the researcher says when to go on.
+LIMIT_LONGEST = 24 * 3600.0
 RESUME = "[platform] The turn before was cut off, not finished. Go on from where it stopped."
 #: Why a turn was cut off when the server stopped under it.
 RESTARTED = "server_restarted"
@@ -75,6 +85,11 @@ SINCE_TEXT = (
     "not open again because a source is silent on it."
 )
 
+#: the Workspaces whose cut turn goes on by itself in this process, and why one did not: who is
+#: waited for is read here, never guessed from the time that passed (``waiting.on_cut``)
+going_on: set[UUID] = set()
+stopped_by: dict[UUID, str] = {}
+
 _tasks: set[asyncio.Task] = set()
 _telling: dict[UUID, asyncio.Lock] = {}
 
@@ -108,18 +123,32 @@ async def _ends(db, workspace_id: UUID) -> list[StudyRecord]:
                 StudyRecord.payload["role"].as_string() == Role.ASSISTANT.value,
             )
             .order_by(StudyRecord.seq.desc())
-            .limit(len(DELAYS) + 1)
+            .limit(LIMIT_TRIES + len(DELAYS) + 1)
         )
     )
 
 
-def _in_a_row(ends: list[StudyRecord]) -> int:
-    count = 0
-    for row in ends:
-        if row.payload.get("status") not in CUT:
-            break
-        count += 1
-    return count
+def _goes_on_at(row: StudyRecord) -> datetime | None:
+    """When the turn a usage limit stopped goes on by itself, as its end says."""
+    at = (row.payload.get("provider") or {}).get("resume_at")
+    return None if at is None else datetime.fromisoformat(at)
+
+
+def _in_a_row(ends: list[StudyRecord], *, limited: bool) -> int:
+    """How many turns in a row were cut off, by a usage limit or by anything else."""
+    cut = itertools.takewhile(lambda row: row.payload.get("status") in CUT, ends)
+    return sum((_goes_on_at(row) is not None) == limited for row in cut)
+
+
+async def goes_on(app_state, workspace_id: UUID, wait: float | None) -> str | None:
+    """When the turn a usage limit stops now goes on by itself, None when it does not. ``wait``:
+    the seconds the provider asks for, None when it does not say."""
+    wait = LIMIT_WAIT if wait is None else wait
+    async with study_reads(app_state, workspace_id) as db:
+        tries = _in_a_row(await _ends(db, workspace_id), limited=True)
+    if wait > LIMIT_LONGEST or tries >= LIMIT_TRIES:
+        return None
+    return (datetime.now(UTC) + timedelta(seconds=wait)).isoformat()
 
 
 async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
@@ -127,10 +156,17 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
 
     async with study_reads(app_state, workspace_id) as db:
         ends = await _ends(db, workspace_id)
-    tries = _in_a_row(ends)
-    if not 0 < tries <= len(DELAYS):
-        return
-    await asyncio.sleep(DELAYS[tries - 1])
+        if await runs.open_run(db, workspace_id) is None:
+            return
+    at = _goes_on_at(ends[0]) if ends else None
+    if at is not None:
+        await asyncio.sleep(max(0.0, (at - datetime.now(UTC)).total_seconds()))
+    else:
+        tries = _in_a_row(ends, limited=False)
+        limited = ends and (ends[0].payload.get("provider") or {}).get("status_code") == 429
+        if limited or not 0 < tries <= len(DELAYS):
+            return
+        await asyncio.sleep(DELAYS[tries - 1])
     async with study_reads(app_state, workspace_id) as db:
         latest = await _ends(db, workspace_id)
         session = await db.get(AgentSession, session_id)
@@ -148,14 +184,202 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
 
 def resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
     """Go on with the turn that was cut off, unless it was cut off too many times in a row."""
-    _spawn(_resume(app_state, workspace_id, session_id, user_id), "a turn cut off")
+
+    async def work() -> None:
+        try:
+            await _resume(app_state, workspace_id, session_id, user_id)
+        except APIError as error:
+            stopped_by[workspace_id] = error.message
+            raise
+        finally:
+            going_on.discard(workspace_id)
+
+    stopped_by.pop(workspace_id, None)
+    going_on.add(workspace_id)
+    _spawn(work(), "a turn cut off")
+
+
+async def _unread(db, session: AgentSession) -> list[str]:
+    """The researcher's messages the lost turn never gave the model; for a turn that goes back to
+    its saved state, every one that state does not hold."""
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(
+            StudyRecord.workspace_id == session.workspace_id,
+            StudyRecord.kind.in_(("user.message.queued", USER_MESSAGE_DELIVERED)),
+            StudyRecord.payload["turn_id"].as_string() == session.turn_id,
+        )
+        .order_by(StudyRecord.seq)
+    )
+    sent, read = [], []
+    for row in rows:
+        (read if row.kind == USER_MESSAGE_DELIVERED else sent).append(row.payload["text"])
+    if session.run_state is not None:
+        saved = json.loads(session.run_state)
+        read = [*(m["text"] for m in saved.get("told", [])), *saved.get("inbox", [])]
+    for text in read:  # the same words may be sent twice
+        if text in sent:
+            sent.remove(text)
+    return sent
+
+
+@dataclass(frozen=True)
+class Job:
+    """Work that runs in the server's process beside the turns: the record that says it started,
+    those that say it ended, the one a restart ends it with, and the field of an end that names
+    the job (``job_id``, which its start holds too, or the id of the start's own record)."""
+
+    what: str
+    started: str
+    ended: tuple[str, ...]
+    lost: str
+    names: str = "job_id"
+
+
+#: every job a Workspace records the start of
+JOBS = (
+    Job("a run of the locked plan", "execution.run_started",
+        ("execution.run_done", "execution.run_lost"), "execution.run_lost"),
+    Job("the independent review", "final_review.started", ("final_review.ended",),
+        "final_review.ended", names="attempt_id"),
+    Job("a job on the data", "job.queued", ("job.finished", "job.failed"), "job.failed"),
+    Job("the rehearsal of the plan", "design.dry_run_started",
+        ("design.dry_run", "design.dry_run_lost"), "design.dry_run_lost"),
+)  # fmt: skip
+
+
+def _held(app_state) -> set[str]:
+    """The jobs this process runs, by id."""
+    from management.workspace.data.jobs import jobs_of
+    from management.workspace.design.run import design_jobs
+    from management.workspace.execution import service
+
+    return {*service._tasks, *jobs_of(app_state).tasks, *design_jobs(app_state).tasks}
+
+
+async def end_lost_jobs(app_state) -> list[StudyRecord]:
+    """End on the record every job that started, has no end and is not held by this process: the
+    starts of those ended. One rule for every kind of job, so none is waited for that nobody
+    does."""
+    from management.workspace.final_review import background_of
+
+    held, reviewed = _held(app_state), background_of(app_state).tasks
+    lost = []
+    for job in JOBS:
+        async with app_state.session_factory() as db:
+            starts = list(
+                await db.scalars(
+                    select(StudyRecord)
+                    .where(StudyRecord.kind == job.started)
+                    .order_by(StudyRecord.seq)
+                )
+            )
+            ended = set(
+                await db.scalars(
+                    select(StudyRecord.payload[job.names].as_string()).where(
+                        StudyRecord.kind.in_(job.ended),
+                        StudyRecord.workspace_id.in_({row.workspace_id for row in starts}),
+                    )
+                )
+            )
+        for row in starts:
+            by_record = job.names not in row.payload
+            name = str(row.id) if by_record else row.payload[job.names]
+            if name in ended or name in held or (by_record and row.workspace_id in reviewed):
+                continue
+            async with study_writes(app_state, row.workspace_id) as db:
+                await append_record(
+                    db, row.workspace_id, kind=job.lost, actor_kind="platform",
+                    actor_user_id=row.actor_user_id, object_id=row.object_id,
+                    object_kind=row.object_kind,
+                    payload={**row.payload, job.names: name, "state": "interrupted",
+                             "reason": RESTARTED, "stopped_by": "restart",
+                             "error": "the server restarted before it ended",
+                             "summary": f"The server restarted and cut off {job.what}."},
+                )  # fmt: skip
+            lost.append(row)
+    return lost
+
+
+async def _start_again(app_state, lost: list[StudyRecord]) -> None:
+    """Each kind starts again what the platform had started by itself (``restarted``), in the Run
+    it was started in."""
+    from management.workspace import kinds
+
+    by_workspace: dict[UUID, list[StudyRecord]] = {}
+    async with app_state.session_factory() as db:
+        # what Execution does after its runs (the reading, its review) has no start on the
+        # record: it reads what is due, unless a turn about to go on does that at its end
+        recent = await db.scalars(
+            select(StudyRecord)
+            .where(
+                StudyRecord.kind == "execution.run_started",
+                StudyRecord.created_at >= datetime.now(UTC) - timedelta(seconds=LIMIT_LONGEST),
+            )
+            .order_by(StudyRecord.seq)
+        )
+        for row in recent:
+            if row.workspace_id not in going_on:
+                by_workspace[row.workspace_id] = [row]
+    for row in lost:
+        by_workspace.setdefault(row.workspace_id, []).append(row)
+    for workspace_id, rows in by_workspace.items():
+        async with study_reads(app_state, workspace_id) as db:
+            workspace = await db.get(Workspace, workspace_id)
+            run = await runs.open_run(db, workspace_id)
+        again = kinds.kind_of(workspace.kind).restarted
+        rows = [r for r in rows if run and r.payload.get("run_id") in (None, run.id)]
+        if again is None or not rows:
+            continue
+        try:
+            await again(app_state, workspace, rows)
+        except Exception as error:  # noqa: BLE001 - one Workspace never stops the server's start
+            logger.warning("work cut off did not start again: %s", type(error).__name__)
 
 
 async def recover(app_state) -> int:
-    """End the turns an earlier process of the server left running and go on with them. One
-    process serves the Workspaces, so none of its turns runs yet when this is called."""
+    """End the jobs and the turns an earlier process of the server left running and go on with
+    them; the count of the turns. One process serves the Workspaces, so none of its work runs yet
+    when this is called."""
+    jobs = await end_lost_jobs(app_state)
+    if jobs:
+        logger.info("ended %s jobs an earlier start left running", len(jobs))
+    turns = await _recover_turns(app_state)
+    await _start_again(app_state, jobs)
+    return turns
+
+
+async def _recover_turns(app_state) -> int:
+    from management.workspace.turns import memory_of, scoped
+
     async with app_state.session_factory() as db:
         lost = list(await db.scalars(select(AgentSession).where(AgentSession.status == "running")))
+        since = datetime.now(UTC) - timedelta(seconds=LIMIT_LONGEST)
+        ends = list(
+            await db.scalars(
+                select(StudyRecord)
+                .where(
+                    StudyRecord.kind == TURN_FINISHED,
+                    StudyRecord.created_at >= since,
+                    StudyRecord.payload["status"].as_string().in_(CUT),
+                    StudyRecord.payload["role"].as_string() == Role.ASSISTANT.value,
+                )
+                .order_by(StudyRecord.seq)
+            )
+        )
+        # a turn that waited to go on (a usage limit, a try after a cut) waits on: ``_resume``
+        # leaves it when more came since
+        waiting = {row.workspace_id: row.payload.get("session_id") for row in ends}
+        found = [await db.get(AgentSession, UUID(i)) for i in waiting.values() if i]
+    busy = {session.workspace_id for session in lost}
+    for session in found:
+        if (
+            session is not None
+            and session.workspace_id not in busy
+            and session.created_by is not None
+            and not scoped(session)
+        ):
+            resume(app_state, session.workspace_id, session.id, session.created_by)
     for session in lost:
         async with study_writes(app_state, session.workspace_id) as db:
             row = await db.get(AgentSession, session.id)
@@ -170,14 +394,23 @@ async def recover(app_state) -> int:
             # a call that waited for the researcher still waits, on its saved state
             waits = row.run_state is not None
             row.status = "waiting_approval" if waits else "idle"
+            unread = [] if ended is not None else await _unread(db, row)
+            if waits and unread:
+                saved = json.loads(row.run_state)
+                row.run_state = json.dumps({**saved, "inbox": [*saved.get("inbox", []), *unread]})
             if ended is None and not waits:
                 await append_record(
                     db, row.workspace_id, kind=TURN_FINISHED, actor_kind="platform",
                     actor_user_id=row.created_by,
                     payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": row.turn_id,
-                             "role": row.role, "status": "interrupted", "reason": RESTARTED,
+                             "session_id": str(row.id), "role": row.role,
+                             "status": "interrupted", "reason": RESTARTED,
                              "summary": FINISHED["interrupted"]},
                 )  # fmt: skip
+        if unread and not waits:
+            await memory_of(app_state, session.id).add_items(
+                [{"role": "user", "content": text} for text in unread]
+            )
         if (
             not waits
             and session.role == Role.ASSISTANT

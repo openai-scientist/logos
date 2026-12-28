@@ -147,7 +147,8 @@ def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gat
     }
     assert not research.intersection(phases.PLAN.tools_refused("context"))
     assert not research.intersection(phases.PLAN.tools_refused("critique"))
-    assert "question_propose_hypothesis" in phases.PLAN.tools_refused("question")
+    # a rival the literature suggests is written where it is found
+    assert "question_propose_hypothesis" not in phases.PLAN.tools_refused("literature")
     assert "question_request_handoff" in phases.PLAN.tools_refused("context")
     assert "run_final_review" in phases.PLAN.tools_refused("literature")
     assert "run_final_review" not in phases.PLAN.tools_refused("critique")
@@ -231,13 +232,16 @@ def test_choosing_the_main_question_after_the_review_leaves_it_current():
     assert phases.critique_state(record) == "stale"  # a change of meaning is
 
 
-def test_a_describe_study_needs_a_theory_and_the_hypothesis_phase_like_any_other():
+def test_a_describe_study_needs_the_hypothesis_phase_only_once_it_states_one():
     record = MemoryRecord()
     assert _exit(record, "synthesis")["theory"] is False  # no question yet: not ruled out
-    record.append(_question("describe", {}, "describe"))
+    question = record.append(_question("describe", {}, "describe"))
+    assert _states(record)["hypothesis"] == "not_applicable"
+    record.append(Hypothesis(question=question.id, form="structure", statement="Most work.",
+                             refuted_if="Under half do.", look="before",
+                             proposed_by="agent:q"))  # fmt: skip
     assert _states(record)["hypothesis"] != "not_applicable"
     assert _exit(record, "synthesis")["theory"] is False
-    assert _exit(record, "hypothesis")["standing"] is False  # it holds 2 to 4 hypotheses
 
 
 def test_a_failed_critique_does_not_satisfy_the_phase():

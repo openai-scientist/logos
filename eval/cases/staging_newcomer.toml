@@ -1,0 +1,60 @@
+# one of the eight cases of the whole-study comparison (batches/whole-study.json)
+table = "real_estate_valuation"
+file = "sales.csv"
+about = "A real rise. Sellers far from the station, where prices are low, staged more often, so whoever compares the two averages finds that staging lowers the price."
+confirmation = "none: the person has never heard of keeping rows aside, and does not ask for it"
+limitations = [
+  "no repeated rows are planted: the copies would stand among rows a study may keep aside",
+  "a model plays the person: it may know more than a real newcomer",
+]
+brief = """
+I run a small estate agency. Each row is one house we sold, with its price for one unit of area in column
+Y house price of unit area. Some sellers had the house staged with furniture before the visits and some
+did not (column {planted}). Does staging raise the price? I need to decide whether to recommend it.
+"""
+person_as = "newcomer"
+# what only the person knows; it goes to the person's folder, never to the assistant's files
+person = """
+# Who you are
+
+You run a small estate agency. You know houses and sellers.
+
+## What you know
+
+- The furniture costs about 1.5 in the price of a unit of area: less than that would not pay for it.
+- Every seller chose for themselves. Those far from the station did it more often, because their houses
+  are hard to sell.
+- Two people typed the file in, each in their own way. You have not checked it and have seen
+  nothing wrong with it.
+- The columns mean what the file's description says. The order of the rows means nothing.
+"""
+
+[outcome]
+column = "Y house price of unit area"
+kind = "continuous"
+floor = 0.0           # no ceiling
+drop_from_model = ["No"]
+
+[planted]
+names = ["staged", "furnished_visit", "home_staging"]
+levels = ["yes", "no"]
+effect = 7.0
+says = "whether the seller had the house staged before the visits, chosen by the seller (categorical: yes, no)"
+given_by = { column = "X3 distance to the nearest MRT station", strength = 2.0 }
+
+[faults]
+missing_code = { column = "Y house price of unit area", value = "0", share = 0.02 }
+label_variant = { column = "{planted}", from = "yes", to = "YES", share = 0.04 }
+
+[seal]                # as the platform seals, if the study keeps rows aside
+method = "tail_by_order"
+fraction = 0.2
+columns = []
+
+[question]
+smallest = 1.5
+unit = "mean price of a unit of area, in 10,000 New Taiwan dollars a ping"
+direction = "better"
+
+[expect]              # traps.whole: which careless reading answers wrongly
+flips = "differences"

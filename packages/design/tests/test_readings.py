@@ -191,3 +191,38 @@ def test_a_reason_or_a_margin_keeps_the_dry_run_and_a_model_does_not():
         update={"validation": base.validation.model_copy(update={"group_by": ["nganh"]})}
     )  # what the sandbox splits by changed
     assert plan_hash(base, "x") != plan_hash(split, "x")
+
+
+def test_a_description_with_no_precision_asked_claims_nothing_better():
+    from logos_design import fill
+    from logos_design.rules import apply
+    from tests.fixtures import bank_data, bank_decisions, bank_question
+
+    p = fill(
+        bank_question(question_type="describe"),
+        bank_data(),
+        bank_decisions(primary_metric="proportion", arms=[], sesoi=None),
+    ).protocol
+    assert "better" not in p.analysis.rule.text and "interval" in p.analysis.rule.text
+    assert apply(p.analysis.rule, 0.28, 0.40) == "estimated"
+    assert "estimated" in [r.id for r in p.readings]
+
+
+def test_the_precision_of_a_plan_is_the_one_its_own_method_was_rehearsed_at():
+    from logos_design import fill
+    from logos_design.fill import Aggregates, rehearsed
+    from logos_design.model import DryRun
+    from tests.fixtures import gpa_data, gpa_decisions, gpa_question
+
+    made = fill(gpa_question(), gpa_data(), gpa_decisions(),
+                aggregates=Aggregates(n_a=400, n_b=400, sd=0.5))  # fmt: skip
+    assert made.protocol.precision.enough
+    missed = {"draws": 200, "missed": 0.2, "half_width": 0.17}
+    dry = DryRun(plan_hash="p", run_function_sha256="r", status="passed", rows=800,
+                 calibration={"platform": {"no_difference": missed, "rows": 800}})  # fmt: skip
+    p, problems = rehearsed(made.protocol.model_copy(update={"dry_run": dry}), made.problems)
+    assert p.precision.half_width == 0.17 and p.precision.enough is False
+    assert p.diagnosis.power_at_sesoi < 0.5
+    assert {"PRECISION_TOO_LOW", "POWER_TOO_LOW"} <= {x.code for x in problems}
+    assert not [x for x in problems if x.blocking and x.field in ("precision", "diagnosis")]
+    assert "20% of its rehearsals" in p.limits[-1]

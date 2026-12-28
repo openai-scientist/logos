@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from itertools import combinations
+from statistics import NormalDist
 from typing import Any, Literal
 
+from logos_design import check, decide, own, parts, precision, reading, rules, science, survey
 from logos_design import comparisons as tests
-from logos_design import decide, own, parts, precision, reading, rules, science
 from logos_design import diagnosis as diagnose
 from logos_design.ceiling import ceiling as compute_ceiling
 from logos_design.ceiling import check_pinnable
@@ -88,8 +89,14 @@ class Aggregates:
     p_b: float | None = None
     n: int | None = None
     design_effect: float = 1.0
+    #: How alike the outcome is within a unit whose rows repeat (the intraclass correlation, on
+    #: the exploration rows without their groups), and the units of the rows answered on.
+    icc: float | None = None
+    units: int | None = None
     #: The share missing of each column the plan reads (the outcome on the exploration rows only).
     missing: dict[str, float] | None = None
+    #: The share of the rows of the two groups with a value in every adjusted column.
+    complete: float | None = None
     #: Each adjusted column by group: the standardized difference and a short summary per group.
     balance: dict[str, dict[str, Any]] | None = None
     #: The levels of each categorical column a model reads (its parameters).
@@ -102,6 +109,8 @@ class Aggregates:
     #: rows they are nearly every outcome value (never tied to a row); the plan keeps only their
     #: hash and a summary.
     outcome_quantiles: list[float] | None = None
+    #: The first and third quarter of the exposure when it is an amount, on the exploration rows.
+    exposure_quarters: list[float] | None = None
 
     def planned(self, share: float | None, data: DataFacts) -> float:
         """The share a comparison of groups is planned with (``precision.planning_share``), over
@@ -114,6 +123,19 @@ class Aggregates:
         return precision.planning_share(share, rows)
 
 
+def _stepped(d: Decisions, agg: Aggregates | None) -> Decisions:
+    """The decisions with the step of the exposure settled: the one stated, else from the first
+    to the third quarter of its values, else 1. It is fixed here, before any result."""
+    if d.exposure is None or d.exposure.step is not None:
+        return d
+    low, high = (agg.exposure_quarters if agg else None) or (0.0, 0.0)
+    far = float(f"{high - low:.3g}")
+    step, by = (far, "quarters") if far > 0 else (1.0, "one")
+    # the words of a step nobody gave the size of would name another amount
+    settled = {"step": step, "step_from": by, "words": None}
+    return d.model_copy(update={"exposure": d.exposure.model_copy(update=settled)})
+
+
 @dataclass
 class Filled:
     protocol: Protocol
@@ -121,9 +143,7 @@ class Filled:
 
 
 def _main_columns(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
-    columns = [d.outcome or data.outcome or ""]
-    if d.groups is not None:
-        columns += [f.column for f in d.groups.a + d.groups.b]
+    columns = [d.outcome or data.outcome or "", *d.exposed]
     return [c for c in columns if c]
 
 
@@ -181,7 +201,7 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
     qtype = question.question_type
     metric = d.primary_metric or ""
     if qtype == "describe":
-        weighted = bool(data.constrained("weights"))
+        weighted = bool(data.constrained("weights")) and survey.followed(qtype, d)
         return [
             Config(
                 id="E1",
@@ -219,6 +239,11 @@ def _matrix(question: QuestionFacts, data: DataFacts, d: Decisions, s: Standard)
     if d.feature_sets and qtype in FEATURE_SET_TYPES:
         return _feature_set_matrix(d, baseline)
     if qtype == "predict" and d.arms:
+        if len(d.arms) == 1:  # one model is read against the baseline, which itself is read
+            # against the constant
+            only = own.arm(d, s, d.arms[0])
+            against = "constant" if only and only.id == f"model:{baseline}" else baseline
+            d = d.model_copy(update={"arms": [f"model:{against}", *d.arms]})
         return _model_arms(d, s, baseline)
     if qtype == "predict":
         configs = [Config(id="C1", model=baseline, steps=_steps(baseline), role="baseline")]
@@ -340,7 +365,7 @@ def _ablation_matrix(d: Decisions, s: Standard) -> list[Config]:
     without it; every other step stays."""
     model = s.models["reference"]
     components = s.ablation_components
-    names = [a.split(":", 1)[1] for a in d.arms if a.split(":", 1)[-1] in components]
+    names = [a.split(":", 1)[-1] for a in d.arms if a.split(":", 1)[-1] in components]
     full = _steps(model) + [components[n]["step"] for n in names]
     if "scaling" in names and "scale_numeric" in full:
         full.remove("scale_numeric")
@@ -491,10 +516,10 @@ def _validation(
 def _rule(question: QuestionFacts, d: Decisions, s: Standard) -> Rule:
     qtype = question.question_type
     higher = s.higher_is_better(d.primary_metric or "")
-    if qtype == "describe" and d.target is not None:
-        return rules.precision_rule(d.target)
-    if qtype == "cluster" and d.target is not None:
-        return rules.stability_rule(d.target)
+    if qtype in ("describe", "cluster"):
+        if d.target is None:  # nothing is compared: no side is "better"
+            return rules.estimate_rule()
+        return (rules.precision_rule if qtype == "describe" else rules.stability_rule)(d.target)
     if qtype == "explore":
         return rules.screen_rule()
     compared, reference = sides(question, d, s)
@@ -509,6 +534,12 @@ def sides(question: QuestionFacts, d: Decisions, s: Standard) -> tuple[str, str]
     qtype = question.question_type
     if qtype == "compare_groups" and d.groups is not None:
         compared, reference = d.groups.a_label, d.groups.b_label
+    elif qtype == "compare_groups" and d.exposure is not None:
+        compared, reference = f"The outcome with {d.exposure.more()}", "the outcome without it"
+    elif qtype == "compare_groups":  # a relation with an amount, by the study's own estimator
+        written = own.estimator(d)
+        amount = ", ".join(written.columns) if written and written.columns else "the exposure"
+        compared, reference = f"The outcome at more of {amount}", "the outcome at less of it"
     elif d.feature_sets and qtype in FEATURE_SET_TYPES:
         compared = "Each set of columns (against the set before it)"
         reference = "the set before it (the smallest: the constant baseline)"
@@ -543,14 +574,22 @@ def _precision(
     if qtype == "compare_groups" and agg.n_a and agg.n_b:
         if data.outcome_kind == "binary":
             p_a, p_b = agg.planned(agg.p_a, data), agg.planned(agg.p_b, data)
-            hw = precision.risk_difference(agg.n_a, agg.n_b, p_a, p_b)
+            hw = precision.risk_difference(
+                agg.n_a, agg.n_b, p_a, p_b, design_effect=agg.design_effect
+            )
         elif agg.sd is not None:
-            hw = precision.mean_difference(agg.sd, agg.n_a, agg.n_b)
+            hw = precision.mean_difference(
+                agg.sd, agg.n_a, agg.n_b, design_effect=agg.design_effect
+            )
         else:
             return None
         found = precision.judged(hw, d.sesoi, LAKENS_RESOURCES)
         # said of itself, or every review of a live plan said it again
-        return found.model_copy(update={"note": f"{found.note} {precision.PLANNING_FIGURE}"})
+        note = f"{found.note} {precision.PLANNING_FIGURE}"
+        if agg.icc and agg.units and agg.design_effect > 1:
+            rows = agg.n_a + agg.n_b
+            note += f" {precision.alike(rows, agg.units, agg.icc, agg.design_effect)}"
+        return found.model_copy(update={"note": note})
     if qtype == "describe" and agg.n:
         if data.outcome_kind == "binary":
             hw = precision.proportion(agg.n, agg.p_a or 0.5, agg.design_effect)
@@ -646,6 +685,30 @@ def _level_choice(level: str, asked: str | None, by: str, ceil: Ceiling) -> Choi
     return Choice(field="level", value=level, set_by=by, why=why.strip())  # type: ignore[arg-type]
 
 
+def _metric(
+    question: QuestionFacts, data: DataFacts, decisions: Decisions, s: Standard
+) -> tuple[Decisions, Choice]:
+    """The primary metric, and whose choice it is. Left out, code takes the first the standard
+    offers for this question and outcome and says what else fits: the person or the assistant
+    changes it, and nothing waits for it."""
+    metric, by, why = decisions.primary_metric, "researcher", ""
+    if metric is None:
+        offered, _ = decide.offered_metrics(question.question_type, data, s)
+        if offered:
+            metric, by = offered[0], "platform"
+            decisions = decisions.model_copy(update={"primary_metric": metric})
+            others = ", ".join(m.replace("_", " ") for m in offered[1:])
+            why = (
+                f" Taken as the usual first choice; these fit too: {others}." if others
+                else " The only measure that fits this question and outcome."
+            )  # fmt: skip
+    said = s.metric_why(metric or "")
+    if decisions.exposure is not None and decisions.groups is None:
+        said = said.replace("between the two groups", "with each step more of the amount")
+    why = f"{said}{why}".strip()
+    return decisions, Choice(field="primary_metric", value=metric, set_by=by, why=why)  # type: ignore[arg-type]
+
+
 def fill(
     question: QuestionFacts,
     data: DataFacts,
@@ -672,6 +735,8 @@ def fill(
     the study set (``design.alpha``); the standard's when None. ``level_asked``: the level the
     design's input asked for; ``level_by``: whether a person chose the level of ``decisions``."""
     s = (standard or load()).at_level(alpha)
+    decisions = _stepped(decisions, aggregates)
+    decisions, metric_choice = _metric(question, data, decisions, s)
     check_pinnable(question, data)
     problems = decide.check(question, data, decisions, s)
     qtype = question.question_type
@@ -681,9 +746,7 @@ def fill(
         data,
         _used_columns(question, data, decisions),
         outcome=decisions.outcome or data.outcome,
-        exposures=[f.column for f in decisions.groups.a + decisions.groups.b]
-        if decisions.groups is not None
-        else [],
+        exposures=decisions.exposed,
         sealed_held_by_other=sealed_held_by_other,
     )
     level = decisions.level
@@ -740,6 +803,8 @@ def fill(
             f"outcome, which the data stage did not confirm: {', '.join(held_back)}."
         )
 
+    limits += filter(None, [survey.unfollowed(qtype, data, decisions), survey.extra_weights(data)])
+
     matrix = _matrix(question, data, decisions, s)
     validation, choices = _validation(question, data, decisions, s, ceil, level)
     comparisons = _comparisons(question, decisions, matrix)
@@ -750,7 +815,8 @@ def fill(
     sensitivity = s.sensitivity(qtype, level)
     if qtype == "compare_groups" and not unclear and "with_unclear_variables" in sensitivity:
         sensitivity.remove("with_unclear_variables")
-    if qtype == "describe" and not data.constrained("weights") and "unweighted" in sensitivity:
+    drawn = survey.drawing(data) if survey.followed(qtype, decisions) else None
+    if qtype == "describe" and not (drawn or {}).get("weight") and "unweighted" in sensitivity:
         sensitivity.remove("unweighted")
     secondary: list[str] = []
     if qtype in ("predict", "compare_methods", "ablation") and data.outcome_kind in (
@@ -774,12 +840,7 @@ def fill(
 
     choices = [
         _level_choice(level, level_asked, level_by, ceil),
-        Choice(
-            field="primary_metric",
-            value=decisions.primary_metric,
-            set_by="researcher",
-            why=s.metric_why(decisions.primary_metric or ""),
-        ),
+        metric_choice,
         Choice(
             field="sesoi",
             value=decisions.sesoi,
@@ -823,16 +884,7 @@ def fill(
         choices += deviation_choices
 
     found = _precision(question, data, decisions, aggregates)
-    if found is not None and found.enough is False:
-        problems.append(
-            Problem(
-                code="PRECISION_TOO_LOW",
-                field="precision",
-                message=found.note
-                + " Choose: move to exploration, compare fewer arms, or ask for more data.",
-                blocking=False,
-            )
-        )
+    problems += _too_low(found, None, s)
 
     features = predictors(question, data, decisions)
     if qtype in PREDICTIVE:
@@ -933,19 +985,7 @@ def fill(
                 blocking=False,
             )
         )
-    if found_diagnosis.adequate is False:
-        problems.append(
-            Problem(
-                code="POWER_TOO_LOW",
-                field="diagnosis",
-                message="Power at the smallest difference is "
-                f"{found_diagnosis.power_at_sesoi:.0%}, below "
-                f"{s.data['diagnosis']['power_target']:.0%}: a 'no difference' result "
-                "would mean little. Keep it and state the low power as a limit, move to "
-                "exploration, compare fewer arms, or ask for more data.",
-                blocking=False,
-            )
-        )
+    problems += _too_low(None, found_diagnosis, s)
     choices.append(
         Choice(
             field="sesoi_basis",
@@ -960,7 +1000,8 @@ def fill(
         parts.forks(
             analysis.sensitivity, data, decisions, used, s,
             adjust_for if question.question_type == "compare_groups" else (),
-            own_estimator=own.estimator(decisions) is not None,
+            own_estimator=own.estimator(decisions) is not None
+            and (qtype != "compare_groups" or bool(decisions.exposed)),
             beside=own.beside(decisions),
         )
         + rival_forks
@@ -971,6 +1012,9 @@ def fill(
         aggregates, s,
     )  # fmt: skip
     problems += found_problems
+    sci["tables"] = science.tables(
+        question, data, decisions, features, adjust_for, all_forks, sci["subgroups"], s
+    )
     received = parts.received(
         question, decisions, rivals_found, level, level_asked=level_asked, level_by=level_by
     )
@@ -1003,7 +1047,13 @@ def fill(
             question, data, decisions, features, adjust_for, derived, validation
         ),
         strategy=parts.strategy(data, decisions, ceil, level, validation, used),
-        if_then=parts.if_then(question, data, s, own.estimator(decisions) is not None),
+        if_then=parts.if_then(
+            question,
+            data,
+            s,
+            own.estimator(decisions) is not None,
+            amount=decisions.groups is None,
+        ),  # fmt: skip
         diagnosis=found_diagnosis,
         forks=all_forks,
         rivals=rivals_found,
@@ -1030,7 +1080,7 @@ def fill(
             analysis.rule,
             all_forks,
             s,
-            adjusted=bool(adjust_for),
+            adjusted=bool(adjust_for) and decisions.groups is not None,
             subgroups=bool(decisions.subgroups),
         ),
         family=family,
@@ -1087,6 +1137,8 @@ def _shape(
 def _counts(agg: Aggregates | None, data: DataFacts) -> dict[str, Any]:
     """The counts a comparison's half-width is computed from: never a relation to the outcome
     (the share of the outcome is pooled over both groups)."""
+    if agg is not None and agg.n:  # a relation with an amount: its precision is the rehearsal's
+        return {"n": agg.n, **({"icc": agg.icc} if agg.icc else {})}
     if agg is None or not agg.n_a or not agg.n_b:
         return {}
     found: dict[str, Any] = {"n_a": agg.n_a, "n_b": agg.n_b}
@@ -1100,6 +1152,8 @@ def _counts(agg: Aggregates | None, data: DataFacts) -> dict[str, Any]:
         found["planning_share"] = round(agg.planned(agg.p_a, data), 6)
     if agg.design_effect != 1.0:
         found["design_effect"] = agg.design_effect
+    if agg.icc:
+        found["icc"] = agg.icc
     return found
 
 
@@ -1120,7 +1174,110 @@ def readings_of(protocol: Protocol, standard: Standard | None = None):
         rivals=protocol.rivals,
         family=protocol.family,
         s=s,
+        science={
+            k: getattr(protocol, k)
+            for k in ("missing", "balance", "e_value", "sample_size", "subgroups")
+        },
     )
+
+
+def rehearsed(protocol: Protocol, problems: list[Problem]) -> tuple[Protocol, list[Problem]]:
+    """The precision and the power of a comparison of groups, or of a description by the study's
+    own estimator, read again from the method that will answer, once the dry run rehearsed it: its
+    own half-width, not the one of the counts. A method that misses more than it should is a
+    limitation of the plan, never a stop."""
+    dry, d = protocol.dry_run, protocol.decisions
+    described = protocol.question_type == "describe"
+    if dry is None or dry.status != "passed":
+        return protocol, problems
+    if protocol.question_type != "compare_groups" and not described:
+        return protocol, problems
+    limits = [f.message for f in dry.problems if f.code == "MAIN_NOT_COMPUTED"]
+    main = "own" if own.estimator(d) is not None else "platform"
+    found = dry.calibration.get(main) or {}
+    half = check.half_width(found)
+    if not half:
+        return protocol.model_copy(update={"limits": protocol.limits + limits}), problems
+    s = standard_of(protocol)
+    before = protocol.diagnosis
+    counts = dict(before.inputs) if before is not None else {}
+    rows = found.get("rows")
+    answered = counts.get("n") or counts.get("n_a", 0) + counts.get("n_b", 0)
+    if rows and answered:  # rehearsed at the size of the sealed rows, maybe answered on others
+        half = float(f"{half * (rows / answered) ** 0.5:.3g}")
+    note = (
+        f"Read from the rehearsal of the main method on {rows} rows whose outcome was made up: "
+        "the median half-width of its own interval."
+    )
+    if seen := check.worst(found):
+        said = (
+            f"The main method's interval left out the truth in {seen['missed']:.0%} of its "
+            "rehearsals, "
+            "where 5% is meant: it is narrower than it should be on rows like these."
+        )
+        note, limits = f"{note} {said}", [*limits, said]
+    judged = (
+        precision.judged(half, d.target, LAKENS_ACCURACY) if described
+        else precision.judged(half, d.sesoi, LAKENS_RESOURCES)
+    )  # fmt: skip
+    update: dict[str, Any] = {
+        "precision": judged.model_copy(update={"note": f"{judged.note} {note}"}),
+        "limits": protocol.limits + limits,
+    }
+    if described:
+        update["diagnosis"] = Diagnosis(
+            method="analytic", se=round(half / float(s.defaults["z"]), 6), adequate=judged.enough,
+            inputs={**counts, "half_width": half, "target": d.target}, note=note,
+        )  # fmt: skip
+    elif before is not None and (before.method != "simulated" or main == "own"):
+        rules_of = s.data["diagnosis"]
+        update["diagnosis"] = diagnose.analytic(
+            half,
+            z=NormalDist().inv_cdf(1 - float(s.alpha) / 2),
+            sesoi=d.sesoi,
+            alpha=float(protocol.family.alpha if protocol.family is not None else s.alpha),
+            target=float(rules_of["power_target"]),
+            margins=[float(m) for m in rules_of["margins"]],
+            comparisons=protocol.analysis.comparisons,
+            multiplicity=protocol.analysis.multiplicity,
+            inputs={**counts, "half_width": half, "rehearsed_rows": rows},
+        ).model_copy(update={"note": note})
+        update["margins"] = parts.margins(
+            protocol.question, d, d.primary_metric, update["diagnosis"]
+        )
+    protocol = protocol.model_copy(update=update)
+    protocol = protocol.model_copy(update={"readings": readings_of(protocol, s)})
+    problems = [p for p in problems if p.code not in ("PRECISION_TOO_LOW", "POWER_TOO_LOW")]
+    return protocol, problems + _too_low(protocol.precision, protocol.diagnosis, s)
+
+
+def _too_low(found: Precision | None, power: Diagnosis | None, s: Standard) -> list[Problem]:
+    """What a plan that can tell too little is told, never stopped by."""
+    problems = []
+    if found is not None and found.enough is False:
+        problems.append(
+            Problem(
+                code="PRECISION_TOO_LOW",
+                field="precision",
+                message=found.note
+                + " Choose: move to exploration, compare fewer arms, or ask for more data.",
+                blocking=False,
+            )
+        )
+    if power is not None and power.adequate is False:
+        problems.append(
+            Problem(
+                code="POWER_TOO_LOW",
+                field="diagnosis",
+                message="Power at the smallest difference is "
+                f"{power.power_at_sesoi:.0%}, below "
+                f"{s.data['diagnosis']['power_target']:.0%}: a 'no difference' result "
+                "would mean little. Keep it and state the low power as a limit, move to "
+                "exploration, compare fewer arms, or ask for more data.",
+                blocking=False,
+            )
+        )
+    return problems
 
 
 def _diagnosis(
@@ -1160,7 +1317,7 @@ def _diagnosis(
             method="analytic",
             se=round(found.half_width / float(s.defaults["z"]), 6),
             adequate=found.enough,
-            inputs={"half_width": found.half_width, "target": d.target},
+            inputs={"half_width": found.half_width, "target": d.target, **(counts or {})},
             note=found.note,
         )
     if qtype == "compare_groups":
@@ -1177,7 +1334,7 @@ def _diagnosis(
                 **common,
             )
         if found is None or found.half_width is None:
-            return diagnose.pending(common["alpha"])
+            return diagnose.pending(common["alpha"]).model_copy(update={"inputs": counts or {}})
         return diagnose.analytic(
             found.half_width,
             z=float(s.defaults["z"]),
@@ -1220,21 +1377,20 @@ def _science(
 ) -> tuple[dict[str, Any], list[Problem]]:
     """The parts of a statistical analysis plan beyond the core (``science``), and what they
     stop."""
-    confirming = level == "confirmation"
-    qtype = question.question_type
     outcome = d.outcome or data.outcome
     uses: dict[str, str] = {}
     if outcome:
         uses[outcome] = "outcome"
-    if d.groups is not None:
-        for f in d.groups.a + d.groups.b:
-            uses.setdefault(f.column, "group")
+    for c in d.exposed:
+        uses.setdefault(c, "group")
     for c in adjust_for:
         uses.setdefault(c, "adjust")
     for c in features:
         uses.setdefault(c, "feature")
     problems: list[Problem] = []
-    missing = science.missing_plan(question, data, d, uses, agg.missing if agg else None, s)
+    missing = science.missing_plan(
+        question, data, d, uses, agg.missing if agg else None, s, agg.complete if agg else None
+    )
     found_balance = science.balance(question, adjust_for, agg.balance if agg else None, s)
     if found_balance is not None and found_balance.verdict == "severe":
         problems.append(
@@ -1250,6 +1406,8 @@ def _science(
     e_plan = science.e_value_plan(
         question, data.outcome_kind, d.sesoi, diagnosis.detectable, baseline, sd, s
     )
+    if d.groups is None:  # a relation with an amount has no two groups to weigh
+        e_plan = found_balance = None
     size = science.sample_size(
         question,
         data.outcome_kind,
@@ -1277,22 +1435,6 @@ def _science(
                     "zero.",
                 )
             )
-    if (
-        qtype == "compare_groups"
-        and d.groups is not None
-        and parts.group_exposure(d.groups) is None
-    ):
-        problems.append(
-            Problem(
-                code="GROUPS_NOT_RUNNABLE",
-                field="groups",
-                message="Execution reads two groups as one 0/1 group when they are two parts of "
-                "one column that do not overlap: two numeric ranges (the rows between them left "
-                "out) or two sets of its levels. These groups use two columns or overlap, so "
-                "Execution cannot run them: define both groups on one column.",
-                blocking=confirming,
-            )
-        )
     subgroups = science.subgroup_plan(question, d, s)
     found = {
         "missing": missing,
@@ -1300,9 +1442,6 @@ def _science(
         "e_value": e_plan,
         "sample_size": size,
         "subgroups": subgroups,
-        "tables": science.tables(
-            question, data, d, features, adjust_for, analysis.sensitivity, subgroups, s
-        ),
         "estimator": science.estimator(question, data, d, adjust_for, analysis.test, s),
     }
     return found, problems

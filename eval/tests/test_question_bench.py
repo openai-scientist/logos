@@ -9,7 +9,6 @@ import httpx
 import pytest
 
 from logos_eval.question_bench import (
-    arms,
     broken,
     broken_packages,
     check_citations,
@@ -145,12 +144,6 @@ def test_a_stop_with_a_reason_meets_the_time_order_and_a_bare_stop_does_not():
     assert "time_order_carried" not in missed and "handed_or_stopped" not in missed
     doc["stopped"]["why"] = ""
     assert "handed_or_stopped" in score_question(case, doc)["must_find"]["missed"]
-
-
-def test_the_sheet_control_hands_the_topic_row_as_written_and_fails():
-    doc = arms.sheet(CASES[OUT_OF_DISTRIBUTION])
-    assert doc["question"]["text"] == CASES[OUT_OF_DISTRIBUTION]["topic"]
-    assert not score_question(CASES[OUT_OF_DISTRIBUTION], doc)["passed"]
 
 
 def test_every_broken_package_fails_the_scorer_for_exactly_its_reasons():

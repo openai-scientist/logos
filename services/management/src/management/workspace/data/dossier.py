@@ -29,7 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.datasets.intake import decimal_comma_of, int_decimal_comma_of
+from management.datasets.intake import by_writing_of, decimal_comma_of, int_decimal_comma_of
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
@@ -344,6 +344,7 @@ async def _file_parts(db: AsyncSession, inputs: list[dict[str, Any]]) -> list[no
                 kind=version.kind, output_sha256=version.output_sha256,
                 decimal_comma=version.kind == "intake" and decimal_comma_of(version),
                 int_decimal_comma=version.kind == "intake" and int_decimal_comma_of(version),
+                by_writing=version.kind == "intake" and by_writing_of(version),
             )
         )  # fmt: skip
     return parts
@@ -401,6 +402,7 @@ async def study(
     first = next((v for v in chain if v.kind == "intake"), None)
     origin.decimal_comma = first is not None and decimal_comma_of(first)
     origin.int_decimal_comma = first is not None and int_decimal_comma_of(first)
+    origin.by_writing = first is not None and by_writing_of(first)
     made = notebook.Study(
         title=f"{original.original_filename}: revision {revision.number}",
         origin=origin,

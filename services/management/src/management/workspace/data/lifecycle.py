@@ -1216,6 +1216,22 @@ async def published_of_revision(
     )
 
 
+async def frozen_contract(
+    db: AsyncSession, workspace_id: UUID, version: DatasetVersion
+) -> dict[str, Any] | None:
+    """The research contract handed on with ``version``."""
+    rows = await db.scalars(
+        select(StudyRecord)
+        .where(StudyRecord.workspace_id == workspace_id, StudyRecord.object_kind == HANDOFF)
+        .order_by(StudyRecord.seq.desc())
+    )
+    for row in rows:
+        data = (row.payload or {}).get("data") or {}
+        if data.get("dataset_version_id") == str(version.id):
+            return data.get("research_contract")
+    return None
+
+
 def compared(before: DatasetVersion, after: DatasetVersion) -> dict[str, Any]:
     """How a version published again differs from the one it was published from."""
     old, new = list(before.column_names or []), list(after.column_names or [])

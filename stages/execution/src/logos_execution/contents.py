@@ -27,7 +27,10 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from logos_design import survey
+from logos_design.check import worst
 from logos_design.model import FigurePlan, Protocol, TablePlan
+from logos_design.own import estimator as own_estimator
 from logos_design.reading import predicts
 from logos_design.standard import standard_of
 
@@ -75,6 +78,8 @@ class Sources:
     data_why: str | None = None
     #: the approved cleaning steps of the published version, with their reasons
     recipe: list[dict[str, Any]] = field(default_factory=list)
+    #: what each step of it did to the whole table (``cells_changed``, ``rows_dropped``), by id
+    changes: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
@@ -351,6 +356,11 @@ def data_section(protocol: Protocol, sources: Sources, r: Reader) -> dict[str, A
                 "reason": r.text(s.get("reason")),
                 "reviewed": s.get("reviewer") is not None,
                 "review_reason": r.text(s.get("review_reason")) or None,
+                **{
+                    k: sources.changes[s["id"]].get(k)
+                    for k in ("cells_changed", "rows_dropped")
+                    if s.get("id") in sources.changes
+                },
             }
             for i, s in enumerate(sources.recipe, start=1)
         ],
@@ -440,6 +450,7 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
             "smallest_difference_source": r.text(p.decisions.sesoi_source),
         },
         "known_before": r.text(p.decisions.known_before),
+        "assignment": r.text(p.decisions.assignment),
         "validation": {
             "scheme": v.scheme,
             "folds": v.folds,
@@ -460,6 +471,11 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         "groups": None
         if p.decisions.groups is None
         else p.decisions.groups.model_dump(mode="json"),
+        **(
+            {"exposure": {**amount.model_dump(mode="json"), "more": amount.more()}}
+            if (amount := p.decisions.exposure) is not None and p.decisions.groups is None
+            else {}
+        ),
         "choices": [
             {
                 "field": c.field,
@@ -492,6 +508,9 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         },
         "sample_size": None if p.sample_size is None else p.sample_size.model_dump(mode="json"),
         "missing": None if p.missing is None else p.missing.model_dump(mode="json"),
+        "rehearsed": rehearsed(p),
+        **({"drawing": told} if (told := survey.unfollowed(p.question_type, p.data, p.decisions))
+           else {}),  # fmt: skip
         "subgroups": None if p.subgroups is None else p.subgroups.model_dump(mode="json"),
         "leakage": []
         if p.dry_run is None
@@ -504,6 +523,15 @@ def design_section(design: str, member: str, p: Protocol, r: Reader) -> dict[str
         "statement": p.statement,
         "guidelines": GUIDELINES.get(p.question_type, []),
     }
+
+
+def rehearsed(p: Protocol) -> dict[str, Any] | None:
+    """The worst of the rehearsals of the main method, where the truth was known: how often its
+    interval left the truth out, when its draws show that is more than an interval may."""
+    held = {} if p.dry_run is None else p.dry_run.calibration
+    main = held.get("own" if own_estimator(p.decisions) else "platform") or {}
+    seen = worst(main)
+    return None if seen is None else {k: seen[k] for k in ("case", "missed", "draws")}
 
 
 # ---- the results --------------------------------------------------------------------------------
@@ -538,6 +566,8 @@ def results_section(work: Work) -> list[dict[str, Any]]:
                 "reference": item.reference if item else None,
                 "metric": item.metric if item else None,
                 "method": item.method if item else None,
+                **({"bend": item.bend} if item and item.bend else {}),
+                **({"counted": item.counted} if item and item.counted else {}),
                 "estimate": _num(d.estimate) if d else None,
                 "low": _num(d.interval[0]) if d else None,
                 "high": _num(d.interval[1]) if d else None,
@@ -568,15 +598,36 @@ def results_section(work: Work) -> list[dict[str, Any]]:
 
 
 def answers_section(work: Work) -> list[dict[str, Any]]:
-    """What the study answers, one per hypothesis; none before the results are read."""
-    if not work.readings:
+    """What the study answers, one per hypothesis; none before the results are read. A reading
+    with no result at all still answers: no number, and why."""
+    if not work.readings and not work.not_computed:
         return []
+    no_number = {}
+    for design in work.protocols:
+        for part in ("development", "sealed"):
+            run = work.runs.get((design, part))
+            told = f"{design} on the {part} rows: "
+            why = list(run.result.not_computed) if run and not run.result.items else [
+                x.removeprefix(told) for x in work.not_computed if x.startswith(told)
+            ]  # fmt: skip
+            if why:
+                no_number[design, part] = " ".join(why)
     values = {
         f"{design}/{part}/{i.key}": list(i.evidence.values)
         for (design, part), run in work.runs.items()
         for i in run.result.items
     }
-    found = answers(work.protocols, work.members, work.readings, values)
+    found = answers(work.protocols, work.members, work.readings, values, no_number)
+    bends = {
+        f"{design}/{part}/{i.key}": i.bend
+        for (design, part), run in work.runs.items()
+        for i in run.result.items
+        if i.bend
+    }
+    for a in found:  # the verdict says where one line describes neither part
+        a["results"] = [
+            r | ({"bend": bends[r["key"]]} if r["key"] in bends else {}) for r in a["results"]
+        ]
     return [{**a, "round_two_approved": a["member"] in work.rounds} for a in found]
 
 
@@ -740,6 +791,13 @@ def _robustness(work: Work, design: str, p: Protocol) -> tuple[list, list]:
     if len(rows) < 2:
         raise NotDelivered("no_other_analysis")
     return rows, _references(p)
+
+
+def _beside(work: Work, design: str, p: Protocol) -> list[dict[str, Any]]:
+    try:
+        return _robustness(work, design, p)[0]
+    except NotDelivered:
+        return []
 
 
 def _curve(name: str):
@@ -1218,8 +1276,14 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
         out += [{"source": "plan", "member": member, "text": r.text(x)} for x in p.limits]
         data = [*p.data.limitations, *(p.strategy.limitations if p.strategy else [])]
         out += [
-            {"source": "data", "member": member, "text": r.text(t)}
-            for t in dict.fromkeys(x.text for x in data)
+            {
+                "source": "data",
+                "member": member,
+                "kind": x.kind,
+                "columns": list(x.columns),
+                "text": r.text(x.text),
+            }
+            for x in {x.text: x for x in data}.values()
         ]
         if p.dry_run is not None:
             out += [
@@ -1286,6 +1350,13 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
 # ---- the whole ----------------------------------------------------------------------------------
 
 
+def _counted(work: Work, row: dict[str, Any]) -> dict[str, Any]:
+    """A run with its count of rows, from the version to those the estimate is made on."""
+    run = work.runs.get((row["design"], row["part"]))
+    rows = ((run.shown if run else {}) or {}).get("rows") or {}
+    return row | {k: rows[k] for k in ("flow", "rows_with_drawn_cells") if rows.get(k)}
+
+
 def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) -> dict[str, Any]:
     """The contents of the package, as data."""
     r = _reader(sources)
@@ -1300,7 +1371,8 @@ def build(work: Work, sources: Sources, *, title: str, trace: dict[str, Any]) ->
         "designs": [design_section(d, work.members[d], p, r) for d, p in work.protocols.items()],
         "answers": answers_section(work),
         "results": results_section(work),
-        "coverage": {"runs": work.run_coverage},
+        "beside": {d: _beside(work, d, p) for d, p in work.protocols.items()},
+        "coverage": {"runs": [_counted(work, c) for c in work.run_coverage]},
         "not_computed": list(work.not_computed),
         "figures": figures,
         "tables": tables,

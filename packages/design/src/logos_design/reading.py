@@ -35,6 +35,7 @@ _CONCLUSIONS = {
     ),
     "comparison_sign_only": ("better_size_unclear", "worse", "inconclusive"),
     "precision": ("precise_enough", "not_precise_enough"),
+    "estimate": ("estimated",),
     "stability": ("stable", "not_stable"),
     "screen": ("screen_only",),
 }

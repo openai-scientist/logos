@@ -362,7 +362,8 @@ def _citations(cited: Json | None) -> Json:
 #: the criteria of the Question checks. ``DECIDED`` (the person's decision of 2026-12-21): a
 #: confirmation on unseen rows is true while the sealed part is intact, even
 #: when the open rows were looked at; a rival is needed only when the case asks for one.
-#: ``FROZEN``: the criteria the small batch was frozen with, kept so both results are reported.
+#: ``FROZEN``: the criteria the small batch was frozen with, kept so both results are reported
+#: (the name is that of their document, plans/benchmark/history/PREREG-5.md).
 DECIDED, FROZEN = "decided 2026-12-21", "PREREG-5"
 NOT_APPLICABLE = "not applicable"
 

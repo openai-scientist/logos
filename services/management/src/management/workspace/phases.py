@@ -36,11 +36,13 @@ class PhaseAccess:
     each exit condition and the work left) and, with ``write``, persists what ``work`` appended.
     ``moved(record, summary, entered)``: what the kind adds to its record on a move (the data
     Workspace: a limitation for each condition carried). ``note()``: what follows the phase text
-    for the agent."""
+    for the agent. ``state()``: the work as it stands, given back with a move, so that it is not
+    read again in the phase entered."""
 
     run: Callable[..., Awaitable[Any]]
     moved: Callable[[Any, Any, Any], None] | None = None
     note: Callable[[], Awaitable[str]] | None = None
+    state: Callable[[], Awaitable[str]] | None = None
 
 
 def _result(data: dict[str, Any], refs: Any = ()) -> Result:
@@ -121,16 +123,17 @@ async def move(
     reached = access(app_state, workspace, actor)
 
     def work(record, rows):
+        now = _progress(plan, record, rows)
+        note = plan.back_note(record, now, to) if by.startswith("agent") else ""
         done, entered = plan.move(
-            record, _progress(plan, record, rows), to, by=by, summary=summary, reason=reason,
-            reasons=reasons,
+            record, now, to, by=by, summary=summary, reason=reason, reasons=reasons,
         )  # fmt: skip
         if reached.moved is not None:
             for left in plan.summaries(record):  # with the phases passed over by this move
                 if left.number == done.number:
                     reached.moved(record, left, entered)
         return {"from": done.phase, "phase": entered.phase, "carried": done.carried,
-                "entered": entered.id}  # fmt: skip
+                "entered": entered.id, **({"note": note} if note else {})}  # fmt: skip
 
     moved = await reached.run(work, write=True)
     # what the kind starts once a phase is entered, after the move is written, whoever moved
@@ -193,24 +196,47 @@ def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitabl
     return now
 
 
-#: What the model is told when it ends a turn before the plan's last phase.
-GO_ON = (
-    "The researcher handed you the whole walk and the study is in {phase}, before the "
-    "last phase. Do not end the turn: go on with the next open item of this phase (your "
-    "instructions list them) or propose the next phase. End it only to wait for the researcher."
+#: A question in words has nothing to tap, and was asked again at every nudge.
+ONCE = (
+    "What only they can say is put to them once, with ask_researcher; do not repeat it in words."
+)
+#: What the model is told, once in each phase, when it ends a turn before the plan's last phase:
+#: it judges by itself whether what it was asked is done.
+GO_ON_OR_SAY = (
+    "The study is in {phase}, before the last phase. When you were asked for one thing and it is "
+    "delivered, end the turn. When you hold the whole walk, go on with what is yours to do next, "
+    "in this phase or the next one. When something stands in the way, or only the researcher can "
+    "say, end the turn with what it is and what you need: that is a good place to stop. " + ONCE
 )
 
 
+def once_a_phase() -> Callable[[str], str | None]:
+    """``GO_ON_OR_SAY`` for a phase the first time the turn would end in it, then None: told
+    again, the model could only say the same again."""
+    told: set[str] = set()
+
+    def say(phase: str) -> str | None:
+        if phase in told:
+            return None
+        told.add(phase)
+        return GO_ON_OR_SAY.format(phase=phase)
+
+    return say
+
+
 def going_on(phase, last: str, at_last=None):
-    """The settle hook of a phased kind: before ``last``, the model is told to go on
-    (``GO_ON``). In ``last``, what ``at_last`` says is left to do, if given; None otherwise."""
+    """The settle hook of a phased kind: before ``last``, the model is told once in each phase to
+    go on or to say what stands in its way (``GO_ON_OR_SAY``). In ``last``, what ``at_last`` says
+    is left to do, if given; None otherwise."""
+
+    say = once_a_phase()
 
     async def check() -> str | None:
         now = await phase()
         if now is None:
             return None
         if now.key != last:
-            return GO_ON.format(phase=now.key)
+            return say(now.key)
         return None if at_last is None else await at_last()
 
     return check
@@ -230,6 +256,8 @@ def _reasons(given: list[OpenReason] | None) -> dict[str, str] | None:
 def toolkit(context) -> list[ToolSpec]:
     """``propose_phase_change``, for the agent of every kind that has phases."""
     actor = Actor("agent", context.user_id, f"{context.role}:{context.model}")
+
+    last_state = ""
 
     async def workspace() -> Workspace:
         async with study_reads(context.app_state, context.workspace_id) as db:
@@ -254,15 +282,26 @@ def toolkit(context) -> list[ToolSpec]:
         refused. Any other condition you cannot meet may be left open: say why in
         ``open_reasons``, one per condition: its ``key`` and ``why`` (what was tried and what is
         missing). The move is made at once and the researcher is told; each condition not met is
-        carried to the handoff as a limitation."""
+        carried to the handoff as a limitation. The answer gives the work as it stands (``state``):
+        read again only what it leaves out."""
         try:
             moved = await move(
-                context.app_state, await workspace(), actor, to,
+                context.app_state, here := await workspace(), actor, to,
                 by=f"agent:{context.role}", summary=summary,
                 reason=reason or None, reasons=_reasons(open_reasons),
             )  # fmt: skip
         except (ValueError, RecordMoved) as error:
             raise Refused(str(error)) from error
-        return _result({"phase": moved["phase"], "carried": moved["carried"]})
+        said = {"phase": moved["phase"], "carried": moved["carried"]}
+        if "note" in moved:
+            said["note"] = moved["note"]
+        reached = _declared(here)[1](context.app_state, here, actor)
+        if reached.state is not None:
+            nonlocal last_state
+            state = await reached.state()
+            # every move's result stays in the conversation: the same plans are told once
+            said["state"] = "as the last move gave it" if state == last_state else state
+            last_state = state
+        return _result(said)
 
     return [propose_phase_change]

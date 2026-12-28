@@ -11,6 +11,7 @@ function as in Docker, run as the sandbox runs them."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import subprocess
@@ -28,7 +29,7 @@ from logos_agent import Role
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
 
-from management.workspace import objects, phases
+from management.workspace import continuity, objects, phases
 from management.workspace.data import service as data_service
 from management.workspace.design.run import design_jobs
 from management.workspace.design.service import KIND
@@ -588,6 +589,10 @@ async def test_a_family_runs_confirms_once_is_read_together_and_packed(
             again = python_here.run_script(["rerun.py", str(tmp_path / "clean.parquet")], package)
         assert again.returncode == 0, again.stdout + again.stderr
         assert again.stdout.count("the same numbers") == 4
+        # untouched, it passes its own check, each plan and result held to its hash in the record
+        untouched = python_here.run_script(["verify.py"], package)
+        assert untouched.returncode == 0, untouched.stdout + untouched.stderr
+        assert "the one frozen, by its hash" in untouched.stdout
         # a frozen number that is not what the data give is found, here in processes of their own
         one = next((package / "results").glob("*-sealed.json"))
         wrong = json.loads(one.read_text("utf-8"))
@@ -874,3 +879,37 @@ async def test_a_run_is_stopped_at_the_platforms_limit(harness: Harness, confirm
             assert allowed.total_seconds() <= 10 * 60 * 2 + execution.GRACE_SECONDS, allowed
         state = (await client.get(f"{root}/execution")).json()["data"]
         assert [r["status"] for r in state["runs"]] == ["done", "done"], state["runs"]
+
+
+async def test_runs_a_restart_cut_off_start_again_by_themselves(
+    harness: Harness, confirmable, monkeypatch
+):
+    """They read as running until a deadline four hours away: nobody could start them."""
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("Read.")]] * 30)
+        _, design_ws, key, views = await _family(harness, client, s, monkeypatch)
+        for view in views:
+            await _lock(harness, design_ws, view, s.session["user"]["id"])
+        harness.app.state.workspace_toolkits = {"execution": execution_toolkit}
+        real, died = execution._execute, asyncio.Event()
+
+        async def dies(*_args, **_kwargs):
+            await died.wait()
+
+        monkeypatch.setattr(execution, "_execute", dies)
+        root = await _received(harness, client, s, design_ws, key)
+        while initiative._running:
+            await asyncio.sleep(0.01)
+        old = dict(execution._tasks)
+        assert len(old) == 2
+        execution._tasks.clear()  # the process is gone, another one starts
+        monkeypatch.setattr(execution, "WORKER", "the-next-process")
+        monkeypatch.setattr(execution, "_execute", real)
+        await continuity.recover(harness.app.state)
+        await execution.settle()
+        state = (await client.get(f"{root}/execution")).json()["data"]
+        found = [r for r in state["runs"] if r["part"] == "development"]
+        assert found and {r["status"] for r in found} == {"done"}
+        monkeypatch.setattr(initiative, "go_on", lambda *_: None)
+        died.set()
+        await asyncio.gather(*old.values())

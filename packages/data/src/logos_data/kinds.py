@@ -9,6 +9,7 @@ from typing import Any
 
 #: kind → what was found, as it reads after "found"
 WORDS: dict[str, str] = {
+    "ambiguous_dates": "dates that can be read in more than one way",
     "attrition": "cases that stop being recorded before the end",
     "careless_irv": "rows with nearly one answer to every question",
     "careless_longstring": "rows with one answer many times in a row",
@@ -23,6 +24,7 @@ WORDS: dict[str, str] = {
     "exact_duplicates": "rows that repeat another row exactly",
     "extreme_values": "values far from all the others",
     "floor_ceiling": "many values piled at the lowest or highest end",
+    "grouped_numbers": "numbers with a mark between their thousands, read as text",
     "invalid_weights": "weights that cannot weigh a row",
     "key_candidate": "a column that may name each row",
     "label_issues": "answers that may be recorded wrongly",
@@ -70,8 +72,10 @@ NOT_PROBLEMS = (
 #: kinds that say the cells themselves are likely recorded wrongly, or that using them as they are
 #: would mislead: what a reader looks at first
 LOOK_FIRST = (
+    "ambiguous_dates",
     "end_code",
     "exact_duplicates",
+    "grouped_numbers",
     "invalid_weights",
     "label_variant",
     "leakage_signal",

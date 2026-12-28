@@ -110,8 +110,8 @@ def _ceiling(
     exposed = {c for c in exposures if c}
     if data.readiness != "confirmation":
         reasons.append(
-            f"The data stage holds this version at {data.readiness}: a confirmation needs the "
-            "data at confirmation."
+            "These data can give a first answer, not a confirmed one: they do not meet yet what "
+            "a confirmation needs."
         )
         # what the data stage still needs, so the design neither waits blind nor asks again
         reasons += [f"Not met for a confirmation: {c.name}: {c.why}." for c in data.unmet]

@@ -523,8 +523,7 @@ def instructions_for(run: Run | None) -> str | None:
     if until:
         lines.append(
             f'The researcher started this Run to work up to the phase "{until}". Go phase by '
-            "phase from the current one, through the work each phase lists; every change of "
-            "phase is still proposed for the researcher's approval, and every decision that is "
+            "phase from the current one, through the work each phase lists; every decision that is "
             f'theirs is asked on a card. Once the phase "{until}" is done, do not propose the '
             "next one: say what was done and what is left, and end the turn."
         )
@@ -696,6 +695,8 @@ class PreparedCompletion:
     publish: Callable[..., Awaitable[None]]
     dataset_id: UUID | None = None
     review_required_message: str | None = None
+    #: Whether this Run already handed on what the record still holds.
+    handed: Callable[..., Awaitable[bool]] | None = None
 
 
 async def finish_run(

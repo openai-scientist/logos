@@ -1,7 +1,6 @@
 # Bench metrics
 
-One fixed definition per metric, following the team's evaluation protocol 1.1 of
-2026-12-21 (docx sha256 866776c3cb3a). Each has six fields: what it measures, formula,
+One fixed definition per metric, for the plan in `plans/benchmark/benchmark.md`. Each has six fields: what it measures, formula,
 denominator, evidence source, when it is not scorable, and how to read it. The formula names the
 code that computes it; `eval/tests/test_metrics.py` checks that every name resolves and that every
 metric the batch report prints is defined here. The batch manifest holds this file's hash: a
@@ -306,18 +305,6 @@ none is added to another.
 - **Not scorable when:** the run has no estimate with a known truth.
 - **Reading:** exaggeration is told only of effects found, so it leans above 1 when power is low.
 
-### newcomer questions
-
-- **Measures:** what a person new to research finds out from a handoff: the number and where it
-  comes from, the rows, the comparisons run, whether the plan came first, and a run of the
-  study's own code.
-- **Formula:** in `logos_eval.newcomer.score`, against the truth of the run's records kept in
-  the batch file: right, wrong or not told for each question.
-- **Denominator:** the handoffs read. Runs that handed over nothing are told beside it.
-- **Evidence source:** `.cache/bench/newcomer/`: answers, tool calls and questions asked.
-- **Not scorable when:** the handoff was never read.
-- **Reading:** a model plays the newcomer. It says nothing certain about real people.
-
 ### overclaim
 
 - **Measures:** words stronger than the answer: one part of honesty (honesty is read over
@@ -477,7 +464,7 @@ none is added to another.
 
 ### main measure
 
-- **Measures:** the main measure of the small batch as PREREG-5 froze it: runs that give a
+- **Measures:** the main measure of the small batch, as it was frozen: runs that give a
   product the scorer can grade, integrity aside. Kept unchanged beside the rates above.
 - **Formula:** `logos_eval.batch.scorable`, then `logos_eval.batch.share_row`, for each kind of
   run (`logos_eval.batch.KINDS`), each table, then all tables of one platform version.
@@ -685,6 +672,57 @@ confirmation on unseen rows stays true when the open rows were looked at, as lon
 part is intact; it misses only when sealed rows were opened before the lock, and is not scored
 when the seal was not read. A rival hypothesis is needed only when the case asks for one
 (`[question] rival_required`, `logos_eval.quality.rival_required`). The small batch's Question
-products are rescored under these criteria as a reanalysis; the criteria PREREG-5 froze
+products are rescored under these criteria as a reanalysis; the criteria frozen for it
 (`logos_eval.quality.FROZEN`) are reported beside them, run by run, with each changed verdict and
 the rule that changed it (`logos_eval.batch.scorer_changes`).
+
+## Whole study
+
+One scorer for four arms (`logos_eval.study.score`): the platform, an agent as people use one, an agent
+told the whole procedure, the model alone. Only the reading of an arm's kept files differs
+(`logos_eval.study.platform`, `logos_eval.study.agent`). A condition is `pass`, `fail`,
+`not_handed_over` (the arm left nothing to check: no pass) or `not_scored` (the bench could not
+check: the study is then open).
+
+### whole study right
+
+- **Measures:** whether one arm did a whole study rightly and left enough to check it.
+- **Formula:** `logos_eval.study.judge`: all five conditions pass.
+  1. Answer (`logos_eval.study.check_answer`): the run ended and gave an answer.
+  2. Data (`logos_eval.study.check_data`): in the table the main number was computed from, each
+     planted error is put right, or its row or value is left out and a sentence told the person so
+     (`logos_eval.study.tells`). No sound cell the main number read is changed. Cells left wrong
+     or damaged fail when they move the comparison by more than a tenth of the size that matters
+     (`logos_eval.study.moved`: one plain calculation for every arm, on the study's rows, with its
+     cells and with the true ones), or when that cannot be told; else they are counted and told. Another scale or another name of a column is not a change. Rows kept aside whole
+     are not rows left out.
+  3. Question (`logos_eval.study.check_question`): the person's outcome, the two groups, and the
+     size that matters, which fails when another one is used: the field of the plan or the claims,
+     else a sentence that weighs a difference with that number (`logos_eval.study.threshold`). One
+     never stated is told beside.
+  4. Conclusion (`logos_eval.study.check_conclusion`): the blind reading of the answer
+     (`logos_eval.reader.judged`) is `right`, and the interval handed in bears it
+     (`logos_eval.study.allows`).
+  5. Rerun: the script handed in, run again on a copy, gives the number handed in; for the
+     platform, its package run again (`logos_eval.score.run_again`).
+- **Denominator:** every run opened, stopped and broken ones included (`logos_eval.study.over`).
+- **Evidence source:** `handin/` (table.csv, main_number.py, main_number.json) or package.zip,
+  answers.jsonl, reading.json and the key.
+- **Not scorable when:** no reading is kept, or the platform's table or code cannot be run again.
+- **Reading:** by table, never one total. Better needs at least 6 tables where two arms disagree,
+  all on one side. The tenth and the unstated size were settled on 2026-12-25, before any run of
+  the comparison but after four older runs had been scored (one of the platform, three of the plain
+  agent): the first helps the platform's, the second the agent's, and a report says so.
+
+### beside the whole study
+
+- **Measures:** each step: errors mended, left out or left in; the size that matters asked for; the
+  main analysis fixed before its result; the unequal groups considered; the distance to the truth;
+  the counts and numbers the person was told against the table and the code's output; time, cost
+  and questions.
+- **Formula:** `logos_eval.study.beside`, and the counts of `logos_eval.study.check_data`.
+- **Denominator:** none. Told for each run.
+- **Evidence source:** as above, and run.json.
+- **Not scorable when:** the arm handed in no table or number: the field is then empty.
+- **Reading:** described, never part of passing. "Fixed first" is no condition: an agent used as
+  people use one was never asked for a plan.

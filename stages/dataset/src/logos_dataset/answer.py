@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.masks import dates_of
 from logos_data.params import Params
 
 from . import charts
@@ -185,7 +186,7 @@ def _dates(column: pd.Series) -> bool:
         return False
     if pd.api.types.is_datetime64_any_dtype(column):
         return True
-    return bool(pd.to_datetime(column.astype(str), errors="coerce", format="mixed").notna().all())
+    return bool(dates_of(column.astype(str)).notna().all())
 
 
 def answer_chart(

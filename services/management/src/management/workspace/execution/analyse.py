@@ -37,11 +37,13 @@ import json
 import logging
 import math
 import re
+from inspect import getsource
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
 from fastapi.concurrency import run_in_threadpool
+from logos_data.cells import is_class, main_unit, together, unit_codes
 from logos_design import check
 from logos_design.runfn import NO_PREPROCESSING
 from logos_execution.forks import variants
@@ -72,7 +74,7 @@ NO_SANDBOX = "no sandbox is available: start Docker with the data stage's image"
 #: the start of a line the prelude writes to stderr each time the code reads the runs' results
 RESULTS_READ = "logos:results_read "
 
-PRELUDE = """
+PRELUDE = "\n" + "\n\n".join(map(getsource, (is_class, together, unit_codes, main_unit))) + """
 import io
 import json
 import os
@@ -129,7 +131,8 @@ y = None
 if plan.get("outcome"):
     raw = table[plan["outcome"]]
     if plan.get("kind") == "binary":
-        y = (raw.astype(str) == str(plan["positive_class"])).astype(float).where(raw.notna())
+        y = pd.Series(is_class(raw, plan["positive_class"]).astype(float), raw.index)
+        y = y.where(raw.notna())
     else:
         y = pd.to_numeric(raw, errors="coerce")
 
@@ -197,7 +200,7 @@ def folds(config):
 
 
 units = (
-    pd.Series(pd.factorize(pd.MultiIndex.from_frame(table[plan["group_by"]].astype(str)))[0],
+    pd.Series((lambda codes: codes[main_unit(codes)])(unit_codes(table, plan["group_by"])),
               index=table.index)
     if plan.get("group_by") and set(plan["group_by"]) <= set(table.columns)
     else pd.Series(np.arange(len(table)), index=table.index)

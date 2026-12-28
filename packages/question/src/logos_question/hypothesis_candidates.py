@@ -77,6 +77,14 @@ def _lineage(question: Question, questions: dict[str, Question], corrected: set[
     return seen
 
 
+def latest_of(record: StudyRecord, question_id: str, among: list[Question]) -> Question | None:
+    """The question of ``among`` that ``question_id`` became with its meaning kept (naming a
+    threat makes a new version): an agent that still holds the old id means this one."""
+    held = {q.id: q for q in record.items(Question)}
+    corrected = rules.corrected(list(record.items(Decision)))
+    return next((q for q in among if question_id in _lineage(q, held, corrected)), None)
+
+
 def _references(record: StudyRecord) -> dict[str, list[str]]:
     sources = {item.id: item for item in cards.citable(record)}
     refs = {key: [key] for key in sources}
@@ -114,7 +122,7 @@ def propose(
     """Save exploratory candidates for a current question; retries reuse existing statements."""
     questions = _questions(record)
     current = _current(record, questions)
-    question = current.get(question_id)
+    question = current.get(question_id) or latest_of(record, question_id, list(current.values()))
     if question is None:
         raise ValueError(
             f"{question_id} is no current question: name one of {', '.join(current) or 'none yet'}"

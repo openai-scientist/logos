@@ -93,10 +93,35 @@ def test_builds_the_ed_input_using_approved_statements_and_explicit_design_field
     assert "platform fills" in str(shapeless.value)
 
 
-def test_a_handoff_without_a_hypothesis_is_never_a_design_input():
+def test_a_question_of_how_much_reaches_design_without_a_hypothesis():
     record = MemoryRecord()
-    record.append(_question("How many students work?", "describe", main=True,
-                            chosen_by="person:dat"))  # fmt: skip
+    question = record.append(_question("What GPA do students reach?", "describe", main=True,
+                                       chosen_by="person:dat", unit="one student",
+                                       population="First-year students",
+                                       targets={"target": ["gpa"]},
+                                       done_when="The mean is given with its range"))  # fmt: skip
+    _ready(record)
+    column = {"name": "gpa", "meaning": "Grade average", "kind": "numeric", "role": "outcome",
+              "measured": "at_outcome"}  # fmt: skip
+    spec = {"id": question.id, "claim": "descriptive", "outcome": {"column": "gpa"},
+            "origin": {"kind": "theory"}, "prediction": "It is high"}  # fmt: skip
+    fields = {
+        "data": {"workspace_id": "data-1", "clean_version_id": "clean-1", "sha256": "a" * 64,
+                 "rows": 400, "source": "Licensed", "unit": "one student", "dictionary": [column]},
+        "hypotheses": [spec],
+        "researcher": {"prior_knowledge": "Nothing else."},
+    }  # fmt: skip
+    now = datetime(2026, 12, 25, tzinfo=UTC)
+    (target,) = design_input.build(publish(record, by="person:dat"), fields, at=now)["hypotheses"]
+    assert (target["kind"], target["statement"]) == ("question", question.text)
+    assert target["answered_when"] == "The mean is given with its range"
+    assert target["population"] == {"text": "First-year students"}
+    assert not {"prediction", "falsification"} & set(target)  # it promises no result
+
+
+def test_a_question_that_claims_something_is_not_handed_without_its_hypothesis():
+    record = MemoryRecord()
+    record.append(_question("Does work lower GPA?", main=True, chosen_by="person:dat"))
     with pytest.raises(HandoffRefused, match="no hypothesis is handed"):
         publish(record, by="person:dat")
 
@@ -285,3 +310,20 @@ def test_the_columns_a_comparison_is_adjusted_for_reach_the_plan():
         {"question": {}, "hypotheses": []}, {"id": "h", "look": "before", **hypothesis}
     )
     assert asked["confounders"] == ["carat", "cut", "rating"]
+
+
+def test_whether_an_amount_goes_with_the_outcome_reaches_design_with_no_groups_to_state():
+    question = {"family": "associate", "targets": {"x": ["hours"], "y": ["grade"]}}
+    fields = {"data": {"dictionary": [{"name": "hours", "kind": "numeric"}]}}
+    model: dict = {}
+    design_input._amount(model, question, {}, fields)
+    assert model["question_type"] == "compare_groups"
+    assert model["contrast"]["exposure"] == {"column": "hours"}
+    # whoever fills the fields may state the step, or choose groups after all
+    step = {"column": "hours", "step": 1, "words": "hour of study"}
+    model = {"contrast": {"kind": "amount", "text": "per hour", "exposure": step}}
+    design_input._amount(model, question, {}, fields)
+    assert model["contrast"]["exposure"] == step
+    model = {"contrast": {"kind": "groups"}}
+    design_input._amount(model, question, {}, fields)
+    assert model == {"contrast": {"kind": "groups"}}

@@ -6,16 +6,18 @@ Code carries out the forks the standard makes part of the contract, the same way
 - ``run``: the main analysis run again through the same harness and scorer with seeds never
   used before (``unseen_seeds_recheck``, ``other_seeds``), or with the library
   defaults the platform generates (``no_tuning``), or with the one change that tells a rival
-  explanation apart (a column more held equal, or only the rows where the rival cannot act), or
-  by another estimator the design wrote (``own:<id>``);
+  explanation apart (a column more held equal, or only the rows where the rival cannot act),
+  or without the columns a data limit is on, with the unclear columns held equal too, with robust
+  standard errors, without the weights, or by another estimator the design wrote (``own:<id>``);
 - ``computed``: read from the frozen evidence of the main run, with no run
-  (``bayesian_correlated_t``: Benavoli et al. 2017, on the same folds);
+  (``bayesian_correlated_t``: Benavoli et al. 2017, on the same folds; ``straight_line``: the
+  change with an amount below and above its middle);
 - ``none``: the plan's test gives it nothing to read (the Bayesian correlated t where the
   development rows are read over origins in time);
 - ``same``: the main analysis already is this one (``no_tuning`` when nothing is tuned,
   ``robust_standard_errors``, ``missing_handling_alternatives`` when nothing is missing).
 
-Every other fork (a data limit, a control outcome, another way to handle missing values...) is
+Every other fork (a control outcome, another way to handle missing values...) is
 ``agent``: the assistant writes its code and runs it in the sandbox, and the result is recorded
 with its code and hashes, as an analysis beside the locked one.
 
@@ -26,9 +28,10 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from logos_design import own
+from logos_design import decide as causes
+from logos_design import own, survey
 from logos_design.model import Protocol
-from logos_design.parts import PLATFORM_METHOD, UNADJUSTED
+from logos_design.parts import PLATFORM_METHOD, STRAIGHT, UNADJUSTED
 from logos_design.reading import predicts
 from logos_design.rules import text_of
 from logos_design.runfn import source, tuned
@@ -36,10 +39,16 @@ from pydantic import BaseModel, ConfigDict
 from scipy import stats
 
 from logos_execution.decide import Claimed, Decision, answer_of, decide
-from logos_execution.results import Result
+from logos_execution.evidence import registered
+from logos_execution.results import Item, Result
 
-#: beside a comparison that fills missing values: the same on the rows that miss none
+#: beside a comparison that holds columns with blanks equal: the other way of the two, the full
+#: rows alone or the blank cells drawn
 ROWS_WHOLE = "missing_handling_alternatives"
+#: how many times the blank cells are drawn beside a comparison of the full rows
+DRAWS = 20
+UNWEIGHTED = "unweighted"
+UNCLEAR, ROBUST = "with_unclear_variables", "robust_standard_errors"
 
 Kind = Literal["run", "computed", "same", "none", "agent"]
 #: added to every seed of a recheck: far from the seeds development used (seed_base + repeat)
@@ -57,16 +66,17 @@ class Variant(_Frozen):
     kind: Kind
     #: for ``same`` and ``agent``: why code does not run it
     why: str | None = None
-    #: for a ``run`` of a data limit: the predictors the run leaves out
+    #: for a ``run`` of a data limit: the predictors, or the columns held equal, it leaves out
     drop: tuple[str, ...] = ()
-    #: for a ``run`` that tells a rival apart: a column more to hold equal, or a filter on the rows
-    adjust: str | None = None
+    #: for a ``run`` that tells a rival apart: the columns more to hold equal, or a filter on the
+    #: rows
+    adjust: tuple[str, ...] = ()
     restrict: dict[str, Any] | None = None
 
     @property
     def reads(self) -> list[str]:
         """The columns this run reads beside those of the main one."""
-        return [c for c in (self.adjust, (self.restrict or {}).get("column")) if c]
+        return [c for c in (*self.adjust, (self.restrict or {}).get("column")) if c]
 
 
 def _complete(protocol: Protocol) -> bool:
@@ -74,8 +84,17 @@ def _complete(protocol: Protocol) -> bool:
     return found is not None and bool(found.rows) and not any(r.share for r in found.rows)
 
 
-def _filled(protocol: Protocol) -> bool:
-    return protocol.missing is not None and protocol.missing.primary == "fill_covariates"
+def _unclear(protocol: Protocol) -> tuple[str, ...]:
+    """The columns the main comparison leaves out because their place is not known."""
+    return tuple(c for c, role in causes.roles(protocol.decisions).items() if role == "unclear")
+
+
+def _blanks_held(protocol: Protocol) -> bool:
+    """Whether a column held equal has blanks, so that the full rows and every row differ."""
+    m = protocol.missing
+    if m is None or m.primary not in ("fill_covariates", "complete_case", "multiple_imputation"):
+        return False
+    return m.primary == "fill_covariates" or any(r.use == "adjust" and r.share for r in m.rows)
 
 
 def variants(protocol: Protocol) -> list[Variant]:
@@ -87,23 +106,35 @@ def variants(protocol: Protocol) -> list[Variant]:
             continue
         base = {"id": f.id, "name": f.name, "change": f.change}
         limit = limits.get(f.id)
+        # what the main analysis reads: its predictors, or in a comparison what it holds equal
+        groups = protocol.question_type == "compare_groups"
+        used = protocol.adjust_for if groups else protocol.features
         drop = tuple(
-            c for c in (limit.columns if limit else [])
-            if c in protocol.features and c != protocol.data.outcome
-        )  # fmt: skip
-        if drop and len(drop) < len(protocol.features):
+            c for c in (limit.columns if limit else []) if c in used and c != protocol.data.outcome
+        )
+        if groups and limit and len(drop) in (0, len(used)):
+            why = (
+                "It leaves nothing to hold equal: it is the comparison before adjustment."
+                if drop else "The main analysis holds none of these columns equal: it is this one."
+            )  # fmt: skip
+            out.append(Variant(**base, kind="same", why=why))
+        elif drop and len(drop) < len(used):
             # the main run without the predictors the limit is on: code runs it as planned
             out.append(Variant(**base, kind="run", drop=drop))
         elif f.id in (UNADJUSTED, PLATFORM_METHOD) or f.id.startswith(own.PREFIX):
             out.append(Variant(**base, kind="run"))
         elif f.check and protocol.question_type == "compare_groups":
             out.append(Variant(
-                **base, kind="run", adjust=f.check.get("adjust_for"),
+                **base, kind="run", adjust=tuple(filter(None, [f.check.get("adjust_for")])),
                 restrict=f.check.get("restrict"),
             ))  # fmt: skip
-        elif f.id in ("unseen_seeds_recheck", "other_seeds"):
+        elif f.id == UNCLEAR and groups and (more := _unclear(protocol)):
+            out.append(Variant(**base, kind="run", adjust=more))
+        elif f.id in ("unseen_seeds_recheck", "other_seeds") or (
+            f.id == ROBUST and protocol.adjust_for and protocol.data.outcome_kind == "binary"
+        ) or (f.id == UNWEIGHTED and protocol.question_type in survey.METHODS):
             out.append(Variant(**base, kind="run"))
-        elif f.id == "bayesian_correlated_t":
+        elif f.id in ("bayesian_correlated_t", STRAIGHT):
             out.append(Variant(**base, kind="computed"))
         elif f.id == "no_tuning":
             if any(tuned(protocol, c) for c in protocol.matrix if c.role != "estimate"):
@@ -111,9 +142,7 @@ def variants(protocol: Protocol) -> list[Variant]:
             else:
                 why = "Nothing is tuned in the main analysis: it is this one."
                 out.append(Variant(**base, kind="same", why=why))
-        elif f.id == "robust_standard_errors" and not (
-            protocol.adjust_for and protocol.data.outcome_kind == "binary"
-        ):
+        elif f.id == ROBUST:
             est = protocol.estimator
             stated = est.interval if est else "unequal spreads allowed"
             why = (
@@ -124,7 +153,7 @@ def variants(protocol: Protocol) -> list[Variant]:
         elif f.id == ROWS_WHOLE and _complete(protocol):
             why = "No value the plan reads was missing when it was locked: nothing to treat."
             out.append(Variant(**base, kind="same", why=why))
-        elif f.id == ROWS_WHOLE and _filled(protocol):
+        elif f.id == ROWS_WHOLE and _blanks_held(protocol):
             out.append(Variant(**base, kind="run"))
         else:
             why = "Not a check of the standard's contract: the assistant carries it out."
@@ -138,7 +167,9 @@ def plan_of(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[
         raise ValueError(f"{variant.id} is not run")
     out = {**plan, "fork": variant.id}
     if variant.drop:
-        out["features"] = [c for c in plan["features"] if c not in variant.drop]
+        for key in ("features", "adjust_for"):
+            if plan.get(key):
+                out[key] = [c for c in plan[key] if c not in variant.drop]
         out["configs"] = [
             {**c, "columns": [x for x in c["columns"] if x not in variant.drop]}
             if c.get("columns") else c
@@ -151,16 +182,25 @@ def plan_of(protocol: Protocol, variant: Variant, plan: dict[str, Any]) -> dict[
         out.pop("own_estimator", None)
     if variant.id == PLATFORM_METHOD:
         out.pop("own_estimator", None)
+    if variant.id == UNWEIGHTED and out.get("survey"):
+        out["survey"] = {**out["survey"], "weight": None}
+    if variant.id == ROBUST:
+        out.pop("own_estimator", None)
+        out["robust"] = True
     if variant.id.startswith(own.PREFIX):
         other = next(
             m for m in own.beside(protocol.decisions) if own.PREFIX + m.id == variant.id
         )
         out["own_estimator"] = own.sent(other)
     if variant.id == ROWS_WHOLE:
-        out.pop("fill_covariates", None)
+        full_rows = not out.pop("fill_covariates", None) and not out.pop("impute", None)
+        if full_rows:
+            out["impute"] = DRAWS
     if variant.adjust:
-        out["adjust_for"] = [*plan["adjust_for"], variant.adjust]
-    if variant.restrict:
+        out["adjust_for"] = [*plan["adjust_for"], *variant.adjust]
+    if variant.restrict and not plan.get("groups"):  # a relation with an amount
+        out["only"] = [variant.restrict]
+    elif variant.restrict:
         out["groups"] = {
             **plan["groups"],
             **{side: [*plan["groups"][side], variant.restrict] for side in ("a", "b")},
@@ -266,6 +306,29 @@ def correlated_t(estimate: float, se: float, df: int, rope: float) -> dict[str, 
     return {"worse": below, "equivalent": max(0.0, 1.0 - below - above), "better": above}
 
 
+def _parts_of(protocol: Protocol, item: Item, main: str | None, alpha: float) -> list[dict]:
+    """The change with an amount below and above its middle, each read by the locked rule. Where
+    the two do not clearly differ they are shown and doubt nothing: each rests on fewer rows."""
+    exposure, bend = protocol.decisions.exposure, item.bend
+    if exposure is None or bend is None:
+        return [{"why": "The amount takes too few values to look for a bend."}]
+    out = []
+    for key, name in (("below", "Up to"), ("above", "Above")):
+        evidence = registered(*bend[key], item.evidence.n, item.evidence.df, alpha)
+        decision = decide(
+            [Claimed(key=item.key, design="", member="", rule=protocol.analysis.rule,
+                     evidence=evidence)],
+            within={}, family=None, level="exploration", alpha=alpha,
+        )[0]  # fmt: skip
+        out.append({
+            "name": f"{name} {bend['at']:.3g} of {exposure.column}", "key": item.key,
+            "item": item.label, "decision": decision, "main": main,
+            "holds": decision.conclusion == main if bend["clear"] and main else None,
+            "why": None if bend["clear"] else "No clear bend between the two parts.",
+        })  # fmt: skip
+    return out
+
+
 def read_forks(
     protocol: Protocol,
     *,
@@ -286,6 +349,11 @@ def read_forks(
                 "kind": v.kind}  # fmt: skip
         if v.kind in ("same", "none", "agent"):
             out.append(ForkReading(**base, why=v.why))
+            continue
+        if v.id == STRAIGHT:
+            out += [ForkReading(**{**base, **part_of}) for item in main.items
+                    for part_of in _parts_of(protocol, item, main_conclusions.get(item.key), alpha)
+                    ]  # fmt: skip
             continue
         if v.kind == "computed":
             sesoi = rule.sesoi or 0.0

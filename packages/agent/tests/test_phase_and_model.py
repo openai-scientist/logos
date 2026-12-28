@@ -371,6 +371,23 @@ def test_old_tool_results_are_sent_as_a_line_and_the_recent_ones_whole():
     assert items[2]["output"] == long  # the input itself is left as it was
 
 
+def test_an_input_too_long_for_the_model_loses_its_oldest_long_results_first():
+    """One long output made this turn and every later one fail: the model refused the input."""
+    from logos_agent.runtime import INPUT_MAX, fitted
+
+    def result(n, size):
+        return {"type": "function_call_output", "call_id": f"c{n}", "output": "x" * size}
+
+    words = {"role": "user", "content": "w" * 50_000}
+    items = [words, result(0, 310_000), result(1, 900), result(2, 300_000), result(3, 300_000)]
+    assert fitted(items[:4]) == items[:4]
+    out = fitted(items)
+    assert "[cut here: 310000 characters in all" in out[1]["output"]
+    assert out[0] == words and out[2:] == items[2:]
+    newest = [words, result(0, 5_000), result(1, INPUT_MAX)]
+    assert fitted(newest)[2] == newest[2]  # the model has not read it yet
+
+
 def test_the_work_of_a_phase_left_is_not_sent_again():
     from logos_agent.runtime import PHASE_LEFT, folded
 
@@ -401,3 +418,34 @@ def test_the_work_of_a_phase_left_is_not_sent_again():
     # every result still has its call, and every call its result
     made = {i["call_id"] for i in out if i.get("type") == "function_call"}
     assert made == {i["call_id"] for i in out if i.get("type") == "function_call_output"}
+
+
+def test_a_move_made_in_run_together_folds_the_phase_left_and_keeps_the_next_ones_reads():
+    """The tool's own words ask for it ("a move to the next phase and its first reads"), and the
+    whole phase left was sent again at every later call."""
+    from logos_agent.runtime import KEPT_RESULTS, PHASE_LEFT, TRIM_STEP, folded, trimmed
+
+    def together(n, *made):
+        calls = [{"tool": t, "why": "w", "arguments": "{}"} for t, _ in made]
+        text = "\n\n".join(f"### {i}. {t}\n{o}" for i, (t, o) in enumerate(made, start=1))
+        return [{"type": "function_call", "call_id": n, "name": "run_together",
+                 "arguments": json.dumps({"calls": calls})},
+                {"type": "function_call_output", "call_id": n, "output": text}]  # fmt: skip
+
+    move, old, new = '{"phase": "b", "state": "s"}', "old " * 500, "new\n\n### 9. x\n" * 200
+    items = [
+        {"role": "user", "content": "go"},
+        *together("a", ("read", old)),
+        *together("m1", ("propose_phase_change", move), ("read", old)),
+        *together("no", ("propose_phase_change", "refused: not done"), ("read", old)),
+        *together("m2", ("note", old), ("propose_phase_change", move), ("read", new)),
+    ]
+    out = folded(items)
+    assert [i.get("call_id", i.get("role")) for i in out] == ["user", "m1", "m1", "m2", "m2"]
+    assert out[2]["output"] == f"### 1. propose_phase_change\n{move}"
+    kept = f"### 2. propose_phase_change\n{move}{PHASE_LEFT}\n\n### 3. read\n"
+    assert out[4]["output"] == kept + new
+    # many calls later the read is a line like any other; the move with its state stays
+    later = [x for n in range(KEPT_RESULTS + TRIM_STEP) for x in together(f"l{n}", ("read", "x"))]
+    cut = trimmed(folded([*items, *later]))[4]["output"]
+    assert cut.startswith(kept + "[an earlier result of read({})")

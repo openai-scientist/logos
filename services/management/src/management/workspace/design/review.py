@@ -42,7 +42,8 @@ from management.workspace.turns import (
 KIND = "design.step_review"
 #: The decisions each step's methodologist may propose a value for.
 STEP_FIELDS: dict[str, tuple[str, ...]] = {
-    "estimand": ("level", "population", "intercurrent", "outcome", "primary_metric", "groups"),
+    "estimand": ("level", "population", "intercurrent", "outcome", "primary_metric", "groups",
+                 "exposure"),  # fmt: skip
     "variables": ("variables", "features"),
     "rows": ("missing_mechanism",),
     "analysis": ("arms", "feature_sets"),

@@ -12,11 +12,12 @@ from __future__ import annotations
 import ast
 import hashlib
 import json
+import math
 import re
 from importlib import resources
 from typing import Any
 
-from logos_design import own
+from logos_design import own, survey
 from logos_design.model import ConfigRun, DryRun, Finding, LeakItem, Protocol
 from logos_design.problems import Problem
 from logos_design.runfn import NO_PREPROCESSING, configs, returns, tuned
@@ -152,12 +153,24 @@ def columns(protocol: Protocol) -> list[str]:
     if protocol.decisions.outcome or protocol.data.outcome:
         found.append(protocol.decisions.outcome or protocol.data.outcome or "")
     found += protocol.validation.time_by + protocol.validation.group_by
-    if protocol.decisions.groups is not None:
-        found += [f.column for f in protocol.decisions.groups.a + protocol.decisions.groups.b]
+    found += protocol.decisions.exposed
     found += protocol.adjust_for
+    if protocol.question_type in survey.METHODS:
+        found += survey.columns(protocol.data)
     for written in own.estimators(protocol.decisions):
         found += written.columns
     return list(dict.fromkeys(c for c in found if c))
+
+
+def blanks(protocol: Protocol) -> dict[str, Any]:
+    """What the harness does with a blank cell of a column held equal: nothing said, the rows with
+    every value are read. A plan locked before the full rows were counted keeps its own words."""
+    m = protocol.missing
+    if not protocol.adjust_for or m is None or m.primary == "complete_case":
+        return {}
+    if m.primary == "multiple_imputation":
+        return {"impute": m.draws}
+    return {"fill_covariates": True} if m.complete is None else {}
 
 
 def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = True) -> dict:
@@ -175,6 +188,8 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
     groups = None
     if protocol.decisions.groups is not None:
         groups = protocol.decisions.groups.model_dump(mode="json")
+    # how alike the rows of one unit are: the twin's shuffle cuts it, so the rehearsal puts it back
+    icc = (protocol.diagnosis.inputs or {}).get("icc") if protocol.diagnosis else None
     return {
         "mode": "dry" if dry else "full",
         "question_type": protocol.question_type,
@@ -202,14 +217,13 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
         ],
         "metrics": metrics,
         "groups": groups,
-        "adjust_for": list(protocol.adjust_for),
         **(
-            {"fill_covariates": True}
-            if protocol.adjust_for
-            and protocol.missing is not None
-            and protocol.missing.primary != "complete_case"
+            {"exposure": {"column": amount.column, "step": amount.step or 1}}
+            if groups is None and (amount := protocol.decisions.exposure) is not None
             else {}
         ),
+        "adjust_for": list(protocol.adjust_for),
+        **blanks(protocol),
         "alpha": s.alpha,
         # the size at which the methods written for the study are rehearsed
         **({"sealed_rows": protocol.data.sealed.rows} if dry and protocol.data.sealed else {}),
@@ -218,6 +232,10 @@ def plan(protocol: Protocol, standard: Standard | None = None, *, dry: bool = Tr
             if (written := own.estimator(protocol.decisions)) is not None
             else {}
         ),
+        **({"icc": icc} if dry and icc else {}),
+        **({"survey": drawn} if protocol.question_type in survey.METHODS
+           and (drawn := survey.drawing(protocol.data)) else {}),  # fmt: skip
+        **({"few_rows": True} if protocol.estimator and protocol.estimator.few_rows else {}),
         # rehearsed with the main one; Execution runs each as a check of its own
         **({"beside": [own.sent(m) for m in others]}
            if dry and (others := own.beside(protocol.decisions)) else {}),  # fmt: skip
@@ -443,8 +461,9 @@ def leakage(
             add(
                 code,
                 "not_applicable",
-                "A method of the platform with no model fitted: nothing is trained, so nothing "
-                "can leak into training. The rule fixed before the result guards the conclusion.",
+                "No model is trained to predict here: a comparison that holds columns equal fits "
+                "them on the very rows it compares, so nothing can leak into training. The rule "
+                "fixed before the result guards the conclusion.",
             )
         return items
 
@@ -543,7 +562,12 @@ def leakage(
         add("L3.1", "not_applicable", "The data stage declared no time order.")
     if protocol.validation.group_by:
         both = sum(s.get("units_on_both_sides", 0) for s in splits)
-        if both == 0:
+        apart = sorted({c for s in splits for c in s.get("units_apart") or []})
+        if both == 0 and apart:
+            add("L3.2", "warn", f"Units that cross ({', '.join(protocol.validation.group_by)}) "
+                f"cannot all be kept whole: rows of one {' or one '.join(apart)} are on both "
+                "sides.")  # fmt: skip
+        elif both == 0:
             add("L3.2", "pass", f"Split by {', '.join(protocol.validation.group_by)}: no unit on "
                 "both sides.")  # fmt: skip
         else:
@@ -650,15 +674,35 @@ def report(
     mismatch = static(run_source, declared_methods=bool(own.names(protocol))) + (
         alignment(protocol, facts, s) if returns(protocol) != "platform_method" else []
     )
+    calibration = (facts.get("estimate") or {}).get("calibration") or {}
+    noted: list[Finding] = []
     if returns(protocol) == "platform_method":
         est = facts.get("estimate") or {}
-        if not est.get("finite"):
+        if shared := est.get("in_both_groups"):
+            noted.append(_told("GROUPS_OVERLAP", "groups", shared_rows(protocol, shared)))
+        beside = [k for k in fair(calibration) if k.startswith(own.PREFIX)]
+        if not est.get("finite") and beside:  # the study goes on with the way that answers
+            why = f"The main number is not computed: {est.get('error') or est.get('method')}."
+            noted.append(
+                _told(
+                    "MAIN_NOT_COMPUTED",
+                    "own_methods",
+                    f"{why} {beside[0].removeprefix(own.PREFIX)} answers beside it and misses as "
+                    "it should: make it the main method, or keep it beside and the result says "
+                    "the main number is missing.",
+                )
+            )
+        elif not est.get("finite"):
             problems.append(
                 Problem(
                     code="DRY_RUN_FAILED",
                     field="own_methods" if est.get("error") else "analysis",
                     message=f"The estimator written for this study failed: {est['error']}."
                     if est.get("error")
+                    else f"{est['method']}. Declare an estimator that settles on these rows "
+                    f"(design_own_method), as the main method or beside it, or merge rare levels. "
+                    f"{NO_CURE}"
+                    if str(est.get("method")).startswith("Not computed")
                     else "The method gave no finite estimate on the rows: check that both groups "
                     "have rows with the outcome.",
                 )
@@ -706,9 +750,20 @@ def report(
     findings = [
         Finding(code=p.code, field=p.field, message=p.message, blocking=p.blocking)
         for p in problems + mismatch + own_leaks
-    ]
-    calibration = (facts.get("estimate") or {}).get("calibration") or {}
+    ] + noted
     findings += calibration_notes(calibration)
+    ordered = any(r.kind in ("time_index", "keep_row_order") for r in protocol.data.constraints)
+    if not ordered and any("rows_alike" in c for c in calibration.values()):
+        findings.append(
+            _told(
+                "NEIGHBOURS_ALIKE",
+                "data",
+                "Rows next to each other in the file have more alike outcomes than chance "
+                "gives, and no order or repeated unit was declared: ask Data whether the file is "
+                "in time order or holds one unit in several rows. The rehearsal tells how often "
+                "the interval is then wrong.",
+            )
+        )
     if over:
         findings.append(
             Finding(
@@ -737,19 +792,72 @@ def report(
     )
 
 
-#: above this share of false alarms an interval meant to miss one time in twenty is named: three
-#: standard errors over it at the 200 draws of the harness
-MISSES = 0.10
+#: how often an interval may miss
+MEANT = 0.05
 _OF = {"own": "the estimator written for this study", "platform": "the platform's own method"}
+
+
+NO_CURE = (
+    "Leaving out a column the groups differ on is no cure: its difference then stays in the "
+    "number."
+)
+
+
+def too_sure(seen: dict[str, Any] | None) -> bool:
+    """Whether one rehearsal shows an interval that misses more often than it may: the share it
+    missed, read with the uncertainty of its own draws (Wilson's interval, 99% for a method is
+    rehearsed several ways), lies above one in twenty. At 200 draws that is 9% or more; an exact
+    10% was let through by a fixed mark."""
+    share, n = (seen or {}).get("missed"), (seen or {}).get("draws")
+    if share is None or not n:
+        return False
+    z2 = 2.5758293035489004**2
+    middle = share + z2 / (2 * n)
+    half = math.sqrt(z2 * (share * (1 - share) / n + z2 / (4 * n * n)))
+    return (middle - half) / (1 + z2 / n) > MEANT
+
+
+def worst(found: dict[str, Any]) -> dict[str, Any] | None:
+    """Of the rehearsals of one way that show it too sure, the one that missed most, with its
+    ``case``; None when none does."""
+    cases = [{"case": k, **c} for k, c in found.items() if isinstance(c, dict) and too_sure(c)]
+    return max(cases, key=lambda c: c["missed"], default=None)
+
+
+def missed(found: dict[str, Any]) -> float | None:
+    """The largest share of false alarms of one way over its rehearsals; None when none tells."""
+    shares = [c["missed"] for c in found.values()
+              if isinstance(c, dict) and c.get("missed") is not None]  # fmt: skip
+    return max(shares, default=None)
+
+
+def half_width(found: dict[str, Any]) -> float | None:
+    """How wide one way's interval is on these rows, as its rehearsal met it."""
+    return (found.get("no_difference") or found.get("drawn_again") or {}).get("half_width")
+
+
+def fair(calibration: dict[str, Any]) -> list[str]:
+    """The ways whose interval misses as it should in every rehearsal and that give back a planted
+    difference, the narrowest first."""
+    kept = []
+    for name, found in calibration.items():
+        share, planted = missed(found), found.get("planted_recovered", 1)
+        if share is not None and worst(found) is None and 0.9 <= planted <= 1.1:
+            kept.append((half_width(found), name))
+    return [name for _, name in sorted(kept)]
 
 
 def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
     """What the rehearsals with a known answer say against a method: told, never a stop."""
     notes = []
+    good = fair(calibration)
     others = {k: f"the way run beside it ({k.removeprefix(own.PREFIX)})"
               for k in calibration if k.startswith(own.PREFIX)}  # fmt: skip
-    for who, name in {**_OF, **others}.items():
+    labels = {**_OF, **others}
+    for who, name in labels.items():
         found = calibration.get(who) or {}
+        if who == "platform" and "own" in calibration:
+            continue  # it does not answer here
         if error := found.get("error"):
             notes.append((
                 "BESIDE_FAILED",
@@ -757,26 +865,33 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
                 "gives nothing to read beside the main number.",
             ))  # fmt: skip
         size = f", on {found['rows']} rows as the answer will be" if found.get("rows") else ""
+        cure = f" {NO_CURE}" if "groups_differ" in found else ""
         alone = (found.get("no_difference") or {}).get("missed")
+        sure = too_sure(found.get("no_difference"))
         for key, case in (
             ("no_difference", "labels made up, so with no difference"),
+            ("drawn_again", "the outcome drawn again from its own values"),
             ("rows_alike", "no difference and neighbouring rows made alike"),
             ("groups_differ", "no difference, and groups unlike on the columns held equal"),
         ):
             share = (found.get(key) or {}).get("missed")
-            if key == "groups_differ" and (alone or 0) > max(MISSES, share or 0):
+            if key == "groups_differ" and sure and (alone or 0) > (share or 0):
                 continue  # too sure already where the groups are alike: the same cause, said once
-            if share is not None and share > MISSES:
+            if too_sure(found.get(key)):
                 notes.append((
                     "INTERVAL_TOO_SURE",
-                    f"With {case}{size}, {name} still found one in {share:.0%} of the rehearsals "
+                    f"With {case}{size}, {name} "
+                    f"{'left out the answer' if key == 'drawn_again' else 'still found one'} in "
+                    f"{share:.0%} of the rehearsals "
                     "(5% is meant). "
                     + ("It does not hold those columns equal as the plan says: use them in it."
-                       if key == "groups_differ" else
+                       if key == "groups_differ" and who != "platform" else
+                       f"{labels[good[0]].capitalize()} misses as it should here: read the "
+                       f"answer there.{cure}" if good and good[0] != who else
                        "Widen its standard error, or declare an estimator (design_own_method) "
                        "that fits how these rows depend on each other. A cell that holds one row "
                        "of a side shows no spread: merge such cells, or give them the spread of "
-                       "the others."),
+                       f"the others.{cure}"),
                 ))  # fmt: skip
         kept = found.get("planted_recovered")
         if kept is not None and not 0.9 <= kept <= 1.1:
@@ -785,10 +900,21 @@ def calibration_notes(calibration: dict[str, Any]) -> list[Finding]:
                 f"A difference planted in the rows came back as {kept:.2f} of its size from "
                 f"{name}: it measures another quantity than the plan's difference of means.",
             ))  # fmt: skip
-    return [
-        Finding(code=code, field="own_methods", message=message, blocking=False)
-        for code, message in notes
-    ]
+    return [_told(code, "own_methods", message) for code, message in notes]
+
+
+def shared_rows(protocol: Protocol, shared: int) -> str:
+    """What becomes of the rows both groups name."""
+    g = protocol.decisions.groups
+    return (
+        f"{shared:,} rows are in both groups as they are defined; each is counted in "
+        f"{g.a_label} alone, so {g.b_label} is what {g.a_label} leaves of it."  # type: ignore[union-attr]
+    )
+
+
+def _told(code: str, field: str, message: str) -> Finding:
+    """What a rehearsal says that stops nothing."""
+    return Finding(code=code, field=field, message=message, blocking=False)
 
 
 def _twin_folds(protocol: Protocol, scores: dict[str, Any] | None) -> dict[str, Any]:

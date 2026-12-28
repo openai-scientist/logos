@@ -233,12 +233,12 @@ def workspace_item(row: Workspace) -> WorkspaceItem:
     )
 
 
-def session_item(row: AgentSession) -> SessionItem:
+def session_item(row: AgentSession, status: str | None = None) -> SessionItem:
     return SessionItem(
         id=row.id,
         workspace_id=row.workspace_id,
         role=row.role,
-        status=row.status,
+        status=status or row.status,
         turn_id=row.turn_id,
     )
 
@@ -391,6 +391,7 @@ async def read_graph(
 async def list_sessions(
     project_id: UUID,
     workspace_id: UUID,
+    request: Request,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> ApiResponse[list[SessionItem]]:
@@ -404,7 +405,7 @@ async def list_sessions(
     # a design's conversation and a tutor are the researcher's own (``_session``)
     return ok(
         [
-            session_item(row)
+            session_item(row, turns_of(request.app.state).status_of(row))
             for row in rows
             if (row.design_id is None and row.role != Role.TUTOR)
             or row.created_by == principal.user_id
@@ -690,7 +691,8 @@ async def decide_approvals(
     await _writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
-    if session.status != "waiting_approval" or session.run_state is None:
+    standing = turns_of(request.app.state).status_of(session)
+    if standing != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")
     decisions = {
         "approve": [d.call_id for d in body.decisions if d.approve],
@@ -726,16 +728,23 @@ async def decide_approvals(
             request.app.state, workspace, session, principal.user.id, no_outcome=True
         )
     session = await set_running(request.app.state, workspace_id, session.id, waiting=True)
-    await close_declined(request.app.state, workspace_id, principal.user.id, declined + left_out)
-    turns_of(request.app.state).start(
-        request.app.state,
-        session.id,
-        runtime,
-        workspace.id,
-        state=session.run_state,
-        decisions=decisions,
-        turn_id=session.turn_id,
-    )
+    try:
+        await close_declined(
+            request.app.state, workspace_id, principal.user.id, declined + left_out
+        )
+        turns_of(request.app.state).start(
+            request.app.state,
+            session.id,
+            runtime,
+            workspace.id,
+            state=session.run_state,
+            decisions=decisions,
+            turn_id=session.turn_id,
+        )
+    except BaseException:  # the call still waits: decided again, it runs
+        async with study_writes(request.app.state, workspace_id) as writes:
+            (await writes.get(AgentSession, session.id)).status = "waiting_approval"
+        raise
     return ok(TurnStarted(turn_id=session.turn_id or ""))
 
 

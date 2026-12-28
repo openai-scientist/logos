@@ -16,6 +16,7 @@ from logos_execution.family import Reading
 from logos_execution.forks import ForkReading
 from logos_execution.label import Deviation
 from logos_execution.package import Product
+from logos_execution.page import STRENGTH, verdict
 from logos_execution.results import Arm
 
 #: The reporting guideline a reader checks the report against, by kind of question.
@@ -88,20 +89,12 @@ def carried(protocol: Protocol) -> list[str]:
     return out
 
 
-#: The five answers (``answer.py``), in the report's words.
-ANSWERS = {
-    "yes": "Yes, what it predicted holds",
-    "more_unclear_size": "On the side it predicted; whether by the size that matters is unclear",
-    "no": "No, the data rule out what it predicted",
-    "inconclusive": "Not settled: the interval still holds both",
-    "not_answerable": "No result answers it",
-}
-
 #: The question each test of a rule answers, in the report's words.
 TESTS = {
     "better": "better than zero",
     "worse": "worse than zero",
     "beyond_margin": "beyond the margin",
+    "beyond_margin_worse": "beyond the margin on the worse side",
     "within_margin": "within the margin",
 }
 
@@ -123,19 +116,18 @@ def _against(key: str, estimate: float, forks: list[ForkReading]) -> str | None:
 
 
 def _answer(a: dict, p: Protocol, forks: list[ForkReading]) -> list[str]:
-    """What a reader came for, first: the claim, its answer, the numbers it rests on and how far to
-    trust it."""
+    """What a reader came for, first: the claim, its answer in the words of the first page, the
+    numbers it rests on and how far to trust it."""
     claim = (p.question.hypothesis or {}).get("statement") or p.question.text
     rows = {"sealed": "rows nobody had looked at", "development": "the development rows"}
     size = a["size_that_matters"]
-    found = [r for r in a["results"] if "estimate" in r]
-    answer = ANSWERS[a["answer"]]
-    if a["answer"] == "no" and size and found and all(
-        max(abs(r["low"]), abs(r["high"])) < size for r in found
-    ):  # fmt: skip
-        # "ruled out" beside an interval above zero reads as a contradiction
-        answer = "No: the difference, if there is one, is smaller than the size that matters"
-    out = [f"**{claim}**", "", f"**{answer}.** Level: {a['level'] or 'none'}."]
+    bends = [r["bend"] for r in a["results"] if (r.get("bend") or {}).get("clear")]
+    strength = f" ({STRENGTH[a['level']]})" if a["level"] in STRENGTH else ""
+    out = [
+        f"**{claim}**",
+        "",
+        f"**{verdict(a, size, bends)}** Level: {a['level'] or 'none'}{strength}.",
+    ]
     for r in a["results"]:
         if "estimate" not in r:
             continue
@@ -245,8 +237,10 @@ def render(
     reporting: Iterable[dict] = (),
     run_coverage: list[dict] | None = None,
     answers: Iterable[dict] = (),
+    first_page: str = "",
 ) -> str:
-    """The report as Markdown. ``protocols``: each design's locked Protocol by design id;
+    """The report as Markdown: ``first_page`` (``page.first_page``), then the whole record as an
+    appendix. ``protocols``: each design's locked Protocol by design id;
     ``conclusions``: the researcher's own conclusion by hypothesis id."""
     out = [f"# {title}", ""]
     member_of = {r.design: r.member for r in readings}
@@ -258,6 +252,8 @@ def render(
             + ". The results below read the versions named by their hashes.",
             "",
         ]
+    if first_page:
+        out += [first_page, "# Appendix: the full record", ""]
     forks = list(forks)
     for a in answers:
         out += _answer(a, protocols[a["design"]], forks)
@@ -661,9 +657,16 @@ def render(
         "different (`TOLERANCE` in `rerun.py` says why); "
         "`seal.json` is the one opening of the sealed rows, with its reason.",
         "",
+        "`python recount.py <clean table>` computes each estimate a second time from the clean "
+        "table and the locked plan, by code that shares nothing with the harness, and says where "
+        "the two differ or what it does not compute.",
+        "",
         "`python verify.py` checks the package without LOGOS (Python with SciPy): the hashes, "
         "then each tested result's p-values from its frozen evidence under its locked rule, "
-        "their adjustment within the set it was read with, and its conclusion.",
+        "their adjustment within the set it was read with, its estimate, range, level and "
+        "conclusion, and each locked plan and frozen result against its own hash. It reads every "
+        "hash from this folder: someone who rewrites all of it passes, so it prints the one value "
+        "to compare with LOGOS.",
         "",
     ]
     return "\n".join(out)

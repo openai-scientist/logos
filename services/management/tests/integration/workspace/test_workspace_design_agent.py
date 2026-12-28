@@ -4,21 +4,25 @@ import asyncio
 from types import SimpleNamespace
 from uuid import UUID
 
+import pytest
 from agents.testing import assistant_message, function_call
 from logos_data.objects import PhaseEntered
 from logos_data.record import MemoryRecord
+from logos_design.check import plan_hash
 from logos_design.critique import PROMISE, checklist, resolve
 
 from management.workspace import objects
-from management.workspace.design import initiative, service
-from management.workspace.models import Workspace
-from management.workspace.record import CORE, append_record, study_writes
+from management.workspace.design import assistant, initiative, service
+from management.workspace.models import AgentSession, Workspace
+from management.workspace.phases import going_on
+from management.workspace.record import CORE, append_record, study_reads, study_writes
 from tests.integration.workspace.helpers import (
     agent_session,
     phases_url,
     records,
     settle,
     study,
+    turn,
     workspace,
 )
 from tests.integration.workspace.test_workspace_prepare import _approve, _finished, _say
@@ -176,16 +180,21 @@ async def test_a_plan_ready_to_lock_is_left_to_the_researcher_and_a_changed_one_
         ws = await workspace(client, s, kind="design")
         design = await _draft(harness, s, ws)
         workspace_id, waits = UUID(ws["id"]), []
-        for kind in ("design.statement", "design.decided"):
+        passed = {"dry_run": {"status": "passed"}}
+        for kind, body in (
+            ("design.statement", {}), (service.DRY_RUN, passed),
+            (service.DRY_RUN, {"dry_run": {"status": "failed"}}),
+            ("design.statement", {}), ("design.decided", {}),
+        ):  # fmt: skip
             async with study_writes(harness.app.state, workspace_id) as db:
                 await append_record(
                     db, workspace_id, kind=kind, actor_kind="agent", actor_user_id=None,
-                    object_id=design, object_kind=service.KIND, payload={"summary": kind},
+                    object_id=design, object_kind=service.KIND, payload={"summary": kind, **body},
                 )  # fmt: skip
             async with study_writes(harness.app.state, workspace_id) as db:
                 designs = [SimpleNamespace(object_id=design, status="draft")]
                 waits.append(await initiative._waits_for_the_lock(db, workspace_id, designs))
-    assert waits == [True, False]
+    assert waits == [True, True, False, True, False]  # a trial run that passed changes nothing
 
 
 async def test_a_method_choice_runs_at_once_and_is_recorded_as_the_assistants(harness):
@@ -293,6 +302,52 @@ async def test_a_margin_the_assistant_sets_is_its_own_and_says_it_is_not_the_que
         assert "Entered by the researcher" not in choice.why
 
 
+async def _level_is_settled(harness, ws, design) -> bool:
+    async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+        made = await service.design_of(db, UUID(ws["id"]), design)
+    (item,) = [i for i in checklist(service.filled(made).protocol) if i.id == PROMISE]
+    (item,) = resolve([item], made.answers)
+    return item.resolution == "limit"
+
+
+async def test_a_level_approved_on_its_card_is_settled_and_a_bad_question_says_why(harness):
+    """A live newcomer's plan locked itself: a question refused for its options said only that
+    nobody answered, and the same change approved on a card still stood as a fault."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        asked = {"level": "confirmatory", "confirm_on": "unseen rows"}
+        design = await _draft(harness, s, ws, hypothesis={"asked": asked})
+        session = await agent_session(client, s, ws["id"])
+        await _in_decision(harness, s, ws)
+        await _say(harness, client, s, ws, session, function_call("ask_researcher", {
+            "stop": "level", "subject": design, "kind": "value", "question": "Which one?",
+            "context": {"seen": "The sealed rows cannot be used.", "refs": [design]},
+            "options": [
+                {"label": "A first answer", "consequence": "A lead.", "recommended": True},
+                {"label": "Wait", "consequence": "Later.", "recommended": False},
+            ],
+            "explanation": "It changes what the answer is worth.",
+        }, call_id="bad"))  # fmt: skip
+        told = _finished(await records(harness, ws["id"]))["bad"]
+        assert "its reads_as, exploration or confirmation" in told["refusal"]
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            made = await service.design_of(db, UUID(ws["id"]), design)
+            decisions = made.decisions.model_dump(mode="json") | {"level": "confirmation"}
+            await append_record(
+                db, UUID(ws["id"]), kind="design.decided", object_id=design,
+                object_kind=service.KIND, actor_kind="user", payload={"decisions": decisions},
+                actor_user_id=UUID(s.session["user"]["id"]),
+            )  # fmt: skip
+        await _say(harness, client, s, ws, session, function_call("design_decide", {
+            "design_id": design, "field": "level", "value_json": '"exploration"',
+            "why_text": "They want a first answer.", "refs": [],
+        }, call_id="card"))  # fmt: skip
+        await _approve(harness, client, s, ws, session, "card")
+        assert await _level_is_settled(harness, ws, design)
+
+
 async def test_the_level_a_researcher_chose_is_not_asked_of_them_again(harness):
     """A live newcomer chose to explore, in the words of the option, and was asked twice more."""
     async with harness.client() as client:
@@ -328,11 +383,7 @@ async def test_the_level_a_researcher_chose_is_not_asked_of_them_again(harness):
         await settle(harness)
         done = _finished(await records(harness, ws["id"]))["level"]
         assert done["status"] == "ran", done
-        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
-            made = await service.design_of(db, UUID(ws["id"]), design)
-        (item,) = [i for i in checklist(service.filled(made).protocol) if i.id == PROMISE]
-        (item,) = resolve([item], made.answers)
-        assert item.resolution == "limit"
+        assert await _level_is_settled(harness, ws, design)
 
 
 async def test_researcher_supplies_sesoi_through_a_named_stop(harness):
@@ -393,6 +444,94 @@ async def test_researcher_supplies_sesoi_through_a_named_stop(harness):
     assert cards.keys() == {"ask_sesoi"}
     assert cards["ask_sesoi"]["arguments"]["stop"] == "sesoi"
     assert _finished(journal)["repeat_sesoi"]["status"] == "refused"
+
+
+async def test_a_card_for_a_confirmation_the_data_cannot_give_says_so_and_does_not_push_it(
+    harness,
+):
+    """With no row kept aside, the card recommended "a test on rows not used to find the idea"."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        session = await agent_session(client, s, ws["id"])
+        await _in_decision(harness, s, ws)
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            made = await service.design_of(db, UUID(ws["id"]), design)
+            data = made.data.model_copy(update={"sealed": None, "readiness": "analysis"})
+            await append_record(
+                db, UUID(ws["id"]), kind="design.refreshed", object_id=design,
+                object_kind=service.KIND, actor_kind="system", actor_user_id=None,
+                payload={"data": data.model_dump(mode="json")},
+            )  # fmt: skip
+            decisions = made.decisions.model_dump(mode="json") | {"level": "exploration"}
+            await append_record(
+                db, UUID(ws["id"]), kind="design.decided", object_id=design,
+                object_kind=service.KIND, actor_kind="user", payload={"decisions": decisions},
+                actor_user_id=UUID(s.session["user"]["id"]),
+            )  # fmt: skip
+        await _say(harness, client, s, ws, session, function_call("design_decide", {
+            "design_id": design, "field": "level", "value_json": '"confirmation"',
+            "why_text": "asked", "refs": [],
+        }, call_id="up"))  # fmt: skip
+        (asked,) = [r for r in await records(harness, ws["id"]) if r.kind == "approval.requested"]
+    card = asked.payload["preview"]["card"]
+    assert card["recommended"] == "decline"
+    (change,) = card["changes"]
+    assert change["to"].startswith("Explore") and "No unseen rows exist" in change["to"]
+
+
+@pytest.mark.parametrize(
+    ("words", "reading", "sesoi", "theirs"),
+    [("Tôi không biết", {"reads_as": "unknown"}, None, True),
+     ("khoảng 0,1 điểm", {"reads_as": "amount", "amount": 0.1}, 0.1, True),
+     ("vừa phải thôi", {"reads_as": "amount", "amount": 0.2}, 0.2, False)],
+)  # fmt: skip
+async def test_an_answer_in_any_language_is_read_by_the_assistant_and_kept_as_said(
+    harness, words, reading, sesoi, theirs
+):
+    """Vietnamese answers were refused and asked again: code read English words only."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        session = await agent_session(client, s, ws["id"])
+        await _in_decision(harness, s, ws)
+        question = "Tăng bao nhiêu thì đáng?"
+        await _say(
+            harness, client, s, ws, session,
+            function_call("ask_researcher", {
+                "stop": "sesoi", "subject": design, "kind": "value", "question": question,
+                "context": {"seen": "Điểm trên thang 10.", "refs": [design]},
+                "options": [
+                    {"label": "0,1 điểm", "consequence": "Đáng.", "recommended": True,
+                     "reads_as": "amount", "amount": 0.1},
+                    {"label": "Bạn chọn giúp tôi", "consequence": "Máy chọn.",
+                     "recommended": False, "reads_as": "delegated"},
+                ],
+                "explanation": "Chỉ bạn biết điều gì đáng làm.",
+            }, call_id="size"),
+        )  # fmt: skip
+        response = await client.post(
+            f"{s.base}/{ws['id']}/sessions/{session['id']}/approvals",
+            json={"decisions": [{"call_id": "size", "approve": True, "response": "answer",
+                                "answer": words}]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert response.status_code == 202, response.text
+        await settle(harness)
+        await _say(harness, client, s, ws, session, function_call("design_record_answer", {
+            "question": question, "stop": "sesoi", "subject": design, **reading,
+        }, call_id="read"))  # fmt: skip
+        journal = await records(harness, ws["id"])
+        assert [_finished(journal)[c]["status"] for c in ("size", "read")] == ["ran", "ran"]
+        (kept,) = [r for r in journal if r.kind == "design.researcher_answered"]
+        assert (kept.payload["answer"], kept.payload["reads_as"]) == (words, reading["reads_as"])
+        async with study_reads(harness.app.state, UUID(ws["id"])) as db:
+            made = await service.design_of(db, UUID(ws["id"]), design)
+        assert made.decisions.sesoi == sesoi and ("sesoi" not in made.alone) is theirs
 
 
 async def test_the_lock_is_answered_again_once_the_plan_moved_on(harness, monkeypatch):
@@ -463,3 +602,172 @@ async def test_a_turn_a_person_stopped_is_not_started_again_by_the_platform(harn
         await settle(harness)
     kinds = [r.kind for r in await records(harness, ws["id"])]
     assert "turn.finished" in kinds and initiative.ASKED not in kinds
+
+
+async def test_a_failed_rehearsal_closes_nothing_but_the_lock(harness):
+    """A live study walked sixty times between two phases, its plan failed three rehearsals: no
+    move, no question and no end of the turn was left to its assistant."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(harness, s, ws)
+        workspace_id = UUID(ws["id"])
+        entered = MemoryRecord()
+        entered.append(PhaseEntered(plan="design", number=1, by="tester", phase="dry_run",
+                                    from_phase="robustness"))  # fmt: skip
+        async with study_writes(harness.app.state, workspace_id) as db:
+            plan = service.filled(await service.design_of(db, workspace_id, design)).protocol
+            code = plan.run_function_sha256
+            failed = {"plan_hash": plan_hash(plan, code), "status": "failed", "rows": 800,
+                      "run_function_sha256": code}  # fmt: skip
+            for kind, body in (("design.phase", {CORE: entered.lines[0]}),
+                               *[(service.DRY_RUN, {"dry_run": failed})] * 3):  # fmt: skip
+                await append_record(
+                    db, workspace_id, kind=kind, payload=body, actor_kind="platform",
+                    actor_user_id=None, object_id=None if CORE in body else design,
+                    object_kind=None if CORE in body else service.KIND,
+                )  # fmt: skip
+        session = await agent_session(client, s, ws["id"])
+        await _say(
+            harness, client, s, ws, session,
+            function_call("propose_phase_change", {
+                "to": "lock", "summary": "Three rehearsals failed.",
+                "open_reasons": [{"key": "dry_run", "why": "the smote arm does not run"}],
+            }, call_id="move"),
+            function_call("design_use_newer_data", {"design_id": design}, call_id="data"),
+            function_call("design_decide", {"design_id": design, "why_text": "It fits.", "fields": [
+                {"field": "primary_metric", "value_json": '"roc_auc"'},
+                {"field": "missing_mechanism", "value_json": '"mar"', "why_text": "Seen by age."},
+            ]}, call_id="both"),
+            function_call("ask_researcher", {
+                "question": "Was the income written down before the call?", "kind": "fact",
+                "context": {"seen": "The file does not say when it was written.", "refs": [design]},
+                "options": [
+                    {"label": "Before the call", "consequence": "It stays in the comparison.",
+                     "recommended": True},
+                    {"label": "After the call", "consequence": "It is left out.",
+                     "recommended": False},
+                ],
+                "explanation": "A value written later could hold the answer.",
+            }, call_id="fact"),
+        )  # fmt: skip
+        journal = await records(harness, ws["id"])
+        page = (await client.get(f"{s.base}/{ws['id']}/design/designs/{design}")).json()["data"]
+    done = _finished(journal)
+    for call in ("move", "data", "both"):
+        assert done[call]["status"] == "ran", done[call]
+    assert [r.payload["call_id"] for r in journal if r.kind == "approval.requested"] == ["fact"]
+    fields = {r.payload["field"]: r.payload["why"] for r in journal
+              if r.kind == "design.decided" and r.actor_kind == "agent"}  # fmt: skip
+    assert fields == {"primary_metric": "It fits.", "missing_mechanism": "Seen by age."}
+    # the lock itself still waits for a rehearsal that passed, and for the independent review
+    stops = {p["field"] for p in page["submit_blockers"]}
+    assert {"dry_run", "critique"} <= stops
+
+
+async def test_the_assistant_may_end_its_turn_and_say_what_stands_in_the_way():
+    async def phase():
+        return SimpleNamespace(key="dry_run")
+
+    settle_ = going_on(phase, "lock")
+    assert "that is a good place to stop" in await settle_()
+    assert await settle_() is None
+
+
+async def _waiting(client, s, ws) -> dict:
+    response = await client.get(f"{s.base}/{ws['id']}/phases", headers=s.headers)
+    assert response.status_code == 200, response.text
+    return response.json()["data"]["waiting"]
+
+
+async def test_a_change_of_the_question_is_put_to_the_person_once_on_a_card(harness):
+    """Bench run 1224-140323-779a: nine draft answers "for you to decide" and never a card; one
+    tap 46 minutes later unlocked the study."""
+
+    def answer(call_id):
+        return function_call("design_draft_answer", {"design_id": design, "answers": [
+            {"item_id": PROMISE, "resolution": "fixed", "answer_text": "The rows are too few."},
+        ]}, call_id=call_id)  # fmt: skip
+
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        design = await _draft(
+            harness, s, ws, hypothesis={"asked": {"sesoi": 0.015, "outcome": "y"}}
+        )
+        session = await agent_session(client, s, ws["id"])
+        await _in_decision(harness, s, ws)
+        await _say(harness, client, s, ws, session, answer("first"))
+        (card,) = [r.payload for r in await records(harness, ws["id"])
+                   if r.kind == "approval.requested"]  # fmt: skip
+        asked = card["preview"]["card"]
+        assert [(c["from"], c["to"]) for c in asked["changes"]] == [("0.015", "0.02")]
+        assert asked["why"] == "The rows are too few." and asked["recommended"] == "approve"
+        assert card["title"] == asked["title"]
+        line = await _waiting(client, s, ws)
+        assert line["on"] == "you" and card["title"] in line["line"]
+        assert line["answer"][0]["call_id"] == "first"
+
+        await client.post(
+            f"{s.base}/{ws['id']}/sessions/{session['id']}/approvals",
+            json={"decisions": [{"call_id": "first", "approve": False}]}, headers=s.headers,
+        )  # fmt: skip
+        await settle(harness)
+        # the platform goes on by itself and the assistant tries again: told no, nobody is asked
+        s.model.extend([[answer("again")], [assistant_message("done")]])
+        await assistant.start(
+            harness.app.state, await _of(harness, ws), await _session(harness, session),
+            UUID(s.session["user"]["id"]), "[platform] Go on.",
+        )  # fmt: skip
+        await settle(harness)
+        found = await records(harness, ws["id"])
+        assert len([r for r in found if r.kind == "approval.requested"]) == 1
+        assert "declined this change" in _finished(found)["again"]["refusal"]
+        # the person brings it up themselves: it may be asked again, and one tap settles it
+        await _say(harness, client, s, ws, session, answer("third"))
+        await _approve(harness, client, s, ws, session, "third")
+        assert await _level_is_settled(harness, ws, design)
+        assert (await _waiting(client, s, ws))["answer"][0]["by"] == "message"
+
+
+async def _of(harness, ws) -> Workspace:
+    async with study_reads(harness.app.state, UUID(ws["id"])) as db:
+        return await db.get(Workspace, UUID(ws["id"]))
+
+
+async def _session(harness, session) -> AgentSession:
+    async with study_reads(harness.app.state, None) as db:
+        return await db.get(AgentSession, UUID(session["id"]))
+
+
+async def test_a_question_asked_in_words_is_not_nudged_out_of_the_assistant_again(harness):
+    """Bench run 1224-140323-779a: the same choice was asked four times in 84 seconds."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        ws = await workspace(client, s, kind="design")
+        await _draft(harness, s, ws)
+        session = await agent_session(client, s, ws["id"])
+        s.model.extend([[assistant_message("I need your choice.\n\nExplore or wait?")]] * 12)
+        await turn(harness, client, s, ws["id"], session["id"])
+        for _ in range(6):
+            for task in tuple(getattr(harness.app.state, "design_initiative_tasks", {}).values()):
+                await task
+            await settle(harness)
+        nudges = [r.payload for r in await records(harness, ws["id"]) if r.kind == initiative.ASKED]
+        line = await _waiting(client, s, ws)
+    assert [n.get("on_a_card") for n in nudges] == [True]
+    assert (line["on"], line["answer"][0]["by"]) == ("you", "message")
+    assert "question" in line["line"]
+
+
+async def test_every_workspace_says_who_it_waits_for_and_what_answers_it(harness):
+    async with harness.client() as client:
+        s = await study(harness, client)
+        harness.app.state.workspace_toolkits = None
+        for kind in ("data", "question", "design", "execution"):
+            line = await _waiting(client, s, await workspace(client, s, kind=kind))
+            assert line["on"] == "you" and line["answer"], kind
+            assert line["line"].startswith("Waiting for you: "), kind

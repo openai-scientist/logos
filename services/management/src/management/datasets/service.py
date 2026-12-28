@@ -104,7 +104,9 @@ def _version_item(version: DatasetVersion) -> DatasetVersionItem:
         row_count=version.row_count,
         column_names=version.column_names,
         source_type=version.source_type,
-        source=version.source_details,
+        # the texts an Intake names for the checks are cells of the data
+        source=version.source_details
+        and {k: v for k, v in version.source_details.items() if k != "unreadable_texts"},
         sheet=version.sheet or "",
         exceptions=version.exceptions or {},
         created_by_user_id=str(version.created_by_user_id),

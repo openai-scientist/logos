@@ -69,7 +69,7 @@ def metric_problems(
             Problem(
                 code="DECISION_INVALID",
                 field="primary_metric",
-                message="Choose one primary metric.",
+                message="No measure of this outcome is offered for this question yet.",
             )
         ]
     offered, locked = offered_metrics(qtype, data, standard)
@@ -118,9 +118,8 @@ def check(
             problems += _usable(data, column, "own_methods")
 
     results = {decisions.outcome, data.outcome} - {None}
-    sides = [*decisions.groups.a, *decisions.groups.b] if decisions.groups is not None else []
     for field, read, what in (
-        ("groups", [f.column for f in sides], "which rows are in which group"),
+        ("groups", decisions.exposed, "which rows are in which group"),
         ("variables", [v.column for v in decisions.variables], "what is held equal"),
     ):
         problems += [
@@ -196,25 +195,25 @@ def check(
         )
 
     if qtype == "compare_groups":
-        if decisions.groups is None:
+        if not decisions.exposed and own.estimator(decisions) is None:
             problems.append(
                 Problem(
                     code="DECISION_INVALID",
                     field="groups",
-                    message="State the two groups compared.",
+                    message="State the two groups compared (groups), or the amount whose "
+                    "relation with the outcome is asked (exposure).",
                 )
             )
-        else:
-            for side in (decisions.groups.a, decisions.groups.b):
-                for f in side:
-                    problems += _usable(data, f.column, "groups")
+        for column in decisions.exposed:
+            problems += _usable(data, column, "groups")
         for answer in decisions.variables:
             problems += _usable(data, answer.column, "variables")
 
     if decisions.feature_sets:
         problems += _feature_set_problems(data, decisions, qtype)
     elif qtype == "compare_methods" or (qtype == "predict" and decisions.arms):
-        problems += _arm_problems(data, decisions, standard)
+        # one model named for a prediction is read against the baseline
+        problems += _arm_problems(data, decisions, standard, 1 if qtype == "predict" else 2)
         resolved = [own.arm(decisions, standard, a) for a in decisions.arms]
         if qtype == "predict" and any(a and a.factor != "model" for a in resolved):
             problems.append(
@@ -331,7 +330,9 @@ def _ablation_problems(data: DataFacts, decisions: Decisions, standard: Standard
     return problems
 
 
-def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> list[Problem]:
+def _arm_problems(
+    data: DataFacts, decisions: Decisions, standard: Standard, least: int = 2
+) -> list[Problem]:
     arms = [own.arm(decisions, standard, a) for a in decisions.arms]
     unknown = [a for a, found in zip(decisions.arms, arms, strict=True) if found is None]
     offered = "Arms of the standard: constant (the share of positives or the mean), " + ", ".join(
@@ -346,7 +347,7 @@ def _arm_problems(data: DataFacts, decisions: Decisions, standard: Standard) -> 
             )
         ]
     known = [a for a in arms if a is not None]
-    if len(known) < 2:
+    if len(known) < least:
         return [
             Problem(
                 code="DECISION_INVALID",

@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import json
 import re
+from inspect import getsource
 from typing import Any
+
+from logos_data.cells import is_class
 
 from logos_design.check import sandbox_files, splits_total
 from logos_design.critique import accepted_limits
@@ -545,6 +548,8 @@ def document(protocol: Protocol, admin: dict[str, Any]) -> dict[str, Any]:
     ]
     if d.groups is not None:
         estimand.insert(1, ("Compared", f"{d.groups.a_label} vs {d.groups.b_label}"))
+    elif d.exposure is not None:
+        estimand.insert(1, ("Exposure", d.exposure.more()))
     if p.adjust_for:
         estimand.append(("Adjusted for", ", ".join(p.adjust_for)))
     e = p.estimand
@@ -959,8 +964,9 @@ def notebook(protocol: Protocol, run_source: str, plan: dict[str, Any]) -> dict[
             "import numpy as np\nimport pandas as pd\n\n"
             "table = pd.read_csv('table.csv')\n"
             + (
-                f"y = (table[{outcome!r}].astype(str) == {str(p.data.positive_class)!r})"
-                ".astype(int).to_numpy()\n"
+                f"{getsource(is_class)}\n\n"
+                f"table = table[table[{outcome!r}].notna()].reset_index(drop=True)\n"
+                f"y = is_class(table[{outcome!r}], {str(p.data.positive_class)!r}).astype(int)\n"
                 if plan.get("kind") == "binary"
                 else (
                     f"y = pd.to_numeric(table[{outcome!r}], errors='coerce').to_numpy()\n"

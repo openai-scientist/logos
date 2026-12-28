@@ -41,6 +41,7 @@ from logos_question.data_view import (
     leads,
     unused_leads,
 )
+from logos_question.families import HYPOTHESES
 from logos_question.feasibility import (
     confirm_on,
     feasibility,
@@ -572,11 +573,11 @@ def readiness(
 ) -> dict[str, Any]:
     """Whether experiment design can take the study over (level ``handoff``), by what only this
     stage owes it: a chosen main question, at least one hypothesis design can test as handed
-    (each says which way it goes and what refutes it), an independent review of this version,
-    and the ethics looked at again when the data are sensitive. A stop or a question carried on
-    without hypotheses is a brief, not a design input. Everything else the record shows open
-    (an objection of the review, a gap, a column's timing, the evidence) is not design's gate: it
-    goes with the package as a limitation (``notes``), for design to weigh."""
+    (each says which way it goes and what refutes it) unless the question only asks how much or
+    what is there, an independent review of this version, and the ethics looked at again when the
+    data are sensitive. A stop is a brief, not a design input. Everything else the record shows
+    open (an objection of the review, a gap, a column's timing, the evidence) is not design's
+    gate: it goes with the package as a limitation (``notes``), for design to weigh."""
     questions: list[Question] = latest(list(record.items(Question)))  # type: ignore[arg-type]
     hypotheses = current_hypotheses(record)
     main = [q for q in questions if q.main and q.chosen_by]
@@ -589,7 +590,9 @@ def readiness(
     conditions = [
         _condition("chosen", len(main) == 1, "the main question is chosen",
                    "no main question is chosen"),
-        _condition("testable", bool(mine), "a hypothesis is handed", "no hypothesis is handed"),
+        _condition("testable", bool(mine or (main and not HYPOTHESES[main[0].family][0])),
+                   "a hypothesis is handed" if mine else "the question is answered as it stands",
+                   "no hypothesis is handed"),
         _condition("critique", state == "done" or (repaired and not unread),
                    "review and repairs recorded" if repaired else "this version was reviewed",
                    "the independent review did not read what is handed: "

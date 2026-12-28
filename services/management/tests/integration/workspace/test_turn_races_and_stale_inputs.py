@@ -3,20 +3,20 @@ the evidence that lets a value change run in auto mode, a resume that fails, the
 input is unpinned, stale marks given twice, and stale marks reaching another Study."""
 
 import asyncio
+import contextlib
 from uuid import UUID
 
 import pytest
 from agents import RunState
 from agents.testing import assistant_message, function_call
 from logos_agent import tool
-from logos_agent.runtime import SETTLE_NUDGES
 
 from management.core.errors import APIError
-from management.workspace import objects
+from management.workspace import objects, router
 from management.workspace.models import AgentSession, Workspace, WorkspaceInput
 from management.workspace.record import append_record, study_reads, study_writes
 from management.workspace.skill_context import ensure_seeded
-from management.workspace.turns import build_runtime, turns_of
+from management.workspace.turns import build_runtime, set_running, turns_of
 from tests.helpers.harness import Harness
 from tests.helpers.projects import PROJECTS, create_project
 from tests.integration.workspace.helpers import (
@@ -179,8 +179,8 @@ async def test_auto_mode_counts_only_official_versions_as_evidence(harness: Harn
                 )],
                 [assistant_message("ok")],
             ]
-            # auto mode before the last phase: each answer is told to go on, up to the nudges
-            + [[assistant_message("ok")]] * SETTLE_NUDGES * runs
+            # auto mode before the last phase: told to go on, once in the phase
+            + [[assistant_message("ok")]] * runs
         )  # fmt: skip
         sess = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], sess["id"])
@@ -191,7 +191,7 @@ async def test_auto_mode_counts_only_official_versions_as_evidence(harness: Harn
         assert ran == [dataset["id"]]
         (started,) = [r for r in rows if r.kind == "tool.started"]
         assert started.payload["evidence"] == [finding["id"]]
-        assert "Do not end the turn" in str(s.model.last_call.input)
+        assert "go on with what is yours to do next" in str(s.model.last_call.input)
         assert finished[-1].payload["status"] == "done"
     else:
         assert ran == []
@@ -242,6 +242,47 @@ async def test_a_resume_that_fails_before_its_outcome_keeps_the_call_waiting(
 
     assert s.ran == ["drop:age<0"]
     assert (await session_row(harness, sess["id"])).status == "idle"
+
+
+async def test_a_session_whose_turn_never_started_is_not_busy_for_ever(harness, monkeypatch):
+    """A failure between marking it running and its turn left it refusing every request."""
+    async with harness.client() as client:
+        s = await study(
+            harness,
+            client,
+            steps=[
+                [function_call("drop_rows", {"dataset": "d1", "rule": "age<0"}, call_id="c1")],
+                [assistant_message("done")],
+                *[[assistant_message("ok")]] * 8,
+            ],
+        )
+        ws = await workspace(client, s)
+        sess = await agent_session(client, s, ws["id"])
+        base = f"{s.base}/{ws['id']}/sessions"
+        await turn(harness, client, s, ws["id"], sess["id"])
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("no database")
+
+        body = {"decisions": [{"call_id": "c1", "approve": True}]}
+        with monkeypatch.context() as patch:
+            patch.setattr(router, "close_declined", broken)
+            with contextlib.suppress(RuntimeError):
+                await client.post(f"{base}/{sess['id']}/approvals", json=body, headers=s.headers)
+        again = await client.post(f"{base}/{sess['id']}/approvals", json=body, headers=s.headers)
+        assert again.status_code == 202, again.text
+        await settle(harness)
+        assert s.ran == ["drop:age<0"]
+
+        # a request that died after it marked the session, with nothing written since
+        await asyncio.create_task(
+            set_running(harness.app.state, UUID(ws["id"]), UUID(sess["id"]), waiting=False)
+        )
+        assert (await session_row(harness, sess["id"])).status == "running"
+        (listed,) = (await client.get(base)).json()["data"]
+        assert listed["status"] == "idle"
+        await turn(harness, client, s, ws["id"], sess["id"])
+        assert (await session_row(harness, sess["id"])).status == "idle"
 
 
 async def test_an_unpinned_external_source_still_lowers_the_claim(harness: Harness):

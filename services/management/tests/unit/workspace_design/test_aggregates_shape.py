@@ -35,7 +35,8 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         table = pd.DataFrame({"died": column})
         protocol = N(
             strategy=None,
-            decisions=N(outcome="died", groups=None),
+            validation=N(group_by=[]),
+            decisions=N(outcome="died", groups=None, exposure=None, exposed=[]),
             data=N(outcome="died", outcome_kind="binary", positive_class="1"),
             question_type="estimate",
             features=[],
@@ -43,3 +44,30 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         )
         found = aggregates._compute(table, table, protocol)
         assert found["p_a"] == found["p_b"] == 0.3
+
+
+def test_rows_that_repeat_a_unit_are_planned_as_fewer_whatever_the_groups_show():
+    """60 classes of 20: the plan promised a power of 1.00 where half the studies found it."""
+    rng = np.random.default_rng(0)
+    unit = pd.Series(np.repeat(np.arange(60), 20))
+    alike = pd.Series(rng.normal(0, 0.3**0.5, 60)[unit] + rng.normal(0, 0.7**0.5, 1200))
+    icc = aggregates._alike(alike, unit)
+    assert 0.2 < icc < 0.4
+    a = (unit < 30).to_numpy()
+    nested = aggregates._repeats(0.3, unit, [a, ~a])
+    assert nested == {"icc": 0.3, "units": 60, "design_effect": pytest_approx(1 + 19 * 0.3)}
+    whole = aggregates._repeats(0.3, unit, [np.ones(1200, dtype=bool)])
+    assert whole["design_effect"] == nested["design_effect"]
+    apart = pd.Series(np.arange(1200))
+    assert aggregates._alike(alike, apart) is None
+
+
+def test_rows_in_an_order_nobody_declared_are_found_and_a_file_sorted_by_group_is_not():
+    from management.workspace.design.run import _neighbours
+
+    rng = np.random.default_rng(3)
+    steps, path = rng.normal(size=1000), np.zeros(1000)
+    for i in range(1, 1000):
+        path[i] = 0.9 * path[i - 1] + steps[i]
+    assert _neighbours(pd.Series(path)) > 0.5
+    assert _neighbours(pd.Series(steps + 2 * (np.arange(1000) < 500))) == 0

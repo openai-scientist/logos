@@ -168,7 +168,7 @@ def test_a_describe_question_is_handed_with_its_main_hypothesis_and_a_rival():
     question = record.append(
         _question("What share of students work?", "describe", main=True, chosen_by="person:dat")
     )
-    assert any("holds no hypothesis" in line for line in handoff(record)["limitations"])
+    assert not any("holds no hypothesis" in line for line in handoff(record)["limitations"])
     held = _described(record, question)
     # what the study computed is handed with its numbers, not only its code
     run = record.append(Run(command="print(1)", image="i", sequence=0, output={"share": 0.4},

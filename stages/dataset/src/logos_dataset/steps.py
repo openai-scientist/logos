@@ -41,6 +41,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.harmonise import number_in
+from logos_data.masks import MISSING_TOKENS
 from logos_data.objects import StepClass
 from logos_dataset import structured_text
 from logos_dataset.layers import frame_sha256
@@ -114,9 +116,14 @@ def _typed(values: list[Any], index: pd.Index) -> pd.Series:
     return pd.Series([None if v is None else str(v) for v in values], index=index, dtype="string")
 
 
-def _numbers(series: pd.Series) -> pd.Series:
+def _numbers(series: pd.Series, decimal: str | None = None) -> pd.Series:
+    """The cells as numbers, empty where they are none; ``decimal``: read as ``number_in`` does,
+    with thousands grouped by the other mark."""
     if pd.api.types.is_numeric_dtype(series) and not pd.api.types.is_bool_dtype(series):
         return series.astype("float64")
+    if decimal is not None:
+        read = map_once(series, lambda v: None if pd.isna(v) else number_in(str(v), decimal))
+        return read.astype("float64")
     return pd.to_numeric(series.astype("string").str.strip(), errors="coerce").astype("float64")
 
 
@@ -188,14 +195,16 @@ def _map_values(frame: pd.DataFrame, columns: list[str], params: Mapping[str, An
 
 
 def _cast(frame: pd.DataFrame, columns: list[str], params: Mapping[str, Any]) -> pd.DataFrame:
-    """``to``: ``int``, ``float`` or ``text``; a cell that does not convert is refused."""
+    """``to``: ``int``, ``float`` or ``text``; a cell that does not convert is refused.
+    ``decimal``: the decimal mark of numbers written with grouped thousands ("1,879" under ".",
+    "3.662,94" under ",")."""
     out = frame.copy()
     for name in columns:
         cells = frame[name]
         if params["to"] == "text":
             out[name] = _typed([cell_key(c) for c in cells.tolist()], frame.index)
             continue
-        numbers = _numbers(cells)
+        numbers = _numbers(cells, params.get("decimal"))
         lost = numbers.isna() & cells.notna()
         if lost.any():
             raise StepRefused(
@@ -243,6 +252,17 @@ def _convert_units(
         out[name] = frame[name].astype(object).mask(hit, numbers * float(params["factor"]))
         out[name] = _typed(out[name].tolist(), frame.index)
     return out
+
+
+def not_numbers(frame: pd.DataFrame, columns: list[str]) -> dict[str, int]:
+    """The cells of each column that hold text no conversion of numbers reads."""
+    lost = {
+        c: int(
+            (_numbers(frame[c]).isna() & frame[c].notna() & ~frame[c].isin(MISSING_TOKENS)).sum()
+        )
+        for c in columns
+    }
+    return {c: n for c, n in lost.items() if n}
 
 
 #: The directives a date format may use: the same in every locale, a whole day at least.
@@ -377,7 +397,7 @@ CATALOGUE: dict[str, Kind] = {
         _flag_value, "value", "a code moved to a column of its own", ("value", "flag")
     ),
     "map_values": Kind(_map_values, "value", "values renamed", ("mapping",), on_outcome=True),
-    "cast": Kind(_cast, "format", "type changed", ("to",), on_outcome=True),
+    "cast": Kind(_cast, "format", "type changed", ("to",), ("decimal",), on_outcome=True),
     "normalize_text": Kind(
         _normalize_text, "format", "spelling made the same", (), ("case",), on_outcome=True
     ),
@@ -434,17 +454,12 @@ def spec(
     if kind == "to_missing":
         values, bounds = params.get("values", []), [k for k in ("below", "above") if k in params]
         of_outcome = set(columns) <= set(protected_of(outcome))
-        if bounds and not (
-            of_outcome and all(isinstance(params[k], int | float) for k in bounds)
-        ):
+        if bounds and not (of_outcome and all(isinstance(params[k], int | float) for k in bounds)):
             raise StepRefused(
                 "bad_bound",
                 "below and above are numbers the outcome cannot pass; another column takes values",
             )
-        if (
-            not isinstance(values, list)
-            or not (values or bounds)
-        ):
+        if not isinstance(values, list) or not (values or bounds):
             raise StepRefused(
                 "one_code_per_step",
                 "to_missing takes the values that stand for one reason together, as a list; a "
@@ -470,6 +485,8 @@ def spec(
                     f"'{str(key).strip()}' is mapped twice: edge spaces do not tell keys apart",
                 )
         params["mapping"] = mapping
+    if kind == "cast" and params.get("decimal", ".") not in (".", ","):
+        raise StepRefused("bad_decimal", "decimal is the decimal mark, '.' or ','")
     if kind == "parse_date":
         formats = params["formats"]
         if (

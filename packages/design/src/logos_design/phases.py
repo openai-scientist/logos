@@ -41,8 +41,9 @@ DESIGN_REASONS = {
     "leakage": "Pass the fitted pipeline leakage checks.",
     "budget": "Fit the plan within the run budget.",
     "own_checked": "Validate each declared method outside the menu.",
-    "critiqued": "Get an independent critique of the current plan.",
-    "answered": "Answer each critique point.",
+    "critiqued": "Have the independent reviewer read what makes the main number.",
+    "answered": "Answer each point of the review; one left open goes with the plan as a "
+    "limitation.",
     "no_blocker": "Resolve all blocking critique points.",
     "requests": "Have each request to Data or Question answered, or carried as a limitation.",
     "locked": "Have the researcher lock the protocol with a verified hash.",
@@ -90,7 +91,6 @@ PROBLEM_EXIT = {
     "FAMILY_READING_FIXED": "configs",
     "GROUPS_UNBALANCED": "sensitivity",
     "SUBGROUP_INVALID": "sensitivity",
-    "GROUPS_NOT_RUNNABLE": "configs",
     "REVIEW_STALE": "critiqued",
     "OWN_METHOD_INVALID": "own_checked",
 }
@@ -155,7 +155,6 @@ PLAN = PhasePlan(
             ("design_write_run_function", "design_dry_run"),
             "dry_run aligned leakage own_checked",
             "budget",
-            "aligned leakage own_checked",
         ),
         _phase(
             "lock",

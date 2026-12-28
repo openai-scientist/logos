@@ -55,6 +55,7 @@ from logos_agent import (
 )
 from logos_agent.questions import EASY, Context, Pick, Picture
 from logos_data.objects import Document, PhaseSummary
+from logos_dataset import told
 from logos_dataset.cleaning import OUTCOME_FREE, CleaningError
 from logos_dataset.context import add_range_check, resolve
 from logos_dataset.coverage import CATALOGUE
@@ -66,6 +67,7 @@ from logos_dataset.dictionary import (
     roles_of,
 )
 from logos_dataset.explain import SENTENCES
+from logos_dataset.phases import PLAN
 from logos_dataset.rebuild import readable_from_bytes
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -101,11 +103,12 @@ from management.workspace.data.lifecycle import (
     corrected_by_the_researcher,
     latest_revision,
     published_from_recipe,
+    published_of_revision,
 )
 from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.exposure import OPEN
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.phases import PhaseAccess
+from management.workspace.phases import PhaseAccess, once_a_phase
 from management.workspace.record import (
     Actor,
     append_record,
@@ -166,7 +169,9 @@ only when the evidence is truly split: a measurement that shows the defect (rows
 column, values exactly x1000 away from the rest) supports the repair.
 A question already answered in this Workspace is refused with its answer: do not ask it again.
 When the critic found an answer at odds with the documents or the data, ask again in new words
-about the context and set ``follows_check`` to that check's id (your instructions give it)."""
+about the context and set ``follows_check`` to that check's id (your instructions give it).
+When you ask again, in new words, a question they put off, give its old words as ``settles``: the
+answer then frees the work that waited on it."""
 
 
 def _graded(cleaning, evidence: list[dict[str, Any]]) -> str:
@@ -1112,10 +1117,11 @@ def agent_toolkit(context) -> list[ToolSpec]:
         follows_check: str | None = None,
         picture: Picture | None = None,
         pick: Pick = "one",
+        settles: str | None = None,
     ) -> Result:
         asked = Asked(
             question, kind, context, options, explanation, list(scope), list(blocks), detail,
-            follows_check, picture, pick,
+            follows_check, settles, picture, pick,
         )  # fmt: skip
         made = await ask_flow.ask(context_of_tool, plan, asked)
         return Result(made.data, words=made.words)
@@ -1125,7 +1131,14 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     from management.workspace.data.critic import ANSWER_CHECK  # it imports this module
 
-    plan = AskPlan(sources=SOURCES, check=ANSWER_CHECK)
+    async def settle(asked: Asked, made: ask_flow.Answered) -> None:
+        """An answer to a question code wrote (``logos_dataset.told``) is recorded by code."""
+        kept = await run(lambda r: told.settle(service.cleaning(r), asked.question, made.text, by))
+        if kept:
+            made.data["recorded"] = kept
+            made.words.append(kept)
+
+    plan = AskPlan(sources=SOURCES, check=ANSWER_CHECK, after=settle)
 
     # ---- charts -----------------------------------------------------------------------------
 
@@ -1836,26 +1849,26 @@ def agent_toolkit(context) -> list[ToolSpec]:
         return Result({"critique": state}, words=["critique", state])
 
     async def handed_off(arguments) -> str | None:
-        """Why this revision needs no handoff, told before the researcher is asked for one: a live
-        one approved the same published revision twice."""
+        """Why this revision cannot be handed on, told before the researcher is asked for it."""
         revision = arguments.get("revision")
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
             latest = await latest_revision(db, workspace)
             if latest is not None and latest.number != revision:
                 return f"revision {revision} is not the latest ({latest.number}): ask again for it"
-            if await published_from_recipe(db, workspace, revision):
-                return (
-                    f"revision {revision} is already published: a request that changed no step "
-                    "needs no new version, answer it (answer_request)"
-                )
         return None
 
     async def needs_the_researcher(arguments: dict[str, Any]) -> bool:
         """The first version waits for the researcher. A correction of it does not when they
-        approved every step it adds: they agreed to it there, for the whole study."""
+        approved every step it adds: they agreed to it there, for the whole study. Nor does a
+        revision published before with nothing new to hand on: there is nothing to approve."""
+        from management.workspace.data.lifecycle_routes import publication_open
+
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
+            number = (arguments or {}).get("revision")
+            if number and await published_of_revision(db, workspace, number):
+                return await publication_open(context.app_state, db, workspace, number)
             return not await corrected_by_the_researcher(
                 db, workspace, (arguments or {}).get("revision")
             )
@@ -1878,8 +1891,10 @@ def agent_toolkit(context) -> list[ToolSpec]:
         is and why, and what they asked for that could not be done. An open question that is no
         error does not make the table unclean: say what it is and what it means for their use.
         They read it on the card. A correction of a version already handed on, whose every new
-        step they approved, goes on without a second card. A revision that is no longer the latest
-        is refused. On
+        step they approved, goes on without a second card. A revision published before is handed
+        on again when a decision or a verification since changed what the next stage reads of it;
+        else the version it has is given back (``unchanged``): then answer the request, with no
+        new version. A revision that is no longer the latest is refused. On
         approval the platform publishes it as the researcher does (its integrity checked again,
         every limitation on its label); an integrity error refuses it with its codes. Once it is
         published the handoff is done: end the turn with a short summary of what was published
@@ -1906,7 +1921,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 user=await db.get(User, context.user_id), session=None, raw_secret=""
             )
             try:
-                version = await publish_revision_as(
+                version, made = await publish_revision_as(
                     context.app_state, db, principal, context.study_id,
                     context.workspace_id, revision, "", None,
                 )  # fmt: skip
@@ -1919,8 +1934,8 @@ def agent_toolkit(context) -> list[ToolSpec]:
         label = str(quality.get("text") or "")
         limits = "; ".join(str(x.get("text")) for x in quality.get("limitations") or [])
         return Result(
-            {"label": label, "limitations": limits},
-            words=["label", "limitations", label, limits],
+            {"label": label, "limitations": limits, **({} if made else {"unchanged": {"n": 1}})},
+            words=["label", "limitations", "unchanged", label, limits],
             refs=[objects.ref("dataset_version", str(version.id), None)],
         )
 
@@ -2007,14 +2022,6 @@ def phase_access(app_state, workspace: Workspace, actor: Actor) -> PhaseAccess:
     return PhaseAccess(run, moved=service.carry, note=note)
 
 
-#: What the model is told when it answered before the handoff with nothing waiting
-#: for the researcher: the researcher handed the walk to it.
-GO_ON = (
-    "The researcher handed you the whole walk and the study is in {phase}, before the "
-    "handoff. Do not end the turn: go on with the next open item of this phase (your "
-    "instructions list them) or propose the next phase. End it only to wait for the researcher "
-    "or once publication is requested."
-)
 #: What the model is told when it answered in the handoff phase and nothing is
 #: published: a refusal it read is work left, not the end of the walk.
 HANDOFF_ON = (
@@ -2078,10 +2085,12 @@ async def close_declined(
             )
 
 
-def hanging_of(app_state, workspace_id: UUID, actor: Actor, phase=None):
+def hanging_of(app_state, workspace_id: UUID, actor: Actor, phase=None, until: str | None = None):
     """What the model is told when it answered and a step or a feature it proposed has no
-    request for the researcher: to ask for each now. Before the handoff, to go on
-    (``GO_ON``). None when nothing is left to do in the turn."""
+    request for the researcher: to ask for each now. Before the handoff, once in each phase, to go
+    on or say why not (``GO_ON_OR_SAY``), up to the phase the Run was started for (``until``).
+    None when nothing is left to do in the turn."""
+    say = once_a_phase()
 
     async def hanging() -> str | None:
         jobs = jobs_of(app_state)
@@ -2126,7 +2135,9 @@ def hanging_of(app_state, workspace_id: UUID, actor: Actor, phase=None):
                 # published by hand before the walk ended: a turn that answered a request is done
                 if await _published(app_state, workspace_id, none_yet=False):
                     return None
-                return GO_ON.format(phase=now.key)
+                if until in PLAN.keys and PLAN.keys.index(now.key) >= PLAN.keys.index(until):
+                    return None
+                return say(now.key)
             if not await _published(app_state, workspace_id):
                 return HANDOFF_ON
             return None if await _reported(app_state, workspace_id) else REPORT_ON

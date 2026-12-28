@@ -15,6 +15,7 @@ A zip file gets no Intake: the Platform does not read its data.
 
 import asyncio
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import PurePosixPath
@@ -23,7 +24,7 @@ from uuid import UUID, uuid4
 
 import pandas as pd
 from logos_data.masks import MISSING_TOKENS
-from logos_data.params import SUITE_VERSION
+from logos_data.params import SUITE_VERSION, Params
 from logos_dataset.facts import FACTS
 from logos_dataset.intake import Intake, build_intake
 from logos_dataset.layers import environment, sheet_names
@@ -92,15 +93,50 @@ def _details(intake: Intake, raw_sha256: str) -> dict[str, Any]:
             for name in intake.types
             if any(e["column"] == name for e in lost)
         },
+        # the texts lost on enough rows to be named, with their rows
+        "unreadable_texts": {
+            name: named
+            for name in intake.types
+            if (
+                named := {
+                    t: n
+                    for t, n in Counter(
+                        e["text"].strip() for e in lost if e["column"] == name
+                    ).items()
+                    if n >= Params().min_cell
+                }
+            )
+        },
         # numbers written another way: read as numbers, their text kept in the ledger
         "rewritten_cells": len(intake.exceptions) - len(empty),
+        "decimal_comma_columns": [
+            name
+            for name in intake.types
+            if any(
+                e["column"] == name and e.get("value_kept") and "," in e["text"]
+                for e in intake.exceptions
+            )
+        ],
         "missing_word_cells": len(empty) - len(lost),
         "coded_missing": intake.coded_missing,
         # how it read decimal commas: it is built again the same way
         "decimal_comma": True,
         # it read them in a column of whole numbers too ("11", "48,5")
         "int_decimal_comma": True,
+        # missing words left out of the count, amounts by how they are written, zero-padded codes
+        # kept as text
+        "by_writing": True,
     }
+
+
+def unreadable_of(intake: DatasetVersion) -> dict[str, Any] | None:
+    """The cells of each column the Intake could not take as values, with the texts it names."""
+    details = intake.source_details or {}
+    texts = details.get("unreadable_texts") or {}
+    cells = details.get("unreadable_by_column") or {}
+    return {
+        c: {"cells": n, "texts": texts[c]} if c in texts else n for c, n in cells.items()
+    } or None
 
 
 def decimal_comma_of(intake: DatasetVersion) -> bool:
@@ -113,6 +149,12 @@ def int_decimal_comma_of(intake: DatasetVersion) -> bool:
     """Whether an Intake read decimal commas in a column of whole numbers; one recorded before it
     said so kept them as text there."""
     return bool((getattr(intake, "source_details", None) or {}).get("int_decimal_comma", False))
+
+
+def by_writing_of(intake: DatasetVersion) -> bool:
+    """Whether an Intake read its columns by how their cells are written (``build_intake``); one
+    recorded before it said so did not."""
+    return bool((getattr(intake, "source_details", None) or {}).get("by_writing", False))
 
 
 #: The Platform takes only CSV files whose first row names the columns (``inspect_csv``): every
@@ -273,6 +315,7 @@ async def load_intake(store: FileStore, original: DatasetVersion, intake: Datase
                     sheet=intake.sheet or None,
                     decimal_comma=decimal_comma,
                     int_decimal_comma=int_decimal_comma,
+                    by_writing=by_writing_of(intake),
                 ),
                 data,
                 _file_name(original.storage_key),

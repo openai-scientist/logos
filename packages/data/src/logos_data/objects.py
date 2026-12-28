@@ -144,6 +144,9 @@ class Seal(Stored):
     label: Literal["confirmatory", "exploratory"]
     # the categorical outcome whose class shares each part keeps (``seal.confirmation_mask``)
     strata: str | None = None
+    # the one format the ordering column's dates were read by; None: numbers, no column, or each
+    # cell read on its own, as every seal made before this field was
+    date_format: str | None = None
 
 
 class Look(Stored):

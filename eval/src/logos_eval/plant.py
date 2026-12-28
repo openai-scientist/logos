@@ -18,6 +18,7 @@ The code is random, and no name on the desk says which case it is."""
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import os
@@ -33,6 +34,8 @@ import pandas as pd
 from logos_eval import tables
 
 CASES = tables.ROOT / "eval" / "cases"
+#: how a kind of person answers, shared by the cases that name it (``person_as``)
+PERSONS = tables.ROOT / "eval" / "persons"
 #: the added columns that are known only with the outcome
 AFTER = ("documented_leak", "neutral_leak", "late")
 #: outside the repository: a session opened on a desk finds no repository above it
@@ -65,6 +68,8 @@ class Built:
     if_second: pd.DataFrame = field(default_factory=pd.DataFrame)
     names: dict[str, str] = field(default_factory=dict)  # what was planted -> its column
     faults: list[Json] = field(default_factory=list)
+    #: the rows of ``table`` each error was written into, by the error's id
+    fault_rows: dict[str, list[int]] = field(default_factory=dict)
 
 
 def cases() -> list[str]:
@@ -82,6 +87,9 @@ def spec_of(case: str) -> Json:
         spec = {**held, **spec, "limitations": [*held.get("limitations", []),
                                                 *spec.get("limitations", [])]}  # fmt: skip
         spec["brief"] = held["brief"].rstrip() + ("\n" + more if more else "") + "\n"
+    if name := spec.pop("person_as", None):  # who they are is the case's, how they answer shared
+        shared = (PERSONS / f"{name}.md").read_text(encoding="utf-8")
+        spec["person"] = spec["person"].strip() + "\n\n" + shared
     return spec
 
 
@@ -273,14 +281,20 @@ def _faults(made: Built, faults: Json, rng: np.random.Generator) -> None:
         rows = np.arange(n) if among is None else np.flatnonzero(among)
         return np.sort(rng.choice(rows, max(1, round(share * n)), replace=False))
 
+    def group_of(spec: Json) -> np.ndarray | None:
+        """The rows an error falls on: any, or (``among``) those of one level of the planted
+        column, as when one of two people typed it so."""
+        level = spec.get("among")
+        return None if level is None else (frame[made.names["planted"]] == level).to_numpy()
+
     def column_of(spec: Json) -> str:
         return spec["column"].replace("{planted}", made.names.get("planted", ""))
 
     if spec := faults.get("missing_code"):
-        touched["missing_code"] = some(spec["share"])
+        touched["missing_code"] = some(spec["share"], group_of(spec))
         frame.loc[touched["missing_code"], column_of(spec)] = spec["value"]
     if spec := faults.get("unit_mix"):
-        rows = touched["unit_mix"] = some(spec["share"])
+        rows = touched["unit_mix"] = some(spec["share"], group_of(spec))
         real = frame.loc[rows, column_of(spec)].astype(float) * spec["factor"]
         frame.loc[rows, column_of(spec)] = real.map(lambda v: f"{v:g}" if v < 1e5 else f"{v:.0f}")
     if spec := faults.get("label_variant"):
@@ -301,6 +315,7 @@ def _faults(made: Built, faults: Json, rng: np.random.Generator) -> None:
             {"id": "repeated_rows", "level": "must_find", "column": None, "rows": repeated,
              "already_there": before}
         )  # fmt: skip
+    made.fault_rows = {name: np.flatnonzero(mask).tolist() for name, mask in held.items()}
     for name, mask in held.items():
         made.faults.append(
             {"id": name, "level": "must_find", "column": column_of(faults[name]),
@@ -359,9 +374,10 @@ def without_faults(case: str, seed: int) -> Built:
     return make(case, seed, faults=False)
 
 
-def make(case: str, seed: int, *, faults: bool = True) -> Built:
-    """The same case and seed always give the same table."""
-    spec = spec_of(case)
+def make(case: str, seed: int, *, faults: bool = True, spec: Json | None = None) -> Built:
+    """The same case and seed always give the same table. ``spec``: the case as a key kept it,
+    when its file may have changed since."""
+    spec = copy.deepcopy(spec) if spec else spec_of(case)
     if not faults:
         spec.pop("faults", None)
     recorded(spec)
@@ -632,6 +648,7 @@ def write(made: Built, code: str | None = None, shape: str = "csv") -> str:
         "rows": len(made.table),
         "names": made.names,
         "faults": made.faults,
+        "fault_rows": made.fault_rows,
         **recorded(made.spec),
     }
     (key / "key.json").write_text(json.dumps(body, indent=1, ensure_ascii=False), encoding="utf-8")

@@ -9,11 +9,13 @@ checks run after it read the outcome through the core's gate, each read a ``Look
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from typing import Any, Literal
 
 from logos_agent import Refused, Result, ToolSpec, caller_of, tool
 from logos_data.kinds import ATTENTION, attention
+from logos_dataset import told
 from logos_dataset.cleaning import AFTER_SEEING
 from logos_dataset.findings import CHECKS
 from logos_dataset.phases import PLAN
@@ -61,6 +63,14 @@ AFTER_TEST = {
         "question says what data would"
     ),
 }
+
+
+#: What an approved change means for the figures read before it.
+READ_AGAIN = (
+    "every figure read before this change is of the table before it: read it again from the "
+    "changed table (clean_exploration.csv, after data_load_outcome) before you show or repeat it, "
+    "and say it is after the change"
+)
 
 
 def data_toolkit(context) -> list[ToolSpec]:
@@ -200,6 +210,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         """What a proposed step changes on the exploration rows, as cells of a result."""
         return {k: {"n": n} for k, n in made["effect"].items()}
 
+    def uncounted(made: dict[str, Any]) -> list[str]:
+        """What a step's reason says of the evidence taken out of it (``Cleaning._answered``)."""
+        return re.findall(r"\[(Not counted as evidence[^\]]*)\]", made["reason"])
+
     def code_cells(found: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         """``code_rows`` of a step as cells, with the names they hold: for each column a step
         empties, the rows with and without the code at each level of the column most tied to
@@ -242,11 +256,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         reasonable step and why not that one. findings: what the step answers. evidence: the ids
         of what says the treatment is right (a column meaning quoted from a document, a document
         or its extract, the meaning that keeps the researcher's answer of
-        fact, a run of your code such as the code_rows of a preview); none read the outcome,
-        save for to_missing or convert_units on the outcome alone. A step with no evidence rests on
-        an assumption: it
-        may still be applied, and the assumption goes to the handoff as a limitation. An approval
-        is never evidence.
+        fact, a run of your code such as the code_rows of a preview); one that read the outcome is
+        taken out, and the step's reason says so, save for to_missing or convert_units on the
+        outcome alone. A step with no evidence rests on an assumption: it may still be applied,
+        and the assumption goes to the handoff as a limitation. An approval is never evidence.
 
         kind and params_json: to_missing {"values":[999],"reason":"not_applicable"} (empties the
         values that stand for that one reason, all in one step, and writes its flag itself; reason
@@ -255,7 +268,8 @@ def data_toolkit(context) -> list[ToolSpec]:
         pass, {"below":0,"above":20000,"reason":"invalid"}, never one chosen by a result; the
         researcher approves it), map_values {"mapping":{"Male":"male"}},
         normalize_text {"case":"lower"},
-        cast {"to":"int"}, convert_units {"factor":0.001,"above":1000} (above/below: only the
+        cast {"to":"int"} (with "decimal":"." or "," for numbers whose thousands are grouped, as
+        1,879 or 3.662,94), convert_units {"factor":0.001,"above":1000} (above/below: only the
         numbers beyond that bound; on the outcome alone too), clip {"lower":0}, parse_date
         {"formats":["%Y-%m-%d","%d/%m/%Y"]} (dates written several ways, as one day YYYY-MM-DD),
         drop_duplicates {}. The answer holds the step's id and what it changes on the exploration
@@ -277,9 +291,14 @@ def data_toolkit(context) -> list[ToolSpec]:
         if made["effect"].get("cells_to_missing"):  # where the emptied code sits, measured
             codes, named = code_cells(await run(lambda r: service.code_rows(r, made["id"])))
         return Result(
-            {"proposed": {made["id"]: {"n": 1}}, **effect(made), **codes},
+            {
+                "proposed": {made["id"]: {"n": 1}},
+                **effect(made),
+                **codes,
+                **({"evidence": said[0]} if (said := uncounted(made)) else {}),
+            },
             refs=[ref("step", made["id"])],
-            words=[made["id"], *named],
+            words=[made["id"], *named, "evidence", *said],
         )
 
     @tool(
@@ -361,9 +380,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         learns = int(made["locality"].get("local") is False)
         return Result(
             {"proposed": {made["id"]: {"n": 1}}, "rows": {"n": int(made["step_class"] == "rows")},
-             "columns": {"n": len(made["columns"])}, "learns": {"n": learns}, **effect(made)},
+             "columns": {"n": len(made["columns"])}, "learns": {"n": learns}, **effect(made),
+             **({"evidence": said[0]} if (said := uncounted(made)) else {})},
             refs=[ref("step", made["id"])],
-            words=[made["id"]],
+            words=[made["id"], "evidence", *said],
         )  # fmt: skip
 
     async def cannot_approve(arguments) -> str | None:
@@ -391,6 +411,10 @@ def data_toolkit(context) -> list[ToolSpec]:
             for s in await run(service.steps)
         )
 
+    def asked_of(step: dict[str, Any], seen: dict[str, Any]) -> str | None:
+        """The change as a question only the owner of the data can answer."""
+        return told.step_question(step, seen["rows_changed"], seen["rows_dropped"])
+
     async def impact_of(step_id: str, also: list[str] | None = None) -> Result:
         """The measured effect of a step, as cells: shown with its approval. With ``also``, one
         row for each step of the card."""
@@ -401,18 +425,28 @@ def data_toolkit(context) -> list[ToolSpec]:
             for one in dict.fromkeys([step_id, *also]):
                 seen = await run(lambda r, one=one: service.preview(r, one))
                 step = made.get(core_id(one), {})
+                question = asked_of(step, seen)
+                shown = await run(lambda r, one=one: service.examples(r, one))
+                words += [x for pair in shown for x in pair.values()]
                 rows[one] = {
+                    **({"examples": shown} if shown else {}),
+                    **({"question": question} if question else {}),
                     "label": STEP_WORDS.get(str(step.get("kind")), str(step.get("kind") or "")),
                     "column": ", ".join(step.get("columns") or []),
                     **{k: {"n": seen[k]} for k in ("rows_changed", "rows_dropped",
                                                    "cells_changed")},
                 }  # fmt: skip
-                words += [one, rows[one]["label"], rows[one]["column"]]
+                words += [one, rows[one]["label"], rows[one]["column"], question or ""]
             return Result({"steps": rows}, words=words)
         seen = await run(lambda r: service.preview(r, step_id))
         codes, named = code_cells(seen["code_rows"])
+        made = {s["id"]: s for s in await run(service.steps)}
+        question = asked_of(made.get(core_id(step_id), {}), seen)
+        shown = await run(lambda r: service.examples(r, step_id))
         return Result(
             {
+                **({"examples": shown} if shown else {}),
+                **({"question": question} if question else {}),
                 "rows_changed": {"n": seen["rows_changed"]},
                 "rows_dropped": {"n": seen["rows_dropped"]},
                 "cells_changed": {"n": seen["cells_changed"]},
@@ -421,7 +455,7 @@ def data_toolkit(context) -> list[ToolSpec]:
                 "learns": {"n": int(seen["locality"].get("local") is False)},
                 **codes,
             },
-            words=named,
+            words=[*named, question or "", *(x for pair in shown for x in pair.values())],
         )
 
     @tool(
@@ -512,8 +546,13 @@ def data_toolkit(context) -> list[ToolSpec]:
                 refs_ += part.refs
             out = {i: left[i] for i in dict.fromkeys([step_id, *also]) if i in left}
             return Result(
-                {"approved": {"n": len(done_)}, "learns": {"n": learnt}, "left_out": out},
-                words=[*out.values()],
+                {
+                    "approved": {"n": len(done_)},
+                    "learns": {"n": learnt},
+                    "left_out": out,
+                    "next": READ_AGAIN,
+                },
+                words=[*out.values(), READ_AGAIN],
                 refs=refs_,
             )
         return await _approve(step_id, reason)
@@ -536,7 +575,10 @@ def data_toolkit(context) -> list[ToolSpec]:
         refs = []
         if done["version"]:
             refs.append(ref("cleanversion", done["version"]["id"]))
-        return Result({"approved": {"n": 1}, "learns": {"n": learns}}, refs=refs)
+        return Result(
+            {"approved": {"n": 1}, "learns": {"n": learns}, "next": READ_AGAIN},
+            words=[READ_AGAIN], refs=refs,
+        )  # fmt: skip
 
     @tool(
         reads_outcome=False,

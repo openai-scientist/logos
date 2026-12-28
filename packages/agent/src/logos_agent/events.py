@@ -100,6 +100,14 @@ def response_text(response: str, text: str | None) -> str:
 
 def provider_text(provider: dict[str, Any]) -> str:
     code = provider.get("status_code") or "no connection"
+    if code == 429:
+        on = str(provider.get("resume_at") or "")
+        return (
+            "The AI service reached its usage limit, so I had to stop. Nothing is lost: what was "
+            "done so far is kept. "
+            + (f"I go on by myself on {on[:10]} at {on[11:16]} UTC, or when you write." if on
+               else "Send 'continue' once the limit is lifted and I go on from there.")
+        )  # fmt: skip
     return (
         "The AI service is not answering right now, so I had to stop. Nothing is lost: what was "
         "done so far is kept. Send 'continue' in a few minutes and I go on from there. "

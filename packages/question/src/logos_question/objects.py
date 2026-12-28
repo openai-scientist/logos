@@ -668,13 +668,14 @@ class Critique(Stored):
 
 class Purpose(Stored):
     """What the answer is for: what it serves (``use``), who uses it, and what answer A and
-    answer B would each lead to. Two answers leading to the same action make the question carry
-    no information; ``same_action`` says so, and the stage tells the researcher."""
+    answer B would each lead to, blank while nobody said. Two answers leading to the same action
+    make the question carry no information; ``same_action`` says so, and the stage tells the
+    researcher."""
 
     use: str = Field(min_length=1)
     users: str = ""
-    if_a: str = Field(min_length=1)
-    if_b: str = Field(min_length=1)
+    if_a: str = ""
+    if_b: str = ""
     same_action: bool = False
     by: str = Field(min_length=1)
 

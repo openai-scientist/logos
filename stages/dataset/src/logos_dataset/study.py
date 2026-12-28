@@ -16,9 +16,11 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from logos_data.objects import Constraint, Finding, Look, Seal, Stored
 from logos_data.params import SUITE_VERSION, Params
+from logos_data.reads import date_orders_of
 from logos_data.record import StudyRecord
 from logos_dataset import suite
 from logos_dataset.cleaning import Cleaning, declared_outcomes
@@ -33,7 +35,9 @@ from logos_dataset.seal import (
     SealGate,
     aside_limitation,
     decide,
+    order_limitation,
     same_decision,
+    same_request,
     seal_of,
     strata_limitation,
     unit_limitation,
@@ -114,7 +118,7 @@ def check(
     allow_unsealed: bool = False,
     header: bool | None = None,
     roles: dict[str, str] | None = None,
-    unreadable: Mapping[str, int] | None = None,
+    unreadable: Mapping[str, Any] | None = None,
 ) -> Checked:
     """``seal_text`` is ``method[:fraction[:col,col]]``, e.g. ``tail_by_order:0.2``; for
     ``by_group`` and ``by_time`` with no columns, those of the recommendation. With
@@ -158,7 +162,8 @@ def _checked(
         for o in dict.fromkeys([outcome, *declared_outcomes(record, version.id)])
         if o is not None and o in ingested.frame.columns
     ]
-    prof = profile(ingested, protected, p, roles)
+    day_first = date_orders_of(record, version.id)
+    prof = profile(ingested, protected, p, roles, day_first)
     _append_new(record, prof.columns)
     # one seal per content: the same bytes, the same readable table or the same rows in another
     # order, under any name, source or environment keep the seal first decided for them
@@ -174,23 +179,31 @@ def _checked(
         if outcome is not None and outcome in ingested.frame.columns and not by_order:
             _, numeric = _outcome_values(prof.view, ingested.frame, p.ordinal_max_levels)
             strata = None if numeric else outcome
-        asked = decide(ingested.frame, version, method, fraction, columns, strata)  # type: ignore[arg-type]
+        asked = decide(ingested.frame, version, method, fraction, columns, strata,
+                       day_first=day_first.get(columns[0]) if columns else None)  # type: ignore[arg-type]  # fmt: skip
         if seal is None:
             seal = asked
             _append_new(record, [seal])
         elif not same_decision(seal, asked):
             # the strategy changes only while nothing has read the outcome on its rows
-            if any(k.seal == seal.id for k in record.items(Look)):  # type: ignore[attr-defined]
+            looked = any(k.seal == seal.id for k in record.items(Look))  # type: ignore[attr-defined]
+            if looked and not same_request(seal, asked):
                 raise SealError(
                     f"this content is already sealed ({seal.method}, {seal.id}) and the outcome "
                     "was read on its rows: the seal is kept"
                 )
-            seal = Seal(
-                **{**asked.model_dump(exclude={"id"}), "based_on": [*asked.based_on, seal.id]}
-            )
-            _append_new(record, [seal])
+            if not looked:
+                seal = Seal(
+                    **{**asked.model_dump(exclude={"id"}), "based_on": [*asked.based_on, seal.id]}
+                )
+                _append_new(record, [seal])
         if strata is not None and seal.strata is None and seal.method != "none":
             _append_new(record, [strata_limitation(ingested.frame, seal, strata, version)])
+        unsure = order_limitation(
+            ingested.frame, seal, day_first.get(seal.columns[0]) if seal.columns else None, version
+        )
+        if unsure is not None:
+            _append_new(record, [unsure])
         # another outcome of classes: the seal keeps its class shares only by chance
         for other in protected[1:]:
             aside = view_of(ingested, other, p.max_levels)
@@ -228,7 +241,13 @@ def recheck(cleaning: Cleaning, *, allow_unsealed: bool = False) -> Rechecked:
     the Workspace marks them stale, as it does what old thresholds made."""
     record, version = cleaning.record, cleaning.version
     before = [f for f in cleaning.findings() if f.source == "library"]
-    prof = profile(cleaning.ingested, cleaning.protected, cleaning.p, roles_of(record, version.id))
+    prof = profile(
+        cleaning.ingested,
+        cleaning.protected,
+        cleaning.p,
+        roles_of(record, version.id),
+        date_orders_of(record, version.id),
+    )
     _append_new(record, prof.columns)
     gate = SealGate(cleaning.frame, cleaning.seal, record, allow_unsealed=allow_unsealed)
     positive = cleaning.positive_raw()  # the suite reads the table as uploaded

@@ -124,8 +124,12 @@ class WorkspaceRecord(MemoryRecord):
         try:
             return compute()
         finally:
-            del self.lines[held:]
-            del self._items[held:]
+            self.back_to(held)
+
+    def back_to(self, held: int) -> None:
+        """What was appended after the first ``held`` lines leaves the record."""
+        del self.lines[held:]
+        del self._items[held:]
 
     def rollback(self) -> bool:
         """The lines the operation appended taken out, and what was derived dropped; False

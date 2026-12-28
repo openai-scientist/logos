@@ -3,7 +3,8 @@
 A comparison rule of the standard (``logos_design.rules``) reads the 95% interval of the
 difference against zero and the smallest difference that matters. Each condition is a test
 (Lakens, Scheel & Isager 2018): beyond zero on the better side, beyond the smallest difference,
-within it (two one-sided tests), beyond zero on the worse side. Each p-value is written on the
+within it (two one-sided tests), beyond zero on the worse side; and beyond the smallest
+difference on that side, which only the answer to a hypothesis reads. Each p-value is written on the
 two-sided scale (twice the one-sided one), so with no adjustment a test passes at 0.05 exactly
 when the 95% interval meets its condition, and the conclusion is the one ``rules.apply`` reads
 from the interval.
@@ -42,6 +43,10 @@ ORDER: tuple[tuple[str, Conclusion], ...] = (
     ("better", "better_size_unclear"),
     ("worse", "worse"),
 )
+
+
+#: the test the answer to "lower" and to "no difference" reads; no conclusion of the rule
+BEYOND_WORSE = "beyond_margin_worse"
 
 
 class _Frozen(BaseModel):
@@ -85,10 +90,13 @@ Kind = Literal["yes", "more_unclear_size", "no", "inconclusive", "not_answerable
 
 
 def _beyond_worse(d: Decision, rule: Rule) -> bool:
-    """Whether the whole interval lies beyond the size that matters on the worse side."""
+    """Whether the difference lies beyond the size that matters on the worse side, by a test
+    adjusted with the others as the one on the better side is."""
     if rule.sesoi is None:
         return False
-    low, high = d.interval
+    if BEYOND_WORSE in d.p_adjusted:
+        return d.p_adjusted[BEYOND_WORSE] < d.alpha
+    low, high = d.interval_together or d.interval  # a decision kept before it had this test
     return (high if rule.higher_is_better else -low) < -rule.sesoi
 
 
@@ -101,7 +109,7 @@ def answer_of(d: Decision | None, p: Protocol) -> Kind:
         return "yes"
     if said == "not_stable":
         return "no"
-    if said in ("not_precise_enough", "screen_only"):
+    if said in ("not_precise_enough", "estimated", "screen_only"):
         return "inconclusive"
     side = predicts(p.question, rule)
     if side.startswith("short"):
@@ -142,6 +150,7 @@ def behind(rule: Rule, evidence: Evidence) -> dict[str, float]:
         assert rule.sesoi is not None
         s = rule.sesoi
         found["beyond_margin"] = two(ev.p_above(s))
+        found[BEYOND_WORSE] = two(ev.p_below(-s))
         found["within_margin"] = max(two(ev.p_above(-s)), two(ev.p_below(s)))
     return found
 

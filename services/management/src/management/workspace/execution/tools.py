@@ -74,7 +74,14 @@ def _next(state: service.State) -> str:
         return "The platform's runs are running; you are asked again when they end."
     failed = [f"{d} ({p})" for (d, p), b in state.done.items() if "failure" in b]
     if failed and state.reading is None:
-        return f"Find why {', '.join(failed)} gave no result, then run again or say what to change."
+        return (f"Find why {', '.join(failed)} gave no result, then run again or say what to "
+            "change. "
+            "If nothing helps, the study still ends: " + (
+                "the researcher can write an initial conclusion now, on what did run and why the "
+                "rest gave no number." if f.confirms and state.seal is None else
+                "after your turn the platform reads what did run, and says why the rest gave no "
+                "number."
+            ))  # fmt: skip
     if f.confirms and state.seal is None:
         return (
             "The researcher decides whether to open the sealed rows, once, with the reason. Until "

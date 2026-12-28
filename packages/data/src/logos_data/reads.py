@@ -11,6 +11,7 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from logos_data.masks import day_first_said
 from logos_data.objects import ColumnMeaning, DataContext, Look, Seal, Stored
 from logos_data.record import StudyRecord
 
@@ -142,6 +143,15 @@ def latest_meanings(record: StudyRecord, version_id: str) -> dict[str, ColumnMea
 def roles_of(record: StudyRecord, version_id: str) -> dict[str, str]:
     """The role each column of the data version holds now: that of its latest meaning."""
     return {c: m.role for c, m in latest_meanings(record, version_id).items()}
+
+
+def date_orders_of(record: StudyRecord, version_id: str) -> dict[str, bool]:
+    """Whether the day comes first in the dates of each column whose latest meaning says it."""
+    said = {
+        c: day_first_said(f"{m.unit or ''} {m.meaning} {m.quote or ''}")
+        for c, m in latest_meanings(record, version_id).items()
+    }
+    return {c: day for c, day in said.items() if day is not None}
 
 
 def confirmed_roles(record: StudyRecord, version_id: str) -> dict[str, str]:

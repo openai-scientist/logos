@@ -12,7 +12,7 @@ import pytest
 from logos_design import rules
 
 from logos_execution import verify_package
-from logos_execution.decide import adjust, behind, conclude
+from logos_execution.decide import Claimed, adjust, behind, conclude, decide
 from logos_execution.evidence import bootstrap, corrected_t, registered
 
 RULES = [
@@ -64,15 +64,67 @@ def _code_step(code: str | None, digest: str) -> dict:
 def test_the_check_reads_each_cleaning_step_written_as_code_against_its_hash(tmp_path):
     code = "def step(df):\n    return df\n"
     digest = hashlib.sha256(code.encode()).hexdigest()
-    (tmp_path / "SHA256SUMS").write_text("", "utf-8")
     (tmp_path / "readings.json").write_text("[]", "utf-8")
     found = {}
     for case, step in {"kept": _code_step(code, digest), "changed": _code_step(code + "#", digest),
                        "left_out": _code_step(None, digest)}.items():  # fmt: skip
         contents_json = {"data": {"cleaning": [step]}}
         (tmp_path / "contents.json").write_text(json.dumps(contents_json), "utf-8")
-        found[case] = verify_package.check(tmp_path)
+        (tmp_path / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()}  {name}\n"
+            for name in ("contents.json", "readings.json")
+        ), "utf-8")  # fmt: skip
+        lines, ok = verify_package.check(tmp_path)
+        found[case] = [line for line in lines if "sha256 " not in line or "code" in line], ok
     assert found["kept"] == (["match         cleaning step 1 (code): the text has its code_sha256"],
                              True)  # fmt: skip
     assert found["changed"][1] is False
     assert found["left_out"][1] is True and "not rechecked" in found["left_out"][0][0]
+
+
+def test_a_package_changed_after_the_fact_is_found(tmp_path):
+    """Every hash of the list is made again after each change, as a careful forger would."""
+    rule, ev = RULES[0], registered(0.05, 0.03, 0.07, n=200)
+    claim = Claimed(key="D0/development/E1", design="D0", member="H1", rule=rule, evidence=ev)
+    (said,) = decide([claim], within={}, family=None, level="exploration")
+    plan = {"analysis": {"rule": rule.model_dump(mode="json")}, "level": "confirmation",
+            "ceiling": {"basis": "sealed_part"}}  # fmt: skip
+    result = {"items": [{"key": "E1", "evidence": ev.model_dump(mode="json")}]}
+    reading = {"key": "D0/development/E1", "design": "D0", "part": "development",
+               "level": "exploration", "decision": said.model_dump(mode="json")}  # fmt: skip
+    products = [
+        {"kind": kind, "sha256": verify_package._canonical(body)}
+        for kind, body in (("design.protocol", plan), ("execution.result", result))
+    ]
+    sound = {
+        "protocols/D0.json": plan, "results/D0-development.json": result,
+        "readings.json": [reading], "products.json": products, "report.md": "0.05",
+    }  # fmt: skip
+
+    def check(change=None, unlisted=()):
+        files = json.loads(json.dumps(sound))
+        if change:
+            change(files)
+        sums = ""
+        for name, body in files.items():
+            path = tmp_path / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(body), "utf-8")
+            if name not in unlisted:
+                sums += f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n"
+        (tmp_path / "SHA256SUMS").write_text(sums, "utf-8")
+        return verify_package.check(tmp_path)[1]
+
+    assert check()
+    assert not check(unlisted=["report.md"])
+    assert not check(lambda f: f["readings.json"][0]["decision"].update(estimate=0.5))
+    assert not check(lambda f: f["readings.json"][0]["decision"].update(interval=[0.04, 0.06]))
+    assert not check(lambda f: f["readings.json"][0].update(level="confirmation"))
+    assert not check(lambda f: f["protocols/D0.json"]["analysis"]["rule"].update(sesoi=0.021))
+
+
+def test_the_check_says_what_it_cannot_prove(tmp_path, capsys):
+    (tmp_path / "SHA256SUMS").write_text("", "utf-8")
+    (tmp_path / "readings.json").write_text("[]", "utf-8")
+    verify_package.main([str(tmp_path)])
+    assert "rewrites the files and all their hashes" in capsys.readouterr().out

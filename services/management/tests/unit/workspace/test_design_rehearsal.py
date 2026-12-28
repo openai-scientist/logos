@@ -62,6 +62,8 @@ def test_a_way_is_rehearsed_again_only_when_what_it_reads_changed():
     key = rehearsal_keys(plan, b"rows", b"h")["own:a"]
     beside = {**plan, "beside": [way, {"id": "b", "code": "other"}]}
     assert rehearsal_keys(beside, b"rows", b"h")["own:a"] == key
+    # made the main one, it is the same way on the same rows
+    assert rehearsal_keys({"kind": "binary", "own_estimator": way}, b"rows", b"h")["own"] == key
     for changed in (
         rehearsal_keys({**plan, "kind": "continuous"}, b"rows", b"h"),
         rehearsal_keys(plan, b"corrected", b"h"),

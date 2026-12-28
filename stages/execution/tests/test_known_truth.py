@@ -1,0 +1,233 @@
+"""Studies whose answer is known, through the harness, the scorer's numbers, the rule and the
+second computation. Each case is one that once gave a wrong answer with every check passing."""
+
+from __future__ import annotations
+
+import contextlib
+import inspect
+import io
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+from logos_data import cells
+from logos_design.check import sandbox_files
+from logos_design.rules import comparison
+
+from logos_execution import recount
+from logos_execution.decide import Claimed, decide
+from logos_execution.evidence import registered
+
+HARNESS = sandbox_files()["harness.py"].decode("utf-8")
+ARMS = {s: [{"column": "g", "op": "==", "value": v}] for s, v in (("a", "a"), ("b", "b"))}
+
+
+@pytest.fixture
+def study(tmp_path):
+    def run(table, *, source=HARNESS, sesoi=0.1, groups=ARMS, positive=None, adjust=(), **more):
+        amount = more.get("exposure")
+        groups = None if amount else groups
+        kind = "continuous" if positive is None else "binary"
+        plan = {
+            "mode": "full", "question_type": "compare_groups", "returns": "platform_method",
+            "kind": kind, "outcome": "y", "positive_class": positive, "features": [],
+            "scheme": "none", "configs": [], "metrics": [], "groups": groups,
+            "adjust_for": list(adjust), **more,
+        }  # fmt: skip
+        (tmp_path / "plan.json").write_text(json.dumps(plan))
+        table.to_parquet(tmp_path / "table.parquet")
+        with contextlib.chdir(tmp_path), contextlib.redirect_stdout(io.StringIO()):
+            exec(compile(source, "harness.py", "exec"), {"__name__": "__main__"})  # noqa: S102
+        facts = json.loads((tmp_path / "facts.json").read_text())["estimate"]
+        values = np.load(tmp_path / "estimate.npy")
+        if not facts["finite"]:
+            return facts["method"], None, None
+        n = facts["n"] if amount else facts["n_a"] + facts["n_b"]
+        ev = registered(*values, n, df=facts["df"])
+        rule = comparison(sesoi=sesoi, higher_is_better=True, compared="A", reference="B",
+                          groups=True)  # fmt: skip
+        (said,) = decide([Claimed(key="k", design="d", member="H1", rule=rule, evidence=ev)],
+                         within={}, family=None, level="confirmation")  # fmt: skip
+        protocol = {
+            "question_type": "compare_groups",
+            "decisions": {"outcome": "y", "groups": groups, "exposure": amount},
+            "data": {"outcome": "y", "outcome_kind": kind, "positive_class": positive},
+            "adjust_for": list(adjust), "validation": {"group_by": []},
+            "missing": {"primary": "multiple_imputation" if more.get("impute")
+                        else "complete_case"},
+        }  # fmt: skip
+        item = {"method": facts["method"], "evidence": ev.model_dump()}
+        second = recount.check(table, protocol, {"part": "sealed", "items": [item]})
+        return said, second, ev
+
+    return run
+
+
+def test_the_harness_reads_a_class_by_the_one_shared_rule():
+    for shared in (cells.is_class, cells.together, cells.unit_codes, cells.main_unit):
+        assert inspect.getsource(shared) in HARNESS
+    whole = pd.Series([1, 0, None])  # one blank cell stores whole numbers as decimals
+    assert cells.is_class(whole, "1").tolist() == [True, False, False]
+    assert cells.is_class(pd.Series([" yes", None, "no"]), "yes").tolist() == [True, False, False]
+
+
+def _blank_cells(n=1000):
+    rng = np.random.default_rng(3)
+    arm = rng.choice([1.0, 2.0, np.nan], n, p=[0.4, 0.4, 0.2])
+    share = np.where(np.isnan(arm), 0.05, np.where(arm == 1, 0.6, 0.6))
+    y = (rng.random(n) < share).astype(float)
+    y[::40] = np.nan
+    return pd.DataFrame({"g": arm, "y": y})
+
+
+BY_NOT = {"a": [{"column": "g", "op": "==", "value": 1}],
+          "b": [{"column": "g", "op": "!=", "value": 1}]}  # fmt: skip
+
+
+def test_a_blank_cell_changes_neither_the_class_nor_the_group(study):
+    """The two arms do alike; the 20% with no arm written fare badly and are in neither."""
+    table = _blank_cells()
+    said, second, ev = study(table, groups=BY_NOT, positive="1")
+    full = table.dropna()
+    assert ev.n == len(full) and second["state"] == "match"
+    assert ev.estimate == pytest.approx(full.y[full.g == 1].mean() - full.y[full.g == 2].mean())
+    assert said.conclusion != "better_meaningful"
+    asked = {"a": BY_NOT["a"], "b": [{"column": "g", "op": "is_missing"}]}
+    said, second, _ = study(table, groups=asked, positive="1")  # a blank asked for by name
+    assert said.conclusion == "better_meaningful" and second["state"] == "match"
+
+
+def test_the_second_computation_finds_the_faults_the_first_one_had(study):
+    by_text = HARNESS.replace(
+        'is_class(raw, PLAN["positive_class"]).astype(float)',
+        '(raw.astype(str) == str(PLAN["positive_class"])).to_numpy(dtype=float)',
+    ).replace("elif np.ptp(values) == 0:", "elif False:")
+    blank_in = HARNESS.replace(
+        "        keep &= column.notna().to_numpy()\n        value", "        value"
+    )
+    assert HARNESS not in (by_text, blank_in)
+    for source in (by_text, blank_in):
+        _, second, _ = study(_blank_cells(), source=source, groups=BY_NOT, positive="1")
+        assert second["state"] == "mismatch" and second["why"]
+
+
+def test_an_outcome_of_one_value_is_no_evidence_of_no_difference(study):
+    table = pd.DataFrame({"g": ["a", "b"] * 50, "y": "no"})
+    said, *_ = study(table, positive="yes")
+    assert said == "Not computed: the outcome holds one value in all 100 rows read"
+
+
+def test_rare_events_do_not_read_as_no_difference_that_matters(study):
+    """5% against 1%, 40 rows against 160, the size that matters 3 points: one study in ten said
+    the two are alike, as two or no events leave Welch's interval no width."""
+    rng, alike = np.random.default_rng(5), 0
+    for _ in range(40):
+        share = np.r_[np.full(40, 0.05), np.full(160, 0.01)]
+        table = pd.DataFrame({"g": ["a"] * 40 + ["b"] * 160,
+                              "y": np.where(rng.random(200) < share, "yes", "no")})  # fmt: skip
+        said, second, _ = study(table, positive="yes", sesoi=0.03)
+        if second is not None:
+            assert second["state"] == "match"
+            alike += said.conclusion == "equivalent"
+    assert alike == 0
+
+
+@pytest.mark.parametrize("amount", [False, True])
+@pytest.mark.parametrize("how", [{}, {"impute": 5}])
+def test_blanks_in_what_is_held_equal_are_not_read_as_an_effect(study, how, amount):
+    """No difference, and a column that drives group and outcome blank in 30% of the rows. Filled
+    with its median, 19 studies of 20 at this size found a difference."""
+    rng, found = np.random.default_rng(7), 0
+    for _ in range(8):
+        x = rng.normal(size=1500)
+        side = rng.random(1500) < 1 / (1 + np.exp(-1.2 * x))
+        table = pd.DataFrame({"g": np.where(side, "a", "b"), "x": x,
+                              "y": 1.5 * x + rng.normal(size=1500)})  # fmt: skip
+        asked = dict(how)
+        if amount:  # the same question of an amount in place of two groups
+            table["g"] = 3 * x + rng.normal(size=1500) * 3
+            asked["exposure"] = {"column": "g", "step": 3.0}
+        table.loc[rng.random(1500) < 0.3, "x"] = np.nan
+        said, second, ev = study(table, adjust=["x"], **asked)
+        assert second["state"] == ("unproven" if how else "match")
+        assert ev.n == (1500 if how else table.x.notna().sum())
+        found += said.conclusion not in ("equivalent", "inconclusive")
+    assert found <= 1
+
+
+def _second(tmp_path, table, *, kind="continuous", question="describe", by=(), rules=(), **more):
+    """The harness's answer and the second computation's, for a plan with units or a drawing."""
+    positive = "yes" if kind == "binary" else None
+    data = {"outcome": "y", "outcome_kind": kind, "positive_class": positive,
+            "constraints": list(rules)}  # fmt: skip
+    drawn = recount.drawing({"data": data})
+    drawn = drawn and {
+        "weight": drawn["weight"], "strata": drawn["stratum"], "clusters": drawn["cluster"]
+    }
+    plan = {
+        "mode": "full", "question_type": question, "returns": "platform_method", "kind": kind,
+        "outcome": "y", "positive_class": positive, "features": [], "scheme": "none",
+        "configs": [], "metrics": [], "groups": None if question == "describe" else ARMS,
+        "group_by": list(by), "survey": drawn, "adjust_for": [], **more,
+    }  # fmt: skip
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    table.to_parquet(tmp_path / "table.parquet")
+    with contextlib.chdir(tmp_path), contextlib.redirect_stdout(io.StringIO()):
+        exec(compile(HARNESS, "harness.py", "exec"), {"__name__": "__main__"})  # noqa: S102
+    facts = json.loads((tmp_path / "facts.json").read_text())["estimate"]
+    n = facts.get("units") or facts.get("n") or facts["n_a"] + facts["n_b"]
+    ev = registered(*np.load(tmp_path / "estimate.npy"), n, df=facts["df"])
+    protocol = {
+        "question_type": question, "decisions": {"outcome": "y", "groups": plan["groups"]},
+        "data": data, "adjust_for": list(plan["adjust_for"]), "validation": {"group_by": list(by)},
+        "missing": {"primary": "complete_case"},
+    }  # fmt: skip
+    item = {"method": facts["method"], "evidence": ev.model_dump()}
+    return ev, recount.check(table, protocol, {"part": "sealed", "items": [item]}), item, protocol
+
+
+WEIGHED = ({"kind": "weights", "columns": ["w"], "value": None},
+           {"kind": "survey_design", "columns": ["s", "c"],
+            "value": {"stratum": ["s"], "cluster": ["c"]}})  # fmt: skip
+
+
+@pytest.mark.parametrize(("question", "kind", "held"), [
+    ("describe", "binary", ()), ("compare_groups", "continuous", ()),
+    ("compare_groups", "continuous", ("x",)), ("compare_groups", "binary", ()),
+])  # fmt: skip
+def test_both_computations_follow_the_way_the_rows_were_drawn(tmp_path, question, kind, held):
+    """Clusters numbered anew in each stratum, unequal weights, one weight blank."""
+    rng = np.random.default_rng(8)
+    n = 600
+    s, c = np.arange(n) % 3, rng.integers(0, 8, n)
+    y = 2.0 * s + rng.normal(size=(3, 8))[s, c] + rng.normal(size=n)
+    w = np.array([1.0, 2.0, 7.0])[s] * rng.uniform(0.5, 1.5, n)
+    t = pd.DataFrame({"g": rng.choice(["a", "b"], n), "s": s, "c": c, "w": w, "y": y})
+    t["x"] = rng.normal(size=n)
+    t.loc[5, "w"] = np.nan
+    if kind == "binary":
+        t["y"] = np.where(t.y > 3, "yes", "no")
+    ev, second, item, protocol = _second(
+        tmp_path, t, question=question, kind=kind, rules=WEIGHED, adjust_for=list(held)
+    )
+    assert second["state"] == "match" and second["interval"] and ev.n == 24
+    assert ev.df <= 21
+    # a run that forgot the weights is no answer to this plan
+    item["method"] = item["method"].replace("; each row weighted by w", "")
+    forgot = recount.check(t, protocol, {"part": "sealed", "items": [item]})
+    assert forgot["state"] == "mismatch" and "weighs each row by w" in forgot["why"]
+
+
+@pytest.mark.parametrize("by", [["pupil", "task"], ["pupil", "school"], ["pupil"]])
+def test_both_computations_read_units_that_nest_cross_or_are_blank(tmp_path, by):
+    rng = np.random.default_rng(9)
+    pupil = rng.integers(0, 24, 300)
+    t = pd.DataFrame({"g": np.where(pupil % 2, "a", "b"), "pupil": pupil.astype(float),
+                      "task": rng.integers(0, 9, 300), "school": pupil // 4,
+                      "y": rng.normal(size=24)[pupil] + rng.normal(size=300)})  # fmt: skip
+    t.loc[:4, "pupil"] = np.nan
+    ev, second, *_ = _second(tmp_path, t, question="compare_groups", by=by)
+    assert second["state"] == "match" and second["interval"]
+    # rows of pupils nobody named still belong to a school, and alone they are five more units
+    assert ev.n == {"task": 9, "school": 6, "pupil": 29}[by[-1]]

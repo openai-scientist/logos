@@ -20,7 +20,6 @@ import numpy as np
 import pandas as pd
 import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
-from logos_agent.runtime import SETTLE_NUDGES
 from sqlalchemy import select
 
 from management.datasets.models import Dataset
@@ -508,15 +507,15 @@ async def test_code_runs_in_docker_without_network_or_outcome_and_no_row_leaves(
             head + "print(json.dumps({'rows': d.iloc[5:9].to_dict('records')}))"),
             call_id="rows")],
         [function_call("data_load_outcome", {}, call_id="early")],
-        # told to go on before the handoff, up to the limit
-        *([assistant_message("checked")] for _ in range(1 + SETTLE_NUDGES)),
+        # told to go on before the handoff, once in the phase
+        *([assistant_message("checked")] for _ in range(2)),
         [function_call("data_load_outcome", {}, call_id="load")],
         [function_call("exec_command", _python_call(
             "import pandas as pd, json; e = pd.read_csv('exploration.csv'); "
             "s = float((e.y == 'yes').mean()); "
             "print(json.dumps({'y': {'n': len(e), 'positive_share': s}}))"),
             call_id="share")],
-        *([assistant_message("done")] for _ in range(1 + SETTLE_NUDGES)),
+        *([assistant_message("done")] for _ in range(2)),
     ]  # fmt: skip
     async with harness.client() as client:
         w = await ready(harness, client, steps, sandbox=sandbox, level="confidential")

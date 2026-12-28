@@ -116,6 +116,8 @@ INSTRUCTIONS = (
     "object. " + OUTSIDE_TEXT
 )
 SEAL = "seal.decided"
+#: how long the end of a turn waits, in seconds, between tries to write it
+END_WAITS = (1.0, 5.0, 15.0)
 
 
 def plain_of(context) -> Any:
@@ -123,6 +125,12 @@ def plain_of(context) -> Any:
     The columns of the study keep their names; a method the design declared is read by its title."""
 
     async def said(shown: Any) -> Any:
+        from management.workspace import show
+
+        about = shown.get("context") if isinstance(shown, dict) else None
+        if isinstance(about, dict) and about.get("evidence"):
+            reasons = await show.named(context.app_state, context.workspace_id, about["evidence"])
+            shown = {**shown, "context": {**about, "evidence": reasons}}
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace = await db.get(Workspace, context.workspace_id)
             columns = await study_columns(db, context.study_id)
@@ -722,20 +730,22 @@ async def set_running(
         row = await writes.scalar(
             select(AgentSession).where(AgentSession.id == session_id).with_for_update()
         )
-        busy = turns_of(app_state).busy(session_id)
+        turns = turns_of(app_state)
+        busy, status = turns.busy(session_id), turns.status_of(row)
         if waiting:
-            if row.status != "waiting_approval" or row.run_state is None or busy:
+            if status != "waiting_approval" or row.run_state is None or busy:
                 raise APIError(
                     409, "NOTHING_WAITING", "No call of this session waits for a decision"
                 )
-        elif row.status != "idle" or busy:
-            raise APIError(409, "SESSION_BUSY", f"The session is {row.status}")
+        elif status != "idle" or busy:
+            raise APIError(409, "SESSION_BUSY", f"The session is {status}")
         else:
             row.turn_id = str(uuid4())
             if row.design_id is not None:
                 row.design_step = design_step
                 row.design_base_seq = design_base_seq
         row.status = "running"
+        turns.starting[session_id] = asyncio.current_task()
     return row
 
 
@@ -756,6 +766,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         active_run = await open_run(db, workspace.id)
         run_note = None if own else instructions_for(active_run)
         in_run = active_run is not None
+        until = (active_run.data.get("plan") or {}).get("until") if in_run and not own else None
         scope = await scope_of(db, workspace)
         used = await in_use(db, workspace)
         explanation = used["agent.explanation"]
@@ -777,7 +788,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         return build_runtime(
             app_state, workspace, session, user_id, model=model, skills=skills, plan=plan,
             run_note=run_note, scope=scope, context_index=shown,
-            in_run=in_run, model_settings=settings, explanation=explanation,
+            in_run=in_run, model_settings=settings, explanation=explanation, until=until,
         )  # fmt: skip
     sandbox = await data_sandbox(context, no_outcome=no_outcome)
     return build_runtime(
@@ -792,6 +803,7 @@ async def make_runtime(app_state, workspace: Workspace, session: AgentSession, u
         run_note=run_note,
         scope=scope,
         in_run=in_run,
+        until=until,
         model_settings=settings,
         explanation=explanation,
     )
@@ -839,6 +851,7 @@ def build_runtime(
     context_index: str | None = None,
     scope: str = STRICT,
     in_run: bool = False,
+    until: str | None = None,
     model_settings=None,
     explanation: str = "standard",
 ):
@@ -947,7 +960,7 @@ def build_runtime(
             actor = Actor("agent", user_id, f"{context.role}:{context.model}")
             phase = phase_service.reader(app_state, workspace.id, actor)
             tools += phase_service.toolkit(context)
-            settle = hanging_of(app_state, workspace.id, actor, phase)
+            settle = hanging_of(app_state, workspace.id, actor, phase, until)
     elif kit and kinds.kind_of(workspace.kind).phases and role != Role.CRITIC:
         actor = Actor("agent", user_id, f"{context.role}:{context.model}")
         phase = phase_service.reader(app_state, workspace.id, actor)
@@ -1003,6 +1016,9 @@ def build_runtime(
         settle=settle,
         model_settings=model_settings,
         phase=phase,
+        goes_on=(lambda wait: continuity.goes_on(app_state, workspace.id, wait))
+        if role == Role.ASSISTANT and not scoped(session)
+        else None,
     )
     holder.append(runtime)
     return runtime
@@ -1058,9 +1074,23 @@ class Turns:
     """The turns running in this process, by session."""
 
     running: dict[UUID, _Running] = field(default_factory=dict)
+    #: the task that set a session ``running`` and has not started its turn yet
+    starting: dict[UUID, asyncio.Task | None] = field(default_factory=dict)
 
     def busy(self, session_id: UUID) -> bool:
         return session_id in self.running
+
+    def status_of(self, row: AgentSession) -> str:
+        """The session's status. One marked ``running`` whose turn neither runs nor starts here
+        was left so by a failure (one process runs the turns): it is free again, or waits still."""
+        starter = self.starting.get(row.id)
+        if (
+            row.status != "running"
+            or self.busy(row.id)
+            or (starter is not None and not starter.done())
+        ):
+            return row.status
+        return "waiting_approval" if row.run_state is not None else "idle"
 
     def start(
         self,
@@ -1098,6 +1128,7 @@ class Turns:
             events = runtime.resume_stream(state, **(decisions or {}))
         task = asyncio.create_task(self._run(app_state, session_id, runtime, workspace_id, events))
         self.running[session_id] = _Running(task, runtime, turn_id)
+        self.starting.pop(session_id, None)
         return turn_id
 
     @staticmethod
@@ -1133,31 +1164,18 @@ class Turns:
         finally:
             outcome = runtime.outcome
             try:
-                async with study_writes(app_state, workspace_id) as db:
-                    session = await db.get(AgentSession, session_id)
-                    workspace = await db.get(Workspace, workspace_id)
-                    ended = kinds.kind_of(workspace.kind).turn_ended if workspace else None
-                    if session is not None:
-                        if outcome is not None:
-                            waiting = outcome.state is not None
-                            # a turn paused for its budget waits like one waiting for an approval
-                            session.status = "waiting_approval" if waiting else "idle"
-                            session.run_state = outcome.state if waiting else None
-                        else:
-                            # it failed before it had an outcome: a call that waited still
-                            # waits, on its saved state, and nothing is lost
-                            waiting = session.run_state is not None
-                            session.status = "waiting_approval" if waiting else "idle"
-                        if outcome is None and error is not None:
-                            await append_record(
-                                db,
-                                workspace_id,
-                                kind=TURN_FINISHED,
-                                payload=_failed(runtime, session.turn_id, error),
-                                actor_kind="agent",
-                                actor_user_id=session.created_by,
-                                actor_label=f"{runtime.role}:{runtime.model_name}",
-                            )
+                for wait in (*END_WAITS, None):
+                    try:
+                        session, workspace = await self._ended(
+                            app_state, session_id, runtime, workspace_id, error
+                        )
+                        break
+                    except Exception as exc:  # a blip of the database must not lose the turn
+                        if wait is None:
+                            raise
+                        logger.warning("the end of a turn: %s, again", type(exc).__name__)
+                        await asyncio.sleep(wait)
+                ended = kinds.kind_of(workspace.kind).turn_ended if workspace else None
             finally:
                 mine = self.running.get(session_id)
                 if mine is not None and mine.task is asyncio.current_task():
@@ -1179,13 +1197,42 @@ class Turns:
                     if main and not stopped:
                         continuity.deliver(app_state, workspace_id)
 
+    @staticmethod
+    async def _ended(app_state, session_id, runtime: Runtime, workspace_id, error):
+        """Give the session back as its turn left it; the session and its Workspace."""
+        outcome = runtime.outcome
+        async with study_writes(app_state, workspace_id) as db:
+            session = await db.get(AgentSession, session_id)
+            workspace = await db.get(Workspace, workspace_id)
+            if session is not None:
+                if outcome is not None:
+                    waiting = outcome.state is not None
+                    # a turn paused for its budget waits like one waiting for an approval
+                    session.status = "waiting_approval" if waiting else "idle"
+                    session.run_state = outcome.state if waiting else None
+                else:
+                    # it failed before it had an outcome: a call that waited still
+                    # waits, on its saved state, and nothing is lost
+                    waiting = session.run_state is not None
+                    session.status = "waiting_approval" if waiting else "idle"
+                if outcome is None and error is not None:
+                    await append_record(
+                        db,
+                        workspace_id,
+                        kind=TURN_FINISHED,
+                        payload=_failed(runtime, session.turn_id, error),
+                        actor_kind="agent",
+                        actor_user_id=session.created_by,
+                        actor_label=f"{runtime.role}:{runtime.model_name}",
+                    )
+        return session, workspace
+
     def send(self, session_id: UUID, text: str) -> bool:
         """A message for the running turn of the session, before its next model call."""
         running = self.running.get(session_id)
         if running is None:
             return False
-        running.runtime.send(text)
-        return True
+        return running.runtime.send(text)
 
     async def cancel(self, session_id: UUID) -> bool:
         running = self.running.get(session_id)

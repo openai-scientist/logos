@@ -443,6 +443,7 @@ inconclusive = "The interval crosses zero"
 inconclusive_margin = "Any other interval: it crosses zero and reaches beyond ±{sesoi}"
 precise_enough = "The half-width of the 95% interval is at most {target}"
 not_precise_enough = "The half-width of the 95% interval is above {target}"
+estimated = "Any interval"
 stable = "The resampling stability of a cluster is at least {target}"
 not_stable = "The resampling stability of a cluster is below {target}"
 screen_only = "A relation passes the false discovery rate"
@@ -458,6 +459,7 @@ worse_groups = "{compared} is lower than {reference}."
 inconclusive = "The data cannot tell {compared} from {reference}: a valid result, reported as such."
 precise_enough = "The estimate is as precise as asked."
 not_precise_enough = "The estimate is less precise than asked; it is reported with its interval."
+estimated = "The estimate is reported with its interval; no precision was asked for."
 stable = "The clusters are stable on these data; they stay an exploration until repeated elsewhere."
 not_stable = "The clusters are not stable; they are not described as groups."
 screen_only = "The relation is a hypothesis for a later confirmation; nothing is supported here."
@@ -484,19 +486,29 @@ family_separate = "Each of the {k} primary hypotheses answers its own question a
 
 [missing]
 complete_case_max = 0.05
+# a comparison reads its full rows alone from this share of them; below it, blank cells are drawn
+complete_rows_min = 0.95
+# how many times the blank cells are drawn (White, Royston & Wood 2011: about the share missing)
+draws = 20
 
 [missing.primary]
 pending = "The share missing in each column is counted on the data host before the plan is complete."
 none = "No value is missing in the columns the plan reads, on the rows counted before the plan (the outcome on the exploration rows only); rows counted later are covered by the if-then rule for a missing outcome."
 complete_case = "The registered method reads the rows with every value present (complete cases). Below {cap} missing this loses little; above it, the result holds only if values are missing at random."
 fill_covariates = "Every row with its group and outcome is read. A missing value of a column held equal is filled without the outcome or the group: the median for a number, a level of its own for a category."
+complete_rows = "{complete} of the rows have every column held equal, at least the {least} this plan asks: the main analysis reads those rows, and leaves the others out and counts them. Beside it, as a check, the blank cells are drawn {draws} times and every row is read. This choice reads only how many cells are blank."
+multiple_imputation = "Only {complete} of the rows have every column held equal, fewer than the {least} this plan asks: the main analysis reads every row whose outcome and group (or amount) are known. Each blank cell is drawn {draws} times from what the other columns, the group or amount and the outcome say of it, the comparison is made on each of the {draws} tables, and the answers are read as one, with an interval that is wider for what is not known (multiple imputation, Rubin's rules). Beside it, as a check, the rows with every value are read alone. This choice reads only how many cells are blank."
+blank_group = "A row whose group column is blank is in neither group: it is left out and counted. To compare the blank rows as a group, write its filter as `is_missing`."
+blank_amount = "A row whose amount is blank is left out and counted."
 impute_in_fold = "Missing values are filled inside each training fold (median for numbers, most frequent level for categories) and the same fill is applied to its test fold, so nothing of a test fold is learned."
 sens_complete_case = "The models are run again on the rows with every value present."
+sens_drawn = "The comparison is run again on every row, the blank cells drawn {draws} times (multiple imputation)."
 sens_complete_rows = "The comparison is run again on the rows with every value present."
 sens_imputation = "The analysis is run again with the missing values filled (other ways of handling missing values)."
 sens_tipping = "A tipping-point analysis: the filled values are shifted step by step until the conclusion changes, and the shift is reported."
 limit_mar = "Values missing for a reason linked to the data would bias the complete-case result; the analysis with filled values is reported beside it."
 limit_filled = "A filled value holds its column equal only in part: a difference between the groups in the values that are missing can remain."
+limit_drawn = "The drawn cells hold a column equal as far as the other columns, the group and the outcome tell its blanks: a reason that none of them shows can still move the result."
 limit_small = "The result speaks for the rows with every value present (at most {share} of rows lose one), and holds for all the rows only if those values are missing for reasons unrelated to the outcome within each group; with so small a share, a different reason could move the result only a little."
 limit_mnar = "Values are missing for a reason linked to the missing value itself: no analysis removes that bias; the tipping point says how large it would have to be."
 
@@ -558,33 +570,49 @@ ok_direction = "A direction is predicted"
 
 [estimators.standardized_risk]
 name = "Marginal standardization (g-computation)"
-model = "A logistic regression of {outcome} on the group{covariates}; a number with ten values or more is held equal as a curve (restricted cubic spline, knots at its 5th, 35th, 65th and 95th percentiles), a category by its levels"
+model = "A logistic regression of {outcome} on the group{covariates}; a number with ten values or more is held equal as a curve (restricted cubic spline, knots at its 5th, 35th, 65th and 95th percentiles), a category by its levels. Fixed before any result and read from counts alone: with fewer than five rows of the rarer outcome for each column of the model, a linear regression on the same columns answers in its place; with fewer than two rows for each column, numbers are held equal as straight lines; the result says which. No column is left out. Where a column decides the outcome by itself, nothing is computed"
 contrast = "The risk of each row is predicted as if in {a} and as if in {b}, and averaged over the analysed rows; the estimate is the first average minus the second (with no covariate, the crude difference of the two shares)"
-interval = "95% interval by the delta method on the model's covariance; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
+interval = "95% interval by the delta method on the model's covariance (of a linear regression in its place, from HC3 standard errors), with one event and one non-event more on each side, so a group with few events is not read as certain; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3), and where units of two kinds cross, over both"
 source = "Hernán & Robins 2020, ch. 13; MacKinnon, Nielsen & Webb 2023"
 executed_as = "The platform's harness: a logistic regression standardized over the rows, checked on the twin in the dry run"
 
 [estimators.ancova]
 name = "Covariate-adjusted difference in means (ANCOVA)"
-model = "A linear regression of {outcome} on the group{covariates}; a number with ten values or more is held equal as a curve (restricted cubic spline, knots at its 5th, 35th, 65th and 95th percentiles), a category by its levels"
+model = "A linear regression of {outcome} on the group{covariates}; a number with ten values or more is held equal as a curve (restricted cubic spline, knots at its 5th, 35th, 65th and 95th percentiles), a category by its levels. Fixed before any result: with fewer than two rows for each column of the model, numbers are held equal as straight lines, and the result says so. No column is left out"
 contrast = "With a linear model the standardized difference is the coefficient of the group: {a} minus {b}"
-interval = "95% interval from heteroscedasticity-robust (HC3) standard errors; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
+interval = "95% interval, the wider of the one from heteroscedasticity-robust (HC3) standard errors and the one from a single spread for all rows; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3), and where units of two kinds cross, over both"
 source = "Hernán & Robins 2020, ch. 13; Long & Ervin 2000; MacKinnon, Nielsen & Webb 2023"
 executed_as = "The platform's harness: a linear regression with HC3 standard errors, checked on the twin in the dry run"
+
+[estimators.slope]
+name = "Change in the mean with an amount (linear regression)"
+model = "A linear regression of {outcome} on {exposure}{covariates}, {exposure} as one straight line; a number held equal with ten values or more is a curve (restricted cubic spline, knots at its 5th, 35th, 65th and 95th percentiles), a category its levels. Fixed before any result: with fewer than two rows for each column of the model, numbers are held equal as straight lines, and the result says so. No column is left out"
+contrast = "The change in the mean of {outcome} with {more}. Beside it, the same change read apart below and above the middle of {exposure}: where the two clearly differ, the relation is no straight line and both are the answer"
+interval = "95% interval from heteroscedasticity-robust (HC3) standard errors; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3), and where units of two kinds cross, over both"
+source = "Hernán & Robins 2020, ch. 13; Long & Ervin 2000; MacKinnon, Nielsen & Webb 2023"
+executed_as = "The platform's harness: a linear regression with HC3 standard errors, checked on the twin in the dry run"
+
+[estimators.slope_of_shares]
+name = "Change in the share with an amount (g-computation)"
+model = "A logistic regression of {outcome} on {exposure}{covariates}, {exposure} as one straight line on the log-odds; a number held equal with ten values or more is a curve (restricted cubic spline, knots at its 5th, 35th, 65th and 95th percentiles), a category its levels. Fixed before any result and read from counts alone: with fewer than five rows of the rarer outcome for each column of the model, a linear regression on the same columns answers in its place; with fewer than two rows for each column, numbers are held equal as straight lines; the result says which. No column is left out"
+contrast = "The risk of each row is predicted with half a step more and half a step less of {exposure} than it has; the estimate is the first minus the second, averaged over the analysed rows: the change in the share with {more}. Beside it, the same change read apart below and above the middle of {exposure} by a linear regression: where the two clearly differ, both are the answer"
+interval = "95% interval by the delta method on the model's covariance (of a linear regression in its place, from HC3 standard errors); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3), and where units of two kinds cross, over both"
+source = "Hernán & Robins 2020, ch. 13; MacKinnon, Nielsen & Webb 2023"
+executed_as = "The platform's harness: a logistic regression standardized over the rows, checked on the twin in the dry run"
 
 [estimators.two_proportions]
 name = "Difference of two proportions"
 model = "No model: the share of {outcome} in each group"
 contrast = "The share under {a} minus under {b}"
-interval = "95% Welch interval on the 0/1 outcome (unequal spreads); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
-source = "Welch 1947; MacKinnon, Nielsen & Webb 2023"
+interval = "95% Agresti-Caffo interval (one event and one non-event more on each side); where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3), and where units of two kinds cross, over both"
+source = "Agresti & Caffo 2000; MacKinnon, Nielsen & Webb 2023"
 executed_as = "The platform's harness: the difference of the two shares, checked on the twin in the dry run"
 
 [estimators.two_means]
 name = "Difference of two means"
 model = "No model: the mean of {outcome} in each group"
 contrast = "The mean under {a} minus under {b}"
-interval = "95% interval, the wider of Welch's (unequal spreads) and Student's (pooled spread), so neither unequal spreads nor a skewed outcome in a small group narrows it; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3)"
+interval = "95% interval, the wider of Welch's (unequal spreads) and Student's (pooled spread), so neither unequal spreads nor a skewed outcome in a small group narrows it; where rows repeat a unit, a t interval over the units, leaving one out at a time (CV3), and where units of two kinds cross, over both"
 source = "Welch 1947; Student 1908; MacKinnon, Nielsen & Webb 2023"
 executed_as = "The platform's harness: the difference of the two means, checked on the twin in the dry run"
 

@@ -123,6 +123,8 @@ async def session_for(
     app_state, workspace: Workspace, user_id: UUID, design_id: str
 ) -> AgentSession:
     """The researcher's conversation about this design. Refused while a turn is pending."""
+    from management.workspace.turns import turns_of
+
     async with study_writes(app_state, workspace.id) as db:
         await db.get(Workspace, workspace.id, with_for_update=True)
         row = await db.scalar(
@@ -146,13 +148,13 @@ async def session_for(
             )
             db.add(row)
             await db.flush()
-        elif row.status == "waiting_approval":
+        elif (status := turns_of(app_state).status_of(row)) == "waiting_approval":
             raise APIError(
                 409,
                 "APPROVAL_WAITING",
                 "The assistant waits for your approval of a change: approve or reject it first.",
             )
-        elif row.status == "running":
+        elif status == "running":
             raise APIError(409, "SESSION_BUSY", "The assistant is still answering.")
         return row
 

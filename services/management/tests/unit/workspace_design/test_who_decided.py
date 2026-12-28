@@ -103,3 +103,15 @@ def test_an_amount_alone_is_the_persons_own_and_an_unclear_one_is_never_guessed(
     read = _margin(said)
     assert (read and read["sesoi"]) == value
     assert read is None or read["sesoi_source"]
+
+
+def test_the_questions_size_taken_after_a_dont_know_is_the_assistants():
+    """The page said "yes, you agreed" to someone who had just said they did not know."""
+    size = {"sesoi": 0.02, "sesoi_basis": "practical", "sesoi_source": "The question"}
+    design = _replayed(LOWERED, ("agent", size, {"field": "sesoi", "accepted": [],
+                                                 "approved_by": None}))  # fmt: skip
+    told = {"sesoi_suggestion": {"value": 0.02}}
+    design.question = SimpleNamespace(hypothesis=told)
+    assert design.keeps_size and "sesoi" not in design.unasked
+    design.size_left = True
+    assert not design.keeps_size and "sesoi" in design.unasked

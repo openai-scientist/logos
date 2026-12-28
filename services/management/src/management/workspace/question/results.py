@@ -1004,8 +1004,9 @@ def _t_question(h: Held, made: dict, n: Tally) -> list[dict[str, Any]]:
             basis=[n("stop", h.stopped.why, "why the study stopped")],
         ))  # fmt: skip
     if h.purpose is not None:
-        said = (f"What the answer decides: if it holds, {h.purpose.if_a.rstrip('.')}; if not, "
-                f"{h.purpose.if_b.rstrip('.')}.")  # fmt: skip
+        leads = [f"{when}, {what.rstrip('.')}" for when, what in
+                 (("if it holds", h.purpose.if_a), ("if not", h.purpose.if_b)) if what]  # fmt: skip
+        said = f"What the answer decides: {'; '.join(leads) or h.purpose.use.rstrip('.')}."
         out.append(_takeaway(
             4, "finding", "context", said, why=f"It serves: {h.purpose.use}",
             ids=[h.purpose.id], section="question",

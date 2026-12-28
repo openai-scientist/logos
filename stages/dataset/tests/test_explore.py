@@ -305,7 +305,7 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
     )
     read = next(f for f in cleaning.findings() if f.reads_outcome)
     outcome_run = _run(record, version.id, based_on=[look.id])
-    for evidence in (look.id, on_look.id, read.id, outcome_run.id):
+    for evidence in (look.id, on_look.id, read.id):
         with pytest.raises(OutcomeUsed) as refused:
             cleaning.propose(
                 "to_missing",
@@ -317,16 +317,26 @@ def test_an_agent_cleaning_step_whose_evidence_read_the_outcome_is_refused(tmp_p
                 outcome_free_evidence=True,
             )
         assert refused.value.reason == "evidence_reads_outcome"
-    clean = cleaning.propose(
-        "to_missing",
-        ["pdays"],
-        {"values": [999], "reason": "not_applicable"},
-        reason="r",
-        by="agent",
-        findings=[_finding(cleaning, "end_code", "pdays")],
-        outcome_free_evidence=True,
-    )
-    assert clean.state == "proposed"
+    # beside a finding that did not read it, or as a run that only had the outcome loaded, the
+    # tainted object is no evidence, and the step says so
+    code = _finding(cleaning, "end_code", "pdays")
+    for findings, evidence, basis in (
+        ([code, read.id], [outcome_run.id], [code]),
+        ([], [outcome_run.id], []),
+    ):
+        made = cleaning.propose(
+            "to_missing",
+            ["pdays"],
+            {"values": [999], "reason": "not_applicable"},
+            reason="999 is the code for never contacted",
+            by="agent",
+            findings=findings,
+            evidence=evidence,
+            outcome_free_evidence=True,
+        )
+        assert made.findings == basis and made.basis == "assumption"
+        assert outcome_run.id in made.reason
+        assert ("decided after the outcome was open" in made.reason) == (not basis)
 
 
 def test_an_unknown_code_is_a_branch_and_the_numbers_it_moves_are_a_limitation(tmp_path):

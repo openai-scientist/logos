@@ -94,11 +94,18 @@ class WorkspaceKind:
     #: what follows a refused hand-on: ``finish_refused(app_state, workspace_id, user_id,
     #: error)``, which may start the assistant on what is missing; the refusal stands
     finish_refused: Callable[..., Any] | None = None
+    #: who it waits for, where only the kind knows: ``stands(app_state, db, workspace)`` gives a
+    #: ``waiting.Stand`` or None (``waiting``)
+    stands: Callable[..., Any] | None = None
     #: what goes on once a turn of its agent ends: the same call as ``received``
     turn_ended: Callable[..., Any] | None = None
     #: what it does once a data Workspace of its Study published: ``data_published(app_state,
     #: workspace_id, user_id)``, run after the version is written
     data_published: Callable[..., Any] | None = None
+    #: what it starts again after a restart of the server cut it off: ``restarted(app_state,
+    #: workspace, rows)``, ``rows`` the starts of the jobs lost, each ended on the record already
+    #: (``continuity.JOBS``)
+    restarted: Callable[..., Any] | None = None
     #: what a new Run of it changes in what came before: ``run_opened(db, app_state, workspace,
     #: before, after, run_id)``, ``before`` and ``after`` the configuration of the Run before and
     #: of this one, in the transaction that opens it
@@ -140,6 +147,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.data.jobs import readiness_level as data_readiness
     from management.workspace.data.jobs import rows_at as data_rows
     from management.workspace.data.phase_hooks import entered as data_entered
+    from management.workspace.data.phase_hooks import restarted as data_restarted
     from management.workspace.data.reading import analysed, filed, gathered
     from management.workspace.data.service import stale_after_defaults as data_stale_after_defaults
     from management.workspace.data.store import facts_of as data_facts
@@ -149,6 +157,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.design.assistant import phase_reader as design_phase
     from management.workspace.design.follow import data_published as design_data_published
     from management.workspace.design.initiative import received as design_received
+    from management.workspace.design.initiative import stands as design_stands
     from management.workspace.design.initiative import turn_ended as design_turn_ended
     from management.workspace.design.reading import analysed as design_analysed
     from management.workspace.design.reading import filed as design_filed
@@ -158,6 +167,8 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.execution.agent import EXECUTION_INSTRUCTIONS
     from management.workspace.execution.agent import phase_access as execution_phases
     from management.workspace.execution.initiative import go_on as execution_goes_on
+    from management.workspace.execution.initiative import restarted as execution_restarted
+    from management.workspace.execution.initiative import stands as execution_stands
     from management.workspace.execution.reading import analysed as execution_analysed
     from management.workspace.execution.reading import filed as execution_filed
     from management.workspace.execution.reading import gathered as execution_gathered
@@ -169,6 +180,7 @@ def registry() -> dict[str, WorkspaceKind]:
     from management.workspace.question.phase_hooks import entered as question_entered
     from management.workspace.question.phase_hooks import finish_refused as question_refused
     from management.workspace.question.phase_hooks import received as question_received
+    from management.workspace.question.phase_hooks import restarted as question_restarted
     from management.workspace.question.reading import analysed as question_analysed
     from management.workspace.question.reading import filed as question_filed
     from management.workspace.question.reading import gathered as question_gathered
@@ -192,6 +204,7 @@ def registry() -> dict[str, WorkspaceKind]:
             rows=data_rows,
             min_cell=data_min_cell,
             entered=data_entered,
+            restarted=data_restarted,
             prepare_completion=_data_completion,
             tutor_tools=frozenset(
                 {
@@ -222,6 +235,7 @@ def registry() -> dict[str, WorkspaceKind]:
             results=ResultsOf(question_gathered, question_analysed, question_files, question_filed),
             entered=question_entered,
             received=question_received,
+            restarted=question_restarted,
             finish_refused=question_refused,
             prepare_completion=_question_completion,
             review_gates_completion=True,
@@ -246,6 +260,7 @@ def registry() -> dict[str, WorkspaceKind]:
             session_phase=design_phase,
             results=ResultsOf(design_gathered, design_analysed, design_files, design_filed),
             received=design_received,
+            stands=design_stands,
             turn_ended=design_turn_ended,
             data_published=design_data_published,
             instructions=DESIGN_AGENT_INSTRUCTIONS,
@@ -260,6 +275,8 @@ def registry() -> dict[str, WorkspaceKind]:
                 execution_gathered, execution_analysed, execution_files, execution_filed
             ),
             received=execution_goes_on,
+            restarted=execution_restarted,
+            stands=execution_stands,
             turn_ended=execution_goes_on,
             instructions=EXECUTION_INSTRUCTIONS,
         ),

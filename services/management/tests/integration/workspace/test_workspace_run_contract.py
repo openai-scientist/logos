@@ -4,12 +4,16 @@ suite and starts the agent on the phases up to the one chosen. Nothing is typed 
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from agents.testing import assistant_message
 from logos_agent import Role
 
 from management.core.errors import APIError
-from management.workspace import runs_routes
-from management.workspace.data.jobs import jobs_of
+from management.workspace import continuity, runs_routes
+from management.workspace.data import routes as data_routes
+from management.workspace.data.jobs import DataJobs, jobs_of
+from management.workspace.record import study_reads
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
@@ -182,3 +186,37 @@ async def test_a_run_whose_work_cannot_start_ends_failed_with_the_reason(
         assert retried.status_code == 201, retried.text
         assert retried.json()["data"]["work"]["checks_job_id"]
         await _done(harness)
+
+
+async def test_checks_a_restart_cut_off_are_queued_again_and_count_only_when_finished(
+    harness: Harness, monkeypatch
+):
+    """The process died under the checks: they read as queued for ever, and no later Run ran
+    them."""
+    async with harness.client() as client:
+        s, ws, _, version_id = await _fresh(harness, client)
+        real = DataJobs._job
+
+        async def died(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(DataJobs, "_job", died)
+        made = await client.post(
+            _runs(s, ws),
+            json={"title": "Prepare", "outcome": "y", "aim": "explore",
+                  "inputs": [{"dataset_version_id": version_id, "role": "primary"}]},
+            headers=s.headers,
+        )  # fmt: skip
+        assert made.status_code == 201, made.text
+        lost = made.json()["data"]["work"]["checks_job_id"]
+        await _done(harness)
+        state = harness.app.state
+        async with study_reads(state) as db:
+            assert not await data_routes.checked(state, db, UUID(ws["id"]))
+        monkeypatch.setattr(DataJobs, "_job", real)
+        await continuity.recover(state)
+        await _done(harness)
+        job = (await client.get(f"{s.base}/{ws['id']}/data/jobs/{lost}")).json()["data"]
+        assert job["status"] == "failed" and "server restarted" in job["error"]
+        async with study_reads(state) as db:
+            assert await data_routes.checked(state, db, UUID(ws["id"]))

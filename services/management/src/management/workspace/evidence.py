@@ -110,7 +110,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
                 id=str(r.id), claim=str(p.get("chosen")), type="method",
                 source={"kind": "agent", "question": p.get("question"), "seq": r.seq},
                 method=p.get("consequence"), verification="unchecked",
-                limitation="The agent chose the method; you may change it.",
+                limitation="Assumed without asking you: say so if you want it done another way.",
             ))  # fmt: skip
     limits = [
         {"id": str(r.id), "kind": r.kind, "text": (r.payload or {}).get("summary")}

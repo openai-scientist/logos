@@ -45,6 +45,7 @@ ignore = [
 "eval/*.jsonl" = ["logos-eval:tests"]
 "eval/batches/**" = ["logos-eval:tests"]
 "eval/data_bench/**" = ["logos-eval:tests"]
+"eval/persons/**" = ["logos-eval:tests"]
 "eval/plain_agent/**" = ["logos-eval:tests"]
 "eval/question_bench/**" = ["logos-eval:tests"]
 "eval/tables/**" = ["logos-eval:tests"]

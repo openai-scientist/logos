@@ -20,7 +20,7 @@ once. Records an older flow wrote (a question handed to the system) stay readabl
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
@@ -49,8 +49,8 @@ OWN_WORDS_NEXT = (
     "decision, say why and what would change it, and go on"
 )
 #: The words of a result of the flow, besides the researcher's own.
-WORDS = ("response", "answer", "chosen", "clarify", "blocked", "next", "method", "choose",
-         "defer")  # fmt: skip
+WORDS = ("response", "answer", "still_open", "chosen", "clarify", "blocked", "next",
+         "method", "choose", "defer")  # fmt: skip
 
 
 def _text(value: Any) -> str:
@@ -70,6 +70,8 @@ class Asked:
     blocks: list[str] = field(default_factory=list)
     detail: str | None = None
     follows_check: str | None = None
+    #: the question put off before that this one settles, in its words
+    settles: str | None = None
     picture: questions.Picture | None = None
     pick: questions.Pick = "one"
     #: what a Workspace kind keeps with its question (the question Workspace: its stop)
@@ -214,6 +216,31 @@ def waits(arguments: dict[str, Any]) -> bool:
     return questions.waits(arguments)
 
 
+def left_open(rows: Iterable[Any]) -> dict[str, dict[str, Any]]:
+    """The questions put off and not answered since, by their words: an answer settles the
+    question it was given to and the one that question named (``settles``)."""
+    found: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        body = r.payload or {}
+        if r.kind in (DEFERRED, RESOLVED):
+            found.pop(_text(body.get("settles")), None)
+            found.pop(_text(body.get("question")), None)
+        if r.kind == DEFERRED:
+            found[_text(body.get("question"))] = dict(body)
+    return found
+
+
+async def settled_by(app_state, workspace_id: UUID, asked: Asked) -> str | None:
+    """The question put off that ``asked`` names, in its recorded words; the only one open when
+    the words differ. None when it names none, or several are open and none has its words."""
+    if not _text(asked.settles):
+        return None
+    open_ = [_text(q["question"]) for q in await open_questions(app_state, workspace_id)]
+    if _text(asked.settles) in open_:
+        return _text(asked.settles)
+    return open_[0] if len(open_) == 1 else None
+
+
 async def open_questions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
     """The questions left for later and not answered since, each with the tools it blocks."""
     async with study_reads(app_state, workspace_id) as db:
@@ -225,14 +252,7 @@ async def open_questions(app_state, workspace_id: UUID) -> list[dict[str, Any]]:
             )
             .order_by(StudyRecord.seq.asc())
         )
-        found: dict[str, dict[str, Any]] = {}
-        for r in rows:
-            question = _text((r.payload or {}).get("question"))
-            if r.kind == DEFERRED:
-                found[question] = dict(r.payload or {})
-            else:
-                found.pop(question, None)
-        return list(found.values())
+        return list(left_open(rows).values())
 
 
 #: What the model is told when it ends a turn after the researcher asked back, not asking again.
@@ -287,7 +307,8 @@ def blocked_of(app_state, workspace_id: UUID):
             if name in (item.get("blocks") or []):
                 return (
                     f"this waits on a question the researcher left for later: "
-                    f"{item.get('question')}; do other work, or ask it again later"
+                    f"{item.get('question')}; do other work, or ask it again later with "
+                    f"{ASK}, in new words if they help, giving these words as ``settles``"
                 )
         return None
 
@@ -339,7 +360,8 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
         chosen = next(o for o in asked.options if o.recommended)
         await note(
             METHOD_CHOSEN,
-            f"The agent chose the method: {chosen.label}. You may change it later.",
+            f"Assumed without asking you: “{chosen.label}”, to the question “{asked.question}” "
+            "You can change it: say so.",
             question=asked.question, chosen=chosen.label, consequence=chosen.consequence,
         )  # fmt: skip
         told = "tell the researcher what you chose and why; they may change it later"
@@ -362,6 +384,8 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
             "clarify", text, {"response": "clarify", "clarify": text, "next": again},
             [text, again],
         )  # fmt: skip
+    old = await settled_by(context.app_state, context.workspace_id, asked)
+    names = {"settles": old} if old else {}
     if response == "defer":
         later = (
             "go on now with other work, your other questions included; the blocked tools wait "
@@ -369,7 +393,7 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
         )
         await note(
             DEFERRED, f"Put off: {asked.question}", question=asked.question,
-            blocks=list(asked.blocks), scope=list(asked.scope),
+            blocks=list(asked.blocks), scope=list(asked.scope), **names,
         )  # fmt: skip
         return Answered(
             "defer", text, {"response": "defer", "blocked": list(asked.blocks), "next": later},
@@ -377,7 +401,7 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
         )  # fmt: skip
     await note(
         RESOLVED, f"Answered: {asked.question}", question=asked.question, response=response,
-        answer=text,
+        answer=text, **names,
         **({"follows_check": asked.follows_check} if asked.follows_check else {}),
     )  # fmt: skip
     data: dict[str, Any] = {"response": response, "answer": text}
@@ -385,6 +409,11 @@ async def ask(context, plan: AskPlan, asked: Asked) -> Answered:
     if response == "answer":
         data["next"] = OWN_WORDS_NEXT
         words.append(OWN_WORDS_NEXT)
+    if _text(asked.settles) and old is None and (
+        left := await open_questions(context.app_state, context.workspace_id)
+    ):  # fmt: skip
+        data["still_open"] = [q["question"] for q in left]
+        words += data["still_open"]
     made = Answered(response, text, data, words)
     if plan.after is not None:
         await plan.after(asked, made)

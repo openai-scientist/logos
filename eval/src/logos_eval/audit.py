@@ -126,7 +126,7 @@ def run(verify: bool = False) -> Json:
 
 
 def markdown(made: Json) -> str:
-    """The section "After the repairs" for ``plans/benchmark/input-audit.md``, written by code."""
+    """The section "After the repairs" of ``plans/benchmark/history/input-audit.md``, by code."""
     c = made["counts"]
     out = ["## After the repairs (made by `task bench -- audit-inputs`)", "",
            f"Tables: {c['table']['pass']} pass, {c['table']['fail']} fail. "

@@ -402,3 +402,24 @@ def test_a_comparison_of_groups_takes_an_estimator_and_keeps_the_platforms_besid
     assert {"own:matched", "own:ranks"} <= {f.id for f in many.protocol.forks if f.kept}
     refused = made(code="import os\n" + code).problems
     assert [p for p in refused if p.code == "OWN_METHOD_INVALID"]
+
+
+def test_an_amount_starts_the_design_without_two_groups_and_its_step_is_settled():
+    from fixtures import gpa_data, gpa_question
+
+    from logos_design import fill
+    from logos_design.fill import Aggregates
+
+    contrast = {"kind": "amount", "text": "more against less work",
+                "exposure": {"column": "gio_lam"}}  # fmt: skip
+    parsed = DesignInput.model_validate(gpa_input(contrast=contrast))
+    assert not [g for g in assess(parsed, "H1") if g.level == "required"]
+    decisions, _ = prefilled(parsed, "H1", ["mean_difference"])
+    assert decisions.groups is None and decisions.exposed == ["gio_lam"]
+    counted = Aggregates(n=400, sd=0.5, exposure_quarters=[5.0, 15.0])
+    made = fill(gpa_question(), gpa_data(), decisions, aggregates=counted)
+    assert not [p for p in made.problems if p.field == "groups"]
+    settled = made.protocol.decisions.exposure
+    assert (settled.step, settled.step_from) == (10.0, "quarters")
+    assert "each 10 more of gio_lam" in made.protocol.analysis.rule.text
+    assert "straight_line" in [f.id for f in made.protocol.forks]

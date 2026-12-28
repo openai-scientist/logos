@@ -201,8 +201,11 @@ def _walk(record, *moves, ready=True, by="agent:a"):
             for p in PLAN.phases
         }, PLAN.current(record))  # fmt: skip
 
+    note = ""
     for to in moves:
+        note = PLAN.back_note(record, progress(), to)
         PLAN.move(record, progress(), to, by=by, summary="done", reason="to mend it")
+    return note
 
 
 def test_after_a_review_the_plan_is_mended_once_and_goes_straight_to_what_runs_again():
@@ -223,10 +226,12 @@ def test_after_a_review_the_plan_is_mended_once_and_goes_straight_to_what_runs_a
     with pytest.raises(ValueError, match="Dry run next"):  # the changed plan is not rehearsed
         _walk(record, "lock", ready=False)
     _walk(record, "dry_run", "lock")
-    with pytest.raises(ValueError, match="nothing new came"):
-        _walk(record, "analysis")
+    assert "nothing new came" in _walk(record, "analysis")  # told, and the move is made
+    assert PLAN.current(record) == "analysis"
+    _walk(record, "lock")
     record.append(Limitation(id="review-2", kind="design.critique", text=""))
-    _walk(record, "analysis", "lock")
+    assert _walk(record, "analysis") == ""
+    _walk(record, "lock")
     assert PLAN.current(record) == "lock"
 
 

@@ -264,7 +264,9 @@ def column_texts(column: pd.Series, form: str) -> list[str]:
     values = column.tolist()
     filled = column.dropna()
     if form in ("float", "float_plain") and bool(np.signbit(filled[filled == 0]).any()):
-        return [_cell_text(v, form) for v in values]  # "-0.0" and "0.0" are one key, two texts
+        # "-0.0" and "0.0" are one key, two texts: a zero is written cell by cell
+        written = {v: _cell_text(v, form) for v in filled.unique().tolist()}
+        return [written.get(v, "") if v else _cell_text(v, form) for v in values]
     written = {v: _cell_text(v, form) for v in filled.unique().tolist()}
     return [written.get(v, "") for v in values]
 
@@ -636,13 +638,14 @@ def ingest(
     source: str | None = None,
     license: str | None = None,
     header: bool | None = None,
-    unreadable: Mapping[str, int] | None = None,
+    unreadable: Mapping[str, Any] | None = None,
 ) -> Ingested:
     """Keep the file as layer 0, read it into layer 1, check layer 1 against the file cell by cell,
     and record the data version (once: the same file and settings give the same version).
     ``header``: whether a text file's first row names its columns (None guesses).
     ``unreadable``: cells of each column an earlier read could not take as values and left empty
-    in this file (a platform Intake's ledger); the version keeps them, and the suite reports
+    in this file (a platform Intake's ledger), as a count or as ``cells`` and the ``texts`` common
+    enough to name; the version keeps them, and the suite reports
     them, since the file itself no longer shows them."""
     path = Path(path)
     data = path.read_bytes()

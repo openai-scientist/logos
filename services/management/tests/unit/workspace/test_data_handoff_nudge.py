@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 
 from management.workspace.data import agent
+from management.workspace.phases import GO_ON_OR_SAY
 
 
 class _Jobs:
@@ -22,7 +23,7 @@ class _Jobs:
         ("handoff", False, False, agent.HANDOFF_ON),
         ("handoff", True, False, agent.REPORT_ON),
         ("handoff", True, True, None),
-        ("intake", False, False, agent.GO_ON.format(phase="intake")),
+        ("intake", False, False, GO_ON_OR_SAY.format(phase="intake")),
         # the researcher published by hand: after a request was answered, a live agent was sent
         # through every phase again and asked to hand on the same version (bench run c3e1)
         ("intake", True, False, None),
@@ -46,3 +47,20 @@ async def test_an_unpublished_handoff_tells_the_agent_to_go_on(
         SimpleNamespace(), uuid4(), actor, lambda: SimpleNamespace(key=phase)
     )
     assert await hanging() == told
+
+
+async def test_a_turn_is_told_to_go_on_once_a_phase_and_not_past_where_its_run_stops(monkeypatch):
+    """A Run "up to intake" was told to end its turn there, and four times not to."""
+
+    async def no(*_args, **_kwargs):
+        return False
+
+    monkeypatch.setattr(agent, "jobs_of", lambda _state: _Jobs())
+    monkeypatch.setattr(agent, "_published", no)
+    now = SimpleNamespace(key="intake")
+    hanging = agent.hanging_of(
+        SimpleNamespace(), uuid4(), agent.Actor("agent", uuid4(), "a"), lambda: now, "survey"
+    )
+    assert "end the turn" in await hanging() and await hanging() is None
+    now.key = "survey"
+    assert await hanging() is None

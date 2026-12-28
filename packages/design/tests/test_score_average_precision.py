@@ -160,3 +160,24 @@ def test_the_exported_notebook_scores_ties_as_the_platform_does(scorer):
     y = np.array([1, 0, 1, 0, 1, 1, 0, 0, 0], dtype=float)
     p = np.array([3, 3, 3, 2, 2, 2, 2, 1, 1], dtype=float)
     assert found["average_precision"](y, p) == scorer["average_precision"](y, p)
+
+
+def test_a_draw_with_one_class_gives_no_number_of_roc_auc(scorer, tmp_path):
+    """3 positives in 100 rows: one draw in twenty has none, and scikit-learn gives it NaN."""
+    rng = np.random.default_rng(3)
+    y = (np.arange(100) < 3).astype(float)
+    pd.DataFrame({"row": np.arange(100), "repeat": 0, "fold": np.arange(100) // 50,
+                  "value": rng.random(100)}).to_parquet(tmp_path / "pred_C1.parquet")  # fmt: skip
+    truth = pd.DataFrame({"row": np.arange(100), "y": y}).set_index("row")
+    constant = pd.DataFrame({"row": np.arange(100), "repeat": 0, "fold": 0, "value": 0.03})
+    constant.to_parquet(tmp_path / "pred_C0.parquet")
+    scorer["PLAN"] |= {
+        "question_type": "predict", "metrics": ["roc_auc"], "kind": "binary",
+        "paired": {"metric": "roc_auc", "draws": 300, "seed": 1},
+    }  # fmt: skip
+    with contextlib.chdir(tmp_path):
+        first, second = scorer["score_config"]({"id": "C1"}, truth)
+        found = scorer["paired"](("C1", "C0"), truth)
+    assert first["roc_auc"] is not None and second["roc_auc"] is None
+    assert np.isfinite(found["draws"]).all()
+    assert len(found["draws"]) + found["no_metric"] == 300 and found["no_metric"] > 0

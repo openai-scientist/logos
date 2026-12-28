@@ -34,6 +34,8 @@ from functools import partial
 import numpy as np
 import pandas as pd
 
+from logos_data.harmonise import numbers_of
+from logos_data.masks import date_formats, parse_dates
 from logos_data.objects import DatasetVersion, Finding, Limitation, Look, Method, Seal
 from logos_data.reads import UNSEALED
 from logos_data.record import StudyRecord
@@ -41,12 +43,16 @@ from logos_dataset.facts import FACTS
 from logos_dataset.layers import frame_sha256, rows_sha256
 
 METHODS: tuple[Method, ...] = ("none", "random", "tail_by_order", "by_time", "by_group")
+#: The limitation of a seal ordered by dates that can be read in more than one way.
+ORDER_UNSURE = "seal_order_unsure"
 #: The limitation of a random seal over rows that repeat a unit.
 UNITS_SPLIT = "random_seal_splits_units"
 #: The limitation of a seal that could not keep the outcome's class shares.
 NOT_STRATIFIED = "seal_not_stratified"
 #: The seals that make one cut along the rows.
 ORDER_CUTS = ("tail_by_order", "by_time")
+#: A date whose own text does not say which number is the day.
+_OPEN_ORDER = r"^\s*\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}\b"
 
 
 class SealError(ValueError):
@@ -70,20 +76,65 @@ def rows_digest(positions: np.ndarray) -> str:
     return hashlib.sha256(np.sort(np.asarray(positions, dtype=np.int64)).tobytes()).hexdigest()
 
 
-def _ordering(values: pd.Series, column: str) -> pd.Series:
-    """Values that order the rows: numbers, or times read from text."""
+def _ordering(values: pd.Series, column: str, form: str | None = None) -> pd.Series:
+    """Values that order the rows: numbers, or times read from text by the format ``form``."""
     if values.isna().any():
         raise SealError(f"column {column} has empty cells, which have no place in an order")
     if pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
         return values
     # the first cell tells that a column of words is neither: the others need not be read
     for read in (partial(pd.to_numeric, errors="coerce"),
-                 partial(pd.to_datetime, errors="coerce", format="mixed")):  # fmt: skip
+                 partial(parse_dates, form=form)):  # fmt: skip
         if read(values.iloc[:1]).notna().all():
             made = read(values)
             if made.notna().all():
                 return made
     raise SealError(f"column {column} holds values that are neither numbers nor times")
+
+
+def orders(values: pd.Series, day_first: bool | None = None) -> list[str]:
+    """The formats that read every date of a column of text (``date_formats``); none for a column
+    of numbers."""
+    text = values.dtype == object or pd.api.types.is_string_dtype(values)
+    if not text or numbers_of(values).notna().all():
+        return []
+    return date_formats(values, day_first)
+
+
+def unsure_dates(values: pd.Series, day_first: bool | None = None) -> str | None:
+    """Why the dates of a column cannot be put in order for sure, or None when they can."""
+    found = orders(values, day_first)
+    if len(found) > 1:
+        return f"fit both {' and '.join(found)}"
+    text = values.dtype == object or pd.api.types.is_string_dtype(values)
+    if text and not found and values.astype("string").str.contains(_OPEN_ORDER).any():
+        return "are written in more than one way"
+    return None
+
+
+def order_limitation(
+    frame: pd.DataFrame, seal: Seal, day_first: bool | None, version: DatasetVersion
+) -> Limitation | None:
+    """The limitation of a seal ordered by dates that no one format settles (written in several
+    ways, or read either day or month first), or that it read another way than they are."""
+    if seal.method not in ORDER_CUTS or not seal.columns:
+        return None
+    (name,) = seal.columns
+    why = unsure_dates(frame[name], day_first)
+    if why is None:
+        found = orders(frame[name], day_first)
+        read = [parse_dates(frame[name], form) for form in (seal.date_format, *found)]
+        if not found or read[0].equals(read[1]):
+            return None
+        why = f"are written {found[0]}"
+    return Limitation(
+        kind=ORDER_UNSURE,
+        text=f"the dates of {name}, which order the seal, {why}; they were read "
+        f"{seal.date_format or 'cell by cell, the month first'}, so some rows kept for "
+        "confirmation may not be the latest",
+        columns=[name],
+        based_on=[version.id, seal.id],
+    )
 
 
 def orderable(values: pd.Series) -> bool:
@@ -253,6 +304,13 @@ def units_now(
     return out
 
 
+def same_request(a: Seal, b: Seal) -> bool:
+    """Two seals asked for in the same words, however the rows were read."""
+    return all(
+        getattr(a, k) == getattr(b, k) for k in ("method", "fraction", "columns", "seed", "strata")
+    )
+
+
 def same_decision(a: Seal, b: Seal) -> bool:
     """Two seals of one content that keep the same rows aside."""
     keys = ("method", "fraction", "columns", "seed", "strata", "exploration_digest")
@@ -287,12 +345,14 @@ def confirmation_mask(
     seed: int,
     columns: list[str],
     strata: str | None = None,
+    form: str | None = None,
 ) -> np.ndarray:
     """True for each row kept aside for confirmation; with ``strata`` (a column of classes), the
-    method runs within each class so both parts keep the class shares. Raises ``SealError`` when
+    method runs within each class so both parts keep the class shares. ``form``: the format of the
+    dates that order the rows (``Seal.date_format``). Raises ``SealError`` when
     a class cannot have a row on each side."""
     if strata is None or method == "none":
-        return _plain_mask(frame, method, fraction, seed, columns)
+        return _plain_mask(frame, method, fraction, seed, columns, form)
     if strata not in frame.columns:
         raise SealError(f"no column {strata}")
     classes = _classes(frame[strata])
@@ -306,7 +366,7 @@ def confirmation_mask(
         rows = np.flatnonzero(classes == level)
         part = frame.iloc[rows].reset_index(drop=True)
         try:
-            mask[rows] = _plain_mask(part, method, fraction, seed + i, columns)
+            mask[rows] = _plain_mask(part, method, fraction, seed + i, columns, form)
         except SealError as error:
             raise SealError(f"the class {level!r} cannot be split: {error}") from error
     return mask
@@ -315,7 +375,7 @@ def confirmation_mask(
 def seal_mask(frame: pd.DataFrame, seal: Seal) -> np.ndarray:
     """The confirmation rows of ``seal`` on ``frame``."""
     return confirmation_mask(
-        frame, seal.method, seal.fraction, seal.seed, seal.columns, seal.strata
+        frame, seal.method, seal.fraction, seal.seed, seal.columns, seal.strata, seal.date_format
     )
 
 
@@ -367,7 +427,12 @@ def aside_limitation(
 
 
 def _plain_mask(
-    frame: pd.DataFrame, method: Method, fraction: float, seed: int, columns: list[str]
+    frame: pd.DataFrame,
+    method: Method,
+    fraction: float,
+    seed: int,
+    columns: list[str],
+    form: str | None,
 ) -> np.ndarray:
     """True for each row kept aside for confirmation."""
     n = len(frame)
@@ -392,10 +457,10 @@ def _plain_mask(
         if not columns:
             mask[n - k :] = True
         else:
-            order = _ordering(frame[columns[0]], columns[0]).to_numpy()
+            order = _ordering(frame[columns[0]], columns[0], form).to_numpy()
             mask[np.argsort(order, kind="stable")[n - k :]] = True
     elif method == "by_time":
-        times = _ordering(frame[columns[0]], columns[0]).to_numpy()
+        times = _ordering(frame[columns[0]], columns[0], form).to_numpy()
         cut = np.sort(times, kind="stable")[n - k]
         mask = times >= cut
     elif method == "by_group":
@@ -423,18 +488,23 @@ def decide(
     fraction: float = 0.0,
     columns: list[str] | None = None,
     strata: str | None = None,
+    day_first: bool | None = None,
 ) -> Seal:
     """The seal of ``method`` over the table of ``version``, stratified by the classes of
     ``strata`` when the method is no cut by order and every class can have a row on each side
-    (``Seal.strata`` says whether)."""
+    (``Seal.strata`` says whether). ``day_first``: what the meaning of the ordering column says
+    of its dates, when they can be read either way."""
     if method not in METHODS:
         raise SealError(f"unknown method {method}")
     fraction = 0.0 if method == "none" else fraction
     columns = [] if method in ("none", "random") else list(columns or [])
     seed = seed_of(version.raw_sha256)
     strata = None if method in ("none", *ORDER_CUTS) else strata
+    form = None
+    if method in ORDER_CUTS and columns and columns[0] in frame.columns:
+        form = next(iter(orders(frame[columns[0]], day_first)), None)
     try:
-        confirm = confirmation_mask(frame, method, fraction, seed, columns, strata)
+        confirm = confirmation_mask(frame, method, fraction, seed, columns, strata, form)
     except SealError:
         if strata is None:
             raise
@@ -456,6 +526,7 @@ def decide(
         confirmation_digest=rows_digest(positions[confirm]),
         label="exploratory" if method == "none" else "confirmatory",
         strata=strata,
+        date_format=form,
         based_on=[version.id],
     )
 

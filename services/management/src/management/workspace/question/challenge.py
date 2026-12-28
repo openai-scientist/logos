@@ -135,8 +135,12 @@ async def challenge(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Read data items")
     async def challenge_read_data(ids: list[str]) -> Result:
         """The data handoff's items (analyses, findings, patterns, looks, seal, limitations) by
-        id, whole, with their numbers."""
-        return Result(data_view.evidence_of(record, list(ids)))
+        id, whole, with their numbers; and any other item of the study's record by its id."""
+        found = data_view.evidence_of(record, list(ids))
+        for item in record.items():
+            if item.id in ids and item.id not in found:
+                found[item.id] = item.model_dump(mode="json")
+        return Result({**found, "not_found": [i for i in ids if i not in found]})
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Record a point")
     async def challenge_point(on: str, text: str, evidence: list[str], change: str = "") -> Result:

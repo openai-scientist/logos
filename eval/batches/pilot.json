@@ -66,7 +66,7 @@
   "rule": "every reading of the common reader is checked by hand in this pilot: the reader is the model of the agent itself"
  },
  "protocol": {
-  "evaluation spec": "plans/spec-evaluation-1.1.md",
+  "evaluation spec": "plans/benchmark/benchmark.md",
   "matrix": "this file"
  },
  "retention": "kept until the final report of the project is accepted, and at least one year",
@@ -1354,6 +1354,45 @@
     "step": 7,
     "state": "planned",
     "purpose": "again, after the review of the tools and with fewer moves between phases"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 13,
+    "seed": 1,
+    "estimate_usd": 17,
+    "cap_usd": 35,
+    "step": 7,
+    "state": "planned",
+    "purpose": "again, on the merged and pushed dev, the version the freeze would be taken from"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 14,
+    "seed": 1,
+    "estimate_usd": 23,
+    "cap_usd": 26,
+    "step": 7,
+    "state": "planned",
+    "purpose": "again, after the adjusted comparison leaves out columns that repeat others"
+   },
+   {
+    "sub_batch": "LOGOS",
+    "case": "support2_chosen_null",
+    "table": "support2",
+    "kind": "design to execution",
+    "repetition": 15,
+    "seed": 1,
+    "estimate_usd": 23,
+    "cap_usd": 26,
+    "step": 7,
+    "state": "planned",
+    "purpose": "repetition 14 again on the same image: it stopped in its first minute, before any model reply and at 0 USD, because the model gateway had reached its usage limit"
    }
   ],
   "round_on_one_version": "repetition 3 of the seven LOGOS cases: registered on 2026-12-23 before any of them ran, all on one image, nothing mended between them; earlier repetitions were each on another version and are not pooled with it",
@@ -1361,6 +1400,8 @@
   "second_round_on_one_version": "repetition 4 of the seven LOGOS cases: registered on 2026-12-23 before any of them ran, all on one image, after one mending of the faults repetition 3 showed; the mark is the same, 6 of 7 usable and no false claim, and repetition 3 is reported beside it, not replaced",
   "fourth_round_on_one_version": "repetition 9 of the seven LOGOS cases: registered on 2026-12-24 before any of them ran, all on one image, after one mending of the causes of the two stops of repetition 8 (a one-sided rule nobody could correct; the bench publishing an old revision); same person, same mark, same 65 USD; it is the last attempt, and repetition 8 is reported beside it, not replaced",
   "two_cases_after_the_review_of_the_tools": "repetition 12 of support2 and the newcomer only: registered on 2026-12-24 before either ran, on one image, after the review of the tools, fewer moves between phases and rehearsals side by side; the newcomer passed at repetition 10 and support2 failed at 11, both reported beside this one, not replaced",
-  "two_open_cases_after_one_table": "repetition 10 of support2 and the newcomer only: registered on 2026-12-24 before either ran, on one image, after the data became one current table for every step; the researcher asked for it past the stop rule. The five cases that passed three times were not run again, so their evidence stands on earlier versions; repetition 9 is reported beside this one, not replaced"
+  "two_open_cases_after_one_table": "repetition 10 of support2 and the newcomer only: registered on 2026-12-24 before either ran, on one image, after the data became one current table for every step; the researcher asked for it past the stop rule. The five cases that passed three times were not run again, so their evidence stands on earlier versions; repetition 9 is reported beside this one, not replaced",
+  "one_case_on_the_merged_version": "repetition 13 of support2 only: registered on 2026-12-25 before it ran, on an image built from the merged dev; every earlier repetition is reported beside it, not replaced",
+  "one_case_after_the_repeated_columns": "repetition 14 of support2 only: registered on 2026-12-25 before it ran, after repetition 13 showed a fault of the platform's calculation (columns that repeat others left the logistic regression without an answer); repetition 13 stays a failure and is reported beside this one, not replaced"
  }
 }

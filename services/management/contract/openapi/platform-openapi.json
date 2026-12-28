@@ -12791,14 +12791,14 @@
       "PurposeWritten": {
         "properties": {
           "if_a": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "If A",
             "type": "string"
           },
           "if_b": {
+            "default": "",
             "maxLength": 4000,
-            "minLength": 1,
             "title": "If B",
             "type": "string"
           },
@@ -12821,9 +12821,7 @@
           }
         },
         "required": [
-          "use",
-          "if_a",
-          "if_b"
+          "use"
         ],
         "title": "PurposeWritten",
         "type": "object"
@@ -36134,7 +36132,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/data/revisions/{number}/publish": {
       "post": {
-        "description": "The researcher may say in their own words what this version did and what limits it still\nhas (`restatement`, optional, never graded); it goes into the Study Record.\nThe Platform reads the parent again, applies the recipe in a new process and lists the\nintegrity errors: any of them refuses the publication (409). Without one: a `published`\nversion with its direct parent, recipe, `output_sha256`, frozen table and quality label; the\nolder published versions of the same line become `superseded` and the Workspaces on them are\ntold their input is stale. Every publication belongs to a Run: with none open, one is opened\nfor it alone and completed with it, so what it published can be linked at once.\nA revision already published is refused (409 `ALREADY_PUBLISHED`) unless `republish` is set:\nthen it is published again under today's checks and label, as a version published under an\nolder rule needs. The same table supersedes the old version and keeps its seal part; a table\nthat came out different is published beside it (nothing superseded, no Workspace told its\ninput is stale), and `message` and `source.republished_from` say how it differs.",
+        "description": "The researcher may say in their own words what this version did and what limits it still\nhas (`restatement`, optional, never graded); it goes into the Study Record.\nThe Platform reads the parent again, applies the recipe in a new process and lists the\nintegrity errors: any of them refuses the publication (409). Without one: a `published`\nversion with its direct parent, recipe, `output_sha256`, frozen table and quality label; the\nolder published versions of the same line become `superseded` and the Workspaces on them are\ntold their input is stale. Every publication belongs to a Run: with none open, one is opened\nfor it alone and completed with it, so what it published can be linked at once.\nA revision already published is published again when what the next stage reads of it changed\nsince (a decision, a verification), or when `republish` is set, as a version published under\nan older rule needs; else the version it has is given back and `message` says so. The same\ntable supersedes the old version and keeps its seal part; a table that came out different is\npublished beside it (nothing superseded, no Workspace told its input is stale), and `message`\nand `source.republished_from` say how it differs.",
         "operationId": "publish_revision_api_v1_projects__project_id__workspaces__workspace_id__data_revisions__number__publish_post",
         "parameters": [
           {
@@ -38581,7 +38579,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique": {
       "post": {
-        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds; once per version to submit. With\nno independent model it records \"not reviewed independently\".",
+        "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once. When what makes the main number changed\nsince, it reads that change and the points still open; when nothing there changed, the plan\ncomes back as it is. With no independent model it records \"not reviewed independently\".",
         "operationId": "run_critique_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_post",
         "parameters": [
           {
@@ -38645,7 +38643,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique/verify": {
       "post": {
-        "description": "The critic reads the plan as it is now and says, for each of its items the researcher\nmarked fixed, whether the plan addresses it; the answer holds for this plan hash only.",
+        "description": "The critic reads the plan as it is now and says, for each of its items the researcher\nmarked fixed, whether the plan addresses it; the answer holds until the main part changes.",
         "operationId": "verify_critique_fixes_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__critique_verify_post",
         "parameters": [
           {
@@ -41856,7 +41854,7 @@
     },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/phases": {
       "get": {
-        "description": "Every phase with what it is worth, its outputs, its exit conditions and its state; the\ncurrent phase, the summaries of the moves and the limitations they carried.",
+        "description": "Every phase with what it is worth, its outputs, its exit conditions and its state; the\ncurrent phase, the summaries of the moves and the limitations they carried. ``waiting``: who\nthe study waits for now (``on``: you, me or nobody), in one ``line`` worked out by code, with\nwhat comes next and, for you, what answers it (``answer``).",
         "operationId": "read_phases_api_v1_projects__project_id__workspaces__workspace_id__phases_get",
         "parameters": [
           {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from logos_design import DesignError, Deviation, fill
+from logos_design import DesignError, Deviation, check, fill, survey
 from logos_design.fill import Aggregates
 from logos_design.model import (
     ColumnFact,
@@ -384,3 +384,43 @@ def test_groups_cut_by_the_outcome_are_refused():
     made = fill(gpa_question(), gpa_data(), gpa_decisions(groups=by_result))
     stops = {(p.code, p.field) for p in made.problems if p.blocking}
     assert ("COLUMN_FORBIDDEN", "groups") in stops
+
+
+def _filters(*said):
+    return [RowFilter(column=c, op=op, value=v) for c, op, v in said]
+
+
+@pytest.mark.parametrize(("a", "b"), [
+    (_filters(("nganh", "==", "x"), ("gio_lam", ">", 3)),
+     _filters(("nganh", "==", "y"), ("gio_lam", ">", 3))),
+    (_filters(("gio_lam", ">=", 0), ("gio_lam", "<", 5)),
+     _filters(("gio_lam", ">=", 5), ("gio_lam", "<", 20))),
+])  # fmt: skip
+def test_groups_on_two_columns_or_ranges_can_be_confirmed(a, b):
+    groups = Groups(a=a, b=b, a_label="A", b_label="B")
+    plain = fill(gpa_question(), gpa_data(), gpa_decisions())
+    assert codes(fill(gpa_question(), gpa_data(), gpa_decisions(groups=groups))) == codes(plain)
+
+
+def test_a_plan_says_when_its_method_cannot_follow_the_weights():
+    drawn = [HandedRule(kind="weights", columns=["w"])]
+    columns = [*gpa_data().columns, ColumnFact(name="w", role="weight")]
+    told = "The data say how the rows were drawn (the weight w)"
+    groups = fill(gpa_question(), gpa_data(constraints=drawn, columns=columns), gpa_decisions())
+    assert not any(told in x for x in groups.protocol.limits)
+    assert "w" in check.columns(groups.protocol)
+    assert check.plan(groups.protocol)["survey"]["weight"] == "w"
+    assert "drawn (the weight w)" in groups.protocol.estimator.interval
+    model = fill(bank_question(), bank_data(constraints=[*bank_data().constraints, *drawn],
+                 columns=[*bank_data().columns, columns[-1]]), bank_decisions())  # fmt: skip
+    assert any(told in x for x in model.protocol.limits)
+    assert "survey" not in check.plan(model.protocol)
+    assert survey.not_done(groups.protocol, "Difference of the two means or shares; interval x")
+    assert survey.not_done(groups.protocol, "Mean; each row weighted by w; interval x") is None
+
+
+def test_a_rehearsal_is_judged_with_the_uncertainty_of_its_draws():
+    assert check.too_sure({"missed": 0.10, "draws": 200})  # one of 14% to 18% by chance
+    assert not check.too_sure({"missed": 0.07, "draws": 200})
+    assert not check.too_sure({"missed": 0.10, "draws": 40})
+    assert not check.too_sure({"missed": None, "draws": 12})

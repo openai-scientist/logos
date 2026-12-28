@@ -228,11 +228,12 @@
     },
     "Contrast": {
       "additionalProperties": false,
-      "description": "What is compared: two groups, models or arms of one factor, components of a pipeline.",
+      "description": "What is compared: two groups, more against less of an amount, models or arms of one factor,\ncomponents of a pipeline.",
       "properties": {
         "kind": {
           "enum": [
             "groups",
+            "amount",
             "models",
             "arms",
             "components",
@@ -252,6 +253,18 @@
             }
           ],
           "default": null
+        },
+        "exposure": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Exposure"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "kind amount: the numeric exposure, and the step its answer is given for"
         },
         "arms": {
           "default": [],
@@ -445,6 +458,61 @@
         "nodes"
       ],
       "title": "Diagram",
+      "type": "object"
+    },
+    "Exposure": {
+      "additionalProperties": false,
+      "description": "An amount whose relation with the outcome is asked, in place of two groups: the change in\nthe outcome for ``step`` more of ``column``. With no step the plan takes the distance from the\nfirst to the third quarter of its values on the exploration rows, or 1.",
+      "properties": {
+        "column": {
+          "minLength": 1,
+          "title": "Column",
+          "type": "string"
+        },
+        "step": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How much more of it: 1",
+          "title": "Step"
+        },
+        "words": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The step in words, read after 'each extra': hour of study",
+          "title": "Words"
+        },
+        "step_from": {
+          "default": "stated",
+          "enum": [
+            "stated",
+            "quarters",
+            "one"
+          ],
+          "title": "Step From",
+          "type": "string"
+        }
+      },
+      "required": [
+        "column"
+      ],
+      "title": "Exposure",
       "type": "object"
     },
     "Groups": {
@@ -1361,19 +1429,20 @@
             ">",
             ">=",
             "in",
-            "not_in"
+            "not_in",
+            "is_missing"
           ],
           "title": "Op",
           "type": "string"
         },
         "value": {
+          "default": null,
           "title": "Value"
         }
       },
       "required": [
         "column",
-        "op",
-        "value"
+        "op"
       ],
       "title": "RowFilter",
       "type": "object"

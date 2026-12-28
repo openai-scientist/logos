@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from logos_data.cells import is_class
 from logos_dataset import mining
 from logos_dataset.eda import _edges
 
@@ -41,16 +42,6 @@ from .pairs import fisher_interval
 
 EXPLORATORY = "found by looking: a lead to test on the rows kept aside, not a result"
 INDEPENDENT = "intervals are 95% and take each row as a case of its own"
-
-
-def _same(values: pd.Series, named: str) -> pd.Series:
-    """The rows whose value is ``named``, as text or as the number it writes (``1`` is ``1.0``)."""
-    if is_number(values):
-        try:
-            return values.astype(float) == float(named)
-        except ValueError:
-            return values.astype(str) == named
-    return values.astype(str).str.strip() == str(named).strip()
 
 
 @dataclass
@@ -83,7 +74,7 @@ class Beside:
         """The class counted of two: the one named, else the rarer."""
         if self.kind != "two classes":
             return None
-        if self.positive is not None and _same(self.y, self.positive).any():
+        if self.positive is not None and is_class(self.y, self.positive).any():
             return str(self.positive)
         return str(self.y.value_counts().index[-1])
 
@@ -94,7 +85,7 @@ class Beside:
         if self.kind == "number":
             return {None: self.y.to_numpy(dtype=float)}
         if self.kind == "two classes":
-            return {self.counted: _same(self.y, str(self.counted)).to_numpy(dtype=float)}
+            return {self.counted: is_class(self.y, self.counted).astype(float)}
         order = self.y.value_counts()
         if self.kind == "ordered":
             order = order.sort_index()

@@ -17,8 +17,9 @@ def _protocol(groups: bool):
     g = N(a=[RowFilter(column="arm", op="==", value="a")],
           b=[RowFilter(column="arm", op="==", value="b")], a_label="A", b_label="B")  # fmt: skip
     return N(
-        decisions=N(outcome="y", groups=g if groups else None),
-        data=N(outcome="y", outcome_kind="binary", positive_class="yes"),
+        decisions=N(outcome="y", groups=g if groups else None, own_methods=[]),
+        data=N(outcome="y", outcome_kind="binary", positive_class="yes",
+               constrained=lambda kind: []),  # fmt: skip
         validation=N(group_by=["unit"]),
         features=["age", "town"],
         adjust_for=[],

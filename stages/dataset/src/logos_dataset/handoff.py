@@ -827,8 +827,8 @@ def timing_open(cleaning: Cleaning, *, gated: bool = False) -> list[dict[str, An
         {
             "id": f"{TIMING_OPEN}-{cleaning.head().id}",
             "kind": TIMING_OPEN,
-            "text": f"when {len(columns)} columns are measured is not settled: the design uses "
-            f"them on the assumption that they are known before the outcome: {', '.join(columns)}",
+            "text": "Nobody said for sure when this was measured; it is taken as known before "
+            f"the outcome: {', '.join(columns)}",
             "columns": columns,
         }
     ]
@@ -914,8 +914,11 @@ def unknown_codes(version: CleanVersion) -> list[dict[str, Any]]:
             "kind": CODE_MEANING_UNKNOWN,
             "text": f"why the cells holding {_emptied(entry['params'])} in "
             f"{', '.join(entry['columns'])} are missing is not known: taken out as missing, "
-            + ("with their rows counted" if entry.get("step_class") == "outcome"
-               else "with a flag beside each column"),  # fmt: skip
+            + (
+                "with their rows counted"
+                if entry.get("step_class") == "outcome"
+                else "with a flag beside each column"
+            ),  # fmt: skip
             "columns": list(entry["columns"]),
         }
         for entry in version.recipe

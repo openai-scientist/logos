@@ -27,11 +27,11 @@ from management.workspace import intake as question_intake
 from management.workspace.access import workspace_in
 from management.workspace.data import lifecycle
 from management.workspace.data.lifecycle_routes import open_version
-from management.workspace.data.routes import submit_checks
+from management.workspace.data.routes import checked, submit_checks
 from management.workspace.data.tables import ParentUnreadable, label_of, measure_line
 from management.workspace.intake import QuestionIntake
-from management.workspace.models import AgentSession, StudyRecord, Workspace
-from management.workspace.record import study_writes
+from management.workspace.models import AgentSession, Workspace
+from management.workspace.record import Actor, study_writes
 from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
 
 router = APIRouter(tags=["workspace runs"])
@@ -177,10 +177,11 @@ async def start_run(
                 work["opened"] = True
             else:
                 revision = chosen.opened
-            if not await _checked(db, workspace.id):
+            if not await checked(app_state, db, workspace.id):
                 work["checks_job_id"] = await submit_checks(
-                    app_state, db, principal, workspace, revision.opened_from_version_id
-                )
+                    app_state, db, Actor("user", principal.user.id), workspace,
+                    revision.opened_from_version_id, by_run=True,
+                )  # fmt: skip
         if body.until:
             session = await _session_for(db, app_state, workspace, principal)
             runtime = await make_runtime(app_state, workspace, session, principal.user.id)
@@ -222,7 +223,7 @@ async def preview_run(
             "opens_workspace": chosen.opened is None and chosen.primary is not None,
             "queues_checks": workspace.kind == "data"
             and (chosen.primary is not None or bool(body.until))
-            and not await _checked(db, workspace.id),
+            and not await checked(request.app.state, db, workspace.id),
             "starts_agent": bool(body.until),
         }
     )
@@ -328,17 +329,6 @@ def _primary(workspace: Workspace, body: RunStart) -> RunInput | None:
 async def _in_project(db: AsyncSession, project_id: UUID, described: dict[str, Any]) -> bool:
     dataset = await db.get(Dataset, UUID(described["dataset_id"]))
     return dataset is not None and dataset.project_id == project_id
-
-
-async def _checked(db: AsyncSession, workspace_id: UUID) -> bool:
-    """Whether the check suite was queued in the Workspace already (it reads the opened version
-    once; a later Run works on what it found)."""
-    rows = await db.scalars(
-        select(StudyRecord.payload).where(
-            StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "job.queued"
-        )
-    )
-    return any((p or {}).get("job") == "checks" for p in rows)
 
 
 async def _session_for(
@@ -471,7 +461,8 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             if replay(run):
                 return run.item()
             await runs.ensure_finishable(writes, held, run)
-            if kinds.kind_of(held.kind).review_gates_completion:
+            handed = prepared.handed is not None and await prepared.handed(writes, held, run)
+            if kinds.kind_of(held.kind).review_gates_completion and not handed:
                 await final_review.require_review(
                     writes, held, run, missing_message=prepared.review_required_message
                 )

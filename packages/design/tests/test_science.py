@@ -9,8 +9,8 @@ from typing import Any
 from fixtures import bank_data, bank_decisions, bank_question, gpa_data
 from test_inputs import gpa_input
 
+from logos_design import check, fill
 from logos_design import diagnosis as diagnose
-from logos_design import fill
 from logos_design.fill import Aggregates
 from logos_design.inputs import DesignInput, prefilled, question_of, tightened
 from logos_design.model import Decisions
@@ -40,8 +40,13 @@ def test_missing_values_are_counted_and_the_mechanism_is_asked_above_five_percen
     found = _gpa({"missing": {"gpa_cuoi_nam": 0.02, "thu_nhap_gd": 0.12, "nganh": 0.0}})
     m = found.protocol.missing
     assert m is not None and m.largest == 0.12 and m.rows[0].column == "thu_nhap_gd"
-    assert m.primary == "fill_covariates"  # what the registered method runs
+    # 88% of the rows are full at worst: every row is read, its blanks drawn many times
+    assert m.primary == "multiple_imputation" and check.blanks(found.protocol) == {"impute": 20}
     assert m.sensitivity and m.limit  # the whole rows run beside it; the limit is stated
+    few = _gpa({"missing": {"thu_nhap_gd": 0.04, "gpa_cuoi_nam": 0.0}, "complete": 0.96}).protocol
+    assert few.missing.primary == "complete_case"
+    assert "96.0% of the rows" in few.missing.primary_text
+    assert few.missing.sensitivity and check.blanks(few) == {}
     assert any(r.id == "missing_limit" for r in found.protocol.readings)
 
 

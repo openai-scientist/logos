@@ -4,12 +4,13 @@ within a design and across a family, and no dependence on the order the results 
 from __future__ import annotations
 
 import random
+from types import SimpleNamespace
 
 import pytest
 from logos_design import rules
 from logos_design.model import Rule
 
-from logos_execution.decide import Claimed, adjust, behind, decide
+from logos_execution.decide import Claimed, adjust, answer_of, behind, decide
 from logos_execution.evidence import bootstrap, corrected_t, registered, spread
 
 MARGIN = rules.comparison(sesoi=0.02, higher_is_better=True, compared="B", reference="A")
@@ -133,3 +134,23 @@ def test_the_interval_shown_is_at_the_level_the_plan_tests_at():
     assert usual.interval == pytest.approx(evidence.interval(0.95))
     assert strict.interval == pytest.approx(evidence.interval(0.99))
     assert strict.interval[0] < usual.interval[0]
+
+
+@pytest.mark.parametrize("direction", ["decrease", "no_difference"])
+def test_a_claim_beyond_the_size_on_the_worse_side_is_adjusted_like_one_on_the_better(direction):
+    """Six effects of exactly the size that matters, on the worse side: each alone crosses it by
+    chance once in 40, and the first that does is no finding of six."""
+    plan = SimpleNamespace(
+        question=SimpleNamespace(
+            hypothesis={"direction": direction}, question_type="compare_groups"
+        ),
+        analysis=SimpleNamespace(rule=MARGIN),
+    )
+    tests = _family(-0.0285, *[-0.02] * 5)
+    alone = decide(tests[:1], within={}, family="holm", level="confirmation")[0]
+    beyond = "yes" if direction == "decrease" else "no"
+    assert answer_of(alone, plan) == beyond
+    together = decide(tests, within={}, family="holm", level="confirmation")
+    assert answer_of(together[0], plan) != beyond
+    sure = decide(_family(-0.05, *[-0.02] * 5), within={}, family="holm", level="confirmation")
+    assert answer_of(sure[0], plan) == beyond

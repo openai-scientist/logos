@@ -340,12 +340,17 @@ async def test_each_difference_is_judged_by_the_replayed_evidence_of_both_sides(
         # one undid the right repair of 840 prices the newcomer had approved
         on_step = judged["The step on 999 of pdays loses it."]
         assert on_step["status"] == "open" and "rule" not in on_step
+        # and it is passed on to the person who approved the change, who decides
+        (passed,) = [r.payload for r in await records(harness, ws["id"])
+                     if r.payload.get("key", "").startswith("objection:")]  # fmt: skip
+        assert passed["evidence"][0]["says"] == on_step["text"] and "pdays" in passed["headline"]
         assert judged["The assistant missed 999 in pdays."]["status"] == "open"
         # an id that names nothing goes back to the critic with the ids there are
         assert "Something is missed in pdays." not in judged
         told = [r.payload["refusal"] for r in await records(harness, ws["id"])
                 if r.kind == "tool.finished" and r.payload["call_id"] == "no_such"]  # fmt: skip
         assert "nope" in told[0] and step["id"] in told[0]
+        assert "assistant_evidence empty" in told[0]  # a live critic gave its point up here
         # only the differences both sides reproduced are limitations; the critic is not right by
         # default and nothing it said was applied
         assert len(progress["critique_limitations"]) == 4

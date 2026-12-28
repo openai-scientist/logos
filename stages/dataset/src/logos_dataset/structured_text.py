@@ -23,6 +23,8 @@ import numpy as np
 import pandas as pd
 
 from logos_data.checks import level_text
+from logos_data.harmonise import as_pointed, decimal_marks
+from logos_data.masks import MISSING_WORDS
 from logos_data.params import Params
 from logos_data.scales import OUTSIDE, band, read_scale
 
@@ -223,6 +225,8 @@ def read(kind: str, spec: Mapping[str, Any], text: str) -> Any:
         if text in order:
             return order.index(text) + 1
         return "outside" if text in {str(x).strip() for x in spec.get("outside", [])} else None
+    if kind in ("number_with_unit", "currency", "percent"):
+        text = as_pointed(text, str(spec.get("decimal", ".")))  # "€ 1.234,56" under ","
     if kind == "number_with_unit":
         return _with_unit(text, spec)
     if kind == "currency":
@@ -452,6 +456,28 @@ def signals(levels: pd.Series, max_levels: int, min_cell: int) -> list[str]:
     return found
 
 
+def grouped(cells: pd.Series, column: str, based_on: list[str], **more: Any) -> list[Any]:
+    """The finding ``grouped_numbers`` of a text column whose cells, but the words for a missing
+    value, are all numbers with their thousands grouped (``decimal_marks``)."""
+    from logos_dataset.findings import make
+
+    texts = cells.astype("string").str.strip().replace("", pd.NA).dropna()
+    marks = decimal_marks([t for t in texts.unique() if t.lower() not in MISSING_WORDS])
+    if not marks:
+        return []
+    return [
+        make(
+            "structured_text",
+            "grouped_numbers",
+            [column],
+            counts={"n_rows": len(texts)},
+            statistics={"decimal_marks": marks},
+            based_on=based_on,
+            **more,
+        )
+    ]
+
+
 def candidates(raw: pd.DataFrame, columns: list[str], p: Params, based_on: list[str]) -> list[Any]:
     """A finding ``structured_text_candidate`` for each text column whose cells look structured
     (``signals``), with its levels as the publication rule lets them out: by name with their rows
@@ -463,6 +489,9 @@ def candidates(raw: pd.DataFrame, columns: list[str], p: Params, based_on: list[
     for column in columns:
         cells = raw[column]
         if not (pd.api.types.is_string_dtype(cells) or cells.dtype == object):
+            continue
+        if numbers := grouped(cells, column, based_on):
+            found += numbers
             continue
         levels = map_once(cells, _key).dropna().value_counts()
         if levels.empty or (len(levels) > p.max_levels and not _many_structured(levels)):

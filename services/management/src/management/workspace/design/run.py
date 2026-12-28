@@ -37,6 +37,7 @@ from management.workspace import plain
 from management.workspace.data import service as data_service
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.tables import ParentUnreadable
+from management.workspace.design import aggregates
 from management.workspace.design import facts as input_facts
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
@@ -74,7 +75,10 @@ def _twin(
     table = table[wanted].reset_index(drop=True)
     outcome = protocol.decisions.outcome or protocol.data.outcome
     seed = int(standard_of(protocol).execution["twin_seed"])
+    alike = 0.0
     if outcome:
+        if not protocol.validation.group_by:
+            alike = _neighbours(table[outcome])
         shuffled = np.random.default_rng(seed).permutation(len(table))
         table[outcome] = table[outcome].to_numpy()[shuffled]
     buffer = io.BytesIO()
@@ -89,7 +93,20 @@ def _twin(
         "outcome": outcome,
         "outcome_shuffled_with_seed": seed if outcome else None,
         "table_sha256": check.sha256(body),
+        **({"neighbours_alike": alike} if alike else {}),
     }
+
+
+def _neighbours(outcome: pd.Series) -> float:
+    """How much more alike the outcome is in rows next to each other in the file than in rows
+    twenty apart (so a file sorted by group does not count), 0 when chance explains it: rows in
+    time order, or of one unit, that nobody declared."""
+    y = outcome.dropna()
+    y = (y if pd.api.types.is_numeric_dtype(y) else pd.Series(pd.factorize(y)[0])).to_numpy(float)
+    if len(y) < 60 or not (far := float(np.mean((y[20:] - y[:-20]) ** 2))):
+        return 0.0
+    alike = 1 - float(np.mean(np.diff(y) ** 2)) / far
+    return round(alike, 3) if alike > 4.5 / len(y) ** 0.5 else 0.0
 
 
 async def _sandbox(
@@ -199,22 +216,31 @@ def _rehearsed(app_state) -> dict[str, Any]:
 
 
 def rehearsal_keys(plan: dict[str, Any], table: bytes, harness: bytes) -> dict[str, str]:
-    """The name of each way written for the study with the hash of all its rehearsal reads: its
-    code, the rest of the plan, the rows and the harness. A change of any of them is another
-    rehearsal."""
-    others = plan.get("beside") or []
-    ways = {f"own:{way['id']}": way for way in others}
+    """The name of each way, the platform's own (no code) and those written for the study, with
+    the hash of all its rehearsal reads: its code, the rest of the plan, the rows and the harness.
+    A change of any of them is another rehearsal; its place, main or beside, is not: only one with
+    draws enough is kept."""
+    ways = {"platform": None} if plan.get("groups") or plan.get("exposure") else {}
+    ways |= {f"own:{way['id']}": way for way in plan.get("beside") or []}
     if plan.get("own_estimator"):
         ways["own"] = plan["own_estimator"]
     rest = {k: v for k, v in plan.items() if k not in ("beside", "own_estimator")}
     rows = check.sha256(table) + check.sha256(harness)
     return {
         name: check.sha256(json.dumps(
-            [way, rest, rows, 0 if name == "own" else max(4, len(others))],
-            sort_keys=True, default=str,
+            [way, rest, rows], sort_keys=True, default=str
         ).encode("utf-8"))
         for name, way in ways.items()
     }  # fmt: skip
+
+
+def _out_of_memory(table: bytes, held: list[str]) -> str:
+    """What a run ended for want of memory can be mended by: a category held equal is a column
+    for each of its values."""
+    frame = pd.read_parquet(io.BytesIO(table), columns=held)
+    words = [c for c in frame if aggregates.wordy(frame[c])]
+    found = aggregates.wide({c: int(frame[c].nunique()) for c in words})
+    return " It ran out of memory: the same plan will stop again." + (f" {found}" if found else "")
 
 
 async def dry_run(
@@ -254,6 +280,8 @@ async def dry_run(
     rules = protocol.data.constraints
     ordered = any(r.kind in ("time_index", "keep_row_order") for r in rules)
     plan = {**check.plan(protocol, s), "ordered": ordered}
+    if read.get("neighbours_alike") and not ordered:
+        plan["neighbours"] = read["neighbours_alike"]
     ways = rehearsal_keys(plan, table, sent["harness.py"])
     kept = _rehearsed(app_state)
     known = {name: kept[key] for name, key in ways.items() if key in kept}
@@ -293,6 +321,8 @@ async def dry_run(
             if got == UNAVAILABLE
             else f"The dry run stopped: {got}."
         )
+        if "exit code 137" in got:
+            failure += _out_of_memory(table, plan.get("adjust_for") or [])
         return check.report(
             protocol, None, None, run_source=run_source, sent=sent, attempt=attempt, failure=failure
         )
@@ -538,7 +568,7 @@ class Blocked(Exception):
 
 async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dict[str, Any]:
     """Start the dry run of a draft the caller may change: refused while the decisions block
-    (``Blocked``), while one runs, after a pass on the same plan and past the budget of fixes.
+    (``Blocked``) and while one runs. Past the standard's tries the answer says so (``note``).
     Writes ``design.dry_run_started`` in ``writes``'s transaction."""
     from management.core.errors import APIError
     from management.workspace.design.service import run_source
@@ -568,14 +598,6 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
         )
     failed = failures(design, protocol)
     allowed = 1 + int(standard_of(protocol).budgets["dry_run_fixes"])
-    if len(failed) >= allowed:
-        raise APIError(
-            409,
-            "DRY_RUN_BUDGET",
-            f"The dry run failed {len(failed)} times on this version: it stops here. Turn the "
-            "failing configuration off, change the design, or ask the Project Manager",
-            reason="DRY_RUN_FAILED",
-        )
     job_id = design_jobs(app_state).start(
         app_state,
         workspace.id,
@@ -597,7 +619,14 @@ async def begin(app_state, writes, workspace, design, made, actor: Actor) -> dic
         object_id=design.object_id,
         object_kind="design.protocol",
     )
-    return {"job_id": job_id, "attempt": len(failed) + 1, "allowed": allowed}
+    started = {"job_id": job_id, "attempt": len(failed) + 1, "allowed": allowed}
+    if len(failed) >= allowed:
+        started["note"] = (
+            f"This plan already failed {len(failed)} times with this same code: the same again "
+            "will not tell more. Change the part that fails or take it out. Only the lock needs a "
+            "rehearsal that passed: the review, a question and the other phases do not wait for it."
+        )
+    return started
 
 
 def counted(dry: dict[str, Any]) -> bool:

@@ -47,6 +47,12 @@ class Evidence(BaseModel):
     n: int
     #: the values it was made from, for a reader: the differences by fold or origin
     values: list[float] = []
+    #: the middle of the interval where it is not the estimate (two shares: Agresti & Caffo 2000)
+    centre: float | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @property
+    def middle(self) -> float:
+        return self.estimate if self.centre is None else self.centre
 
     @property
     def tested(self) -> bool:
@@ -57,6 +63,7 @@ class Evidence(BaseModel):
         return self.model_copy(
             update={
                 "estimate": -self.estimate,
+                "centre": None if self.centre is None else -self.centre,
                 "draws": [-d for d in self.draws],
                 "values": [-v for v in self.values],
             }
@@ -72,8 +79,8 @@ class Evidence(BaseModel):
             return (below + 1) / (len(self.draws) + 1)
         assert self.se is not None
         if self.se <= 0:
-            return 0.0 if self.estimate > c else 1.0
-        t = (self.estimate - c) / self.se
+            return 0.0 if self.middle > c else 1.0
+        t = (self.middle - c) / self.se
         if self.df is not None:
             return float(stats.t.sf(t, self.df))
         return float(stats.norm.sf(t))
@@ -98,7 +105,7 @@ class Evidence(BaseModel):
             if self.df is not None
             else float(stats.norm.ppf(1 - (1 - level) / 2))
         )
-        return (self.estimate - q * self.se, self.estimate + q * self.se)
+        return (self.middle - q * self.se, self.middle + q * self.se)
 
 
 def corrected_t(differences: list[float], test_over_train: float, repeats: int = 1) -> Evidence:
@@ -127,16 +134,19 @@ def bootstrap(estimate: float, draws: list[float], n: int) -> Evidence:
 
 
 def registered(
-    estimate: float, low: float, high: float, n: int, df: float | None = None
-) -> Evidence:
-    """The evidence of a registered method's estimate and its 95% interval, over ``n``
-    independent units (or rows, when each is one)."""
+    estimate: float, low: float, high: float, n: int, df: float | None = None,
+    alpha: float = 0.05,
+) -> Evidence:  # fmt: skip
+    """The evidence of a registered method's estimate and its interval at the plan's level
+    (95% for 0.05), over ``n`` independent units (or rows, when each is one)."""
     if low > high:
         raise ValueError("the interval's low bound is above its high bound")
-    q = Z95 if df is None else float(stats.t.ppf(0.975, df))
+    q = float(stats.norm.ppf(1 - alpha / 2) if df is None else stats.t.ppf(1 - alpha / 2, df))
+    middle = (low + high) / 2
     return Evidence(
-        method="registered_interval", estimate=estimate, se=(high - low) / (2 * q), df=df, n=n
-    )
+        method="registered_interval", estimate=estimate, se=(high - low) / (2 * q), df=df, n=n,
+        centre=middle if abs(middle - estimate) > 1e-9 * (high - low) else None,
+    )  # fmt: skip
 
 
 def fewest_units(alpha: float) -> int:

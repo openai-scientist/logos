@@ -1,8 +1,10 @@
-"""A second review of a design starts where the first ended. A live design was reviewed six times,
-each time by a reader who had not seen the notes before, and came back to the plan it had."""
+"""A plan is reviewed whole once. A live design was reviewed six times, each time by a reader who
+had not seen the notes before, and came back to the plan it had."""
 
 import asyncio
 from types import SimpleNamespace as N
+
+from logos_design.critique import text_hash
 
 from management.workspace.design import critic, service
 
@@ -13,45 +15,55 @@ def _note(id: str, blocking: bool = False) -> dict:
 
 def _design(**changes) -> N:
     given = {
-        "critic": {"plan_hash": "p1", "items": [_note("a"), _note("b"), _note("c", True)]},
-        "answers": {"a": {"resolution": "limit", "reason": "no later rows"}},
+        "critic": {"items": [_note("a"), _note("b"), _note("c", True)]},
+        "answers": {},
         "verified": None,
     }
     return N(**{**given, **changes})
 
 
-def test_an_answered_limitation_goes_on_and_a_level_one_note_still_waits():
-    kept = [n["id"] for n in service.kept_notes(_design(), "p2")]
-    assert kept == ["c", "a"]  # "b" got no answer: the next review judges it again
-    assert [n["id"] for n in service.kept_notes(_design(), "p2", ["a", "c"])] == ["c"]
-    claimed = _design(answers={"c": {"resolution": "fixed", "reason": "done"}})
-    assert [n["id"] for n in service.kept_notes(claimed, "p2")] == ["c"]
+def test_a_point_the_reviewer_does_not_find_settled_is_a_limitation_unless_it_blocks():
+    said = {
+        "a": {"resolution": "fixed", "reason": "added"},
+        "b": {"resolution": "answered", "reason": "the rehearsal shows 5% errors"},
+        "c": {"resolution": "fixed", "reason": "done"},
+    }
+    alone = service.standing_answers(_design(answers=said), {})
+    assert [alone[k]["resolution"] for k in "abc"] == ["limit", "limit", "fixed"]
+    assert alone["b"]["reason"] == said["b"]["reason"]  # carried, with the answer beside it
+    items = [N(id="c", source="critic", blocking=True, resolution="fixed", ref="L2")]
+    (stop,) = service.fix_problems(N(items=items), {})
+    assert stop.blocking and stop.field == "c"  # a word alone never lifts a level one point
+    agreed = {k: {"resolved": True, "why": "it does"} for k in "abc"}
+    assert service.standing_answers(_design(answers=said), agreed) == said
+    assert service.fix_problems(N(items=items), agreed) == []
 
 
-def test_the_notes_of_every_earlier_review_are_told_with_their_answers():
-    first = service.told_before(_design())
-    assert [(n["id"], n["answer"], n["reason"]) for n in first][:2] == [
-        ("a", "limit", "no later rows"),
-        ("b", "none given", ""),
-    ]
-    later = _design(critic={"plan_hash": "p2", "items": [_note("d")], "told": first})
-    assert [n["id"] for n in service.told_before(later)] == ["a", "b", "c", "d"]
+def test_a_limitation_the_reviewer_finds_gone_is_settled_until_it_is_kept_again():
+    gone = {"a": {"resolved": True, "why": "the plan now reads later rows"}}
+    kept = {"resolution": "limit", "reason": "no later rows"}
+    read = {"answers": {"a": text_hash(service.answer_text(kept))}}
+    found = service.standing_answers(_design(answers={"a": kept}, verified=read), gone)
+    assert found["a"]["resolution"] == "fixed"
+    again = {**kept, "reason": "they are too few"}
+    found = service.standing_answers(_design(answers={"a": again}, verified=read), gone)
+    assert found["a"] == again
 
 
-def test_the_critic_reads_them_and_can_still_stop_the_plan(monkeypatch):
+def test_a_change_of_the_main_number_goes_to_the_critic_which_can_still_stop_it(monkeypatch):
     seen = {}
 
     class Runtime:
         def __init__(self, **given):
             seen["instructions"] = given["instructions"]
-            self.note, self.gone = given["tools"]
+            self.check, self.note = given["tools"]
 
         async def run(self, text, turn_id):
             seen["text"] = text
+            await self.check.fn("a", True, "It is gone.")
             await self.note.fn(
                 ref="L1", text="It leaks, by 4242.", verdict="fix", level_one="time_order"
             )
-            await self.gone.fn("a")
             return N(output="", status="completed", failure=None)
 
     async def reviewer(*_):
@@ -69,20 +81,12 @@ def test_the_critic_reads_them_and_can_still_stop_the_plan(monkeypatch):
     monkeypatch.setattr(critic, "StudyRecordPort", lambda _c: None)
     monkeypatch.setattr(critic, "budget_of", lambda _c: None)
     protocol = N(question_type="compare_groups", dry_run=None, matrix=[], analysis=None)
-    told = service.told_before(_design())
-    told[1]["text"] += " (4242)"  # an earlier review's number is still not the Protocol's
-    workspace = N(id="w", project_id="s")
-    found = asyncio.run(critic.run_critic(None, workspace, "D", protocol, None, told))
-    assert "no later rows" in seen["text"] and critic.AGAIN in seen["instructions"]
-    assert found["items"][0]["blocking"] and found["gone"] == ["a"]
+    item = {"id": "a", "text": "no later rows (4242)", "answer": "limit", "reason": "none"}
+    change = [{"part": "outcome", "before": "gpa", "now": "income"}]
+    found = asyncio.run(
+        critic.verify_fixes(None, N(id="w", project_id="s"), "D", protocol, [item], None, change)
+    )
+    assert '"now": "income"' in seen["text"] and critic.CHANGED in seen["instructions"]
+    assert found["checks"]["a"]["resolved"] and found["items"][0]["blocking"]
+    # a number of an earlier note is still not the Protocol's
     assert "not in the Protocol: 4242" in found["items"][0]["text"]
-
-
-def test_an_answer_with_evidence_stands_only_once_the_reviewer_agrees():
-    said = {"b": {"resolution": "answered", "reason": "the rehearsal shows 5% errors"}}
-    alone = service.standing_answers(_design(answers=said))
-    assert alone["b"] == {**said["b"], "resolution": "limit"}  # carried, with the answer beside it
-    refused = {"plan_hash": "p1", "checks": {"b": {"resolved": False}}}
-    assert service.standing_answers(_design(answers=said, verified=refused)) == alone
-    agreed = {"plan_hash": "p1", "checks": {"b": {"resolved": True}}}
-    assert service.standing_answers(_design(answers=said, verified=agreed)) == said

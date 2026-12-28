@@ -11,7 +11,8 @@ what changed after the lock.
   Willroth & Atherton 2024). One that changes the test after a result was seen makes the result
   an exploration; one decided before any result is reported and keeps the level.
 - The checks: a run whose code does not do what the Protocol says, or whose result an
-  independent computation does not reproduce, is not used for a claim."""
+  independent computation does not reproduce, is not used for a claim: the first is not usable,
+  the second a lead with both numbers told (``recount``)."""
 
 from __future__ import annotations
 
@@ -56,7 +57,7 @@ def label(
     *,
     deviations: list[Deviation] = (),  # type: ignore[assignment]
     code_check: str = "passed",
-    recompute: Literal["match", "mismatch", "unproven"] | None = None,
+    recompute: dict | None = None,
     seal_opened_before: bool = False,
 ) -> Label:
     reasons: list[str] = []
@@ -64,11 +65,6 @@ def label(
         return Label(
             level="not_usable",
             reasons=["The run's code did not do what the Protocol says (the code check failed)."],
-        )
-    if recompute == "mismatch":
-        return Label(
-            level="not_usable",
-            reasons=["An independent computation from the locked plan gave another result."],
         )
     level: Level = "exploration" if protocol.level == "exploration" else "confirmation"
     if level == "exploration":
@@ -109,8 +105,13 @@ def label(
         )
     elif mine:
         reasons.append(f"{len(mine)} deviation(s) decided before any result, reported.")
-    if recompute == "unproven":
-        reasons.append("The independent computation could not reproduce this kind of result.")
+    second = recompute or {}
+    if second.get("state") == "mismatch":
+        level = "exploration"
+        reasons.append(
+            "A second computation, written apart from the first, gave another answer: "
+            f"{second.get('why')}. Nothing is confirmed until the reason is found."
+        )
     return Label(
         level=level,
         reasons=reasons,

@@ -13,20 +13,20 @@ The dry run and the critique add the run function the researcher's agent wrote
 critique (``design.critique``) and the researcher's answers to the critique
 (``design.critique_answered``). The Protocol of the draft carries the dry run and the critique that
 are valid for it: a dry run is valid for one plan hash (the Protocol without the statement, and the
-run function)."""
+run function), a review for what makes the main number (``logos_design.reviewed``)."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
 
-from logos_design import Decisions, Deviation, fill
+from logos_design import Decisions, Deviation, fill, reviewed
 from logos_design import check as dry_check
 from logos_design import critique as review
-from logos_design.fill import Aggregates, Filled, diagnosis_of, readings_of
-from logos_design.model import CritiqueItem, DataFacts, DryRun, QuestionFacts
+from logos_design.fill import Aggregates, Filled, diagnosis_of, readings_of, rehearsed
+from logos_design.model import CritiqueItem, DataFacts, DryRun, Protocol, QuestionFacts
 from logos_design.problems import Problem
 from logos_design.runfn import source as platform_source
 from sqlalchemy import select
@@ -46,7 +46,10 @@ EVENTS = (
     "design.critique_answered",
 )
 DRY_RUN, CRITIQUE = "design.dry_run", "design.critique"
+SIZE_ANSWERED = "design.researcher_answered"
 DRY_RUN_STARTED = "design.dry_run_started"
+#: a rehearsal a restart of the server cut off: no try is spent (``continuity.JOBS``)
+DRY_RUN_LOST = "design.dry_run_lost"
 AGGREGATES = "design.aggregates"
 STEP_REVIEW = "design.step_review"
 DRAFTED = "design.answer_drafted"
@@ -54,7 +57,7 @@ ASSIGNED = "design.assigned"
 #: How the hypotheses of one input document are read together, as the researcher set it: an event
 #: of the family (``object_kind`` ``design.family``, ``object_id`` the family's key).
 FAMILY = "design.family"
-#: The critic's check of the items the researcher marked fixed, on one plan hash.
+#: The critic's check of the points answered, and of what changed in the main part since the review.
 VERIFIED = "design.critique_verified"
 FAMILY_KIND = "design.family"
 #: The statuses in which the draft can still be changed: a submitted version waits for the
@@ -92,6 +95,8 @@ class Design:
     dry_runs: list[dict[str, Any]] = field(default_factory=list)
     critic: dict[str, Any] | None = None
     critic_runs: int = 0
+    #: the last independent reading of the plan: the review, or its check of a later change
+    read: dict[str, Any] | None = None
     answers: dict[str, dict[str, Any]] = field(default_factory=dict)
     started: dict[str, Any] = field(default_factory=dict)
     accepted: list[str] = field(default_factory=list)
@@ -102,14 +107,33 @@ class Design:
     #: The counts and spreads the power step read, by what they were computed for
     #: (``aggregates.key_of``).
     aggregates: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The researcher gave the size of the question themselves: they answered it there, or typed
+    #: the question in (``_with_size_given``).
+    size_given: bool = False
+    #: Asked for the size here, they did not know it or left it to the assistant: whatever it
+    #: then takes is its own choice, the size of the question too.
+    size_left: bool = False
     #: The latest review of each step by its agents (``review.review_step``).
     reviews: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The assistant's latest draft answer to each critique item, by item id.
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: How the hypotheses of the design's family are read together (``FAMILY``), when set.
     family_choice: dict[str, Any] | None = None
-    #: The critic's latest check of the fixes (``VERIFIED``): the plan hash and a verdict by item.
+    #: The critic's latest check (``VERIFIED``): what it read and a verdict by item.
     verified: dict[str, Any] | None = None
+
+    @property
+    def keeps_size(self) -> bool:
+        """The plan uses the size its question set: no choice of the assistant's."""
+        told = (self.question.hypothesis or {}).get("sesoi_suggestion") or {}
+        mine = getattr(self.decisions, "sesoi", None)
+        return mine is not None and mine == told.get("value") and not self.size_left
+
+    @property
+    def unasked(self) -> list[str]:
+        """What the assistant set with nobody asked, without the size the question set."""
+        size = ("sesoi", *SESOI_WITH) if self.keeps_size else ()
+        return [f for f in self.alone if f not in size]
 
     @property
     def family_key(self) -> str | None:
@@ -248,16 +272,20 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                     "reason": body.get("reason"),
                     "text_sha256": body.get("text_sha256"),
                 }
+        elif row.kind == SIZE_ANSWERED and row.payload.get("stop") == "sesoi":
+            design.size_left = row.payload.get("reads_as") in ("unknown", "delegated")
         elif row.kind == DRY_RUN_STARTED:
             design.started[row.payload["job_id"]] = row.created_at
         elif row.kind == DRY_RUN:
             design.dry_runs.append({**row.payload["dry_run"], "seq": row.seq, "at": row.created_at})
             design.started.pop(row.payload.get("job_id"), None)
+        elif row.kind == DRY_RUN_LOST:
+            design.started.pop(row.payload["job_id"], None)
         elif row.kind == CRITIQUE:
-            if (design.critic or {}).get("plan_hash") != row.payload.get("plan_hash"):
-                design.critic_runs = 0
             design.critic = {**row.payload, "seq": row.seq}
             design.critic_runs += bool(row.payload.get("independent"))  # a review that ran
+            if row.payload.get("independent"):
+                design.read = design.critic
         elif row.kind == AGGREGATES:
             design.aggregates[row.payload["key"]] = row.payload["aggregates"]
         elif row.kind == DRAFTED:
@@ -265,9 +293,20 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                 "resolution": row.payload["resolution"],
                 "text": row.payload["text"],
                 "seq": row.seq,
+                "at": row.created_at.isoformat(),
             }
         elif row.kind == VERIFIED:
             design.verified = {**row.payload, "seq": row.seq}
+            if row.payload.get("main") and design.critic is not None:
+                # the reviewer read what changed: its new points join those of the review
+                design.critic = {
+                    **design.critic,
+                    "independent": bool(row.payload.get("independent")),
+                    "items": [*design.critic["items"], *row.payload.get("items", [])],
+                    "main_sha256": row.payload["main_sha256"],
+                }
+                if row.payload.get("independent"):
+                    design.read = design.verified
         elif row.kind == STEP_REVIEW:
             review = {k: v for k, v in row.payload.items() if k != "summary"}
             design.reviews[row.payload["step"]] = {**review, "seq": row.seq}
@@ -285,7 +324,52 @@ async def design_of(
         design.family_choice = await family_choice(db, workspace_id, design.family_key)
     if design is not None:
         await _with_asked(db, workspace_id, design)
+        await _with_size_given(db, design)
     return design
+
+
+async def _with_size_given(db: AsyncSession, design: Design) -> None:
+    """Whether the researcher gave the size of the question: a typed input is their own; one the
+    Question Workspace handed on is theirs when they answered its question on the size with that
+    number (the assistant may have set it there)."""
+    if not design.keeps_size:
+        return
+    if design.handoff is None:
+        design.size_given = True
+        return
+    pinned = await db.scalar(
+        select(StudyRecord.workspace_id)
+        .where(
+            StudyRecord.object_id == design.handoff["question"]["id"],
+            StudyRecord.version == design.handoff["question"]["version"],
+        )
+        .limit(1)
+    )
+    if pinned is None:
+        return
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.workspace_id == pinned,
+            StudyRecord.kind.in_(("approval.requested", "approval.decided")),
+            StudyRecord.payload["tool"].as_string() == "ask_researcher",
+        )
+    )
+    design.size_given = size_answered(list(rows), design.decisions.sesoi)  # type: ignore[union-attr]
+
+
+def size_answered(rows: list[StudyRecord], size: float) -> bool:
+    """Whether the researcher's answer to a question on the size names ``size``."""
+    asked = {
+        r.payload.get("call_id") for r in rows
+        if r.kind == "approval.requested"
+        and (r.payload.get("arguments") or {}).get("stop") == "sesoi"
+    }  # fmt: skip
+    return any(
+        r.kind == "approval.decided" and r.payload.get("call_id") in asked
+        and any(float(n) == size
+                for n in re.findall(r"\d+(?:\.\d+)?", str(r.payload.get("answer") or "")))
+        for r in rows
+    )  # fmt: skip
 
 
 async def _with_asked(db: AsyncSession, workspace_id: UUID, design: Design) -> None:
@@ -311,7 +395,7 @@ async def _with_asked(db: AsyncSession, workspace_id: UUID, design: Design) -> N
         if snapshot.document_sha256 != design.handoff.get("document_sha256"):
             continue
         document = read_snapshot(snapshot)
-        original = next((x for x in document.get("hypotheses", []) if x["id"] == h["id"]), None)
+        original = design_input.targets(document).get(h["id"])
         if original is not None:
             made = design_input.asked_of(document, original)
             # as a design made from the input holds it
@@ -335,7 +419,31 @@ async def designs_of(db: AsyncSession, workspace_id: UUID) -> list[Design]:
         if d.family_key is not None:
             d.family_choice = choices.get(d.family_key)
         await _with_asked(db, workspace_id, d)
+        await _with_size_given(db, d)
     return designs
+
+
+def replaced(designs: list[Design]) -> dict[str, str]:
+    """The open drafts a later package of the same question took the place of, each with the newer
+    design. Two drafts of one package stay side by side: they may be meant as alternatives."""
+    found = {}
+    for i, old in enumerate(designs):
+        if old.status not in EDITABLE or old.committed is not None or old.handoff is None:
+            continue
+        for new in reversed(designs[i + 1 :]):
+            if (
+                new.handoff is not None
+                and new.question.object_id != old.question.object_id
+                and new.question.text == old.question.text
+            ):
+                found[old.object_id] = new.object_id
+                break
+    return found
+
+
+def live(designs: list[Design]) -> list[Design]:
+    gone = replaced(designs)
+    return [d for d in designs if d.object_id not in gone]
 
 
 async def family_choice(db: AsyncSession, workspace_id: UUID, key: str) -> dict[str, Any] | None:
@@ -439,19 +547,28 @@ _PROPOSED = {
 }
 #: the same, when the assistant chose it and nobody was asked
 _ALONE = {
-    "sesoi": {"why": "Chosen by the assistant with its source; the researcher was not asked."},
+    "sesoi": {"why": "Chosen by the assistant with its source."},
     "level": {"why": "Chosen by the assistant; the researcher was not asked."},
 }
-#: the amount came with the question, where the researcher gave it
-_GIVEN = {"why": "The amount the researcher gave with the question."}
+#: the amount came with the question, where the researcher gave it or read it
+_GIVEN = {"set_by": "researcher", "why": "The amount the researcher gave with the question."}
+_READ = {
+    "set_by": "agent_accepted",
+    "why": "The size in the question the researcher handed on.",
+}
 
 
 def _alone(design: Design, field: str) -> dict[str, Any]:
-    told = (design.question.hypothesis or {}).get("sesoi_suggestion") or {}
-    mine = getattr(design.decisions, "sesoi", None)
-    if field == "sesoi" and mine is not None and mine == told.get("value"):
-        return _GIVEN
+    if field in ("sesoi", *SESOI_WITH) and design.keeps_size:
+        return _GIVEN if design.size_given else _READ
     return _ALONE.get(field, {})
+
+
+def size_from(design: Design) -> str | None:
+    """Where the size that matters came from, when it is the question's own."""
+    if not design.keeps_size:
+        return None
+    return "your own amount" if design.size_given else "from the question you handed on"
 
 
 def filled(design: Design, *, held_by: str | None = None) -> Filled | None:
@@ -512,6 +629,7 @@ def filled(design: Design, *, held_by: str | None = None) -> Filled | None:
         if mine:
             latest = {k: v for k, v in mine[-1].items() if k not in ("seq", "at")}
             protocol = protocol.model_copy(update={"dry_run": DryRun.model_validate(latest)})
+            protocol, problems = rehearsed(protocol, problems)
         dry = protocol.dry_run
         if dry is not None and (dry.twin_folds or dry.rehearsal) and protocol.diagnosis is not None:
             found = diagnosis_of(protocol, dry.twin_folds, rehearsal=dry.rehearsal)
@@ -566,68 +684,90 @@ def filled(design: Design, *, held_by: str | None = None) -> Filled | None:
                         code="DRY_RUN_FAILED", field="dry_run", message="The dry run did not pass."
                     )
                 )
-    content = dry_check.content_hash(protocol)
     critic = design.critic
     critic_items = (
         [CritiqueItem.model_validate(i) for i in critic["items"]] if critic is not None else None
     )
+    now = reviewed.reading(protocol)
+    stands = critic is not None and review_stands(design, protocol, now)
+    checks = checks_now(design, protocol, now)
     found = review.critique(
         protocol,
         plan_hash,
         critic_items=critic_items,
-        answers=standing_answers(design),
-        independent=bool(critic and critic.get("independent")),
+        answers=standing_answers(design, checks),
+        independent=bool(critic and critic.get("independent"))
+        or read_independently(design, protocol, now),
         model=None if critic is None else critic.get("model"),
         ran=critic is not None,
         plan_check=not ablation.is_off(ablation.NO_PLAN_CHECK),
     )
-    if critic is not None and critic.get("plan_hash") != content:
+    if critic is not None and not stands:
+        parts = [x["part"] for x in main_change(design, now)]
         found = found.model_copy(
-            update={"note": "The critique ran on an earlier version of the plan."}
+            update={"note": "What makes the main number changed after the review."}
         )
         problems.append(
             Problem(
                 code="REVIEW_STALE",
                 field="critique",
-                message="Run the critique again on the current design before submitting.",
+                message="What makes the main number changed after the review"
+                + (f" ({', '.join(parts)})" if parts else "")
+                + ": ask the reviewer to read the change (design_critique, or Critique on the "
+                "screen) before the lock.",
             )
         )
     problems += review.critique_problems(found, required=critic is None)
-    problems += fix_problems(design, found, content)
-    limits = list(dict.fromkeys(protocol.limits + review.accepted_limits(found)))
+    problems += fix_problems(found, checks)
+    limits = protocol.limits + review.accepted_limits(found)
+    if stands and (later := changed_after(design, now)):
+        limits.append(reviewed.told(later))
+    limits = list(dict.fromkeys(limits))
     protocol = protocol.model_copy(update={"critique": found, "limits": limits})
     return Filled(protocol=protocol, problems=problems)
 
 
-def critique_attempts(design: Design, plan_hash: str) -> int:
-    """The critique budget applies to the currently reviewed version of the plan."""
-    return design.critic_runs if (design.critic or {}).get("plan_hash") == plan_hash else 0
+def review_stands(design: Design, protocol: Protocol, now: dict[str, Any]) -> bool:
+    """Whether what makes the main number is what the review (or its check of a later change) read.
+    A review recorded before that was kept holds for the very plan it read."""
+    return _read(design.critic, protocol, now) or read_independently(design, protocol, now)
 
 
-def finding_basis(design: Design, item_id: str) -> str | None:
-    """The plan on which the critic originally raised this finding."""
-    report = design.critic or {}
-    return (report.get("carried_from") or {}).get(item_id, report.get("plan_hash"))
+def _read(report: dict[str, Any] | None, protocol: Protocol, now: dict[str, Any]) -> bool:
+    if report is None:
+        return False
+    if report.get("main_sha256") is None:
+        return report.get("plan_hash") == dry_check.content_hash(protocol)
+    return report["main_sha256"] == now["main_sha256"]
 
 
-def retained_blockers(design: Design, plan_hash: str) -> list[dict[str, Any]]:
-    """A fresh review cannot silently drop earlier Level 1 findings."""
-    previous = (design.critic or {}).get("items", [])
-    verified = design.verified or {}
-    checks = (
-        verified.get("checks", {})
-        if verified.get("independent") and verified.get("plan_hash") == plan_hash
-        else {}
-    )
-    return [
-        item
-        for item in previous
-        if item["blocking"]
-        and not (
-            design.answers.get(item["id"], {}).get("resolution") == "fixed"
-            and checks.get(item["id"], {}).get("resolved")
-        )
-    ]
+def read_independently(design: Design, protocol: Protocol, now: dict[str, Any]) -> bool:
+    """Whether an independent reviewer read what makes the main number as it is now."""
+    return _read(design.read, protocol, now)
+
+
+def main_change(design: Design, now: dict[str, Any]) -> list[dict[str, Any]]:
+    """What changed in the main part since the last independent reading, by code; empty when that
+    reading kept no copy of it."""
+    before = (design.read or {}).get("main")
+    return reviewed.difference(before, now["main"]) if before else []
+
+
+def changed_after(design: Design, now: dict[str, Any]) -> list[str]:
+    """The parts beside the main one that changed since the last independent reading."""
+    before = (design.read or {}).get("beside")
+    return reviewed.changed_after(before, now["beside"]) if before else []
+
+
+def checks_now(design: Design, protocol: Protocol, now: dict[str, Any]) -> dict[str, Any]:
+    """The reviewer's verdicts that still hold: those given on the main part as it is."""
+    checked = design.verified or {}
+    main = checked.get("main_sha256")
+    if main is None:
+        same = checked.get("plan_hash") == dry_check.content_hash(protocol)
+    else:
+        same = main == now["main_sha256"]
+    return dict(checked.get("checks", {})) if same and checked.get("independent", True) else {}
 
 
 async def refreshed(
@@ -661,81 +801,57 @@ async def refreshed(
     )
 
 
-def accepted(design: Design, item_id: str) -> bool:
-    """Whether the reviewer read an answer given with evidence and agreed that it holds."""
-    return bool((design.verified or {}).get("checks", {}).get(item_id, {}).get("resolved"))
+def answer_text(answer: dict[str, Any] | None) -> str:
+    """An answer as the reviewer reads it, to know one it read from another."""
+    given = answer or {}
+    return f"{given.get('resolution') or 'none given'}: {given.get('reason') or ''}"
 
 
-def standing_answers(design: Design) -> dict[str, dict[str, Any]]:
-    """The answers as the plan carries them: one given with evidence stands once the reviewer
-    agreed. Until then the note goes with the plan as a limit, with the answer beside it."""
-    return {
-        i: {**a, "resolution": "limit"}
-        if a["resolution"] == "answered" and not accepted(design, i)
-        else a
-        for i, a in design.answers.items()
-    }
+def standing_answers(design: Design, checks: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The answers as the plan carries them. A point the reviewer finds settled is settled. One
+    said to be fixed or answered that it did not find so goes with the plan as a limit, the answer
+    beside it; one that breaks a level 1 rule keeps its answer and holds the lock
+    (``fix_problems``)."""
+    found = dict(design.answers)
+    read = (design.verified or {}).get("answers", {})
+    for item in (design.critic or {}).get("items", []):
+        key, answer = item["id"], design.answers.get(item["id"])
+        check = checks.get(key, {})
+        # kept as a limitation after the reviewer read it: the later word holds
+        later = answer and answer["resolution"] == "limit" and (
+            read.get(key) != review.text_hash(answer_text(answer))
+        )  # fmt: skip
+        if check.get("resolved") and not later:
+            settled = answer["resolution"] if answer else "fixed"
+            found[key] = {
+                "reason": check.get("why"),
+                **(answer or {}),
+                "resolution": "answered" if settled == "answered" and not item["blocking"]
+                else "fixed",
+            }  # fmt: skip
+        elif answer and answer["resolution"] != "limit" and not item["blocking"]:
+            found[key] = {**answer, "resolution": "limit"}
+    return found
 
 
-def kept_notes(design: Design, plan_hash: str, gone: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """The earlier notes a new review goes on with: level one until its fix is checked, and each
-    note kept as a limitation or answered with evidence, so nobody is asked it again. ``gone``: the
-    limitations that review says the plan no longer has."""
-    limits = [
-        item
-        for item in (design.critic or {}).get("items", [])
-        if not item["blocking"]
-        and item["id"] not in gone
-        and design.answers.get(item["id"], {}).get("resolution") in ("limit", "answered")
-    ]
-    return [*retained_blockers(design, plan_hash), *limits]
-
-
-def told_before(design: Design) -> list[dict[str, Any]]:
-    """Every note of the reviews of this design so far with how it was answered: what the next
-    review reads, so it starts where the last one ended."""
-    report = design.critic or {}
-    told = {note["id"]: note for note in report.get("told", [])}
-    for item in report.get("items", []):
-        answer = design.answers.get(item["id"], {})
-        told[item["id"]] = {
-            "id": item["id"],
-            "ref": item["ref"],
-            "text": item["text"],
-            "answer": answer.get("resolution") or "none given",
-            "reason": answer.get("reason") or "",
-        }
-    return list(told.values())
-
-
-def fix_problems(design: Design, found, plan_hash: str) -> list[Problem]:
-    """An item of the critic marked fixed counts as fixed only once the critic, reading the plan
-    as it is now, says the plan addresses it: a reason alone is not a fix."""
-    checked = design.verified or {}
-    checks = checked.get("checks", {}) if checked.get("plan_hash") == plan_hash else {}
+def fix_problems(found, checks: dict[str, Any]) -> list[Problem]:
+    """A point that breaks a level 1 rule counts as fixed only once the reviewer, reading the plan
+    as it is now, says so: a reason alone is not a fix. Any other is a limitation."""
     out: list[Problem] = []
     for item in found.items:
-        if item.source != "critic" or item.resolution != "fixed":
+        if item.source != "critic" or not item.blocking or item.resolution != "fixed":
             continue
         verdict = checks.get(item.id)
         if verdict is None:
-            out.append(
-                Problem(
-                    code="SUBMISSION_NOT_READY",
-                    field=item.id,
-                    message=f"Ask the critic to check your fix ({item.ref}) on this version of "
-                    "the plan.",
-                )
-            )
+            message = f"Ask the reviewer to check your fix ({item.ref}) on the plan as it is."
         elif not verdict.get("resolved"):
-            out.append(
-                Problem(
-                    code="SUBMISSION_NOT_READY",
-                    field=item.id,
-                    message=f"The critic finds the plan does not yet fix it ({item.ref}): "
-                    f"{verdict.get('why', '')}",
-                )
+            message = (
+                f"The reviewer finds the plan does not yet fix it ({item.ref}): "
+                f"{verdict.get('why', '')}"
             )
+        else:
+            continue
+        out.append(Problem(code="SUBMISSION_NOT_READY", field=item.id, message=message))
     return out
 
 
@@ -743,8 +859,6 @@ async def locked_protocol(db: AsyncSession, project_id: UUID, design: Design):
     """The Protocol a committed design was locked with, word for word, while nothing of the draft
     changed after the lock: Execution runs this one, so the screens show this one. None when the
     design is not committed, or a change of plan has started since."""
-    from logos_design.model import Protocol
-
     from management.workspace import objects
 
     committed = design.committed

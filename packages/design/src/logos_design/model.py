@@ -241,16 +241,24 @@ class QuestionFacts(_Strict):
 
 class RowFilter(_Strict):
     column: str
-    op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in"]
-    value: Any
+    #: A blank cell satisfies none of them but ``is_missing``, which takes no value.
+    op: Literal["==", "!=", "<", "<=", ">", ">=", "in", "not_in", "is_missing"]
+    value: Any = None
+
+    def said(self) -> str:
+        if self.op == "is_missing":
+            return f"{self.column} is missing"
+        return f"{self.column} {self.op} {self.value}"
 
     def misfit(self) -> str | None:
         """Why the value does not fit the comparison; asked when a filter is set, not when a
         stored one is read."""
         if self.op in ("in", "not_in"):
             return None if isinstance(self.value, list) else f'"{self.op}" takes a list of values'
-        if self.op in ("==", "!="):
+        if self.op == "is_missing":
             return None
+        if self.op in ("==", "!="):
+            return None if self.value is not None else f'"{self.op}" takes a value'
         try:
             float(self.value)
         except (TypeError, ValueError):
@@ -265,6 +273,26 @@ class Groups(_Strict):
     b: list[RowFilter] = Field(min_length=1)
     a_label: str = Field(min_length=1, max_length=80)
     b_label: str = Field(min_length=1, max_length=80)
+
+
+class Exposure(_Strict):
+    """An amount whose relation with the outcome is asked, in place of two groups: the change in
+    the outcome for ``step`` more of ``column``. With no step the plan takes the distance from the
+    first to the third quarter of its values on the exploration rows, or 1."""
+
+    column: str = Field(min_length=1)
+    step: float | None = Field(default=None, gt=0, description="How much more of it: 1")
+    words: str | None = Field(
+        default=None, min_length=1, max_length=80, exclude_if=_none,
+        description="The step in words, read after 'each extra': hour of study",
+    )  # fmt: skip
+    step_from: Literal["stated", "quarters", "one"] = "stated"
+
+    def more(self) -> str:
+        """The step as a sentence says it."""
+        if self.words:
+            return f"each extra {self.words}"
+        return f"each {self.step or 1:g} more of {self.column}"
 
 
 class VariableAnswer(_Strict):
@@ -353,6 +381,8 @@ class Decisions(_Strict):
     sesoi: float | None = Field(default=None, gt=0)
     sesoi_unknown: bool = False
     groups: Groups | None = None
+    #: a relation with an amount, in place of ``groups``
+    exposure: Exposure | None = Field(default=None, exclude_if=_none)
     arms: list[str] = []
     variables: list[VariableAnswer] = []
     features: list[str] = []
@@ -388,6 +418,13 @@ class Decisions(_Strict):
 
     own_methods: list[OwnMethod] = Field(default=[], exclude_if=_empty)
     own_method_confirmations: dict[str, str] = Field(default={}, exclude_if=_empty)
+
+    @property
+    def exposed(self) -> list[str]:
+        """The columns that say who is exposed, or how much."""
+        if self.groups is not None:
+            return [f.column for f in (*self.groups.a, *self.groups.b)]
+        return [self.exposure.column] if self.exposure is not None else []
 
     @model_validator(mode="after")
     def _sesoi_or_unknown(self) -> Decisions:
@@ -775,10 +812,18 @@ class MissingPlan(_Strict):
     largest: float | None = None
     mechanism: MissingMechanism | None = None
     reason: str | None = None
-    primary: Literal["none", "complete_case", "fill_covariates", "impute_in_fold", "pending"]
+    #: ``fill_covariates`` (the median, a level for blanks): plans locked before ``complete``
+    primary: Literal[
+        "none", "complete_case", "multiple_imputation", "fill_covariates", "impute_in_fold",
+        "pending",
+    ]  # fmt: skip
     primary_text: str
     sensitivity: list[str] = []
     limit: str | None = None
+    #: The share of the rows of the two groups with every column held equal, and how many times
+    #: the blank cells are drawn when they are. Left out of plans locked before they were counted.
+    complete: float | None = Field(default=None, exclude_if=_none)
+    draws: int | None = Field(default=None, exclude_if=_none)
 
 
 class BalanceRow(_Strict):
@@ -866,6 +911,9 @@ class Estimator(_Strict):
     source: str
     #: The method Execution runs to compute it, as the plan hands it on.
     executed_as: str | None = Field(default=None, exclude_if=_none)
+    #: The rule of ``model`` for few rows is in the plan, so the platform's method follows it; a
+    #: plan locked before the rule runs as it was written.
+    few_rows: bool = Field(default=False, exclude_if=lambda v: not v)
 
 
 class TablePlan(_Strict):

@@ -19,7 +19,7 @@ import pandas as pd
 
 from logos_data.kinds import NOT_PROBLEMS, by_attention
 from logos_data.reads import current
-from logos_dataset import handoff
+from logos_dataset import handoff, told
 from logos_dataset.cleaning import Cleaning
 from logos_dataset.coverage import CATALOGUE
 from logos_dataset.decisions import class_profile, decisions, drifting, same_code, waiting
@@ -67,18 +67,29 @@ def _intake(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, A
             f"{len(drift)} columns change along the file, so its rows may follow time: read the "
             f"documents for the order, then tail_by_order or by_time; {how} only with why"
         )
+    asks = [q for q in told.questions(cleaning) if q["column"] != cleaning.outcome]
+    if asks:
+        how += (
+            f"; the dates of {', '.join(q['column'] for q in asks)} can be read day or month "
+            "first, so settle that before a seal by time: write it in the column's meaning "
+            "(data_propose_meaning, 'dd/mm/yyyy') when a document says it, else ask"
+        )
     return [
+        *(_item(told.in_words(q), "ask_researcher", columns=[q["column"]]) for q in asks),
         _item(
             f"Decide the seal before any look at the outcome: {how}; or no seal by choice when "
             "the aim is to describe (the claim then stays exploratory)",
             "data_seal",
             columns=units + times + [c for c in drift[:SHOWN] if c not in times],
-        )
+        ),
     ]
 
 
 def _understand(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    items: list[dict[str, Any]] = []
+    items = [
+        _item(told.in_words(q), "ask_researcher", columns=[q["column"]])
+        for q in told.questions(cleaning)
+    ]
     known = {m.column for m in meanings(cleaning)}
     unsourced = sorted(m.column for m in meanings(cleaning) if not m.sourced)
     columns = [str(c) for c in cleaning.frame.columns]

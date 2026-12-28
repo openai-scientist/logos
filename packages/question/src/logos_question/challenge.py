@@ -19,13 +19,14 @@ from typing import Any
 
 from logos_data.objects import Run
 from logos_data.record import StudyRecord
-from logos_question import data_view, hypothesis_candidates, independent, proposals
+from logos_question import cards, data_view, hypothesis_candidates, independent, proposals
 from logos_question.data_view import DataView
 from logos_question.objects import (
     Challenge,
     ChallengeCheck,
     ChallengePoint,
     Decision,
+    EvidenceFinding,
     Purpose,
     Question,
     Score,
@@ -116,6 +117,7 @@ def snapshot(record: StudyRecord, data: DataView | None) -> dict[str, Any]:
         for d in record.items(Decision)
         if d.stop == data_view.LEAD  # type: ignore[attr-defined]
     }
+    titles = {c.id: c.title for c in cards.current(record) if c.included}
     return {
         # what the researcher settled in their own words: a reviewer weighs it, never reopens it
         "researcher_settled": [
@@ -130,6 +132,14 @@ def snapshot(record: StudyRecord, data: DataView | None) -> dict[str, Any]:
             for k, v in data_view.leads(record).items()
         ],
         "candidates": hypothesis_candidates.view(record),
+        # without them a live challenge scored every question "no literature is recorded"
+        "literature": [
+            {"id": f.id, "study": titles.get(f.card, f.card), "claim": f.claim,
+             "direction": f.direction, "effect": f.effect, "population": f.population,
+             "read": f.evidence_depth}
+            for f in record.items(EvidenceFinding)
+            if f.card in titles
+        ],  # fmt: skip
         "hypotheses": [h.model_dump(mode="json") for h in proposals.hypotheses(record)],
         # what this study computed itself on the exploration rows, read whole by id
         "pilots": [

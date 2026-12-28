@@ -82,3 +82,39 @@ def test_the_long_lists_are_counted_and_given_whole():
     unsure = " ".join(_body(page, "unsure"))
     assert "cannot rule out: 8." in unsure and "no answer yet: 4." in unsure
     assert all(s["folded"] for s in page["sections"] if s["id"] in ("rivals", "remarks"))
+    # at most three weak points on the page, the rest folded and none lost
+    assert len(_body(page, "unsure")) == 3 and _body(page, "unsure_more")
+
+
+def test_the_size_of_the_question_is_shown_with_who_gave_it_and_is_no_choice_of_the_assistant():
+    page = brief(_protocol(), alone=["population"], size_from="your own amount")
+    shown = dict(_body(page, "does"))
+    assert "your own amount" in shown["Smallest difference that matters"]
+    assert [r[0] for r in _body(page, "chosen")] == ["Who the result speaks for"]
+    assert "1 thing without asking you" in page["sections"][3]["blocks"][0]["text"]
+
+
+def test_a_level_the_data_cannot_reach_is_shown_once_as_the_plan_holds_it():
+    """The page said "Explore" above and "Confirm" in the list of choices, of one plan."""
+    p = _protocol()
+    p = p.model_copy(update={"decisions": p.decisions.model_copy(update={"level": "confirmation"})})
+    page = brief(p, whys={"level": "asked"}, alone=["level"])
+    (row,) = [r for r in _body(page, "chosen") if r[0] == "Explore or confirm"]
+    assert row[1] == dict(_body(page, "does"))["Kind of result"] and row[3] != "asked"
+
+
+def test_a_number_not_settled_yet_is_said_with_what_it_is():
+    asked = Received(kind="size", asked="0.05", state="undecided", plan=None)
+    p = _protocol(received=[asked], question_type="compare_groups")
+    p = p.model_copy(update={"decisions": p.decisions.model_copy(update={"sesoi": None})})
+    said = _body(brief(p), "unsure")
+    assert any("smallest difference that matters" in x and "0.05" in x for x in said)
+    assert not any("No smallest difference" in x for x in said)
+
+
+def test_a_metric_left_out_is_filled_in_as_the_assistants_choice_and_stops_nothing():
+    made = fill(bank_question(), bank_data(), bank_decisions(primary_metric=None))
+    assert made.protocol.analysis.primary_metric == "average_precision"
+    assert not [x for x in made.problems if x.field == "primary_metric"]
+    (row,) = [r for r in _body(brief(made.protocol), "chosen") if r[0] == "What is measured"]
+    assert row[2] == "no" and "roc auc" in row[3]

@@ -144,6 +144,11 @@ def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
     )
 
 
+async def restarted(app_state, workspace, rows) -> None:
+    """The server stopped under the review: it starts again, unless one stands."""
+    entered(app_state, workspace.id, rows[-1].actor_user_id, REVIEW_FROM)
+
+
 async def _review(app_state, workspace_id: UUID, user_id: UUID) -> None:
     """The review, unless a current one stands, or the Run's round is spent and what is handed
     holds nothing new to it; the agent's review tools wait for it."""

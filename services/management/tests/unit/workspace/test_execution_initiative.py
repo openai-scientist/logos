@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 from logos_execution.contents import review_rounds
 
-from management.workspace.execution import service
-from management.workspace.execution.initiative import due, readable, review_due
+from management.workspace.execution import initiative, service
+from management.workspace.execution.initiative import due, readable, review_due, standing
 from management.workspace.execution.service import State
 
 
@@ -42,6 +42,24 @@ def test_each_moment_is_asked_once():
     assert due(_state(done=both, seal={}, reading=READING)).key == "read"
 
 
+def test_the_person_hears_how_little_the_final_check_can_show_before_it_is_opened(monkeypatch):
+    """The plan page said 8%; the step that opens the rows, once and for all, said nothing."""
+    monkeypatch.setattr(initiative, "_results", lambda *_: True)
+    state = _state(done={("d", "development"): FINISHED_RUN}, asked=_asked("developed"))
+    monkeypatch.setattr(initiative, "review_due", lambda _: False)
+
+    def said(adequate):
+        state.family.protocols["d"] = SimpleNamespace(
+            level="confirmation", strategy=SimpleNamespace(rows_used=120),
+            diagnosis=SimpleNamespace(adequate=adequate, power_at_sesoi=0.08),
+        )  # fmt: skip
+        return standing(state, False).what
+
+    assert "its 120 rows have a chance of about 8%" in said(False)
+    assert "would not mean there is no difference" in said(False)
+    assert "chance" not in said(True)
+
+
 def test_a_run_that_fails_again_does_not_ask_again():
     failed = {("d", "development"): {"failure": "The run stopped: timeout.", "job_id": "1"}}
     found = due(_state(done=failed))
@@ -50,6 +68,19 @@ def test_a_run_that_fails_again_does_not_ask_again():
     assert due(_state(done=again, asked=_asked("failed"))) is None
     nothing = {("d", "development"): {"failure": "No sandbox is available: start", "job_id": "3"}}
     assert due(_state(done=nothing)) is None
+
+
+def test_a_run_looked_into_once_and_still_without_a_number_does_not_keep_the_study_open():
+    stopped = {"failure": "The run stopped: timeout.", "job_id": "2"}
+    done = {("d", "development"): FINISHED_RUN, ("d", "sealed"): stopped}
+    asked = [{"moment": "failed", "on": "d on the sealed rows"}]
+    assert not readable(_state(done=done, seal={}))  # the assistant looks for the cause first
+    assert readable(_state(done=done, seal={}, asked=asked))
+    # with the sealed rows closed, the report rests on why the development run gave none
+    first = _state(done={("d", "development"): stopped})
+    assert service.standing(first)["readings"] == []
+    assert "timeout" in service.standing(first)["not_computed"][0]
+    assert service.standing(_state()) is None
 
 
 def test_the_drafts_and_the_conclusions_are_reviewed_once_each():

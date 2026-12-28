@@ -267,15 +267,17 @@ class PhasePlan:
     #: holds: nobody proposes or approves a move, and the agent has no tool for one
     by_code: bool = False
     #: the kinds of record that give the agent something new to go back for (a review, a
-    #: rehearsal, an answer); empty: its reason is enough. A person goes back as they like.
+    #: rehearsal, an answer); empty: its reason is enough. Nothing new, it goes back with a note.
     back_on: frozenset[str] = frozenset()
 
-    def _nothing_to_go_back_for(
-        self, record: Any, progress: Sequence[Mapping[str, Any]], to: str
-    ) -> str:
-        """Why the agent has nothing to go back to ``to`` for, else "": since it last went back
-        nothing new came, and the minimum of ``to`` holds."""
-        if not next(p for p in progress if p["key"] == to)["ready"]:
+    def back_note(self, record: Any, progress: Sequence[Mapping[str, Any]], to: str) -> str:
+        """What the agent is told as it goes back to ``to`` when nothing new came since it last
+        went back and the minimum of ``to`` holds; "" otherwise. It guides, the move is made."""
+        now = next(p for p in progress if p["current"])
+        target = next((p for p in progress if p["key"] == to), None)
+        if not self.back_on or target is None or not target["ready"]:
+            return ""
+        if target["phase"] >= now["phase"]:
             return ""
         new = False
         for item in record.items():
@@ -288,10 +290,10 @@ class PhasePlan:
                 new = True
         if new:
             return ""
-        now = next(p for p in progress if p["current"])
         return (
-            f"nothing new came to go back for, and {to} holds: stay in {now['name']} "
-            "and do the work here, your tools work in this phase too"
+            f"nothing new came since you last went back, and {target['name']} already holds: make "
+            f"the change you came for, then go straight back to {now['name']}. Tools that work in "
+            "every phase need no move"
         )
 
     def added(self, record: Any) -> list[str]:
@@ -355,9 +357,6 @@ class PhasePlan:
         reason = (reason or "").strip() or None
         if plan["back"] and reason is None:
             raise ValueError("going back to an earlier phase needs a reason")
-        asked = plan["back"] and self.back_on and by.startswith("agent")
-        if asked and (why := self._nothing_to_go_back_for(record, progress, to)):
-            raise ValueError(why)
         number = sum(1 for e in record.items(PhaseEntered) if e.plan == self.name) + 1
         for over in (p for p in progress if p["key"] in plan["over"]):
             # not walked again: what it leaves open is read as it is now

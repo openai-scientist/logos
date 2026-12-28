@@ -13,19 +13,22 @@ from logos_design.model import Precision
 Z95 = 1.959963984540054
 
 
-def mean_difference(sd: float, n_a: int, n_b: int, z: float = Z95) -> float:
+def mean_difference(
+    sd: float, n_a: int, n_b: int, z: float = Z95, design_effect: float = 1.0
+) -> float:
     if sd < 0 or n_a < 1 or n_b < 1:
         raise ValueError("needs a spread of at least 0 and one row in each group")
-    return z * sd * math.sqrt(1 / n_a + 1 / n_b)
+    return z * sd * math.sqrt(design_effect * (1 / n_a + 1 / n_b))
 
 
 def risk_difference(
-    n_a: int, n_b: int, p_a: float = 0.5, p_b: float = 0.5, z: float = Z95
-) -> float:
+    n_a: int, n_b: int, p_a: float = 0.5, p_b: float = 0.5, z: float = Z95,
+    design_effect: float = 1.0,
+) -> float:  # fmt: skip
     """Half-width for a difference in proportions; 0.5 when the shares are unknown is the widest."""
     if n_a < 1 or n_b < 1 or not (0 <= p_a <= 1 and 0 <= p_b <= 1):
         raise ValueError("needs one row in each group and shares between 0 and 1")
-    return z * math.sqrt(p_a * (1 - p_a) / n_a + p_b * (1 - p_b) / n_b)
+    return z * math.sqrt(design_effect * (p_a * (1 - p_a) / n_a + p_b * (1 - p_b) / n_b))
 
 
 def planning_share(p: float, rows: int, z: float = Z95) -> float:
@@ -59,6 +62,16 @@ PLANNING_FIGURE = (
     "A planning figure from the size and spread of the two groups, before anything is held equal; "
     "the interval of the result comes from the method itself."
 )
+
+
+def alike(rows: int, units: int, icc: float, design_effect: float) -> str:
+    """What rows that repeat their units cost, in plain words."""
+    return (
+        f"The {rows} rows come from {units} units, and rows of one unit are alike (intraclass "
+        f"correlation {icc:.2g}, read on the exploration rows without their groups): they tell as "
+        f"much as {rows / design_effect:.0f} independent rows, which makes the interval "
+        f"{math.sqrt(design_effect):.2g} times as wide."
+    )
 
 
 def judged(half_width: float, sesoi: float | None, justification: str) -> Precision:

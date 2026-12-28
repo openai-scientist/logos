@@ -5,7 +5,7 @@ The checklist reads the Protocol against REFORMS modules 5 to 7, the items of a 
 plan (Gamble et al. 2017) a tabular design needs, the leakage checklist read on the fitted pipeline
 in the dry run, and each deviation from the standard. Each item passes, needs a fix, or is a limit
 to accept with a reason. An item that breaks a level 1 rule blocks the submission and can only be
-fixed. The independent critic (another model, run once per version to submit) adds its own items;
+fixed. The independent critic (another model) adds its own items;
 with no independent model the design carries the limit "not reviewed independently" and may still be
 submitted."""
 
@@ -45,7 +45,9 @@ def _item(
 
 
 #: how a limit starts when its reviewer asked for a fix
-UNFIXED = "Asked to be fixed and left as it is:"
+UNFIXED = "Known weakness:"
+#: how the plan says what changed after its review without touching the main number
+CHANGED_AFTER = "Changed after the review:"
 PROMISE = "code:promise"
 #: what a confirmation too imprecise for its size must say before it is locked
 SEALED_ONCE = (
@@ -240,7 +242,10 @@ def checklist(protocol: Protocol, *, plan_check: bool = True) -> list[CritiqueIt
         _item(
             "missing",
             "SAP 28",
-            "Rows without the outcome are left out of the analysis; missing values of the "
+            "Rows without the outcome are left out of the analysis. "
+            + (p.missing.primary_text if p.missing is not None else "")
+            if p.question_type == "compare_groups"
+            else "Rows without the outcome are left out of the analysis; missing values of the "
             "variables are imputed inside the folds; other ways run as sensitivity analyses.",
             "pass",
         )
@@ -378,12 +383,14 @@ def critique_problems(critique: Critique | None, *, required: bool) -> list[Prob
 
 def accepted_limits(critique: Critique | None) -> list[str]:
     """What the plan carries as a limit. A note the reviewer asked to fix and nobody fixed says
-    so: a reader must not take a known flaw for a limit of the data."""
+    so: a reader must not take a known flaw for a limit of the data. A note of the reviewer nobody
+    answered goes with the plan too: it holds nothing back and is not lost."""
     if critique is None:
         return []
     return [
         (f"{UNFIXED} " if item.verdict == "fix" else "")
         + (f"{item.text} ({item.reason})" if item.reason else item.text)
         for item in critique.items
-        if item.resolution == "limit" and item.id != "code:independent"
+        if (item.resolution == "limit" and item.id != "code:independent")
+        or (item.source == "critic" and item.resolution is None and not item.blocking)
     ] + ([NOT_INDEPENDENT] if any(i.id == "code:independent" for i in critique.items) else [])

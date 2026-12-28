@@ -47,10 +47,17 @@ def interrupt(note: str) -> Result:
     return Result({"done": {"n": 1}})
 
 
+@tool(reads_outcome=False, changes_data=Change.VALUE, decision=True, words=["changed"],
+      title="Drop {column}")  # fmt: skip
+def drop(column: str) -> Result:
+    """Drop a column (the researcher approves)."""
+    return Result({"changed": {"n": 1}})
+
+
 def make(model, record, **kw) -> Runtime:
     rt = Runtime(
         model=model,
-        tools=[count_rows, retype, interrupt],
+        tools=[count_rows, retype, interrupt, drop],
         instructions="You are a research assistant.",
         record=record,
         disclosure=CellDisclosure(),
@@ -125,6 +132,54 @@ async def test_a_message_sent_during_the_turn_reaches_the_next_model_call():
     assert delivered["text"] == "Also check column income please"
     kinds = [e["type"] for e in record.entries]
     assert kinds.index("tool.finished") < kinds.index("user.message.delivered")
+
+
+async def test_a_message_is_kept_in_the_turn_across_an_approval_and_in_the_next_one():
+    """It was in one model call only: the next call, the resumed turn and the next turn forgot."""
+    words = "Also check column income please"
+    session = SQLiteSession("conversation-2")
+    model = ScriptedModel(
+        [
+            [_call("interrupt", {"note": "m"}, "i"), _call("count_rows", {"group": "a"}, "c")],
+            [_call("drop", {"column": "x"}, "r")],
+            [_call("count_rows", {"group": "b"}, "c2")],
+            [assistant_message("done")],
+            [assistant_message("next")],
+        ]
+    )
+    first = await make(model, MemoryRecord(), session=session).run("go")
+    assert first.status == "waiting_approval"
+    saved = json.loads(json.dumps(first.state))  # another process takes it up
+    rt = make(model, MemoryRecord(), session=session)
+    assert (await rt.resume(saved, approve=["r"])).status == "done"
+    await make(model, MemoryRecord(), session=session).run("and now?")
+    assert [_texts(c.input).count(words) for c in model.calls] == [0, 1, 1, 1, 1]
+    for call in model.calls:
+        open_calls = set()
+        for item in call.input:
+            if item.get("type") == "function_call":
+                open_calls.add(item["call_id"])
+            elif item.get("type") == "function_call_output":
+                open_calls.remove(item["call_id"])
+            elif item.get("role") == "user":
+                assert not open_calls  # never between a call and its result
+
+
+async def test_a_message_sent_while_the_last_answer_is_written_is_answered():
+    class Late(ScriptedModel):
+        async def stream_response(self, *args, **kwargs):
+            if len(self.calls) == 0:
+                assert holder[0].send("one more thing")
+            async for event in super().stream_response(*args, **kwargs):
+                yield event
+
+    model = Late([[assistant_message("done")], [assistant_message("that too")]])
+    record = MemoryRecord()
+    rt = make(model, record, session=SQLiteSession("conversation-3"))
+    outcome = await rt.run("go")
+    assert outcome.status == "done" and _texts(model.last_call.input).count("one more thing") == 1
+    assert len(record.of_type("user.message.delivered")) == 1
+    assert rt.send("too late") is False  # the caller starts a new turn with it
 
 
 class DownModel(ScriptedModel):

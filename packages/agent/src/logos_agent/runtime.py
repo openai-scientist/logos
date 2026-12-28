@@ -515,6 +515,13 @@ TRIM_ABOVE = 600
 #: Older results are shortened ``TRIM_STEP`` at a time, not one more at each call: what the model
 #: was sent stays the same for that many calls, so the provider's cache of it is used again.
 TRIM_STEP = 8
+#: How many characters of input one model call takes at most, near 200 thousand tokens; the largest
+#: call of eight whole studies had 560 thousand. Past it the oldest long results are cut first,
+#: ``INPUT_STEP`` more than needed, so the input stays the same for some calls (the cache).
+INPUT_MAX = 700_000
+INPUT_STEP = 100_000
+#: how much of a result cut to fit is still sent
+CUT_TO = 2_000
 #: The results never shortened: what the researcher answered, and a move between phases.
 NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
 
@@ -526,26 +533,77 @@ PHASE_LEFT = (
 )
 
 
+def _sections(arguments: Any, output: Any) -> list[tuple[int, str, Any, str]]:
+    """What is left of a ``run_together`` output, by call: its number, tool, arguments and text."""
+    calls = (_parsed(arguments) or {}).get("calls") if isinstance(arguments, str) else None
+    if not isinstance(calls, list) or not isinstance(output, str):
+        return []
+    text, at, found = f"\n\n{output}", 0, []
+    for n, call in enumerate(calls, start=1):
+        call = call if isinstance(call, Mapping) else {}
+        head = f"\n\n### {n}. {call.get('tool')}\n"
+        if (start := text.find(head, at)) >= 0:
+            at = start + len(head)
+            found.append((n, str(call.get("tool")), call.get("arguments"), start, at))
+    ends = [start for *_, start, _ in found[1:]] + [len(text)]
+    return [
+        (n, name, given, text[at:end])
+        for (n, name, given, _, at), end in zip(found, ends, strict=False)
+    ]
+
+
+def _together(sections: Iterable[tuple[int, str, Any, str]]) -> str:
+    return "\n\n".join(f"### {n}. {name}\n{text}" for n, name, _, text in sections)
+
+
+def _moved(name: Any, text: Any) -> bool:
+    """Whether ``text``, what the tool ``name`` gave, says the phase changed."""
+    return name == PHASE_MOVE and str(text).startswith('{"phase"')
+
+
 def folded(items: list[Any]) -> list[Any]:
     """``items`` without the work of the phases left: before the last phase move that happened,
     only messages, the researcher's answers and the moves (each with its summary) go again. The
     calls of a phase, with the long texts they recorded, were most of what every later call sent.
+    A move made in ``run_together`` counts too: the calls made with it before the move go, those
+    after it are the first of the new phase and stay whole.
     The input changes once per phase, so the provider's cache holds within one."""
 
     def of(item: Any, kind: str) -> bool:
         return isinstance(item, Mapping) and item.get("type") == kind
 
-    names = {i.get("call_id"): i.get("name") for i in items if of(i, "function_call")}
+    calls = {i.get("call_id"): i for i in items if of(i, "function_call")}
+    names = {c: i.get("name") for c, i in calls.items()}
+    parts = {
+        n: _sections(calls[i["call_id"]].get("arguments"), i.get("output"))
+        for n, i in enumerate(items)
+        if of(i, "function_call_output") and names.get(i.get("call_id")) == TOGETHER
+    }
     moves = [
         n for n, i in enumerate(items)
-        if of(i, "function_call_output") and names.get(i.get("call_id")) == PHASE_MOVE
-        and str(i.get("output")).startswith('{"phase"')
+        if of(i, "function_call_output") and (
+            _moved(names.get(i.get("call_id")), i.get("output"))
+            or any(_moved(name, text) for _, name, _, text in parts.get(n, ()))
+        )
     ]  # fmt: skip
     if not moves:
         return items
     moved = {items[n].get("call_id") for n in moves}
     kept = moved | {c for c, name in names.items() if name in NEVER_TRIMMED - {PHASE_MOVE}}
     last = moves[-1]
+    for n in moves[:-1]:
+        if n in parts:
+            items = [*items]
+            items[n] = {**items[n], "output": _together(
+                s for s in parts[n] if s[1] == PHASE_MOVE)}  # fmt: skip
+    if last in parts:
+        at = max(n for n, name, _, text in parts[last] if _moved(name, text))
+        left = _together(
+            (n, name, given, f"{text}{PHASE_LEFT}" if n == at else text)
+            for n, name, given, text in parts[last] if n >= at or name == PHASE_MOVE
+        )  # fmt: skip
+    else:
+        left = f"{items[last]['output']}{PHASE_LEFT}"
     out = [
         i for i in items[:last]
         if not (of(i, "reasoning")
@@ -560,7 +618,14 @@ def folded(items: list[Any]) -> list[Any]:
         or any(of(c, "function_call") and c.get("call_id") == i.get("call_id")
                for c in items[last + 1 :])
     ]  # fmt: skip
-    return [*out, {**items[last], "output": f"{items[last]['output']}{PHASE_LEFT}"}, *after]
+    return [*out, {**items[last], "output": left}, *after]
+
+
+def _shortened(name: Any, arguments: Any, output: str) -> str:
+    return (
+        f"[an earlier result of {name}({arguments or ''}), {len(output)} "
+        "characters, not repeated here: call the tool again if you need it]"
+    )
 
 
 def trimmed(items: list[Any]) -> list[Any]:
@@ -589,21 +654,93 @@ def trimmed(items: list[Any]) -> list[Any]:
             and len(output) > TRIM_ABOVE
             and name not in NEVER_TRIMMED
         ):
-            item = {
-                **item,
-                "output": f"[an earlier result of {name}({arguments or ''}), {len(output)} "
-                "characters, not repeated here: call the tool again if you need it]",
-            }
+            parts = _sections(arguments, output) if name == TOGETHER else []
+            if any(_moved(p, text) for _, p, _, text in parts):  # the move itself stays
+                short = _together(
+                    (n, p, given, text if p in NEVER_TRIMMED or len(text) <= TRIM_ABOVE
+                     else _shortened(p, given, text))
+                    for n, p, given, text in parts
+                )  # fmt: skip
+            else:
+                short = _shortened(name, arguments, output)
+            item = {**item, "output": short}
         out.append(item)
     return out
 
 
+def fitted(items: list[Any]) -> list[Any]:
+    """``items`` within ``INPUT_MAX``: a conversation that outgrew the model failed at every later
+    turn. The oldest long results are cut first. The words of a person are never cut, nor the
+    newest result while nothing came after it: the model has not read it yet."""
+    sizes = [len(json.dumps(i, ensure_ascii=False, default=str)) for i in items]
+    over = sum(sizes) - INPUT_MAX
+    if over <= 0:
+        return items
+    over = (over + INPUT_STEP - 1) // INPUT_STEP * INPUT_STEP
+    out = list(items)
+    for n, item in enumerate(items[:-1]):
+        if not isinstance(item, Mapping) or item.get("type") != "function_call_output":
+            continue
+        text = item.get("output")
+        if not isinstance(text, str) or len(text) <= 2 * CUT_TO:
+            continue
+        out[n] = {
+            **item,
+            "output": f"{text[:CUT_TO]}\n[cut here: {len(text)} characters in all, too long to "
+            "send again. Call the tool again, for a part of it if you can]",
+        }
+        over -= sizes[n] - len(json.dumps(out[n], ensure_ascii=False, default=str))
+        if over <= 0:
+            break
+    return out
+
+
+def placed(items: list[Any], told: Iterable[Mapping[str, Any]]) -> list[Any]:
+    """``items`` with each message of the researcher where it reached the model (``told``: its
+    ``text``, the call whose result it came ``after``, None at the start of a run, and ``at``, its
+    place then), never between a call and its result."""
+    out = list(items)
+
+    def result(n: int) -> bool:
+        return isinstance(out[n], Mapping) and out[n].get("type") == "function_call_output"
+
+    for message in reversed(list(told)):
+        at = message["at"]
+        if message["after"] is not None:
+            at = next(
+                (n + 1 for n in reversed(range(len(out)))
+                 if result(n) and out[n].get("call_id") == message["after"]),
+                len(out),
+            )  # fmt: skip
+        while at < len(out) and result(at):
+            at += 1
+        out.insert(at, {"role": "user", "content": message["text"]})
+    return out
+
+
+def _limit_wait(error: openai.RateLimitError) -> float | None:
+    """The seconds until the provider's usage limit is lifted, as it says itself; None when it
+    does not."""
+    body = error.body if isinstance(error.body, Mapping) else {}
+    if isinstance(body.get("error"), Mapping):
+        body = body["error"]
+    for said, now in (
+        (error.response.headers.get("retry-after"), 0.0),
+        (body.get("resets_in_seconds"), 0.0),
+        (body.get("resets_at"), time.time()),
+    ):
+        with contextlib.suppress(TypeError, ValueError):
+            if 0 < (wait := float(said) - now) < float("inf"):
+                return wait
+    return None
+
+
 def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, Any] | None:
     """What a turn says when the model's provider did not answer after the client's own retries
-    (an HTTP error of 500 or above, no connection, or a stream it broke off with an error): the
-    HTTP code, the attempts and the time; None for any other error."""
+    (an HTTP error of 500 or above, a usage limit, no connection, or a stream it broke off with an
+    error): the HTTP code, the attempts and the time; None for any other error."""
     if isinstance(exc, openai.APIStatusError):
-        if exc.status_code < 500:
+        if exc.status_code < 500 and not isinstance(exc, openai.RateLimitError):
             return None
         code: int | None = exc.status_code
     elif type(exc) in (openai.APIError, openai.APIConnectionError, openai.APITimeoutError):
@@ -618,6 +755,7 @@ def _provider_down(exc: BaseException, model: Any, began: float) -> dict[str, An
         "attempts": None if not isinstance(retries, int) else retries + 1,
         "elapsed_ms": round((time.monotonic() - began) * 1000),
         "error": type(exc).__name__,
+        **({"wait_s": _limit_wait(exc)} if isinstance(exc, openai.RateLimitError) else {}),
     }
 
 
@@ -821,6 +959,9 @@ class _Turn:
     # how often each tool was refused for the same reason in the turn
     refusals: dict[tuple[str, str], int] = field(default_factory=dict)
     titles: list[str] = field(default_factory=list)
+    # the researcher's messages this run of the SDK was given (``placed``): its own input, which
+    # every call starts from, does not hold them
+    told: list[dict[str, Any]] = field(default_factory=list)
     ended_by: str | None = None  # the tool whose call that ran ends the turn (``ends_turn``)
     thoughts: list[Any] = field(default_factory=list)  # reasoning items of the call under way
     # the input of the model call under way (``_input``), and the hashes of the last one's items
@@ -1081,8 +1222,12 @@ class Runtime:
         phase: Callable[[], Any] | None = None,
         sandboxes: LiveSandboxes | None = None,
         plain: Callable[[Any], Any] | None = None,
+        goes_on: Callable[[float | None], Any] | None = None,
     ) -> None:
         self.record = record
+        # when a turn a usage limit stopped goes on by itself, given the seconds the provider
+        # asks to wait (an ISO time, or awaitable of one, or None: it waits for the researcher)
+        self.goes_on = goes_on
         # what a person is about to read, with the codes left in its sentences said in words (a
         # value, or awaitable of one): every card and message passes it
         self.plain = plain or (lambda shown: shown)
@@ -1105,6 +1250,7 @@ class Runtime:
         self.session = session
         # the plan the agent showed (``set_plan``): each step with its state
         self.plan: list[dict[str, Any]] = [dict(step) for step in plan or []]
+        self._closed = False  # its turn is over: no message reaches a model call any more
         self._inbox: list[str] = []  # the researcher's messages sent while the turn runs
         # why a tool may not run now (a question it depends on was left for later), or None
         self.blocked = blocked
@@ -1250,6 +1396,8 @@ class Runtime:
         turn.nudged = int(saved.get("nudged") or 0)
         turn.worked = float(saved.get("worked") or 0.0)
         turn.answers = answers
+        turn.told = list(saved.get("told") or [])
+        self._inbox[:0] = saved.get("inbox") or []
         now = self.clock()
 
         async def opening() -> None:
@@ -1297,10 +1445,29 @@ class Runtime:
         assert self.outcome is not None
         return self.outcome
 
-    def send(self, text: str) -> None:
+    def send(self, text: str) -> bool:
         """A message of the researcher while the turn runs: it reaches the model right before its
-        next call (``call_model_input_filter``), with a ``user.message.delivered`` event."""
+        next call (``call_model_input_filter``), with a ``user.message.delivered`` event; one that
+        comes while the last answer is written makes the turn go on. False: the turn is over."""
+        if self._closed:
+            return False
         self._inbox.append(text)
+        return True
+
+    async def _taken(self, turn: _Turn) -> list[str]:
+        """The researcher's waiting messages, each with its ``user.message.delivered`` event."""
+        waiting = list(self._inbox)
+        self._inbox.clear()
+        for text in waiting:
+            turn.shown |= _numbers(text)
+            await turn.channel.emit(
+                {
+                    **self._base(turn, ev.USER_MESSAGE_DELIVERED),
+                    "summary": ev.DELIVERED_TEXT,
+                    "text": text,
+                }
+            )
+        return waiting
 
     async def cancel(self) -> None:
         """Cancel the running turn: a tool already running finishes and its result is dropped,
@@ -1323,6 +1490,7 @@ class Runtime:
         if self._turn is not None:
             raise RuntimeError("a turn is already running on this runtime")
         self.outcome = None
+        self._closed = False
         self._ran.clear()  # the researcher may have changed the study between two turns
         turn = _Turn(id=turn_id, channel=None)  # type: ignore[arg-type]
         turn.channel = _Channel(self.record, self.delta_window, lambda t: self._base(turn, t))
@@ -1417,22 +1585,26 @@ class Runtime:
                 )
                 first = True
                 while turn.error is None:
-                    if not first:
+                    if not first and self._inbox and self._answered(turn):
+                        # it came while the last answer was written
+                        start = "\n\n".join(await self._taken(turn))
+                        turn.ended_by = None
+                        self._goes_again(turn)
+                    elif not first:
                         # the answer left a decision without its request, or stopped before the
                         # handoff: the model is told so, in this turn and with what
                         # it already knows, at most ``SETTLE_NUDGES`` times in the whole turn
-                        if turn.nudged >= SETTLE_NUDGES:
-                            break
                         nudge = None
-                        if self._answered(turn):
+                        if turn.nudged < SETTLE_NUDGES and self._answered(turn):
                             nudge = self._unsaid(turn)
                             if nudge is None and self.settle is not None:
                                 nudge = await _settled(self.settle())
                         if not nudge:
+                            if self._inbox and self._answered(turn):
+                                continue
                             break
                         turn.nudged += 1
-                        turn.carried = turn.carried or Usage()
-                        turn.carried.add(turn.result.context_wrapper.usage)
+                        self._goes_again(turn)
                         start = nudge
                     first = False
                     turn.result = Runner.run_streamed(
@@ -1465,6 +1637,7 @@ class Runtime:
         except Exception as exc:  # the record itself failed: nothing more can be written
             turn.error = turn.error or exc
         finally:
+            self._closed = True
             if keep_sandbox:
                 self.sandboxes.wait(turn.id)
             else:
@@ -1477,30 +1650,38 @@ class Runtime:
     async def _deliver(self, data: CallModelData[Any]) -> ModelInputData:
         """Before each model call: the researcher's messages sent while the turn ran join the
         input, each with its ``user.message.delivered`` event; tool results older than the last
-        ``KEPT_RESULTS`` are sent as a line that says how to read them again (``trimmed``), and
-        the work of the phases left is not sent again (``folded``)."""
-        turn, waiting = self._turn, list(self._inbox)
-        if not waiting or turn is None:
-            model = data.model_data
+        ``KEPT_RESULTS`` are sent as a line that says how to read them again (``trimmed``), the
+        work of the phases left is not sent again (``folded``), and the whole stays within what
+        a model takes (``fitted``)."""
+        turn, model = self._turn, data.model_data
+        if turn is None:
             return ModelInputData(
                 input=trimmed(folded(model.input)), instructions=model.instructions
             )
-        self._inbox.clear()
-        added: list[Any] = []
-        for text in waiting:
-            turn.shown |= _numbers(text)
-            added.append({"role": "user", "content": text})
-            await turn.channel.emit(
-                {
-                    **self._base(turn, ev.USER_MESSAGE_DELIVERED),
-                    "summary": ev.DELIVERED_TEXT,
-                    "text": text,
-                }
-            )
-        model = data.model_data
+        if self._inbox:
+            last = model.input[-1] if model.input else None
+            # every call made so far has its result here: the model is called after them all
+            after = last.get("call_id") if isinstance(last, Mapping) else None
+            place = {"after": after, "at": len(model.input)}
+            texts = await self._taken(turn)
+            turn.told += [{**place, "text": text} for text in texts]
+            await self._remember(texts)
+        items = placed(model.input, turn.told)
         return ModelInputData(
-            input=trimmed(folded([*model.input, *added])), instructions=model.instructions
+            input=fitted(trimmed(folded(items))), instructions=model.instructions
         )
+
+    async def _remember(self, texts: Sequence[str]) -> None:
+        """The researcher's messages into the conversation the next turns read."""
+        if self.session is not None and texts:
+            await self.session.add_items([{"role": "user", "content": t} for t in texts])
+
+    @staticmethod
+    def _goes_again(turn: _Turn) -> None:
+        """The turn goes on in another run of the SDK, which reads the conversation anew."""
+        turn.carried = turn.carried or Usage()
+        turn.carried.add(turn.result.context_wrapper.usage)
+        turn.told = []
 
     async def _progress(self, turn: _Turn, name: str) -> None:
         """A tool ran: the first step of the plan still to do that names it is done."""
@@ -1763,6 +1944,10 @@ class Runtime:
             )
             for item in interruptions
         ]
+        if not pending:  # nothing calls the model again: what still waits is for the next turn
+            self._closed = True
+            await self._remember(self._inbox)
+            self._inbox.clear()
         await self._think(turn, None)  # a call that never ended: its tokens are unknown
         for p in pending:
             turn.saw()
@@ -1789,11 +1974,14 @@ class Runtime:
             finished["error"] = type(turn.error).__name__
         if status == "interrupted":
             finished["reason"] = PROVIDER_UNAVAILABLE
+            if "wait_s" in turn.provider and self.goes_on is not None:
+                turn.provider["resume_at"] = await _settled(self.goes_on(turn.provider["wait_s"]))
             finished["provider"] = turn.provider
             finished["summary"] = ev.provider_text(turn.provider or {})
         await turn.channel.emit(finished)
         state = None
         if pending:
+            self._closed = True  # a message that came by now is in the saved state
             state = json.dumps(
                 {
                     "sdk": result.to_state().to_string(),
@@ -1803,6 +1991,8 @@ class Runtime:
                     # the runs a nudge started before this one: the SDK's state holds only its own
                     "carried": _counted(turn.carried),
                     "nudged": turn.nudged,
+                    "told": turn.told,
+                    "inbox": self._inbox,
                     "worked": turn.worked + time.monotonic() - turn.began,
                 }
             )
@@ -1901,6 +2091,11 @@ class Runtime:
             return event
         if spec is not None and spec.preview is not None:
             event["preview"] = await self._said(await self._preview(spec, pending.arguments))
+            # a preview may say in its own words what this one call asks (``card.title``)
+            card = event["preview"].get("card") if isinstance(event["preview"], dict) else None
+            if isinstance(card, dict) and card.get("title"):
+                event["title"] = title = str(card["title"])
+                event["summary"] = f"Needs your approval: {title}."
         event["terms"] = terms_in(title, pending.why, pending.arguments, event.get("preview"))
         return event
 

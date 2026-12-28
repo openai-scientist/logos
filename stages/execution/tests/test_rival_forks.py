@@ -87,3 +87,17 @@ def test_fewer_rows_that_settle_nothing_are_no_word_against_the_result(monkeypat
     assert read(-1, 4, only) == (None, TOO_FEW)
     assert read(-3, 1, only) == (False, None)
     assert read(-1, 4, {"adjust_for": "income"}) == (False, None)
+
+
+def test_a_limit_and_the_unclear_columns_are_run_by_code_in_a_comparison():
+    known = N(column="age", before="yes", changed_by_exposure="no", changed_by_outcome="no")
+    unknown = N(column="dose", before="unknown", changed_by_exposure="no", changed_by_outcome="no")
+    p = _protocol(**{"limit:one": None, "limit:all": None, "with_unclear_variables": None})
+    p.adjust_for = ["age", "site"]
+    p.data.limitations = [N(id="one", columns=["site"]), N(id="all", columns=["age", "site"])]
+    p.decisions = N(variables=[known, unknown])
+    one, every, unclear = variants(p)
+    plan = {"adjust_for": ["age", "site"], "features": []}
+    assert one.kind == "run" and plan_of(p, one, plan)["adjust_for"] == ["age"]
+    assert every.kind == "same"  # with nothing left to hold equal it is the comparison before it
+    assert plan_of(p, unclear, plan)["adjust_for"] == ["age", "site", "dose"]

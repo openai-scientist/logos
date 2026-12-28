@@ -74,7 +74,7 @@ _ROLE_GROUND = {
 
 
 def _filters(groups_side: list) -> str:
-    return " and ".join(f"{f.column} {f.op} {f.value}" for f in groups_side)
+    return " and ".join(f.said() for f in groups_side)
 
 
 def estimand(
@@ -122,6 +122,24 @@ def estimand(
                 f"{', '.join(adjust_for)} (as if both groups had the population's distribution of "
                 "them), with its 95% interval"
             )
+    elif qtype == "compare_groups" and d.exposure is not None:
+        what = (
+            f"the share of rows where {outcome} is {data.positive_class}"
+            if metric == "risk_difference"
+            else f"the mean of {outcome}"
+        )
+        exposure = f"The amount of {d.exposure.column}"
+        contrast = f"The change in {outcome} with {d.exposure.more()}"
+        summary = f"The change in {what} with {d.exposure.more()}" + (
+            " (the distance from the first to the third quarter of its values)"
+            if d.exposure.step_from == "quarters" else ""
+        ) + (f", {', '.join(adjust_for)} held equal" if adjust_for else "") + (
+            ", with its 95% interval"
+        )  # fmt: skip
+    elif qtype == "compare_groups" and (written := own.estimator(d)) is not None:
+        exposure = f"The amount of {', '.join(written.columns) or 'the exposure'}"
+        contrast = f"How {outcome} changes with it"
+        summary = f"{written.label}, with its 95% interval"
     elif d.feature_sets and any(c.columns for c in matrix):
         model = next(c.model for c in matrix if c.columns)
         shown: list[str] = []
@@ -163,7 +181,7 @@ def estimand(
         exposure = "None"
         contrast = "None"
         summary = "No population-level number: a pattern to test later"
-    population = d.population or _population(data, d)
+    population = d.population or _population(data, d, level)
     found = group_exposure(d.groups) if d.population and d.groups is not None else None
     gap = found is not None and (
         bool(found.get("population"))
@@ -215,8 +233,21 @@ def _folds_summary(metric: str | None, v: Validation) -> str:
     )
 
 
-def _population(data: DataFacts, d: Decisions) -> str:
+def _read(data: DataFacts, level: str) -> int:
+    """How many rows the answer is read on: the sealed ones to confirm, the others to explore."""
+    if data.sealed is None or not data.sealed.rows:
+        return data.rows
+    left = data.sealed.exploration_rows
+    explored = data.rows - data.sealed.rows if left is None else left
+    return data.sealed.rows if level == "confirmation" else explored
+
+
+def _population(data: DataFacts, d: Decisions, level: str) -> str:
+    read = _read(data, level)
     text = f"Every row of the clean data version ({data.rows} rows)"
+    if read != data.rows:
+        kind = "kept sealed" if level == "confirmation" else "open to explore"
+        text = f"The {read} rows {kind} of the clean data version ({data.rows} rows)"
     if d.groups is not None:
         text += f" that belongs to {d.groups.a_label} or {d.groups.b_label}"
     return text + "."
@@ -232,7 +263,7 @@ def variables(
     validation: Validation,
 ) -> list[VariableRow]:
     outcome = d.outcome or data.outcome
-    group_columns = {f.column for f in d.groups.a + d.groups.b} if d.groups is not None else set()
+    group_columns = set(d.exposed)
     answered = {a.column: a for a in d.variables}
     keys = set(validation.group_by) | set(validation.time_by)
     rows: list[VariableRow] = []
@@ -349,7 +380,7 @@ def strategy(
         part = "exploration_rows"
     else:
         part = "all_rows"
-    rows_used = data.sealed.rows if part == "sealed_part" and data.sealed else None
+    rows_used = _read(data, level) if part in ("sealed_part", "exploration_rows") else None
     looks = [
         f"The outcome was looked at with {', '.join(x.columns) or 'the whole table'} on "
         f"{'the sealed rows' if x.part == 'sealed' else 'the exploration rows' if x.part == 'exploration' else 'all rows'}."  # noqa: E501
@@ -403,7 +434,8 @@ def split_text(v: Validation) -> str:
 
 
 def if_then(
-    question: QuestionFacts, data: DataFacts, s: Standard, own_estimator: bool = False
+    question: QuestionFacts, data: DataFacts, s: Standard, own_estimator: bool = False,
+    amount: bool = False,
 ) -> list[IfThen]:
     qtype = question.question_type
     kind = "predictive" if qtype in PREDICTIVE else qtype
@@ -412,8 +444,10 @@ def if_then(
         keys.remove("one_class")
     # they say on which interval of the platform's own method the conclusion is read: an estimator
     # written for the study brings its own, and one plan holds one rule
-    if data.outcome_kind == "binary" or own_estimator:
+    if data.outcome_kind == "binary" or own_estimator or amount:
         keys = [k for k in keys if k not in ("skewed_outcome", "unequal_spread")]
+    if amount:
+        keys = [k for k in keys if k != "group_empty"]
     table = s.data.get("if_then", {})
     return [
         IfThen(id=k, signal=table[k]["signal"], action=table[k]["action"])
@@ -424,6 +458,8 @@ def if_then(
 
 #: the comparison with nothing held equal, shown beside an adjusted one
 UNADJUSTED = "unadjusted"
+#: whether a relation with an amount is one straight line, read from the main run
+STRAIGHT = "straight_line"
 #: the platform's own method, run beside an estimator written for the study
 PLATFORM_METHOD = "platform_method"
 #: the analyses the standard runs beside the main one, by the short title a person reads
@@ -454,7 +490,7 @@ def forks(
     beside: Sequence[OwnMethod] = (),
 ) -> list[Fork]:
     off = {f.id: f.reason for f in d.forks_off}
-    sides = {f.column for f in [*d.groups.a, *d.groups.b]} if d.groups is not None else set()
+    sides = set(d.exposed)
     found: list[Fork] = []
     if own_estimator:
         found.append(
@@ -464,6 +500,18 @@ def forks(
                 change="The same comparison computed by the platform's own method.",
                 why="The main number comes from an estimator written for this study: whether the "
                 "conclusion rests on that choice is shown beside it.",
+                source="standard",
+            )
+        )
+    if d.exposure is not None and d.groups is None:
+        found.append(
+            Fork(
+                id=STRAIGHT,
+                name="Is it a straight line?",
+                change=f"The change with {d.exposure.more()} read apart below and above the middle "
+                f"of {d.exposure.column}.",
+                why="One number for every step is fair only where the relation is a straight line: "
+                "where it clearly bends, the answer gives both parts.",
                 source="standard",
             )
         )
@@ -805,9 +853,9 @@ def dag_check(
     """The adjustment set against the hypothesis's diagram, for a comparison of groups."""
     h = question.hypothesis or {}
     diagram = h.get("diagram")
-    if not diagram or question.question_type != "compare_groups" or d.groups is None or not outcome:
+    if not diagram or question.question_type != "compare_groups" or not d.exposed or not outcome:
         return None
-    exposure = d.groups.a[0].column
+    exposure = d.exposed[0]
     measured = {c.name for c in data.columns}
     named = [c["name"] for c in h.get("confounders") or []]
     unmeasured = [c["name"] for c in h.get("confounders") or [] if not c.get("measured")]

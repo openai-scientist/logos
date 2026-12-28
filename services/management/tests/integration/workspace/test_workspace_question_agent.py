@@ -235,21 +235,19 @@ async def test_a_question_of_the_agent_is_offered_with_why_not_the_others(
         harness.app.state.workspace_toolkits = None
         why = {"question_id": other, "why_not": "Price is one barrier among several."}
         s.model.extend([
-            [call("question_request_choose", "stale", question_id=stale, reason="Broadest")],
             [call("question_request_choose", "unknown", question_id=chosen, reason="Broadest",
                   weighed=[why, {**why, "question_id": "nothing-real"}])],
-            [call("question_request_choose", "weighed", question_id=chosen, reason="Broadest",
+            [call("question_request_choose", "weighed", question_id=stale, reason="Broadest",
                   weighed=[why])],
             [assistant_message("Offered with the other direction.")],
         ])  # fmt: skip
         session = await agent_session(client, s, ws["id"])
         await turn(harness, client, s, ws["id"], session["id"], "Select the main question.")
-        # an earlier version is refused naming the latest, and shows no empty card
-        assert f"latest version of this question is {chosen}" in sent(s.model, "stale")
         assert "are not other open questions" in sent(s.model, "unknown")
         (card,) = [r.payload for r in await records(harness, ws["id"])
                    if r.kind == "approval.requested"]  # fmt: skip
-        assert card["call_id"] == "weighed"
+        # an id held from before a change that kept the meaning offers the question as it is now
+        assert card["call_id"] == "weighed" and card["preview"]["proposed"]["id"] == chosen
         (alternative,) = card["preview"]["alternatives"]
         assert alternative["id"] == other and alternative["why_not"] == why["why_not"]
 

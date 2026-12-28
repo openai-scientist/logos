@@ -108,7 +108,7 @@ async def gathered(
     views = []
     unread: list[dict[str, Any]] = []  # told in the results, never only in the log
     async with study_reads(app_state, workspace.id) as db:
-        for design in await service.designs_of(db, workspace.id):
+        for design in service.live(await service.designs_of(db, workspace.id)):
             try:
                 views.append(await _view(db, workspace, design, actor.user_id))
             except APIError as error:

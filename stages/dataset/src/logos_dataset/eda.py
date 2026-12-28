@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from logos_data import leads
+from logos_data.masks import dates_of
 from logos_data.objects import (
     Finding,
     Lineup,
@@ -48,6 +49,7 @@ from logos_dataset import charts, explain
 from logos_dataset.explain import Explanation, count, names, p_text, share
 from logos_dataset.profile import Profile, View
 from logos_dataset.seal import UNSEALED, NotSealed, SealGate, group_codes
+from logos_dataset.steps import cell_key
 from logos_dataset.suite import _outcome_values
 
 LAYERS = (
@@ -521,11 +523,7 @@ def _quality(view: View, findings: list[Finding]) -> Item:
     for f in _hits(findings):
         if f.kind in ("end_code", "zero_at_end"):
             codes[f.columns[0]] += int(f.counts.get("n_rows") or 0)
-    far = {
-        f.columns[0]: _far_count(f)
-        for f in _hits(findings)
-        if f.kind == "extreme_values"
-    }
+    far = {f.columns[0]: _far_count(f) for f in _hits(findings) if f.kind == "extreme_values"}
     rows: list[tuple[str, str, int]] = []
     for column in view.features:
         empty = int(view.typed[column].isna().sum())
@@ -928,7 +926,7 @@ def _multivariate(view: View, findings: list[Finding], p: Params | None = None) 
 def _order(view: View) -> tuple[np.ndarray, str]:
     dates = view.of("datetime")
     if dates:
-        times = pd.to_datetime(view.typed[dates[0]], errors="coerce", format="mixed")
+        times = dates_of(view.typed[dates[0]], view.day_first.get(dates[0]))
         if times.notna().all():
             return np.argsort(times.to_numpy(), kind="stable"), f"ordered by {dates[0]}"
     return np.arange(len(view.raw)), "in file order"
@@ -1479,7 +1477,7 @@ def lineup(
     if numeric:
         values, what, fmt = y.to_numpy(float), f"mean of {view.outcome}", None
     else:
-        text = y.astype(str)
+        text = y.map(cell_key)
         level = positive if positive is not None else text.value_counts().index[-1]
         values = (text == level).to_numpy(float)
         what, fmt = f"share of {view.outcome} = {level}", ".0%"

@@ -1,6 +1,7 @@
 """The work goes on when no person says so: a turn cut off, a server started again, a request
 between Workspaces, and a question chosen or handed on too early."""
 
+import asyncio
 from types import SimpleNamespace as N
 from uuid import UUID
 
@@ -12,10 +13,12 @@ from logos_agent import Refused
 from logos_agent.runtime import SETTLE_NUDGES
 from logos_question.objects import Critique, Question, Resolution
 
-from management.workspace import continuity, objects, settled
+from management.workspace import continuity, final_review, objects, runs, settled
+from management.workspace.data.jobs import jobs_of
 from management.workspace.design import researcher
 from management.workspace.design.researcher import pending_requests
 from management.workspace.models import AgentSession, Workspace
+from management.workspace.question import phase_hooks
 from management.workspace.record import append_record, study_reads, study_writes
 from tests.integration.workspace.helpers import (
     agent_session,
@@ -33,16 +36,22 @@ def _no_wait(monkeypatch):
 
 
 class DownFor(ScriptedModel):
-    """A provider that answers 503 to the first ``times`` calls."""
+    """A provider that answers 503 to the first ``times`` calls, or 429 with a time to wait."""
 
-    def __init__(self, times, steps):
+    def __init__(self, times, steps, limit=None):
         super().__init__(steps)
-        self.times, self.asked = times, 0
+        self.times, self.asked, self.limit = times, 0, limit
 
     async def stream_response(self, *args, **kwargs):
         self.asked += 1
         if self.asked <= self.times:
             request = httpx.Request("POST", "http://router.test/v1/responses")
+            if self.limit is not None:
+                headers = {"retry-after": str(self.limit)}
+                raise openai.RateLimitError(
+                    "limit", response=httpx.Response(429, request=request, headers=headers),
+                    body=None,
+                )  # fmt: skip
             raise openai.InternalServerError(
                 "down", response=httpx.Response(503, request=request), body=None
             )
@@ -77,6 +86,52 @@ async def test_a_turn_the_provider_cut_off_goes_on_by_itself_a_few_times(harness
         assert await _status(harness, session) == "idle"
 
 
+async def test_a_usage_limit_is_waited_for_and_a_restart_does_not_lose_the_wait(
+    harness, monkeypatch
+):
+    """A limit over an hour ended the turn as failed, and nothing went on after it."""
+    waits: list[float] = []
+    lifted = asyncio.Event()
+    sleep = asyncio.sleep
+
+    async def wait(seconds):
+        if seconds < 60:
+            return await sleep(seconds)
+        waits.append(seconds)
+        await lifted.wait()
+
+    monkeypatch.setattr(continuity, "asyncio", N(sleep=wait, create_task=asyncio.create_task))
+    async with harness.client() as client:
+        s = await study(harness, client)
+        model = DownFor(1, [[assistant_message("back")]] * (1 + SETTLE_NUDGES), limit=5400)
+        harness.app.state.workspace_models = lambda role: model
+        ws = await workspace(client, s)
+        session = await agent_session(client, s, ws["id"])
+        url = f"{s.base}/{ws['id']}/sessions/{session['id']}/turns"
+        assert (await client.post(url, json={"text": "go"}, headers=s.headers)).status_code == 202
+        while not waits:
+            await sleep(0.01)
+        (end,) = [r for r in await records(harness, ws["id"]) if r.kind == "turn.finished"]
+        assert (end.payload["status"], end.payload["reason"]) == (
+            "interrupted", "provider_unavailable",
+        )  # fmt: skip
+        on = end.payload["provider"]["resume_at"]
+        assert on[11:16] in end.payload["summary"] and 5300 < waits[0] <= 5400
+        assert await _status(harness, session) == "idle"  # the researcher may write meanwhile
+
+        for task in list(continuity._tasks):  # the server stops, and starts again
+            task.cancel()
+        await sleep(0)
+        waits.clear()
+        assert await continuity.recover(harness.app.state) == 0
+        while not waits:
+            await sleep(0.01)
+        assert 5300 < waits[0] <= 5400
+        lifted.set()
+        await settle(harness)
+        assert await _statuses(harness, ws) == ["interrupted", "done"]
+
+
 async def test_a_turn_lost_with_the_server_is_ended_and_taken_up(harness):
     async with harness.client() as client:
         s = await study(harness, client, steps=[[assistant_message("ok")]] * 20)  # fmt: skip
@@ -90,12 +145,102 @@ async def test_a_turn_lost_with_the_server_is_ended_and_taken_up(harness):
                 db, row.workspace_id, kind="turn.started", actor_kind="agent", actor_user_id=None,
                 payload={"turn_id": "lost-turn", "role": "assistant", "text": "go"},
             )  # fmt: skip
+            await append_record(
+                db, row.workspace_id, kind="user.message.queued", actor_kind="user",
+                actor_user_id=None, payload={"turn_id": "lost-turn", "text": "mind the units"},
+            )  # fmt: skip
         assert await continuity.recover(harness.app.state) == 1
         await settle(harness)
         assert await _status(harness, session) == "idle"
         assert await _statuses(harness, ws) == ["done", "interrupted", "done"]
         assert "ended interrupted" in str(s.model.last_call.input)
+        assert str(s.model.last_call.input).count("mind the units") == 1  # never read before
         assert await continuity.recover(harness.app.state) == 0
+
+
+@pytest.mark.parametrize("ended", ["provider", "restart"])
+async def test_a_restart_while_a_cut_turn_waits_to_go_on_does_not_lose_the_try(harness, ended):
+    """The line said "I try again by myself" and nothing did."""
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("ok")]] * 9)
+        ws = await workspace(client, s)
+        session = await agent_session(client, s, ws["id"])
+        await turn(harness, client, s, ws["id"], session["id"])
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            await append_record(
+                db, UUID(ws["id"]), kind="turn.finished", actor_kind="agent",
+                actor_user_id=UUID(s.session["user"]["id"]),
+                payload={"turn_id": "cut", "session_id": session["id"], "role": "assistant",
+                         "status": "interrupted",
+                         "reason": continuity.RESTARTED if ended == "restart" else None},
+            )  # fmt: skip
+        assert await continuity.recover(harness.app.state) == 0
+        assert UUID(ws["id"]) in continuity.going_on  # what the line reads
+        await settle(harness)
+        assert await _statuses(harness, ws) == ["done", "interrupted", "done"]
+        assert UUID(ws["id"]) not in continuity.going_on
+
+
+async def test_every_job_a_restart_cut_off_is_ended_on_the_record(harness):
+    """A run read as running for four hours, a rehearsal for 42 minutes, a review for 16 and the
+    checks for ever, while no process ran them."""
+    async with harness.client() as client:
+        s = await study(harness, client)
+        ws = UUID((await workspace(client, s))["id"])
+        start = {job.started: ({} if job.names == "attempt_id" else {"job_id": job.started})
+                 for job in continuity.JOBS}  # fmt: skip
+        async with study_writes(harness.app.state, ws) as db:
+            for kind, payload in {**start, "job.queued": {"job_id": "held"}}.items():
+                await append_record(
+                    db, ws, kind=kind, actor_kind="user", actor_user_id=None, payload=payload
+                )
+            for kind in ("job.queued", "job.finished"):
+                await append_record(
+                    db, ws, kind=kind, actor_kind="user", actor_user_id=None,
+                    payload={"job_id": "over"},
+                )  # fmt: skip
+        jobs = jobs_of(harness.app.state).tasks
+        jobs["held"] = None  # this process runs it
+        ended = await continuity.end_lost_jobs(harness.app.state)
+        assert {r.kind for r in ended} == set(start) - {"job.queued"}
+        del jobs["held"]
+        (last,) = await continuity.end_lost_jobs(harness.app.state)
+        assert last.payload["job_id"] == "held"
+        assert await continuity.end_lost_jobs(harness.app.state) == []
+        said = [r for r in await records(harness, str(ws))
+                if r.payload.get("reason") == continuity.RESTARTED]  # fmt: skip
+        assert sorted(r.kind for r in said) == sorted(j.lost for j in continuity.JOBS)
+        assert all("server restarted" in r.payload["summary"] for r in said)
+
+
+async def test_a_review_a_restart_cut_off_starts_again_and_spends_no_round(harness, monkeypatch):
+    began: list[UUID] = []
+
+    async def review(_app, workspace_id, _user):
+        began.append(workspace_id)
+
+    monkeypatch.setattr(phase_hooks, "_review", review)
+    async with harness.client() as client:
+        s, ws, _, _ = await _question(harness, client)
+        here = UUID(ws["id"])
+        opened = await client.post(
+            f"{s.base}/{ws['id']}/runs", json={"title": "R"}, headers=s.headers
+        )
+        assert opened.status_code == 201, opened.text
+        async with study_writes(harness.app.state, here) as db:
+            run = await runs.open_run(db, here)
+            await append_record(
+                db, here, kind=final_review.STARTED, actor_kind="user",
+                actor_user_id=UUID(s.session["user"]["id"]), payload={"run_id": run.id},
+            )  # fmt: skip
+        async with study_reads(harness.app.state) as db:
+            assert not await final_review.rounds_available(harness.app.state, db, here)
+        await continuity.recover(harness.app.state)
+        await final_review.background_of(harness.app.state).settle()
+        async with study_reads(harness.app.state) as db:
+            assert await final_review.rounds_available(harness.app.state, db, here)
+            events = await final_review._events(db, here, run)
+    assert began == [here] and final_review._rounds_used(events) == 0
 
 
 async def _asked(harness, s, source, target):
@@ -269,8 +414,8 @@ async def test_the_question_assistant_is_told_to_go_on_before_the_handoff(harnes
     async with harness.client() as client:
         s, ws, session, _ = await _question(harness, client)
         await turn(harness, client, s, ws["id"], session["id"])
-    assert len(s.model.calls) == 1 + SETTLE_NUDGES
-    assert "the study is in context" in str(s.model.last_call.input)
+    assert len(s.model.calls) == 2  # told once in the phase: said again, it answers the same
+    assert "The study is in context" in str(s.model.last_call.input)
 
 
 async def test_a_question_chosen_on_the_screen_sends_the_assistant_on_once(harness):

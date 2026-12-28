@@ -65,7 +65,7 @@ OPENML_SETS = {
     "fps_benchmark": 44992,
 }
 #: columns taken out of an OpenML table beside the ones OpenML marks ``ignore_attribute``
-#: (plans/benchmark/input-audit.md, section 2, finding 5)
+#: (plans/benchmark/history/input-audit.md, section 2, finding 5)
 OPENML_DROP = {
     # tip_amount is part of total_amount: OpenML's description says to leave it out
     "nyc_taxi_green_dec_2016": ["total_amount"],
@@ -170,8 +170,8 @@ UCI_COLUMNS: dict[str, list[str]] = {
               "Length-displacement ratio", "Beam-draught ratio", "Length-beam ratio",
               "Froude number", "Residuary resistance per unit weight of displacement"],
 }  # fmt: skip
-#: the tables put in after the input audit (plans/benchmark/input-audit.md, section 7). A table
-#: comes from the zip of its UCI page, or from the page's ``data.csv`` when UCI ships no zip.
+#: the tables put in after the input audit (plans/benchmark/history/input-audit.md, section 7). A
+#: table comes from the zip of its UCI page, or from the page's ``data.csv`` when UCI ships no zip.
 #: archive: the zip's name on UCI; file: the table in it (a pattern for several, joined in name
 #: order); inner: a zip inside the zip; drop: columns that are no data (a written-out row index)
 UCI_NEW: dict[str, dict[str, Any]] = {

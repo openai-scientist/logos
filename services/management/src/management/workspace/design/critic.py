@@ -1,7 +1,9 @@
 """The independent critic of a design: one run of the SDK on the critic's own model.
 
-The critic reads the Protocol, and from the second review on the notes of the earlier ones with
-their answers: not the assistant's reasoning, not the researcher's conversation. It checks the
+The critic reads the Protocol: not the assistant's reasoning, not the researcher's conversation. A
+plan is reviewed whole once. After that the critic reads the plan again only when what makes the
+main number changed (``logos_design.reviewed``), with the difference made by code and the points
+still open (``verify_fixes``). It checks the
 design against REFORMS modules 5 to 7, the items of a statistical analysis plan, the leakage
 checklist L1 to L3 and each deviation from the standard, and notes each problem with
 ``design_critique_note``. It changes nothing: each note waits for the researcher, who fixes it at
@@ -20,9 +22,10 @@ from __future__ import annotations
 import hashlib
 import json
 from typing import Annotated, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from logos_agent import CellDisclosure, Refused, Result, Role, Runtime, tool
+from logos_design import own
 from logos_design.model import Protocol
 from pydantic import Field
 
@@ -80,6 +83,14 @@ def code_saw(protocol: Protocol, rule: str) -> str:
     return "; ".join(said)
 
 
+#: 45 of the 82 notes of a live design were on wording no tool of the study can edit
+BY_THE_PLATFORM = (
+    "The researcher and the assistant write only `decisions`, `statement`, the reasons in "
+    "`deviations` and the `why` of a choice they set. Every other text, name and table is written "
+    "by the platform from those: nobody here can reword it. So note no wording; when what the "
+    "plan would do is wrong, note that and name the decision that mends it. "
+)
+
 INSTRUCTIONS = (
     "You are the independent critic of an experiment design for quantitative research on "
     "tabular data, on another model than the assistant who helped design it. You read only the "
@@ -102,27 +113,25 @@ INSTRUCTIONS = (
     "bends it only if the choice had already moved it. So for doubt about its hour ask for the "
     "limitation and the comparison without it beside, never for its removal; what is known to "
     "come later, or from the choice itself, does go. "
-    "Write no number the Protocol does not hold. Do not restate what passes. When you have "
+    + BY_THE_PLATFORM
+    + "Write no number the Protocol does not hold. Do not restate what passes. When you have "
     "noted every problem, answer with one short sentence."
-)
-
-
-#: Said to a review that is not the first of its design. A live design was reviewed six times,
-#: each time by a reader who had not seen the notes before, and came back to the plan it had.
-AGAIN = (
-    " This design was reviewed before: the text ends with the notes of those reviews and how each "
-    "was answered. Judge the Protocol as it is now. A note answered with a reason that holds, or "
-    "kept as a limitation, is settled: do not say it again in other words. Raise an old note only "
-    "when the Protocol shows its answer does not hold, and say what shows it. Otherwise note what "
-    "the changes since brought in, and anything that breaks a level one rule, whether or not it "
-    "was seen before. When the plan has since fixed what a note kept as a limitation says, call "
-    "design_note_gone for it. Finding nothing new is a full review: then say so in one sentence."
 )
 
 
 def protocol_text(protocol: Protocol) -> str:
     """What the critic reads: the Protocol, without any earlier critique."""
     body = protocol.model_dump(mode="json", exclude={"critique"})
+    if (written := own.estimator(protocol.decisions)) and body.get("execution"):
+        # a live review asked three times which of the two gives the main number
+        body["execution"]["run_returns"] = (
+            f"the number of the estimator written for this study ({written.id}), which the "
+            "platform runs as the main analysis, with its own method beside it"
+        )
+    outcome = protocol.decisions.outcome or protocol.data.outcome
+    for column in body["data"]["columns"]:
+        if column["name"] == outcome:  # said once, as the analysis reads it (`outcome_kind`)
+            column.pop("kind", None)
     return "Protocol:\n" + json.dumps(body, ensure_ascii=False, indent=1)
 
 
@@ -145,47 +154,8 @@ def _finished(outcome) -> None:
         )
 
 
-async def run_critic(
-    app_state,
-    workspace: Workspace,
-    design_id: str,
-    protocol: Protocol,
-    user_id: UUID,
-    told: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Run the critic on the Protocol; returns the items, whether it was independent and the
-    critic's model. ``told``: the notes of the reviews before this one, with their answers."""
-    reviewer = await _critic(app_state, workspace.id)
-    critic, name, reason = reviewer.model, reviewer.name, reviewer.why
-    text = protocol_text(protocol)
-    known = numbers(text)
-    if told:
-        text += "\n\nNotes of the reviews before this one, with their answers:\n" + json.dumps(
-            told, ensure_ascii=False, indent=1
-        )
-    read = {
-        "what": "the Protocol, and the notes of earlier reviews with their answers: not the "
-        "conversation"
-        if told
-        else "the Protocol alone: not the assistant's reasoning, not the conversation",
-        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        "characters": len(text),
-    }
-    if reason is not None:
-        return {"items": [], "independent": False, "model": name, "reason": reason, "read": read}
-
-    notes: list[dict[str, Any]] = []
-    gone: list[str] = []
-    limits = {note["id"] for note in told or [] if note["answer"] == "limit"}
-
-    @tool(reads_outcome=False, changes_data=False, decision=False, words=["gone"],
-          title="Drop a limitation that was repaired")  # fmt: skip
-    async def design_note_gone(note_id: str) -> Result:
-        """Say that the Protocol no longer has the limitation an earlier note named."""
-        if note_id not in limits:
-            raise Refused("name one of: " + (", ".join(sorted(limits)) or "none is kept"))
-        gone.append(note_id)
-        return Result({"gone": note_id})
+def _note_tool(protocol: Protocol, known: set[str], notes: list[dict[str, Any]], prefix: str):
+    """``design_critique_note``: what the critic notes goes to ``notes``, ids from ``prefix``."""
 
     @tool(
         reads_outcome=False,
@@ -213,7 +183,7 @@ async def run_critic(
         saw = code_saw(protocol, level_one) if level_one and holds(protocol, level_one) else ""
         notes.append(
             {
-                "id": f"critic:{len(notes) + 1}",
+                "id": f"{prefix}{len(notes) + 1}",
                 "source": "critic",
                 "ref": ref.strip()[:80] or "Critic",
                 "text": text.strip()[:1200]
@@ -225,6 +195,26 @@ async def run_critic(
         )
         return Result({"noted": {"n": len(notes)}})
 
+    return design_critique_note
+
+
+async def run_critic(
+    app_state, workspace: Workspace, design_id: str, protocol: Protocol, user_id: UUID
+) -> dict[str, Any]:
+    """Run the critic on the Protocol; returns the items, whether it was independent and the
+    critic's model."""
+    reviewer = await _critic(app_state, workspace.id)
+    critic, name, reason = reviewer.model, reviewer.name, reviewer.why
+    text = protocol_text(protocol)
+    read = {
+        "what": "the Protocol alone: not the assistant's reasoning, not the conversation",
+        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "characters": len(text),
+    }
+    if reason is not None:
+        return {"items": [], "independent": False, "model": name, "reason": reason, "read": read}
+
+    notes: list[dict[str, Any]] = []
     context = WorkspaceContext(
         app_state=app_state,
         workspace_id=workspace.id,
@@ -235,12 +225,10 @@ async def run_critic(
         model=name or "none",
         design_id=design_id,
     )
-    reviewed = await guidance.for_review(
-        context, workspace, "critic", INSTRUCTIONS + (AGAIN if told else "")
-    )
+    reviewed = await guidance.for_review(context, workspace, "critic", INSTRUCTIONS)
     runtime = Runtime(
         model=critic,
-        tools=[design_critique_note, *([design_note_gone] if limits else [])],
+        tools=[_note_tool(protocol, numbers(text), notes, "critic:")],
         instructions=reviewed.instructions,
         record=StudyRecordPort(context),
         budget=budget_of(context),
@@ -255,7 +243,6 @@ async def run_critic(
     _finished(out)
     return {
         "items": notes,
-        "gone": gone,
         "independent": True,
         "model": name,
         "text": (out.output or "")[:2000] if out is not None else "",
@@ -274,10 +261,26 @@ FIX_INSTRUCTIONS = (
     "addresses the problem (a reason alone is not a fix), or, for one `answered`, only when "
     "what the Protocol and its rehearsal hold bears the evidence out: an earlier review may have "
     "been wrong. Say because of what, in one sentence "
-    "that points at the part of the Protocol. Raise no new item. An item may carry the earlier "
+    "that points at the part of the Protocol. An item may carry the earlier "
     "check that found it resolved: keep that verdict unless the part of the Protocol it pointed "
     "at changed or now says otherwise, and when you overturn it, say what changed. Do not hold "
-    "a fix to a standard the item did not raise."
+    "a fix to a standard the item did not raise. "
+)
+NOTHING_NEW = "Raise no new item."
+#: Said when what makes the main number changed after the review: this check takes the place of a
+#: second one. A live design was reviewed nine times, each time whole, often for a change beside it.
+CHANGED = (
+    "What makes the main number changed since the plan was reviewed. The difference, made by code, "
+    "stands before the Protocol: each part as it was and as it is. Read it against the whole "
+    "Protocol: does the change let a column leak, answer another question, or bend the main "
+    "number? Call design_critique_note once for each problem the change brought in, and for "
+    "anything that breaks one of these rules, whether or not it changed (level_one): "
+    + "; ".join(f"{k}: {v}" for k, v in LEVEL_ONE.items())
+    + ". Raise nothing else. verdict is 'fix' when leaving it could change the answer, else "
+    "'limit'. An item with the answer `limit` was kept as a limitation, one with `none given` has "
+    "no answer yet: resolved when the Protocol no longer has the problem. "
+    + BY_THE_PLATFORM
+    + "Finding nothing new is a full check."
 )
 
 
@@ -288,9 +291,11 @@ async def verify_fixes(
     protocol: Protocol,
     items: list[dict[str, Any]],
     user_id: UUID,
+    change: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Ask the critic whether each item the researcher marked fixed is fixed in the Protocol now.
-    Returns ``checks`` by item id, whether it was independent, and the model."""
+    """Ask the critic whether each item is settled in the Protocol now and, with ``change`` (each
+    part of the main number as it was and as it is), what that change brought in. Returns
+    ``checks`` by item id, the new ``items``, whether it was independent, and the model."""
     reviewer = await _critic(app_state, workspace.id)
     critic, name, reason = reviewer.model, reviewer.name, reviewer.why
     if reason is not None:
@@ -324,10 +329,23 @@ async def verify_fixes(
         model=name or "none",
         design_id=design_id,
     )
-    reviewed = await guidance.for_review(context, workspace, "critic", FIX_INSTRUCTIONS)
+    body = protocol_text(protocol)
+    notes: list[dict[str, Any]] = []
+    tools = [design_fix_check]
+    if change is not None:
+        differs = "The difference in the main part:\n" + (
+            json.dumps(change, ensure_ascii=False, indent=1) if change
+            else "The earlier review kept no copy of the plan it read: read the main part whole."
+        )  # fmt: skip
+        body = f"{differs}\n\n{body}"
+        tools.append(_note_tool(protocol, numbers(body), notes, f"critic:{uuid4().hex[:12]}:"))
+    reviewed = await guidance.for_review(
+        context, workspace, "critic",
+        FIX_INSTRUCTIONS + (NOTHING_NEW if change is None else CHANGED),
+    )  # fmt: skip
     runtime = Runtime(
         model=critic,
-        tools=[design_fix_check],
+        tools=tools,
         instructions=reviewed.instructions,
         record=StudyRecordPort(context),
         budget=budget_of(context),
@@ -353,12 +371,13 @@ async def verify_fixes(
     )
     _finished(
         await runtime.run(
-            f"[design {design_id}]\nFixes to check:\n{listed}\n\n" + protocol_text(protocol),
+            f"[design {design_id}]\nPoints to check:\n{listed}\n\n{body}",
             turn_id=reviewed.turn_id,
         )
     )
     return {
         "checks": checks,
+        "items": notes,
         "independent": True,
         "model": name,
         "skills": {"critic": reviewed.skills},

@@ -8,6 +8,7 @@ change how it is scored.
 Run from the run's folder:  python3 score.py
 """
 
+import contextlib
 import hashlib
 import json
 import os
@@ -135,7 +136,8 @@ def score_config(config, truth):
                     got = metric(name, None, part["value"].to_numpy(), part["other"].to_numpy())
                 else:
                     got = metric(name, y, part["value"].to_numpy(dtype=float))
-                values[name] = None if got is None else float(got)
+                # one class in a fold gives no ROC AUC: no number, never one to average
+                values[name] = float(got) if got is not None and np.isfinite(got) else None
             except Exception as error:  # noqa: BLE001 - one metric fails: its name says why
                 values[name] = None
                 values[f"{name}.error"] = type(error).__name__
@@ -163,32 +165,41 @@ def paired(pair, truth):
     pa, pb = a.loc[rows].to_numpy(dtype=float), b.loc[rows].to_numpy(dtype=float)
     keep = ~np.isnan(y)
     y, pa, pb, rows = y[keep], pa[keep], pb[keep], rows[keep]
-    groups = None
-    if os.path.exists("units.parquet"):  # the harness's unit of each row, as a hash
-        groups = pd.read_parquet("units.parquet").set_index("row").loc[rows, "unit"].to_numpy()
+    kinds = []
+    if os.path.exists("units.parquet"):  # the harness's units of each row, the main one first
+        units = pd.read_parquet("units.parquet").set_index("row").loc[rows]
+        kinds = [units[c].to_numpy() for c in units]
 
     def diff(take):
         return float(metric(name, y[take], pa[take]) - metric(name, y[take], pb[take]))
 
-    whole = np.arange(len(y))
-    estimate = diff(whole)
-    rng = np.random.default_rng(int(spec["seed"]))
-    draws = []
-    if groups is None:
+    estimate = diff(np.arange(len(y)))
+
+    def drawn_again(groups):
+        """The difference on the rows, or on the whole units of ``groups``, drawn again. A draw
+        with one class only has no metric: it is left out and counted (scikit-learn raised on it
+        before 1.6 and gives NaN since)."""
+        rng = np.random.default_rng(int(spec["seed"]))
+        if groups is not None:
+            labels, inverse = np.unique(groups, return_inverse=True)
+            members = [np.flatnonzero(inverse == i) for i in range(len(labels))]
+        draws = []
         for _ in range(int(spec["draws"])):
-            try:
-                draws.append(diff(rng.integers(0, len(y), size=len(y))))
-            except ValueError:  # a draw with one class only: no metric, not counted
-                continue
-    else:
-        labels, inverse = np.unique(groups, return_inverse=True)
-        members = [np.flatnonzero(inverse == i) for i in range(len(labels))]
-        for _ in range(int(spec["draws"])):
-            chosen = rng.integers(0, len(labels), size=len(labels))
-            try:
-                draws.append(diff(np.concatenate([members[i] for i in chosen])))
-            except ValueError:
-                continue
+            if groups is None:
+                take = rng.integers(0, len(y), size=len(y))
+            else:
+                chosen = rng.integers(0, len(labels), size=len(labels))
+                take = np.concatenate([members[i] for i in chosen])
+            with contextlib.suppress(ValueError):
+                draws.append(diff(take))
+        return [d for d in draws if np.isfinite(d)], rng
+
+    def width(found):
+        return np.ptp(np.quantile(found[0], [0.025, 0.975])) if found[0] else np.inf
+
+    # of units that cross, the kind whose draws spread the most
+    groups = kinds[0] if kinds else None
+    draws, rng = max((drawn_again(g) for g in kinds or [None]), key=width)
     found = {
         "compared": compared,
         "reference": reference,
@@ -197,6 +208,7 @@ def paired(pair, truth):
         "rows": int(len(y)),
         "units": None if groups is None else int(len(np.unique(groups))),
         "draws": draws,
+        **({"no_metric": left} if (left := int(spec["draws"]) - len(draws)) else {}),
         "seed": int(spec["seed"]),
     }
     if name == "average_precision" and len(draws) and y.sum() > 0:

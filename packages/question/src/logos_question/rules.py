@@ -89,7 +89,10 @@ def type_problems(question: Question, data: DataView | None) -> list[str]:
     if data is not None and data.version is not None:
         named = {c for cols in question.targets.values() for c in cols}
         if unknown := sorted(named - data.columns):
-            problems.append(f"these columns are not in the data version: {unknown}")
+            problems.append(
+                f"these columns are not in the data version: {unknown}. Name columns it holds, or "
+                "ask Data for them with question_record_data_need"
+            )
     return problems
 
 

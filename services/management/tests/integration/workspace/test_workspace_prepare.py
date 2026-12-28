@@ -5,6 +5,8 @@ model is scripted; no route, record or event holds a raw value."""
 
 from uuid import UUID
 
+import numpy as np
+import pandas as pd
 from agents.testing import assistant_message, function_call
 from logos_agent import Role
 from logos_data.objects import Run
@@ -21,11 +23,13 @@ from tests.integration.workspace.helpers import (
     approve_step,
     at_phase,
     intake_of,
+    latest_revision,
     open_data,
     records,
     settle,
     study,
     turn,
+    verify,
     workspace,
 )
 from tests.integration.workspace.test_workspace_data import _job, table
@@ -376,3 +380,63 @@ async def test_a_changed_step_makes_stale_only_what_rests_on_its_columns(harness
 
     assert object_id(made["pdays"], UUID(ws["id"])) in stale
     assert object_id(made["city"], UUID(ws["id"])) not in stale
+
+
+async def test_a_decision_after_the_verification_reaches_the_version_handed_on(harness: Harness):
+    """A run handed on "exploration" for a table that was ready for analysis: its verification was
+    older than the decision that settled the last error, and the assistant's second handoff was
+    refused as already published."""
+    rng = np.random.default_rng(5)
+    income = rng.normal(2000, 300, 300).round(0)
+    income[[7, 50]] = [90000, 95000]
+    content = pd.DataFrame(
+        {"age": rng.integers(18, 80, 300) + 0.5, "income": income,
+         "y": np.where(rng.random(300) < 0.3, "yes", "no")}
+    ).to_csv(index=False).encode()  # fmt: skip
+    async with harness.client() as client:
+        s, ws, base = await _prepared(harness, client, content=content)
+
+        async def decide(kind, status):
+            def work(record):
+                cleaning = service.cleaning(record)
+                found = next(f for f in cleaning.findings() if f.kind == kind)
+                made = cleaning.classify(found.id, status, "read", "agent:t")
+                if status == "error":
+                    return lambda r: service.keep_as_is(r, made.id, "real clients", "agent:t")
+
+            run = jobs_of(harness.app.state).run
+            actor = Actor("agent", None, "assistant:t")
+            return await run(harness.app.state, UUID(ws["id"]), work, actor), run, actor
+
+        async def handed():
+            return [
+                (r.payload["data"]["version_number"],
+                 r.payload["data"]["research_contract"]["readiness"]["level"])
+                for r in await records(harness, ws["id"])
+                if r.object_kind == "data.handoff" and r.kind == "object.committed"
+            ]  # fmt: skip
+
+        keep, run, actor = await decide("extreme_values", "error")
+        assert not (await verify(harness, client, s, base))["clean"]
+        await run(harness.app.state, UUID(ws["id"]), keep, actor)
+        number = await latest_revision(harness, ws)
+        publish = f"{base}/revisions/{number}/publish"
+        first = await client.post(publish, headers=s.headers)
+        assert first.status_code == 201, first.text
+        assert await handed() == [(1, "analysis")]
+        # nothing new: the version it has, with no card for the researcher to approve
+        await at_phase(harness, ws["id"], "handoff")
+        sess = await agent_session(client, s, ws["id"])
+        ask = {"revision": number, "summary": "Nothing changed."}
+        s.model.extend([[function_call("data_request_handoff", ask, call_id="h1")],
+                        [assistant_message("done")]])  # fmt: skip
+        await turn(harness, client, s, ws["id"], sess["id"])
+        assert "unchanged" in _received(s, "h1")
+        assert await handed() == [(1, "analysis")]
+        # a decision the next stage reads: the same revision is handed on again
+        await run(harness.app.state, UUID(ws["id"]),
+                  lambda r: service.cleaning(r).add_limitation("noted", "two clients are rich"),
+                  actor)  # fmt: skip
+        again = await client.post(publish, headers=s.headers)
+        assert again.status_code == 201 and again.json()["data"]["version_number"] == 2
+        assert await handed() == [(1, "analysis"), (2, "analysis")]

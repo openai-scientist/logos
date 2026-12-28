@@ -68,7 +68,11 @@ def _family(protocol: Protocol) -> AnalysisFamily | None:
     if protocol.question_type != "compare_groups":
         return None
     found = _groups(protocol)
-    regression = bool(protocol.adjust_for) or (found is not None and found["kind"] == "threshold")
+    regression = (
+        bool(protocol.adjust_for)
+        or protocol.decisions.groups is None
+        or (found is not None and found["kind"] == "threshold")
+    )
     if protocol.data.outcome_kind == "binary":
         return AnalysisFamily.logistic_regression if regression else AnalysisFamily.two_proportion
     return AnalysisFamily.linear_regression if regression else AnalysisFamily.mean_difference
@@ -80,7 +84,7 @@ def experiment(protocol: Protocol, design_id: str) -> IndexedExperiment:
     a = protocol.analysis
     v = protocol.validation
     s = standard_of(protocol)
-    exposure = sorted({f.column for f in d.groups.a + d.groups.b}) if d.groups is not None else []
+    exposure = sorted(set(d.exposed))
     alpha = _alpha(protocol)
     family = _family(protocol)
     found = _groups(protocol)

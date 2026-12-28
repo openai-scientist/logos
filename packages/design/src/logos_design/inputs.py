@@ -28,7 +28,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from logos_design.model import Groups, Intercurrent, QuestionType, RowFilter, SesoiBasis
+from logos_design.model import (
+    Exposure,
+    Groups,
+    Intercurrent,
+    QuestionType,
+    RowFilter,
+    SesoiBasis,
+)
 
 SCHEMA = "logos.design-input/1.0"
 
@@ -139,10 +146,15 @@ class ColumnSet(_Doc):
 
 
 class Contrast(_Doc):
-    """What is compared: two groups, models or arms of one factor, components of a pipeline."""
+    """What is compared: two groups, more against less of an amount, models or arms of one factor,
+    components of a pipeline."""
 
-    kind: Literal["groups", "models", "arms", "components", "feature_sets", "none"]
+    kind: Literal["groups", "amount", "models", "arms", "components", "feature_sets", "none"]
     groups: Groups | None = None
+    exposure: Exposure | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="kind amount: the numeric exposure, and the step its answer is given for",
+    )  # fmt: skip
     arms: list[str] = Field(default=[], description="Arms of the standard, such as model:svm")
     sets: list[ColumnSet] = Field(
         default=[], description="Nested sets of columns one model reads, smallest first"
@@ -388,15 +400,18 @@ def assess(doc: DesignInput, hid: str) -> list[InputGap]:
             "hypotheses.contrast", "required", "estimand", "ICH E9 Revision 1",
             "A comparison needs what is compared: groups, models, arms or components.",
         )  # fmt: skip
-    if h.question_type == "compare_groups" and h.contrast.groups is None:
+    if h.question_type == "compare_groups" and not (h.contrast.groups or h.contrast.exposure):
         gap(
             "hypotheses.contrast.groups", "required", "estimand", "ICH E9 Revision 1",
-            "A comparison of groups needs the two sides as row filters.",
+            "A comparison of groups needs the two sides as row filters; a relation with an amount "
+            "needs contrast.kind amount and contrast.exposure with its column.",
         )  # fmt: skip
     if h.question_type == "compare_groups":
         sides = (
             {f.column for f in (h.contrast.groups.a + h.contrast.groups.b)}
             if h.contrast.groups
+            else {h.contrast.exposure.column}
+            if h.contrast.exposure
             else set()
         )
         for name in sorted(sides - names):
@@ -628,6 +643,7 @@ def prefilled(doc: DesignInput, hid: str, offered: list[str]) -> tuple[Any, list
         outcome=h.outcome.column if h.outcome else None,
         primary_metric=metric,
         groups=h.contrast.groups,
+        exposure=None if h.contrast.groups else h.contrast.exposure,
         arms=list(h.contrast.arms),
         feature_sets=[FeatureSet(**c.model_dump()) for c in h.contrast.sets]
         if h.contrast.kind == "feature_sets"

@@ -19,6 +19,7 @@ STEP_OF = {
     "intercurrent": "estimand",
     "primary_metric": "estimand",
     "groups": "estimand",
+    "exposure": "estimand",
     "horizon": "estimand",
     "target": "rule",
     "full_against_baseline": "analysis",

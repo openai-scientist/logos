@@ -58,8 +58,9 @@ async def test_a_question_is_proposed_chosen_and_handed_on(harness: Harness):
         assert chosen.status_code == 201, chosen.text
         assert chosen.json()["data"]["main"] is True
 
-        owed = await client.get(f"{base}/handoff")
-        assert owed.status_code == 200 and "holds no hypothesis" in owed.text, owed.text
+        # a question of how much owes no hypothesis
+        draft = await client.get(f"{base}/handoff")
+        assert draft.status_code == 200 and "holds no hypothesis" not in draft.text, draft.text
 
         # the phases go in order, each once its minimum holds
         skip = await client.post(

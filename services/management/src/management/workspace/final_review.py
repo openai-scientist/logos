@@ -25,7 +25,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import runs
+from management.workspace import continuity, runs
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, append_record, study_reads, study_writes
 
@@ -107,8 +107,10 @@ async def _events(db, workspace_id, run):
 
 def _rounds_used(events):
     """Every round that ended counts against the budget, one that failed too: a critic failing
-    again and again is not run without end."""
-    return sum(row.kind == ENDED for row in events)
+    again and again is not run without end. One a restart of the server cut off read nothing."""
+    return sum(
+        row.kind == ENDED and row.payload.get("reason") != continuity.RESTARTED for row in events
+    )
 
 
 def _active_attempt(events):

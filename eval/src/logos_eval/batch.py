@@ -85,8 +85,8 @@ PROPERTIES: dict[str, Json] = {
 }  # fmt: skip
 #: the properties counted once per run over the locked claim family, with u
 PER_RUN = ("false_confirmation", "power")
-#: the main measure of the small batch (PREREG-5): the share of runs that give a product the
-#: scorer can grade, for each kind of run, with what counts as one
+#: the main measure of the small batch, kept as it was frozen: the share of runs that give a
+#: product the scorer can grade, for each kind of run, with what counts as one
 KINDS: dict[str, str] = {
     "end to end": "from Data to Execution: a Research Package the scorer can read and whose "
     "numbers come back when run again; its verdict is a judged one, another_question or "
@@ -1178,7 +1178,7 @@ def _rows_of(run: Json) -> int | None:
         return None
 
 
-#: what each Workspace is measured by and against, as PREREG-5 fixes it: (Workspace, the kinds
+#: what each Workspace is measured by and against, as fixed on 2026-12-21: (Workspace, the kinds
 #: of run it counts, main measure, against, paired by, statistic, mark)
 METHODS = (
     (
@@ -1850,7 +1850,7 @@ def build(name: str, batch_file: Path | None = None) -> Json:
         elif kind_of(run) == "end to end":
             journeys.append(end_to_end(folder.name, folder, run, events))
         mine = grade(folder, run, scored, events) if arm != PLAIN else []
-        # the Question criteria as PREREG-5 froze them, kept beside today's (both reported)
+        # the Question criteria frozen for the small batch, beside today's (both reported)
         frozen = grade(folder, run, first_scored, events, quality.FROZEN) if arm != PLAIN else []
         graded += [{"run": folder.name, **r} for r in mine]
         kind = kind_of(run)
@@ -2663,8 +2663,9 @@ def text_of(made: Json) -> str:
     out += (_table(made["operations_plain"], ["platform", "runs", "metric", "n", "of",
                                               "estimate", "low", "high", "cases", "clusters"])
             if made["operations_plain"] else ["No plain agent run."])  # fmt: skip
-    out += ["", "PREREG-5's main measure, kept as frozen: runs that give a product the scorer can "
-            "grade, over every run of the kind. Each table first, then all tables. Fewer than "
+    out += ["", "The main measure of the small batch, kept as frozen: runs that give a product the "
+            "scorer can grade, over every run of the kind. Each table first, then all tables. "
+            "Fewer than "
             f"{stats.STRONG_TABLES} tables behind a number: {PRELIMINARY}.", ""]  # fmt: skip
     out += [f"- {k}: {d}" for k, d in KINDS.items()]
     out += [""]

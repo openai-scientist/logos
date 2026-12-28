@@ -183,8 +183,8 @@ class AppraisalWritten(BaseModel):
 class PurposeWritten(BaseModel):
     use: str = Field(min_length=1, max_length=4000)
     users: str = Field(default="", max_length=1000)
-    if_a: str = Field(min_length=1, max_length=4000)
-    if_b: str = Field(min_length=1, max_length=4000)
+    if_a: str = Field(default="", max_length=4000)
+    if_b: str = Field(default="", max_length=4000)
     same_action: bool = False
 
 
@@ -817,8 +817,14 @@ async def prepare_completion(
         except RecordMoved as error:
             raise APIError(409, "RECORD_MOVED", str(error)) from error
 
+    async def handed(writes, held, run) -> bool:
+        """The person approved the hand-on on its card and nothing changed since: the review it
+        was published on stands. A live one was told "not ready" 19 seconds after approving."""
+        found = phases.handed_of(await store.load(writes, held))
+        return found is not None and found.run_id == run.id
+
     return runs.PreparedCompletion(
-        publish, review_required_message=_review_required_message(record)
+        publish, review_required_message=_review_required_message(record), handed=handed
     )
 
 

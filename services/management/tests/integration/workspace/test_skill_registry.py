@@ -12,7 +12,6 @@ from uuid import UUID
 
 from agents.testing import assistant_message, function_call
 from logos_agent import PROJECT_LABEL, READ_SKILL
-from logos_agent.runtime import SETTLE_NUDGES
 from sqlalchemy import func, select
 
 from management.identity.models import User, UserPlatformRole
@@ -235,11 +234,11 @@ async def test_a_new_version_is_offered_and_accepting_it_pins_it(harness: Harnes
             client,
             steps=[
                 [function_call(READ_SKILL, {"name": "careful-codes"}, call_id="r1")],
-                *([assistant_message("one")] for _ in range(1 + SETTLE_NUDGES)),
+                *([assistant_message("one")] for _ in range(2)),
                 [function_call(READ_SKILL, {"name": "careful-codes"}, call_id="r2")],
-                *([assistant_message("two")] for _ in range(1 + SETTLE_NUDGES)),
+                *([assistant_message("two")] for _ in range(2)),
                 [function_call(READ_SKILL, {"name": "careful-codes"}, call_id="r3")],
-                *([assistant_message("three")] for _ in range(1 + SETTLE_NUDGES)),
+                *([assistant_message("three")] for _ in range(2)),
             ],
         )
         ws = await workspace(client, s)

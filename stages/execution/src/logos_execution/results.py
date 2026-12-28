@@ -20,7 +20,9 @@ import json
 from typing import Any, Literal
 
 from logos_design import comparisons
+from logos_design.check import shared_rows
 from logos_design.model import Protocol
+from logos_design.standard import standard_of
 from pydantic import BaseModel, ConfigDict, Field
 
 from logos_execution.evidence import Evidence, bootstrap, corrected_t, registered, spread
@@ -47,6 +49,11 @@ class Item(_Frozen):
     #: a registered method: what was computed, and its independent units when rows repeat them
     method: str | None = Field(default=None, exclude_if=lambda v: v is None)
     units: dict[str, int] | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: what a reader needs of how its rows were counted: units that cross, blank ids, no weight,
+    #: rows both groups name
+    counted: list[str] = Field(default=[], exclude_if=lambda v: not v)
+    #: a relation with an amount: its change below and above the middle, and if they clearly differ
+    bend: dict[str, Any] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Arm(_Frozen):
@@ -183,15 +190,26 @@ def read(
             label = (
                 f"{protocol.decisions.groups.a_label} minus {protocol.decisions.groups.b_label}"
                 if qtype == "compare_groups" and protocol.decisions.groups is not None
+                else f"The change in {protocol.decisions.outcome or protocol.data.outcome} with "
+                f"{protocol.decisions.exposure.more()}"
+                if qtype == "compare_groups" and protocol.decisions.exposure is not None
+                else protocol.estimator.contrast
+                if qtype == "compare_groups" and protocol.estimator is not None
                 else f"The {metric or 'estimate'} in the population"
             )
+            counted = [estimate["units_note"]] if estimate.get("units_note") else []
+            if left := estimate.get("no_weight"):
+                counted.append(f"{left:,} rows have no weight above zero and are left out.")
+            if shared := estimate.get("in_both_groups"):
+                counted.append(shared_rows(protocol, shared))
             items.append(
                 Item(
                     key="E1", kind="estimate", metric=metric, label=label,
                     method=estimate.get("method"), units=units or None,
+                    bend=estimate.get("bend"), counted=counted,
                     evidence=registered(
                         values[0], values[1], values[2], units.get("units") or n,
-                        df=estimate.get("df"),
+                        df=estimate.get("df"), alpha=standard_of(protocol).alpha,
                     ),
                 )
             )  # fmt: skip
@@ -230,6 +248,8 @@ def read(
                     ", the interval widened on a side to the spread of a random ranking "
                     "(few positives)"
                 )
+            if left := found.get("no_metric"):
+                where += f" ({left:,} of the draws held one class only and give no metric)"
             items.append(_comparison(c, r, metric, names, evidence, where))
         for c, r in pairs(protocol):
             scored = any(i.compared == c and i.reference == r for i in items)
@@ -240,9 +260,15 @@ def read(
         ratio = _ratio(facts)
         for c, r in pairs(protocol):
             diffs = _differences(folds, c, r, metric or "")
+            ran = len(folds.get(c) or [])
             if len(diffs) < 2:
                 missing.append(f"{c} against {r}: fewer than two folds have the metric.")
                 continue
+            if len(diffs) < ran:
+                missing.append(
+                    f"{c} against {r}: {ran - len(diffs)} of the {ran} folds give no {metric} and "
+                    "are left out."
+                )
             evidence = corrected_t(diffs, ratio, len(_repeats(folds, c, r, metric or "")))
             items.append(_comparison(c, r, metric, names, evidence, f"over {len(diffs)} folds"))
     failed = [c.get("id") for c in facts.get("configs") or [] if c.get("error")]

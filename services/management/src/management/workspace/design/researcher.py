@@ -6,7 +6,7 @@ import json
 import math
 import re
 from inspect import cleandoc
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from logos_agent import Option, Refused, Result, ToolSpec, tool
@@ -53,6 +53,9 @@ LEFT_TO_YOU = re.compile(
 )
 
 
+NO_SIZE = {"sesoi": None, "sesoi_unknown": True, "sesoi_basis": None, "sesoi_source": None}
+
+
 def _margin(text):
     """Read a value from the researcher's answer, and its source: their own word when they give
     the amount alone."""
@@ -92,24 +95,36 @@ def _margin(text):
     }
 
 
-async def _accept_level(db, workspace, subject: str, user_id, answer: str) -> None:
-    """The level the researcher chose is their acceptance of that change to the question: a live
-    study asked for it three times. Only when nothing else of the question changed with it."""
+async def accept_change(db, workspace, subject: str, user_id, answer: str, fields=()) -> bool:
+    """What the researcher chose or approved (``fields``, just now, or earlier in this plan) is
+    their acceptance of that change to the question: a live study asked for it three times. Only
+    when nothing else of the question changed with it; says whether it settled the point."""
     design = await service.design_of(db, workspace.id, subject)
     made = service.filled(design) if design is not None else None
     if made is None:
-        return
+        return False
     p = made.protocol
+    theirs = {*fields, *design.accepted}
+    if design.level_by == "researcher":
+        theirs.add("level")
+    settled = {kind for field, kind in decision.MEANING.items() if field in theirs}
     changed = [
         x for x in received(p.question, p.decisions, p.rivals, p.level) if x.state == "changed"
     ]
     item = next((i for i in checklist(p) if i.id == PROMISE), None)
-    if item is None or any(x.kind != "rows" for x in changed):
-        return
+    if item is None or any(x.kind not in settled for x in changed):
+        return False
+    await settle_change(db, workspace.id, subject, user_id, item, answer)
+    return True
+
+
+async def settle_change(db, workspace_id, subject: str, user_id, item, answer: str) -> None:
+    """The researcher accepts what the plan changed of their question, as ``item`` says it now."""
     await append_record(
-        db, workspace.id, kind="design.critique_answered",
-        payload={"summary": "The researcher chose the level.", "item_id": PROMISE,
-                 "resolution": "limit", "reason": f"The researcher chose: {answer}",
+        db, workspace_id, kind="design.critique_answered",
+        payload={"summary": "The researcher accepted a change of the question.",
+                 "item_id": PROMISE, "resolution": "limit",
+                 "reason": f"The researcher chose: {answer}"[:1200],
                  "text_sha256": text_hash(item.text)},
         actor_kind="user", actor_user_id=user_id, object_id=subject, object_kind=service.KIND,
     )  # fmt: skip
@@ -148,6 +163,50 @@ def _level(text: str, *, chosen: bool) -> str | None:
     return named[0] if len(named) == 1 else None
 
 
+#: how a stop is read: the values an answer to it can have
+READS = {
+    "level": ("exploration", "confirmation"),
+    "sesoi": ("amount", "unknown", "delegated"),
+}
+#: what the assistant does with an amount the researcher leaves to it
+PROPOSE = (
+    "Not knowing is an answer: propose an amount yourself with design_propose_sesoi, with your "
+    "reason in why_text. The plan shows it as your choice, and they can change it there. Do not "
+    "ask again."
+)
+
+
+class Choice(Option):
+    """An option of a stop, in the researcher's own language, with what choosing it means.
+    ``reads_as``: at level, exploration or confirmation; at sesoi, amount (with ``amount``, in the
+    outcome's own unit, a share as 0.05), unknown or delegated."""
+
+    reads_as: Literal["exploration", "confirmation", "amount", "unknown", "delegated"] | None = None
+    amount: float | None = None
+
+
+def _read(stop: str, reads_as: str | None, amount: float | None, text: str) -> dict | None:
+    """The decision a reading of the researcher's words gives, their exact words kept beside it
+    as its source; empty when they leave it to the assistant, None when it is no reading of this
+    stop."""
+    if reads_as not in READS.get(stop, ()):
+        return None
+    if stop == "level":
+        return {"level": reads_as}
+    if reads_as != "amount":
+        return dict(NO_SIZE) if reads_as == "unknown" else {}
+    if amount is None or not math.isfinite(amount) or amount <= 0:
+        return None
+    return {"sesoi": amount, "sesoi_basis": "practical", "sesoi_unknown": False,
+            "sesoi_source": f"the researcher's own answer: {text.strip()}"}  # fmt: skip
+
+
+def _names(text: str, amount: float) -> bool:
+    """Whether the researcher's words hold this number, as written or as percentage points."""
+    said = [float(x.replace(",", ".")) for x in re.findall(r"\d+(?:[.,]\d+)?", text)]
+    return any(math.isclose(amount, x) or math.isclose(amount, x / 100) for x in said)
+
+
 def _amount(text: str) -> bool:
     """Whether an option at the smallest difference can be read once chosen."""
     if _margin(text) is not None:
@@ -182,21 +241,30 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         return None if moved else given
 
     async def _refusal(arguments):
+        """Why a stop is not fit to ask now."""
         stop, subject = arguments.get("stop"), arguments.get("subject")
+        if not stop:
+            return None  # an ordinary question: the shared contract alone reads it
         if stop not in STOPS:
-            return f"stop is one of {', '.join(sorted(STOPS))}."
-        if arguments.get("kind") != "value":
-            return "A Design stop requires the researcher's choice (kind=value)."
+            return f"stop is one of {', '.join(sorted(STOPS))}, or left out."
+        given = [
+            o if isinstance(o, dict) else o.model_dump() for o in arguments.get("options") or []
+        ]
         labels = [
-            str(o.get("label") if isinstance(o, dict) else getattr(o, "label", ""))
-            for o in arguments.get("options") or []
+            str(o.get("label"))
+            for o in given
+            if _read(stop, o.get("reads_as"), o.get("amount"), str(o.get("label"))) is None
         ]
         if stop == "level" and any(_level(text, chosen=True) is None for text in labels):
-            return "Each option at level says exploration or confirmation, one of them."
+            return (
+                "Give each option at level its reads_as, exploration or confirmation; its label "
+                "stays in the researcher's language."
+            )
         if stop == "sesoi" and (unread := [text for text in labels if not _amount(text)]):
             return (
-                f"No single amount can be read from {'; '.join(unread)}: write the number in the "
-                "outcome's own unit, a colon, then what it means: '0.05: 5 points more'."
+                f"Say what choosing {'; '.join(unread)} means: reads_as amount with amount, the "
+                "number in the outcome's own unit (a share as 0.05), or unknown, or delegated. "
+                "The label stays in the researcher's language."
             )
         async with study_reads(context.app_state, context.workspace_id) as db:
             try:
@@ -211,12 +279,8 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             progress = await phases.progress(context.app_state, workspace, actor)
             final = next(row for row in progress["phases"] if row["key"] == "lock")
             # an independent review and no broken rule; anything else open is told in the question
-            # and a dry run, without which the lock itself is refused
-            required = {"critiqued", "no_blocker", "dry_run"}
-            dry = next(row for row in progress["phases"] if row["key"] == "dry_run")
-            left = [
-                c for c in [*dry["exit"], *final["exit"]] if c["key"] in required and not c["met"]
-            ]
+            required = {"critiqued", "no_blocker"}
+            left = [c for c in final["exit"] if c["key"] in required and not c["met"]]
             if left:
                 return "Before the lock, still to do: " + "; ".join(
                     f"{c['text']} ({c['why']})" for c in left
@@ -228,31 +292,43 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         asks=ask.asks_for(context.app_state, context.workspace_id, hooks), refuses=_refusal,
     )  # fmt: skip
     async def ask_researcher(
-        stop: Annotated[str, Field(json_schema_extra={"enum": ["level", "lock", "sesoi"]})],
-        subject: str,
         question: str,
-        kind: Annotated[str, Field(json_schema_extra={"enum": ["value"]})],
+        kind: Annotated[str, Field(json_schema_extra={"enum": ["value", "fact"]})],
         context: Context,
-        options: list[Option],
+        options: list[Choice],
         explanation: str,
+        stop: Annotated[
+            str | None, Field(json_schema_extra={"enum": ["level", "lock", "sesoi", None]})
+        ] = None,
+        subject: str | None = None,
         detail: str | None = None,
         picture: Picture | None = None,
         pick: Pick = "one",
+        settles: str | None = None,
     ) -> Result:
-        """Ask at sesoi, level, or lock. The subject is a design ID. Use kind=value.
+        """Ask the researcher anything only they can answer, at any time: kind=fact for what they
+        know of the data and its making (was this score taken before the ward decided?),
+        kind=value for a choice of theirs. Their answer is recorded; act on it: how the groups
+        came about goes in ``assignment``, what is known of a column's time in ``variables``.
 
-        For level use the options exploration and confirmation. For sesoi use pick amount with
-        likely values in the outcome's own unit, each written '0.05: 5 points more', asking
+        Give ``stop`` with ``subject`` (a design ID) only for the three answers the plan keeps by
+        themselves: sesoi, level and lock, with kind=value.
+        Write the options in the researcher's language and give each its ``reads_as`` (level:
+        exploration, confirmation; sesoi: amount with ``amount`` in the outcome's own unit,
+        unknown, delegated). For sesoi use pick amount with likely values, asking
         what acting on the answer costs them
-        (never beside the effect the data show); 'unknown' and 'delegate' are answers too. Ask
+        (never beside the effect the data show); not knowing is an answer too. Words of their own
+        are yours to read: record them with design_record_answer. Ask
         at lock only about a choice of theirs that would change the plan, never whether they
         want to read or lock it: the Design screen asks that. One thing in one question; ask only
         what would change the plan, and write what the brief leaves unsaid and the researcher may
         not know (a unit, how a clock is read) as a limitation without asking. Never ask whether to
         wait, or to keep the draft unlocked: that needs no answer, so go on with what you can do. A
-        lock answer sends the researcher to their approval route."""
+        lock answer sends the researcher to their approval route. When you ask again, in new
+        words, a question they put off, give its old words as ``settles``."""
         # a stop not fit to ask was never put to the researcher: the agent reads why, not silence
-        if reason := await _refusal({"stop": stop, "subject": subject, "kind": kind}):
+        asked_for = {"stop": stop, "subject": subject, "kind": kind, "options": options}
+        if reason := await _refusal(asked_for):
             raise Refused(reason)
         asked = ask.Asked(
             question,
@@ -261,37 +337,51 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             options,
             explanation,
             detail=detail,
+            settles=settles,
             picture=picture,
             pick=pick,
         )
         given = await ask.ask(workspace_context, hooks, asked)
-        if given.response not in ("choose", "answer"):
+        if not stop or given.response not in ("choose", "answer"):
             return Result(given.data, words=given.words)
         answer = given.text.strip()
-        values = {}
-        if stop == "level":
-            level = _level(answer, chosen=given.response == "choose")
-            if level is None:
-                raise Refused("Choose exploration or confirmation.")
-            values = {"level": level}
-        elif stop == "sesoi":
-            if not re.search(r"\d", answer) and LEFT_TO_YOU.search(answer):
-                answer = "delegate"
-            if NOT_KNOWN.search(answer) and not re.search(r"\d", answer):
-                values = {
-                    "sesoi": None,
-                    "sesoi_unknown": True,
-                    "sesoi_basis": None,
-                    "sesoi_source": None,
-                }
-            elif answer.lower() != "delegate":
+        values, reads_as = {} if stop == "lock" else None, None
+        if stop != "lock":
+            chosen = next((o for o in options if o.label.strip() == answer), None)
+            if given.response == "choose" and chosen is not None:
+                reads_as = chosen.reads_as
+                values = _read(stop, reads_as, chosen.amount, answer)
+            if values is None and stop == "level":
+                level = _level(answer, chosen=given.response == "choose")
+                values = {"level": level} if level else None
+            elif values is None and not re.search(r"\d", answer) and LEFT_TO_YOU.search(answer):
+                values, reads_as = {}, "delegated"
+            elif values is None and not re.search(r"\d", answer) and NOT_KNOWN.search(answer):
+                values, reads_as = dict(NO_SIZE), "unknown"
+            elif values is None:
                 values = _margin(answer)
-                if values is None:
-                    raise Refused(
-                        "Their answer gives no single amount in the outcome's unit. Ask them to "
-                        "confirm how you read it (pick yes_no), the option written as the number "
-                        "in that unit, a colon, then what it means: '0.05: 5 points more'."
-                    )
+            if values is None:  # words code cannot read, in any language: the assistant reads them
+                given.data["next"] = (
+                    "Read their words yourself and record the reading with design_record_answer; "
+                    "their words are kept beside it. Do not ask again."
+                )
+                return Result(given.data, words=[*given.words, given.data["next"]])
+        await _keep(subject, stop, answer, values, reads_as)
+        if stop == "lock":
+            given.data["next"] = "The researcher submits and locks in the Design screen."
+        elif reads_as in ("unknown", "delegated"):
+            given.data["next"] = PROPOSE
+        return Result(given.data, words=[*given.words, *map(str, given.data.values())])
+
+    workspace_context = context
+
+    async def _keep(
+        subject: str, stop: str, answer: str, values: dict, reads_as: str | None,
+        *, theirs: bool = True,
+    ) -> None:  # fmt: skip
+        """The researcher's words and what they decide. ``theirs``: whether the value is in their
+        words; one the assistant put there is recorded as its own choice."""
+        user = workspace_context.user_id
         async with study_writes(workspace_context.app_state, workspace_context.workspace_id) as db:
             workspace, design = await load(db, subject, for_update=True)
             await may_change(db, workspace, design)
@@ -300,29 +390,66 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             await append_record(
                 db, workspace.id, kind=STOP,
                 payload={"stop": stop, "answer": answer,
+                         **({"reads_as": reads_as} if reads_as else {}),
                          "summary": f"The researcher answered: {field_label(stop)}."},
-                actor_kind="user", actor_user_id=workspace_context.user_id, object_id=subject,
+                actor_kind="user", actor_user_id=user, object_id=subject,
                 object_kind=service.KIND,
             )  # fmt: skip
-            if values:
-                proposed = decision.changed(design, values)
-                await append_record(
-                    db, workspace.id, kind=DECIDED,
-                    payload={"decisions": proposed.decisions.model_dump(mode="json"),
-                             "accepted": design.accepted, "field": stop,
-                             "summary": f"The researcher's decision: {field_label(stop)}."},
-                    actor_kind="user", actor_user_id=workspace_context.user_id, object_id=subject,
-                    object_kind=service.KIND,
-                )  # fmt: skip
-            if stop == "level":
-                await _accept_level(db, workspace, subject, workspace_context.user_id, answer)
-        if stop == "lock":
-            given.data["next"] = "The researcher submits and locks in the Design screen."
-        elif answer.lower() == "delegate":
-            given.data["next"] = "Suggest the delegated margin with design_propose_sesoi."
-        return Result(given.data, words=given.words)
+            if not values:
+                return
+            proposed = decision.changed(design, values)
+            whose = {"actor_kind": "user"} if theirs else {
+                "actor_kind": "agent", "actor_label": label
+            }  # fmt: skip
+            await append_record(
+                db, workspace.id, kind=DECIDED,
+                payload={"decisions": proposed.decisions.model_dump(mode="json"),
+                         "accepted": design.accepted, "field": stop,
+                         **({} if theirs else {"set_by": "agent", "approved_by": None,
+                                               "why": f"My reading of your answer: {answer}"}),
+                         "summary": f"The researcher's decision: {field_label(stop)}."
+                         if theirs else f"The assistant read an answer: {field_label(stop)}."},
+                actor_user_id=user, object_id=subject, object_kind=service.KIND, **whose,
+            )  # fmt: skip
+            if theirs:
+                await accept_change(db, workspace, subject, user, answer, {stop})
 
-    workspace_context = context
+    @tool(
+        reads_outcome=False, changes_data=False, decision=False, title="Record your answer",
+        words=["recorded", "next"],
+    )  # fmt: skip
+    async def design_record_answer(
+        question: str,
+        stop: Annotated[str, Field(json_schema_extra={"enum": ["level", "sesoi"]})],
+        subject: str,
+        reads_as: Annotated[
+            str,
+            Field(json_schema_extra={
+                "enum": ["exploration", "confirmation", "amount", "unknown", "delegated"]
+            }),
+        ],
+        amount: float | None = None,
+    ) -> Result:  # fmt: skip
+        """Record what the researcher's own words mean, whatever their language, when they
+        answered your ``question`` (its text as you asked it) at stop level or sesoi. Their exact
+        words are kept beside your reading. ``reads_as``: level: exploration or confirmation;
+        sesoi: amount, with ``amount`` the number they gave in the outcome's own unit (5
+        percentage points of a share is 0.05), unknown when they do not know, delegated when they
+        leave it to you. Never turn "I don't know" into an amount here."""
+        given = await ask.own_words(context.app_state, context.workspace_id, question)
+        if given is None:
+            raise Refused("The researcher has not answered this question in their own words.")
+        words = given[0]
+        values = _read(stop, reads_as, amount, words)
+        if values is None:
+            raise Refused(f"At {stop}, reads_as is one of {', '.join(READS.get(stop, READS))}; an "
+                          "amount comes with its number above 0.")  # fmt: skip
+        theirs = reads_as != "amount" or _names(words, float(amount or 0))
+        await _keep(subject, stop, words, values, reads_as, theirs=theirs)
+        told = {"recorded": reads_as}
+        if reads_as in ("unknown", "delegated"):
+            told["next"] = PROPOSE
+        return Result(told, words=[*told.values()])
 
     async def _size_waits(arguments) -> bool:
         """Whether the size waits for the researcher: another one than the question set."""
@@ -333,9 +460,21 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         try:
             async with study_reads(context.app_state, context.workspace_id) as db:
                 _, design = await load(db, str(arguments.get("design_id")))
-            return decision.asks_another(design, decision.changed(design, values))
+                after = decision.changed(design, values)
+                return decision.asks_another(design, after) and not await decision.declined(
+                    db, context.workspace_id, decision.card(design, after, "")
+                )
         except Refused:
             return False
+
+    async def _size_preview(design_id: str, value: float, why_text: str = "") -> Result:
+        values = _margin(json.dumps({"sesoi": value, "source": why_text or "not said"}))
+        if values is None:
+            raise Refused("Give a positive margin and the reason for it.")
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            _, design = await load(db, design_id)
+        made = decision.card(design, decision.changed(design, values), why_text)
+        return Result({"card": made}, words=["card", *decision.card_words(made)])
 
     @tool(
         reads_outcome=False,
@@ -343,6 +482,7 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         decision=True,
         title="Set the smallest difference that matters",
         waits=_size_waits,
+        preview=_size_preview,
     )
     async def design_propose_sesoi(design_id: str, value: float, why_text: str) -> Result:
         """Set the SESOI with its source and the reason it matters. The size the question set, or
@@ -357,16 +497,18 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
             if design.decisions is not None and design.decisions.sesoi_basis:
                 values["sesoi_basis"] = design.decisions.sesoi_basis
             proposal = decision.changed(design, values)
-            approved = await decision.approver(db, context, design, proposal)
+            approved = await decision.approver(db, context, design, proposal, why_text)
             await append_record(
                 db, ws.id, kind=DECIDED,
                 payload={"decisions": proposal.decisions.model_dump(mode="json"),
                          "accepted": design.accepted, "field": "sesoi", "summary": why_text[:400],
-                         "delegated": approved is None, "set_by": "agent",
-                         "approved_by": approved},
+                         "why": why_text[:2000], "delegated": approved is None,
+                         "set_by": "agent", "approved_by": approved},
                 actor_kind="agent", actor_user_id=context.user_id, actor_label=label,
                 object_id=design_id, object_kind=service.KIND,
             )  # fmt: skip
+            if approved is not None:
+                await accept_change(db, ws, design_id, context.user_id, why_text, {"sesoi"})
         said = {"set": "sesoi"}
         size = next((r for r in received(design.question, proposal.decisions, [])
                      if r.kind == "size" and r.state == "changed"), None)  # fmt: skip
@@ -493,4 +635,10 @@ def toolkit(context, load, may_change) -> list[ToolSpec]:
         return Result({"limited": request_id}, words=["limited", request_id])
 
     ask_researcher.fn.__doc__ = f"{cleandoc(ask_researcher.fn.__doc__ or '')}{EASY}"
-    return [ask_researcher, design_propose_sesoi, design_request, design_limit_request]
+    return [
+        ask_researcher,
+        design_record_answer,
+        design_propose_sesoi,
+        design_request,
+        design_limit_request,
+    ]

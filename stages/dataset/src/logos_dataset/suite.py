@@ -39,9 +39,10 @@ import pandas as pd
 from scipy import stats
 
 from logos_data import leads
+from logos_data.cells import is_class
 from logos_data.cross_rules import alike_pairs, cross_rule_candidates
 from logos_data.fdr import benjamini_hochberg
-from logos_data.masks import MISSING_WORDS, date_format
+from logos_data.masks import MISSING_WORDS, dates_of
 from logos_data.numeric_anomalies import NINES, extreme_values, scaled_rows, suspect_codes
 from logos_data.objects import DatasetVersion, Finding
 from logos_data.params import SUITE_VERSION, Params, screening_args, screening_table
@@ -52,7 +53,16 @@ from logos_dataset.facts import FACTS
 from logos_dataset.findings import CLEAR, NEEDS, from_found, make, no_role, skipped
 from logos_dataset.layers import frame_sha256
 from logos_dataset.profile import SEVERAL_UNITS, Profile, View, declared_mask
-from logos_dataset.seal import NotSealed, SealGate, group_codes, rows_digest, seed_of
+from logos_dataset.seal import (
+    NotSealed,
+    SealGate,
+    group_codes,
+    orders,
+    rows_digest,
+    seed_of,
+    unsure_dates,
+)
+from logos_dataset.steps import cell_key
 from logos_dataset.structured_text import map_once
 
 _NEGATIVE_CODE = re.compile(r"^(1|9+)$")
@@ -237,9 +247,7 @@ def _far_dates(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     the time between them, as a year typed wrongly gives."""
     found = []
     for column in view.of("datetime"):
-        text = view.typed[column]
-        found_as = date_format(text.dropna())
-        times = pd.to_datetime(text, errors="coerce", format=found_as or "mixed")
+        times = dates_of(view.typed[column], view.day_first.get(column))
         first, third = times.quantile(0.25), times.quantile(0.75)
         reach = p.date_distance * (third - first)
         if not reach > pd.Timedelta(0):
@@ -424,6 +432,26 @@ def _label_variants(view: View, p: Params, based_on: list[str]) -> list[Finding]
     return found
 
 
+def _open_dates(view: View, based_on: list[str]) -> list[Finding]:
+    """Each time column whose dates can be read day first or month first, or are written in
+    several ways: read wrongly, they put the rows in another order."""
+    found = []
+    for column in dict.fromkeys([*view.having("time"), *view.of("datetime")]):
+        day_first = view.day_first.get(column)
+        if unsure_dates(view.raw[column], day_first):
+            found.append(
+                make(
+                    "structured_text",
+                    "ambiguous_dates",
+                    [column],
+                    counts={"n_rows": int(view.raw[column].notna().sum())},
+                    statistics={"formats": orders(view.raw[column], day_first)},
+                    based_on=based_on,
+                )
+            )
+    return found
+
+
 def _intake_cells(
     view: View, version: DatasetVersion, p: Params, based_on: list[str]
 ) -> list[Finding]:
@@ -435,13 +463,22 @@ def _intake_cells(
     for column, lost in sorted(unreadable.items()):
         if column not in view.raw.columns or not lost:
             continue
+        texts = {}
+        if isinstance(lost, dict):  # the texts lost, but the outcome's: no one has looked at it
+            texts = lost["texts"] if column != view.outcome else {}
+            lost = lost["cells"]
+        levels = {t: n for t, n in texts.items() if n >= p.min_cell}
         rows = len(view.raw)
         found.append(
             make(
                 "intake_cells",
                 "mixed_types",
                 [column],
-                counts={"n_rows": rows, "n_minority": int(lost)},
+                counts={
+                    "n_rows": rows,
+                    "n_minority": int(lost),
+                    **({LEVELS: levels} if levels else {}),
+                },
                 statistics={
                     "name": "minority_share",
                     "value": shown_share(int(lost), rows, p.min_cell),
@@ -599,7 +636,7 @@ def _careless(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 # ---- the structure the roles name ---------------------------------------------------------------
 
 
-def time_axis(cells: pd.Series) -> pd.Series:
+def time_axis(cells: pd.Series, day_first: bool | None = None) -> pd.Series:
     """A time column as numbers on its own scale, empty where a cell is no time: dates as days,
     or as months (years) when every date is the first of a month (of January) at midnight;
     whole numbers ``yyyymm`` (six digits, a month from 1 to 12) as months; other numbers (a
@@ -613,8 +650,7 @@ def time_axis(cells: pd.Series) -> pd.Series:
         if whole and filled.between(100000, 999999).all() and months.between(1, 12).all():
             return (numbers // 100) * 12 + numbers % 100 - 1
         return numbers.astype(float)
-    found = date_format(text.dropna())
-    times = pd.to_datetime(text, errors="coerce", format=found or "mixed")
+    times = dates_of(text, day_first)
     held = times.dropna()
     if len(held) and (held == held.dt.normalize()).all() and (held.dt.day == 1).all():
         if (held.dt.month == 1).all():
@@ -649,7 +685,7 @@ def _time_grid(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     params = {"time_grid_share": p.time_grid_share}
     found: list[Finding] = []
     for column in view.having("time"):
-        axis = time_axis(view.raw[column])
+        axis = time_axis(view.raw[column], view.day_first.get(column))
         step = _grid(axis, p)
         if step is None:
             found.append(skipped("time_grid", [column], NO_GRID, params=params))
@@ -683,7 +719,8 @@ def _units_and_times(view: View) -> tuple[np.ndarray, str, pd.Series]:
     """The unit of each row (its code over the unit columns), the first time column and its
     axis."""
     time = view.having("time")[0]
-    return group_codes(view.raw, view.having("unit")), time, time_axis(view.raw[time])
+    axis = time_axis(view.raw[time], view.day_first.get(time))
+    return group_codes(view.raw, view.having("unit")), time, axis
 
 
 def _unit_time_order(view: View, p: Params, based_on: list[str]) -> list[Finding]:
@@ -950,7 +987,7 @@ def _outcome_profile(
         if doubtful := _doubtful(filled, view, p):
             counts["n_doubtful"] = doubtful
     else:
-        tally = filled.astype(str).value_counts()
+        tally = filled.map(cell_key).value_counts()
         levels = {str(k): int(v) for k, v in sorted(tally.items())}
         shares = {k: round(v / len(filled), 6) for k, v in levels.items()}
         counts = {"n_rows": len(rows), "n_filled": len(filled), LEVELS: levels}
@@ -960,7 +997,15 @@ def _outcome_profile(
     counts |= _outcomes_of_copies(view, rows)
     if along := _along_the_file(filled, numeric, positive):
         statistics["along_the_file"] = along
+    written = (
+        []
+        if numeric
+        else structured_text.grouped(
+            filled, view.outcome, based_on, part=_part(gate), reads_outcome=True
+        )
+    )
     return [
+        *written,
         make(
             "outcome_profile",
             "outcome_profile",
@@ -970,7 +1015,7 @@ def _outcome_profile(
             part=_part(gate),
             reads_outcome=True,
             based_on=based_on,
-        )
+        ),
     ]
 
 
@@ -995,11 +1040,11 @@ def _along_the_file(filled: pd.Series, numeric: bool, positive: str | None) -> d
     if numeric:
         values = filled
     else:
-        tally = filled.astype(str).value_counts()
+        tally = filled.map(cell_key).value_counts()
         if len(tally) != 2 and positive is None:
             return None
         of = positive if positive is not None else str(tally.index[-1])
-        values = (filled.astype(str) == of).astype(float)
+        values = pd.Series(is_class(filled, of).astype(float), filled.index)
     blocks = [values.iloc[i] for i in np.array_split(np.arange(len(values)), 5)]
     return {
         "of": of,
@@ -1272,16 +1317,17 @@ def _leakage(
     target, numeric = _outcome_values(view, rows, p.ordinal_max_levels)
     held = target.notna()
     y = target[held]
-    classes = sorted(y.astype(str).unique())
+    keys = y.map(cell_key)  # as the positive class is written
+    classes = sorted(keys.unique())
     if numeric:
         kind, pos = "numeric", None
     elif len(classes) == 2:
         kind = "binary"
         pos = str(positive) if positive is not None and str(positive) in classes else classes[-1]
-        y = y.astype(str)
+        y = keys
     else:
         kind, pos = "classes", None
-        y = y.astype(str)
+        y = keys
     tests: dict[str, dict] = {}
     skipped_: list[dict] = []
     for name in candidates:
@@ -1383,6 +1429,7 @@ def _table_key(profile: Profile, version: DatasetVersion, p: Params) -> tuple:
         view.outcome,
         tuple(sorted(view.roles.items())),
         tuple(sorted(view.column_roles.items())),
+        tuple(sorted(view.day_first.items())),
         tuple(profile.units),
     )
 
@@ -1412,6 +1459,7 @@ def _table_checks(profile: Profile, version: DatasetVersion, p: Params) -> list[
         "structured_text",
         lambda: structured_text.candidates(view.raw, _texts(view), p, based_on),
     )
+    found += _guarded("structured_text", lambda: _open_dates(view, based_on))
     found += _guarded("mcd", lambda: _multivariate(view, p, based_on))
     found += _guarded("isolation_forest", lambda: _isolation(view, p, based_on))
     found += _guarded("change_points", lambda: _change_points(view, p, based_on))

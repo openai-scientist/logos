@@ -61,7 +61,13 @@ from logos_data.objects import (
     Stored,
 )
 from logos_data.params import SUITE_VERSION, Params
-from logos_data.reads import current, latest, lineage, roles_of  # noqa: F401 - read by the stage
+from logos_data.reads import (  # noqa: F401 - read by the stage
+    current,
+    date_orders_of,
+    latest,
+    lineage,
+    roles_of,
+)
 from logos_data.record import StudyRecord
 from logos_dataset.coverage import CATALOGUE as ERROR_KINDS
 from logos_dataset.coverage import (
@@ -71,13 +77,29 @@ from logos_dataset.coverage import (
     set_aside,
     suite_checks,
 )
-from logos_dataset.impact import code_rows, finding_change, findings_of, frame_change, impact
+from logos_dataset.impact import (
+    code_rows,
+    examples,
+    finding_change,
+    findings_of,
+    frame_change,
+    impact,
+)
 from logos_dataset.layers import frame_sha256
 from logos_dataset.mislabels import LabelIssues, label_issues
 from logos_dataset.numbers import unknown, warn
 from logos_dataset.profile import view_of
 from logos_dataset.rebuild import recipe_sha256, tier1
-from logos_dataset.seal import UNSEALED, SealGate, rows_digest, seal_mask, seal_of, units_now
+from logos_dataset.seal import (
+    ORDER_UNSURE,
+    UNSEALED,
+    SealGate,
+    order_limitation,
+    rows_digest,
+    seal_mask,
+    seal_of,
+    units_now,
+)
 from logos_dataset.steps import (
     CATALOGUE,
     CODE,
@@ -89,6 +111,7 @@ from logos_dataset.steps import (
     code_locality,
     code_sha256,
     locality,
+    not_numbers,
     spec,
 )
 from logos_dataset.suite import OUTCOME_CHECKS
@@ -639,6 +662,11 @@ class Cleaning:
         # how the outcome is scored is one choice: a later one takes the place of the earlier
         scored = [x.id for x in own if x.kind == CLASS_METRIC]
         own = [x for x in own if x.id not in scored[:-1]]
+        if any(x.kind == ORDER_UNSURE for x in own):  # as the seal and the meaning stand now
+            seal, said = self.seal, date_orders_of(self.record, self.version.id)
+            day = said.get(seal.columns[0]) if seal and seal.columns else None
+            now = seal and order_limitation(self.frame, seal, day, self.version)
+            own = [*(x for x in own if x.kind != ORDER_UNSURE), *([now] if now else [])]
         return units_now(own, self.findings(), roles_of(self.record, self.version.id))
 
     def find_label_issues(self) -> LabelIssues:
@@ -784,7 +812,7 @@ class Cleaning:
         """A proposed step, after the steps of the Working Revision. Refused at once
         (``StepRefused``, ``OutcomeUsed``) when it is not in the catalogue, names no column of the
         table, or is chosen by the outcome; with ``outcome_free_evidence`` (the agent's
-        proposals), also when an object it cites as evidence read the outcome; with
+        proposals), also when a finding that read the outcome is all it cites; with
         ``changes_something`` (the platform's proposals), also when it would leave the table as it
         is. A kind the catalogue knows learns is handed on to the fold at once."""
         protected = self.protected
@@ -797,8 +825,19 @@ class Cleaning:
         # a wrong unit or an impossible value of the outcome shows only in its own values: such a
         # step cites what read them, and always waits for the researcher
         own = kind in ("convert_units", "to_missing") and set(columns) <= set(protected)
-        answered = self._answered(findings or [], outcome_free_evidence and not own)
-        cited = self._step_evidence(evidence or [], outcome_free=not own)
+        cited, seen = self._step_evidence(evidence or [], outcome_free=not own)
+        answered, reason = self._answered(
+            findings or [], cited, seen, reason, outcome_free_evidence and not own
+        )
+        # without a bound every cell is replaced: one that is no number would be emptied
+        whole = kind == "convert_units" and not {"above", "below"} & set(params)
+        if whole and (lost := not_numbers(frame, columns)):
+            raise StepRefused(
+                "cast_loses_cells",
+                f"{sum(lost.values())} cells of {', '.join(lost)} are no number and would be "
+                "emptied: cast the column first (decimal '.' or ',' where thousands are "
+                "grouped), or give the words among them their reason with to_missing",
+            )
         learns = CATALOGUE[kind].learns
         if changes_something and not learns:
             self._changes_something(kind, columns, params, step_class, frame)
@@ -889,10 +928,12 @@ class Cleaning:
         )
         return self._append(constraint)  # type: ignore[return-value]
 
-    def _step_evidence(self, refs: list[str], *, outcome_free: bool = True) -> list[str]:
-        """The objects a step cites as the evidence that its treatment is right, each one an
-        object of the record that read no outcome (``outcome_free``): cleaning is never chosen by
-        the outcome."""
+    def _step_evidence(
+        self, refs: list[str], *, outcome_free: bool = True
+    ) -> tuple[list[str], list[str]]:
+        """The objects of the record a step cites as the evidence that its treatment is right,
+        and those that are no evidence of it since they read the outcome (``outcome_free``):
+        cleaning is never chosen by the outcome."""
         known = {item.id for kind in EVIDENCE_KINDS for item in self.record.items(kind)}
         # the names the agent is shown them by: a document's sha256, a column with a meaning
         named = {d.sha256: d.id for d in self.record.items(Document)}  # type: ignore[attr-defined]
@@ -905,30 +946,40 @@ class Cleaning:
                 "meaning, a document or its extract, a run or a finding; the researcher's answer "
                 "once data_propose_meaning keeps it as what the column means"
             )
-        read = [r for r in refs if outcome_free and self.reads_outcome(r)]
-        if read:
-            raise OutcomeUsed(
-                "evidence_reads_outcome",
-                f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
-                f"relation with the outcome. {OUTCOME_FREE}",
-            )
-        return list(dict.fromkeys(refs))
+        refs = list(dict.fromkeys(refs))
+        seen = [r for r in refs if outcome_free and self.reads_outcome(r)]
+        return [r for r in refs if r not in seen], seen
 
-    def _answered(self, findings: list[str], outcome_free_evidence: bool) -> list[str]:
-        """The findings a step answers, refused when one was rejected or (``outcome_free_evidence``)
-        read the outcome."""
-        read = [f for f in findings if outcome_free_evidence and self.reads_outcome(f)]
-        if read:
-            raise OutcomeUsed(
-                "evidence_reads_outcome",
-                f"the evidence {read[0]} read the outcome: cleaning is never chosen by its "
-                f"relation with the outcome. {OUTCOME_FREE}",
-            )
-        answered = [self.finding(f) for f in findings]
+    def _answered(
+        self,
+        findings: list[str],
+        cited: list[str],
+        seen: list[str],
+        reason: str,
+        outcome_free_evidence: bool,
+    ) -> tuple[list[str], str]:
+        """The findings a step answers, none of them rejected, and its reason. A finding that read
+        the outcome is taken out as the evidence that read it is (``seen``), and the reason says
+        so. With nothing else cited, a finding or a measure that read it is what chose the step,
+        which is refused; a run of code that had the outcome loaded need not be, and the step then
+        rests on its reason alone."""
+        measured = [f for f in findings if outcome_free_evidence and self.reads_outcome(f)]
+        answered = [self.finding(f) for f in findings if f not in measured]
         rejected = [f.id for f in answered if f.source == "rejected"]
         if rejected:
             raise CleaningError(f"finding {rejected[0]} was rejected: it backs no step")
-        return [f.id for f in answered]
+        runs = {r.id for r in self.record.items(Run)}
+        chosen_by = [r for r in [*measured, *seen] if r not in runs]
+        if chosen_by and not cited and not answered:
+            raise OutcomeUsed(
+                "evidence_reads_outcome",
+                f"the evidence {chosen_by[0]} read the outcome: cleaning is never chosen by its "
+                f"relation with the outcome. {OUTCOME_FREE}",
+            )
+        if left := [*measured, *seen]:
+            reason += f" [Not counted as evidence, since it read the outcome: {', '.join(left)}"
+            reason += "]" if cited or answered else "; decided after the outcome was open]"
+        return [f.id for f in answered], reason
 
     # ---- a step written as code ------------------------------------------------------------
 
@@ -955,8 +1006,10 @@ class Cleaning:
         measurably changed: ``rows`` when it drops rows, else at least ``value``."""
         if "def step(" not in code:
             raise StepRefused("no_step_function", "the code defines no step(df) -> df")
-        answered = self._answered(findings or [], outcome_free_evidence)
-        cited = self._step_evidence(evidence or [])
+        cited, seen = self._step_evidence(evidence or [])
+        answered, reason = self._answered(
+            findings or [], cited, seen, reason, outcome_free_evidence
+        )
         recipe = self.recipe()
         before = apply_recipe(self.frame, recipe, self.protected)
         before = before.drop(columns=[o for o in self.protected if o in before.columns])
@@ -1054,6 +1107,17 @@ class Cleaning:
             while len(_previews) > PREVIEWS_KEPT:
                 _previews.popitem(last=False)
         return seen
+
+    def examples(self, step_id: str) -> list[dict[str, str]]:
+        """Two cells the step changes, as they are and as they will be (``impact.examples``)."""
+        step = self.step(step_id)
+        if step.kind == "map_values":  # the change says it itself, and reads no cell
+            return [
+                {"column": ", ".join(step.columns), "before": str(was),
+                 "after": "(empty)" if now is None else str(now)}
+                for was, now in list((step.params.get("mapping") or {}).items())[:2]
+            ]  # fmt: skip
+        return examples(*self._frames(step), self.protected)
 
     def _preview(self, step: Step) -> dict[str, Any]:
         before, after = self._frames(step)

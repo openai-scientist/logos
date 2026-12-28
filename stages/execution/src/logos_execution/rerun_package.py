@@ -32,6 +32,7 @@ with both values and the tolerance it missed."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -62,8 +63,8 @@ def rows_of(run: dict, splits: dict) -> np.ndarray:
     return inside if run["sealed_only"] else np.concatenate([outside, inside])
 
 
-def differences(result: dict, scores: dict) -> list[str]:
-    """Every number of the frozen result the new run does not give again."""
+def differences(result: dict, scores: dict, alpha: float = 0.05) -> list[str]:
+    """Every number of the frozen result the new run does not give again; ``alpha``: the plan's."""
     found = []
 
     configs = scores.get("configs") or {}
@@ -126,9 +127,14 @@ def differences(result: dict, scores: dict) -> list[str]:
             of = size(metric, item.get("compared"), item.get("reference"))
             same(item["label"], was["estimate"], values and values[0], of=of)
             if values:
-                q = Z95 if was.get("df") is None else float(stats.t.ppf(0.975, was["df"]))
+                at = 1 - alpha / 2
+                q = float(stats.norm.ppf(at) if was.get("df") is None else
+                          stats.t.ppf(at, was["df"]))  # fmt: skip
                 same(f"{item['label']} (width of the interval)", was["se"] * 2 * q,
                      values[2] - values[1], "width")  # fmt: skip
+                if was.get("centre") is not None:
+                    same(f"{item['label']} (middle of the interval)", was["centre"],
+                         (values[1] + values[2]) / 2, of=of)  # fmt: skip
     return found
 
 
@@ -143,6 +149,14 @@ def main(argv: list[str]) -> int:
     if len(table) != splits["rows"]:
         print(f"the table has {len(table)} rows; the plan was locked on {splits['rows']}")
         return 2
+    if path.suffix != ".parquet":
+        print("read from text: a column may get another type than the plan's; Parquet keeps them")
+    elif hashlib.sha256(path.read_bytes()).hexdigest() != splits.get("clean_sha256"):
+        print(
+            "This is not the table the plan was locked on: its sha256 is not the one in "
+            "splits.json. A number that differs below may come from the table, not the method.",
+            flush=True,
+        )
     wrong = 0
     for name in argv[1:] or sorted(splits["runs"]):
         run = splits["runs"][name]
@@ -161,7 +175,8 @@ def main(argv: list[str]) -> int:
                     return 1
             scores = json.loads((to / "scores.json").read_text("utf-8"))
         result = json.loads((here / "results" / f"{name}.json").read_text("utf-8"))
-        found = differences(result, scores)
+        plan = json.loads((here / "plans" / f"{name}.json").read_text("utf-8"))
+        found = differences(result, scores, float(plan.get("alpha") or 0.05))
         wrong += bool(found)
         print(f"{name}: " + ("the same numbers" if not found else "DIFFERENT"))
         for line in found:

@@ -104,7 +104,11 @@ IDEAL = {"calibration_slope": 1.0, "calibration_intercept": 0.0}
 DROPPED = {
     "other_part": "kept aside: the other part of the rows (sealed or development)",
     "outside_groups": "in neither of the groups compared",
+    "exposure_missing": "the amount asked about is missing",
     "outcome_missing": "the outcome is missing",
+    "group_missing": "the column that names the group is blank",
+    "held_equal_missing": "a column held equal is blank",
+    "weight_missing": "no weight above zero",
 }
 #: each curve the sandbox draws, by the analysis key: the field of ``shown.curves`` it reads
 CURVES = {"pr_curve": "pr", "roc_curve": "roc", "calibration": "calibration",
@@ -702,7 +706,7 @@ def _describe(h: Held) -> dict[str, Any]:
 
 def _groups(h: Held) -> dict[str, Any]:
     rows = [r for r in _outcome_rows(h) if r.get("group") not in (None, "all")]
-    compares = any(d.get("groups") for d in h.designs)
+    compares = any(d.get("groups") or d.get("exposure") for d in h.designs)
     return _analysis(
         "groups", "How does the outcome differ between the groups compared?", rows,
         {"kind": "bar", "x": "group", "y": "share"},

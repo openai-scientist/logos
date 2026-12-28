@@ -110,7 +110,7 @@ tasks:
       - uv run --package management pytest services/management/tests -q -k "concurrency or heavy_work" -p no:cacheprovider -p no:xdist {{.CLI_ARGS}}
 
   bench:
-    desc: "The benchmark, run by hand, in no test tier: task bench -- fetch | build CASE | verify [CASE] | run CODE --max-usd N [--workspace W] | answer CODE [JSON] | import FOLDER | score RUN | report; see eval/README.md"
+    desc: "The benchmark, run by hand, in no test tier: task bench -- fetch | build CASE | verify [CASE] | run CODE --max-usd N [--workspace W] | answer CODE [JSON] | score RUN | study RUN | report; see eval/README.md"
     cmds:
       - uv run --package logos-eval python -m logos_eval.cli {{.CLI_ARGS}}
 

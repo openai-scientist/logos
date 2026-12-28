@@ -166,7 +166,11 @@ def pieces(record: StudyRecord, data: DataView | None) -> list[dict[str, Any]]:
         _piece("findings", []),
         _piece(
             "contributions",
-            [_line(f"if A: {purpose.if_a}", purpose.id), _line(f"if B: {purpose.if_b}", purpose.id)]
+            [
+                _line(f"if {which}: {said}", purpose.id)
+                for which, said in (("A", purpose.if_a), ("B", purpose.if_b))
+                if said
+            ]
             if purpose
             else [],
             framing.SAME_ACTION if purpose and purpose.same_action else "",

@@ -18,6 +18,8 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from logos_data.masks import dates_of
+
 #: the groups a number of many values is cut into
 GROUPS = 10
 #: a number of at most this many values is read value by value
@@ -68,8 +70,7 @@ def kind_of(s: pd.Series, role: str | None = None) -> str:
 def dates(s: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(s):
         return s.dt.tz_localize(None) if s.dt.tz is not None else s
-    read = pd.to_datetime(s.astype("string"), errors="coerce", format="mixed", utc=True)
-    return read.dt.tz_localize(None)
+    return dates_of(s.astype("string"))
 
 
 def period_of(when: pd.Series) -> str:

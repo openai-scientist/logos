@@ -26,6 +26,7 @@ from management.core.errors import APIError
 from management.core.heavy import PARQUET
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
+from management.datasets.intake import unreadable_of
 from management.datasets.models import Dataset, DatasetVersionResource
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.datasets.package import resource_bytes
@@ -33,7 +34,7 @@ from management.db.session import get_db
 from management.workspace import plain, skill_context
 from management.workspace.access import open_workspace
 from management.workspace.data import critic, dossier, evidence, formulator, service
-from management.workspace.data.jobs import KNOWN, job_state, jobs_of, refusal
+from management.workspace.data.jobs import FINISHED, KNOWN, QUEUED, job_state, jobs_of, refusal
 from management.workspace.data.lifecycle import opening, published_from_recipe
 from management.workspace.data.tables import (
     TABLE_NAME,
@@ -42,7 +43,7 @@ from management.workspace.data.tables import (
     workspace_table,
 )
 from management.workspace.exposure import study_columns
-from management.workspace.models import Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, study_reads
 
 #: Mounted under the Workspace router's ``/projects``.
@@ -196,7 +197,7 @@ async def run_checks(
     recorded as a Look on all rows. An intake or a published version is read as its table."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
     job_id = await submit_checks(
-        request.app.state, db, principal, workspace, body.dataset_version_id,
+        request.app.state, db, _user(principal), workspace, body.dataset_version_id,
         outcome=body.outcome, positive=body.positive, resource_name=body.resource_name,
     )  # fmt: skip
     return ok(JobItem(id=job_id, kind="checks", status="queued"))
@@ -205,16 +206,18 @@ async def run_checks(
 async def submit_checks(
     app_state,
     db: AsyncSession,
-    principal: Principal,
+    actor: Actor,
     workspace: Workspace,
     version_id: UUID,
     *,
     outcome: str | None = None,
     positive: Any = None,
     resource_name: str | None = None,
+    by_run: bool = False,
 ) -> str:
     """Queue the check suite on a version of ``workspace``'s project; the job's id. Commits
-    ``db``'s reads before queueing."""
+    ``db``'s reads before queueing. ``by_run``: a Run starts it by itself, and a restart of the
+    server that cuts it off starts it again."""
     version = await db.get(PlatformVersion, version_id)
     dataset = None if version is None else await db.get(Dataset, version.dataset_id)
     if version is None or dataset is None or dataset.project_id != workspace.project_id:
@@ -258,10 +261,7 @@ async def submit_checks(
         name = version.original_filename
     chosen = f"{version.id}#{resource_name}" if resource_name else str(version.id)
     # the cells the Intake kept as text are empty in its table: the checks name them
-    unreadable = (
-        (version.source_details or {}).get("unreadable_by_column") if version.kind == "intake"
-        else None
-    )  # fmt: skip
+    unreadable = unreadable_of(version) if version.kind == "intake" else None
     unsealed = await opening(db, workspace) is not None
     dataset_name = dataset.name
     await db.commit()
@@ -280,9 +280,24 @@ async def submit_checks(
             dataset_name=dataset_name,
             unreadable=unreadable,
         ),
-        _user(principal),
+        actor,
         size=len(data) * (PARQUET if name == TABLE_NAME else 1),
+        extra={"by_run": str(version.id)} if by_run else None,
     )
+
+
+async def checked(app_state, db: AsyncSession, workspace_id: UUID) -> bool:
+    """Whether the check suite finished in the Workspace already, or runs now (it reads the opened
+    version once; a later Run works on what it found)."""
+    rows = await db.scalars(
+        select(StudyRecord).where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.kind.in_((QUEUED, FINISHED)),
+            StudyRecord.payload["job"].as_string() == "checks",
+        )
+    )
+    live = jobs_of(app_state).tasks
+    return any(r.kind == FINISHED or r.payload["job_id"] in live for r in rows)
 
 
 @router.post("/outcome", response_model=ApiResponse[dict[str, Any]])

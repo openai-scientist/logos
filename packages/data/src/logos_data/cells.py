@@ -1,0 +1,61 @@
+"""Which cells hold a named class, and which rows are one unit. A class is named in text and its
+column may store numbers, and one blank cell makes whole numbers decimal: ``1``, ``1.0`` and
+``"1"`` are one class everywhere."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+
+
+# The sandbox's harness holds the same function, word for word, as it imports nothing of ours
+# (stages/execution/tests/test_known_truth.py keeps the two alike).
+def is_class(column, named):
+    """The cells that hold the class ``named``, as the number it writes or as text without its
+    edge spaces; a blank cell holds none."""
+    if pd.api.types.is_numeric_dtype(column) and not pd.api.types.is_bool_dtype(column):
+        try:
+            return (column.astype(float) == float(named)).to_numpy(dtype=bool)
+        except (TypeError, ValueError):
+            pass
+    same = column.astype(str).str.strip() == str(named).strip()
+    return (same & column.notna()).to_numpy(dtype=bool)
+
+
+# The harness holds these two word for word as well.
+def together(table, by):
+    """Which rows depend on each other, as a code for each row: those that share a value of any
+    column of ``by``, or are joined through others that do. Where one unit holds another (patients
+    in wards) that is the one that holds; a blank id is shared with no row."""
+    group = np.arange(len(table))
+    codes = [pd.factorize(table[c])[0] for c in by]
+    while True:
+        before = group
+        for code in codes:
+            known = code >= 0
+            if known.any():
+                least = np.full(code.max() + 1, len(table))
+                np.minimum.at(least, code[known], group[known])
+                group = np.where(known, np.minimum(group, least[code]), group)
+        group = group[group]  # a row follows the row it was joined to
+        if (group == before).all():
+            return pd.factorize(group)[0]
+
+
+def unit_codes(table, by):
+    """The independent units of the rows, as ``{name: a code for each row}``. One entry when the
+    units lie inside each other: the one that holds the others. Else one for each column, for the
+    rows depend on each other through every one of them. A row with a blank id is its own unit."""
+    joined = together(table, by)
+    for c in by:
+        named = pd.DataFrame({"unit": joined, "id": pd.factorize(table[c])[0]})
+        if named[named["id"] >= 0].groupby("unit")["id"].nunique().max() == 1:
+            return {c: joined}
+    alone = np.arange(len(table)) + len(table)
+    codes = {c: pd.factorize(table[c])[0] for c in by}
+    return {c: np.where(code < 0, alone, code) for c, code in codes.items()}
+
+
+def main_unit(codes):
+    """The one unit a split keeps whole and a count names: of several, the one with the fewest."""
+    return min(codes, key=lambda c: len(np.unique(codes[c])))

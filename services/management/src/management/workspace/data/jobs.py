@@ -6,8 +6,8 @@ interleave; a step written as code runs in the sandbox (``code``). Light operati
 the request waits (``run``); heavy ones (the suite, a
 preview, a comparison, a verify) are jobs (``submit``): the route answers with the job's id, and
 the job writes ``job.queued`` then ``job.finished`` or ``job.failed`` (with its result) to the
-Study Record, which is where its state is read. A job still running when the process stops stays
-queued: nothing runs it again by itself.
+Study Record, which is where its state is read. A job still running when the process stops is
+ended as failed when the server starts again (``continuity.JOBS``).
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.core.errors import APIError
 from management.core.heavy import run_heavy
 from management.datasets.models import DatasetVersion as PlatformVersion
-from management.workspace.data import code, lifecycle
+from management.workspace.data import code, lifecycle, told
 from management.workspace.data.store import (
     SOURCE_PREFIX,
     WorkspaceRecord,
@@ -151,6 +151,7 @@ class DataJobs:
                 else:
                     new = [o for o in hidden if o not in before]
                     record.change = "khai outcome " + ", ".join(new)
+        shown = await self._cards(app_state, workspace_id, record, run_code, size)
         async with study_writes(app_state, workspace_id) as db:
             workspace = await db.get(Workspace, workspace_id)
             await flush(db, workspace, record, actor)
@@ -163,7 +164,27 @@ class DataJobs:
                 )
                 await _stale_on_columns(db, workspace, latest, committed, record)
             await written(db, app_state, workspace_id, record)
+            for card in shown:
+                await told.show(db, workspace_id, card, actor.user_id)
         return result
+
+    @staticmethod
+    async def _cards(app_state, workspace_id, record, run_code, size) -> list[dict[str, Any]]:
+        """The cards this operation makes due. One that cannot be made is left out, with what it
+        wrote: the operation stands without it."""
+        async with study_reads(app_state, workspace_id) as db:
+            given = await told.held(
+                db, workspace_id, UUID(record.opened_from) if record.opened_from else None
+            )
+        start = len(record.lines)
+        try:
+            return await run_heavy(
+                size, _within, run_code, lambda r: told.due(r, workspace_id, given), record
+            )
+        except Exception as error:  # the message may quote data: only its type is kept
+            logger.warning("no card for the researcher: %s", type(error).__name__)
+            record.back_to(start)
+            return []
 
     @staticmethod
     def _outcomes(record: WorkspaceRecord, latest: lifecycle.Revision | None) -> list[str]:
@@ -174,11 +195,13 @@ class DataJobs:
         return lifecycle.outcomes_of(items, latest.opened_from_version_id, latest.outcome)
 
     async def submit(
-        self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor, size: int = 0
-    ) -> str:
+        self, app_state, workspace_id: UUID, kind: str, work: Work, actor: Actor, size: int = 0,
+        extra: dict[str, Any] | None = None,
+    ) -> str:  # fmt: skip
+        """Queue ``work``; ``extra``: what its first record says beside the job."""
         job_id = str(uuid4())
         async with study_writes(app_state, workspace_id) as db:
-            await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, {})
+            await _job_record(db, workspace_id, QUEUED, job_id, kind, actor, extra or {})
         task = asyncio.create_task(
             self._job(app_state, workspace_id, job_id, kind, work, actor, size)
         )

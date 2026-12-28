@@ -9,6 +9,7 @@ import pandas as pd
 from scipy.special import kolmogorov
 
 from logos_data.collinearity import factors
+from logos_data.masks import dates_of
 from logos_data.screening.model import (
     DECIMALS,
     NOT_READ,
@@ -165,7 +166,7 @@ def drift(table: Table) -> list[Found]:
     orders: list[tuple[str | None, pd.Index]] = [(None, frame.index)]
     unordered: list[str] = []
     for date in a.dates:
-        parsed = pd.to_datetime(frame[date], errors="coerce", format="mixed").dropna()
+        parsed = dates_of(frame[date]).dropna()
         if int(len(parsed) * a.drift_fraction) < a.min_cell:
             unordered.append(date)
             continue

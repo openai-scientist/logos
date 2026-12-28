@@ -49,6 +49,11 @@ choose the resampling with the test in mind:
 - The sealed rows are scored once: the bootstrap of the paired difference gives the interval,
   and it does not cover fitting again on other rows.
 - A comparison of groups or a description reads the interval of its registered method.
+- Whether an amount goes with the outcome (hours of study and grades) needs no groups: set
+  `exposure` with its column and a step a person thinks in. The platform gives the change in the
+  outcome for that step with what is held equal, and tells when the relation bends. Cutting the
+  amount in two throws away what the rows say of its size (Royston, Altman & Sauerbrei 2006). The
+  smallest difference that matters is then the change that matters for one step.
 - Clusters are read by their stability under resampling (Hennig 2007), always as exploration.
 
 A few folds or origins give a wide interval: more repeats or origins narrow it at the cost of

@@ -61,6 +61,8 @@ def offered(kind: str) -> bool:
 
 async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSession:
     """The researcher's tutor in this Workspace. Refused while it is answering."""
+    from management.workspace.turns import turns_of
+
     async with study_writes(app_state, workspace.id) as db:
         await db.get(Workspace, workspace.id, with_for_update=True)
         row = await db.scalar(
@@ -82,7 +84,7 @@ async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSe
             )
             db.add(row)
             await db.flush()
-        elif row.status != "idle":
+        elif turns_of(app_state).status_of(row) != "idle":
             raise APIError(409, "SESSION_BUSY", "The tutor is still answering.")
         return row
 

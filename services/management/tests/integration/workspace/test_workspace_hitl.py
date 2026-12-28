@@ -96,6 +96,29 @@ async def test_defer_blocks_only_the_work_that_depends_on_the_question(harness: 
         assert not [r for r in rows if r.object_kind == "data.timinganswer"]
 
 
+async def test_a_question_put_off_is_settled_by_the_same_one_in_new_words(harness: Harness):
+    """The tools it held stayed blocked for good once the assistant found better words."""
+    first = ask("Is previous known at contact time?", ["yes", "no"], blocks=["data_documents"])
+    again = ask("Do you have the count of past calls before you dial?", ["yes", "no"])
+    again["settles"] = first["question"]
+    async with harness.client() as client:
+        w = await ready(harness, client, [
+            [function_call("ask_researcher", first, call_id="q1")],
+            [function_call("data_documents", {}, call_id="held")],
+            [function_call("ask_researcher", again, call_id="q2")],
+            [function_call("data_documents", {}, call_id="freed")],
+            [assistant_message("done")],
+        ])  # fmt: skip
+        await turn(harness, client, w.s, w.ws["id"], w.session["id"])
+        await _decide(client, w, "q1", response="defer")
+        await settle(harness)
+        held = sent(w.s.model, "held")
+        assert first["question"] in held and "``settles``" in held
+        await _decide(client, w, "q2", response="choose", answer="yes")
+        await settle(harness)
+        assert "documents" in json.loads(sent(w.s.model, "freed"))
+
+
 async def test_clarify_brings_the_same_question_back_and_an_answered_one_is_not_asked_again(
     harness: Harness,
 ):
@@ -184,7 +207,11 @@ async def test_a_card_shows_only_numbers_a_recorded_run_gave(harness: Harness):
         assert card["arguments"]["picture"]["items"][1]["value"] == 826
         await _decide(client, w, "true", response="choose", answer="divide by 100")
         await settle(harness)
-        (shown,) = _payloads(await records(harness, w.ws["id"]), "researcher.shown")
+        (shown,) = [
+            x
+            for x in _payloads(await records(harness, w.ws["id"]), "researcher.shown")
+            if "key" not in x
+        ]  # fmt: skip - code's own cards have one
     assert shown["headline"] == "The prices are settled" and shown["picture"]["source"] == run.id
 
 

@@ -170,11 +170,14 @@ def answers(
     members: dict[str, str],
     readings: list[Reading],
     values: dict[str, list[float]],
+    no_number: dict[tuple[str, str], str] | None = None,
 ) -> list[dict[str, Any]]:
     """One answer per hypothesis (``members``: the hypothesis of each design): from the sealed
     rows when they were scored, else a lead from the development rows. ``values``: the differences
-    by fold or period behind each result, by its key."""
-    out = []
+    by fold or period behind each result, by its key. ``no_number``: why a run gave none, by
+    design and part: a final check that gave none is said beside the first look that answers in
+    its place."""
+    out, no_number = [], no_number or {}
     for design, p in protocols.items():
         mine = [r for r in readings if r.design == design]
         sealed = [r for r in mine if r.part == "sealed"]
@@ -200,12 +203,16 @@ def answers(
                 "conditions": list(dict.fromkeys(c for r in used for c in r.conditions)),
                 "reasons": list(dict.fromkeys(c for r in used for c in r.reasons)),
                 "causes": why if kind == "inconclusive" else [],
-                "why_no_result": next((r.why_no_conclusion for r in used if not r.decision), None)
+                "why_no_result": next(
+                    (r.why_no_conclusion for r in used if not r.decision),
+                    no_number.get((design, "development")),
+                )
                 if kind == "not_answerable"
                 else None,
                 "round_two": round_two(open_[0], p, why)
                 if kind == "inconclusive" and open_
                 else None,
+                "no_final_check": None if sealed else no_number.get((design, "sealed")),
             }
         )
     return out

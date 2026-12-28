@@ -619,6 +619,7 @@ class Run:
     links: list[Json] = field(default_factory=list)
     package: bytes | None = None
     clean: bytes | None = None  # the published clean table, as the platform serves it
+    versions: str = ""  # where that table was served
     poll_s: float = POLL_S
     patience_s: float = PATIENCE_S
     asked_columns: set[str] = field(default_factory=set)
@@ -672,6 +673,11 @@ class Run:
             ends = [e for e in space.of("turn.finished") if e.get("role") != "critic"]
             if not ends or ends[-1].get("reason") != "provider_unavailable":
                 return
+            if at := (ends[-1].get("provider") or {}).get("resume_at"):
+                # a usage limit: the platform goes on by itself then
+                left = (datetime.fromisoformat(at) - datetime.now(UTC)).total_seconds()
+                await asyncio.sleep(max(left, 0) + OUTAGE_WAIT_S)
+                continue
             await asyncio.sleep(OUTAGE_WAIT_S)
             await self._try(self.say(space, "continue"))
         await self._settled(space)
@@ -1199,6 +1205,7 @@ class Run:
         again against it. A refusal is kept beside the products, not raised."""
         if not published:
             return
+        self.versions = versions
         try:
             got = await self.platform.request("GET", f"{versions}/{published[0]['id']}/download")
             self.clean = got.content
@@ -1353,6 +1360,11 @@ class Run:
         contents = await self.platform.get(f"{base}/package/contents")
         self.products["execution"]["contents"] = contents
         self.package = (await self.platform.request("GET", f"{base}/package.zip")).content
+        # Data may have published again after the first: what is kept is what the plan locked
+        locked = (contents.get("trace") or {}).get("data_versions") or []
+        first = ((self.products.get("data") or {}).get("published") or [{}])[0].get("id")
+        if self.versions and locked and locked[0]["id"] != first:
+            await self.download(self.versions, locked)
 
     # ---- the whole -----------------------------------------------------------------------------
 

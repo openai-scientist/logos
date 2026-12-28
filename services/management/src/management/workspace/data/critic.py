@@ -83,7 +83,7 @@ from management.workspace import answer_check, exposure, objects
 from management.workspace import sandbox as shared_sandbox
 from management.workspace.configuration import critic_of
 from management.workspace.data import sandbox as data_sandbox_module
-from management.workspace.data import service
+from management.workspace.data import service, told
 from management.workspace.data.brief import brief, brief_text
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import opening, recipe_id, seal_suggestion
@@ -542,7 +542,30 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
         **counts,
     }
     await _create(context, CRITIQUE, data, [blind_ref, *based_on])
+    await _pass_on(context, actor, judged)
     return data
+
+
+async def _pass_on(context, actor, judged) -> None:
+    """Tell the researcher each objection that holds up to a change they approved: they decide
+    whether it stays."""
+
+    def of_theirs(record: WorkspaceRecord) -> list[dict[str, Any]]:
+        approved = {core_id(s.id): s for s in service.cleaning(record).steps()
+                    if s.state == "approved" and s.approved_by == "researcher"}  # fmt: skip
+        return [
+            told.objection(approved[i], d["text"], object_id(i, context.workspace_id))
+            for d in judged if d["status"] == OPEN
+            for i in list(dict.fromkeys(map(core_id, d["assistant_evidence"])))
+            if i in approved
+        ]  # fmt: skip
+
+    given = await _work_on(context, actor, of_theirs)
+    async with study_writes(context.app_state, context.workspace_id) as db:
+        shown = {x["key"] for x in (await told.held(db, context.workspace_id, None)).shown}
+        for card in given:
+            if card["key"] not in shown:
+                await told.show(db, context.workspace_id, card, context.user_id)
 
 
 def _runtime(
@@ -1056,6 +1079,8 @@ def _disagree_tool(context, actor, work: _Work) -> ToolSpec:
             raise Refused(
                 f"no object of the assistant's work has the id {', '.join(wrong)}: copy the ids "
                 f"critic_assistant_work gives. Its steps: {', '.join(steps) or 'none'}"
+                + (". A problem it missed needs none of its work: say it again with "
+                   "assistant_evidence empty" if kind == "missed" else "")
             )
         if rule and not (clear_when.strip() and blocking_purposes):
             raise Refused(

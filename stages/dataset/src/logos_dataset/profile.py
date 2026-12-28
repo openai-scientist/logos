@@ -45,7 +45,7 @@ from logos_data.screening import structure
 from logos_data.unit_icc import intraclass
 from logos_dataset.findings import from_found, make, skipped
 from logos_dataset.layers import Ingested
-from logos_dataset.seal import orderable
+from logos_dataset.seal import orderable, unsure_dates
 from logos_dataset.steps import Outcomes, protected_of
 
 DATE_SHARE = 0.9  # share of a column's filled cells that read as dates in its format: a date column
@@ -68,6 +68,8 @@ class View:
     declared: dict[str, list[str]]
     value_labels: dict[str, dict[str, str]]
     column_roles: dict[str, str] = field(default_factory=dict)  # the roles of ``dictionary``
+    #: whether the day comes first in a column's dates, where its meaning says it
+    day_first: dict[str, bool] = field(default_factory=dict)
 
     def of(self, *roles: str) -> list[str]:
         return [c for c, r in self.roles.items() if r in roles and c != self.outcome]
@@ -485,15 +487,34 @@ def real_units(findings: list[Finding]) -> list[Finding]:
 
 
 def recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
+    """The seal the table asks for. A time column whose dates may be read two ways is no
+    recommendation until its meaning says which: it is named, with the question."""
+    made = _recommend(view, findings, p)
+    times = [c for c in [*view.having("time"), *view.of("datetime")] if _unsettled(view, c)]
+    if not times or view.having("unit") or made.method == "by_time":
+        return made
+    why = (
+        f"{times[0]} may order the rows in time, but its dates {_unsettled(view, times[0])}: "
+        "record in its meaning whether the day or the month comes first (dd/mm/yyyy), and a seal "
+        f"by time can be made. Until then: {made.reason}"
+    )
+    return replace(made, reason=why)
+
+
+def _unsettled(view: View, column: str) -> str | None:
+    return unsure_dates(view.raw[column], view.day_first.get(column))
+
+
+def _recommend(view: View, findings: list[Finding], p: Params) -> Recommendation:
     units = view.having("unit")
     if units:
         why = f"{', '.join(units)} names the unit of each row: whole units stay on one side"
         return Recommendation("by_group", p.seal_fraction, units, why)
-    times = [t for t in view.having("time") if orderable(view.raw[t])]
+    times = [t for t in view.having("time") if orderable(view.raw[t]) and not _unsettled(view, t)]
     if times:
         why = f"{times[0]} is the time of each row: the latest times stay aside"
         return Recommendation("by_time", p.seal_fraction, [times[0]], why)
-    dates = [d for d in view.of("datetime") if orderable(view.raw[d])]
+    dates = [d for d in view.of("datetime") if orderable(view.raw[d]) and not _unsettled(view, d)]
     drifting = [f for f in findings if f.kind == "drift" and len(f.columns) == 1]
     unit_hits = real_units(findings)
     repeated = [f for f in findings if f.kind == "repeated_configuration"]
@@ -547,15 +568,20 @@ def profile(
     outcome: Outcomes = None,
     p: Params | None = None,
     roles: dict[str, str] | None = None,
+    day_first: dict[str, bool] | None = None,
 ) -> Profile:
-    """``roles``: the role of each column someone gave (``dictionary.roles_of``). ``outcome``: the
-    outcome, or every column declared one, the outcome the checks follow first."""
+    """``roles``: the role of each column someone gave (``dictionary.roles_of``); ``day_first``:
+    how its dates are written, where its meaning says it (``reads.date_orders_of``).
+    ``outcome``: the outcome, or every column declared one, the outcome the checks follow
+    first."""
     p = p or Params()
     protected = protected_of(outcome)
     absent = [o for o in protected if o not in ingested.frame.columns]
     if absent:
         raise KeyError(f"no column {absent[0]}")
-    full = _full_view(ingested, protected, p.max_levels, roles)
+    full = replace(
+        _full_view(ingested, protected, p.max_levels, roles), day_first=dict(day_first or {})
+    )
     view = full.without(protected[1:])
     based_on = [ingested.version.id]
     columns = columns_of(full, ingested.version.id)

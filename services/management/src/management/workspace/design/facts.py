@@ -525,7 +525,9 @@ async def published_input(
         columns=[
             ColumnFact(
                 name=name,
-                kind=_column_kind(exploration[name]),
+                # a yes or no written 1 and 0 is no amount
+                kind="categorical" if name == outcome and positive is not None
+                else _column_kind(exploration[name]),
                 role=frozen.get("confirmed", {}).get(name),
                 forbidden=name in forbidden,
                 measured_after_outcome=name in forbidden,

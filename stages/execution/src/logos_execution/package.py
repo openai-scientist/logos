@@ -168,6 +168,8 @@ def assemble(
     body["verify.py"] = Path(__file__).with_name("verify_package.py").read_bytes()
     if "splits.json" in body:  # and the one that runs it again from the data
         body["rerun.py"] = Path(__file__).with_name("rerun_package.py").read_bytes()
+        # and the second computation, by other code than the harness's
+        body["recount.py"] = Path(__file__).with_name("recount.py").read_bytes()
     body["products.json"] = json.dumps(
         [p.model_dump(mode="json") | {"stale": p.stale} for p in products], indent=2
     ).encode("utf-8")

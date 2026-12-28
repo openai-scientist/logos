@@ -1066,6 +1066,26 @@ async def test_the_agent_asks_to_hand_on_and_the_researchers_approval_publishes_
         assert ended.status_code == 200, ended.text
         after = await records(harness, ws["id"])
         assert sum(r.object_kind == "question.handed" for r in after) == 1
+        # a later Run of the unchanged study: the hand-on its researcher approved is its completion
+        run2 = (await _start(client, s, ws, title="Again"))["id"]
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            held = await db.get(Workspace, UUID(ws["id"]))
+            basis = store.handoff_basis(await store.load(db, held), run2)
+        again = {"summary": summary, "basis": basis}
+        s.model.extend([
+            [function_call("question_preview_handoff", {}, call_id="p2")],
+            [function_call("question_request_handoff", again, call_id="h2")],
+            [assistant_message("Handed on again.")],
+        ])  # fmt: skip
+        await turn(harness, client, s, ws["id"], session["id"], "Hand it on again")
+        await client.post(
+            f"{s.base}/{ws['id']}/sessions/{session['id']}/approvals",
+            json={"decisions": [{"call_id": "h2", "approve": True}]}, headers=s.headers,
+        )  # fmt: skip
+        await settle(harness)
+        finish = f"{_runs_base(s, ws)}/{run2}/finish"
+        ended = await _post(client, finish, {"status": "completed", "handoff": True}, s.headers)
+        assert ended.status_code == 200, ended.text
 
 
 async def test_a_question_changed_or_handed_on_again_after_the_approval_is_not_accepted(
@@ -1238,6 +1258,69 @@ async def _ready_question(harness, client):
 
     run_id, chosen = await harness.remembered(client, ("ready_question",), build)
     return s, data_ws, question_ws, dataset_run, run_id, chosen
+
+
+async def test_a_question_of_how_much_goes_from_question_to_a_plan_without_a_hypothesis(
+    harness: Harness,
+):
+    harness.app.state.design_auto_review = False
+    async with harness.client() as client:
+        s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
+        url = f"{s.base}/{question_ws['id']}/question"
+
+        async def send(path, body, status=201):
+            response = await _post(client, path, body, s.headers)
+            assert response.status_code == status, response.text
+            return response.json()["data"]
+
+        link = await _transfer(client, s, data_ws, question_ws, dataset_run)
+        run_id = link["response"]["target_run_id"]
+        for stop, choice in (("domain", "Bank clients"), ("sensitive", "no")):
+            await send(f"{url}/decisions", {"stop": stop, "subject": "study", "choice": choice})
+        await send(f"{url}/purpose", {"use": "set a budget"})
+        asked = {"text": "What is the average income of a client?", "kind": "describe",
+                 "family": "describe", "unit": "client", "population": "Bank clients",
+                 "done_when": "the average is given with its range",
+                 "targets": {"target": ["income"]}}  # fmt: skip
+        question = await send(f"{url}/questions", asked)
+        await send(f"{url}/questions/{question['id']}/choose", {"reason": "study purpose"})
+        await settle(harness)
+        critic = ScriptedModel(
+            [
+                [function_call("critic_read_brief", {}, call_id="b1")],
+                [assistant_message("Locked.")],
+                [function_call("question_critic_read", {}, call_id="r1")],
+                [assistant_message("No unresolved objections.")],
+            ]
+        )
+        critic.model = "independent-review"
+        harness.app.state.workspace_models = lambda role: critic if role == Role.CRITIC else s.model
+        assert (await send(f"{url}/critique", {}))["state"] == "done"
+        finished = await _finish(client, s, question_ws, run_id)
+        assert finished.status_code == 200, finished.text
+
+        design = await workspace(client, s, kind="design", name="Design")
+        accepted = await _transfer(client, s, question_ws, design, {"id": run_id})
+        receipt = f"{s.base}/{design['id']}/design/handoff/{accepted['id']}"
+        (received,) = (await client.get(receipt)).json()["data"]
+        chosen = received["document"]["question"]
+        assert received["document"]["hypotheses"] == [] and received["document"]["ready_for_design"]
+        plan = await send(
+            f"{receipt}/designs",
+            {"title": "Average income", "hypothesis_id": chosen["id"],
+             "sha256": received["sha256"],
+             "fields": {
+                 "data": {"source": "Synthetic bank clients", "unit": "one client",
+                          "dictionary": [{"name": "income", "meaning": "Annual income",
+                                          "kind": "numeric", "role": "outcome",
+                                          "measured": "at_outcome"}]},
+                 "researcher": {"prior_knowledge": "Nothing else"},
+                 "hypotheses": [{"id": chosen["id"], "claim": "descriptive",
+                                 "outcome": {"column": "income"},
+                                 "origin": {"kind": "exploration"}}]}},
+        )  # fmt: skip
+        assert plan["question"]["text"] == asked["text"]
+        assert plan["data"]["outcome"] == "income"
 
 
 async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publication(

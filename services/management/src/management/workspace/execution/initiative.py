@@ -10,8 +10,8 @@ turn ended). It reads the record and does what is due, so it can be called twice
 restart:
 
 1. the development runs start once the locks and the data version hold;
-2. once every run the family needs gave its result, the family is read. A run that failed leaves
-   the reading to the researcher: they may correct it and run it again;
+2. once every run the family needs ended, the family is read. A run that failed is first looked
+   into by the assistant, once, who may run it again; then what did end is read;
 3. the assistant is asked, once for each ``due`` moment, to look at what just came in;
 4. the independent review reads the assistant's work once its turn on the reading ends, and the
    researcher's conclusions once they are all written. The assistant takes up the first
@@ -33,6 +33,7 @@ from management.workspace import phases
 from management.workspace.execution import service
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.waiting import Stand
 
 logger = logging.getLogger("management.workspace.execution")
 
@@ -99,12 +100,25 @@ def _forks_in(state: service.State, part: str | None = None) -> bool:
     )
 
 
+def _broken(state: service.State) -> dict[str, str]:
+    """The runs that gave no result, for a reason the assistant can look into, with it."""
+    return {
+        f"{d} on the {p} rows": b["failure"] for (d, p), b in sorted(state.done.items())
+        if "failure" in b and "No sandbox" not in b["failure"]
+    }  # fmt: skip
+
+
 def readable(state: service.State) -> bool:
-    """Whether the platform reads the family now: every run the family needs gave its result."""
-    return (
-        state.reading is None
-        and all("result" in state.done.get(k, {}) for k in state.needed())
-        and _forks_in(state)
+    """Whether the platform reads the family now: every run the family needs ended, and the
+    assistant has looked once into those that gave no result."""
+    ended = [state.done.get(k) for k in state.needed()]
+    if state.reading is not None or not all(ended) or not _forks_in(state):
+        return False
+    failed, broken = sum("failure" in b for b in ended), _broken(state)
+    on = ", ".join(broken)
+    return not failed or (
+        failed == len(broken)
+        and any(a["moment"] == "failed" and a["on"] == on for a in state.asked)
     )
 
 
@@ -114,10 +128,7 @@ def due(state: service.State) -> Moment | None:
     if f is None or state.running:
         return None
     found: Moment | None = None
-    broken = {
-        f"{d} on the {p} rows": b for (d, p), b in sorted(state.done.items()) if "failure" in b
-        and "No sandbox" not in b["failure"]  # nothing the assistant can find out
-    }  # fmt: skip
+    broken = _broken(state)
     first = next((r for r in state.reviews if r["stage"] == "drafts" and r.get("points")), None)
     if state.reading is not None:
         on = str(state.reading["seq"])
@@ -126,12 +137,14 @@ def due(state: service.State) -> Moment | None:
             points = "\n".join(f"- {p['id']}, on {p['on']}: {p['text']}" for p in first["points"])
             found = Moment("reviewed", on, REVIEWED + points)
     elif broken:
-        said = "; ".join(f"{k}: {b['failure']}" for k, b in broken.items())
+        said = "; ".join(f"{k}: {why}" for k, why in broken.items())
         found = Moment(
             "failed", ", ".join(broken),
             f"These runs gave no result: {said}. Find the cause. If running again can help, do "
             "it with execution_run; if the plan or the data are the cause, say which and what "
-            "to do (a deviation, or a request to the Workspace that can change it).",
+            "to do (a deviation, or a request to the Workspace that can change it). If nothing "
+            "helps, tell the researcher plainly: the study still ends, with what did run and the "
+            "reason the rest gave no number.",
         )  # fmt: skip
     elif f.confirms and state.seal is None and _results(state, "development"):
         found = Moment("developed", f.object_id + f":{f.version}", DEVELOPED)
@@ -264,12 +277,19 @@ async def _step(app_state, workspace_id: UUID, user_id: UUID) -> None:
             d for d, p in state.needed()
             if p == part and (d, p) not in state.done and (d, p) not in state.running
         ]  # fmt: skip
+        waits += [
+            d for d, p, fork in state.forks_needed()
+            if p == part and d not in waits
+            and (state.forks.get((d, p, fork)) or {}).get("status") == "interrupted"
+        ]  # fmt: skip
         if waits:
             await service.start_runs(
                 app_state, workspace, part, waits, user_id=user_id, by_code=True
             )
             return
-    if readable(state):
+    failed = any("failure" in b for b in state.done.values())
+    # a run that failed may still be put right in the turn that looks into it
+    if readable(state) and not (failed and await _turn(app_state, workspace_id)):
         await service.read_results(app_state, workspace, user_id=user_id, by_code=True)
         await phases.advance(app_state, workspace)
         workspace, state, _ = await _state(app_state, workspace_id)
@@ -321,8 +341,80 @@ def go_on(app_state, workspace_id: UUID, user_id: UUID) -> None:
     task.add_done_callback(tasks.discard)
 
 
+async def restarted(app_state, workspace: Workspace, rows: list[StudyRecord]) -> None:
+    """The server stopped under runs of the locked plan: they start again by themselves."""
+    go_on(app_state, workspace.id, rows[-1].actor_user_id)
+
+
 async def quiet(app_state, workspace_id: UUID) -> None:
     """Until the step running for the Workspace ends (a review it started, above all)."""
     task = _running.get(workspace_id)
     if task is not None:
         await asyncio.gather(task, return_exceptions=True)
+
+
+# ---- who it waits for --------------------------------------------------------------------------
+
+
+async def stands(app_state, db, workspace: Workspace) -> Stand | None:
+    """What only Execution knows of who is waited for; None: the conversation says."""
+    return standing(await service.state_of(db, workspace), workspace.id in _running)
+
+
+def _chance(family: service.Family) -> str:
+    """What the plan said the final check can show, where that is little: said before the rows
+    are opened, as they are opened once."""
+    found = [
+        (p.diagnosis.power_at_sesoi, p.strategy.rows_used if p.strategy else None)
+        for p in family.protocols.values()
+        if p.level == "confirmation" and p.diagnosis is not None
+        and p.diagnosis.adequate is False and p.diagnosis.power_at_sesoi is not None
+    ]  # fmt: skip
+    if not found:
+        return ""
+    power, rows = min(found, key=lambda x: x[0])
+    few = f"its {rows:,} rows" if rows else "its rows"
+    return (
+        f". That check may settle nothing: {few} have a chance of about {power:.0%} of seeing the "
+        "smallest difference that matters. A final check that does not settle it would not mean "
+        "there is no difference"
+    )
+
+
+def standing(state: service.State, working: bool) -> Stand | None:
+    if state.family is None:
+        return Stand(
+            "you", "hand a locked plan on from Experimental Design and accept it here",
+            next="its runs start by themselves", answer=[{"by": "screen", "part": "inputs"}],
+        )  # fmt: skip
+    if state.package is not None:
+        return Stand("nobody", "Nothing is waited for: the research package is ready")
+    if state.running:
+        count = len(state.running)
+        return Stand(
+            "me", f"{count} run{'s' if count > 1 else ''} of the locked plan",
+            next="I read what they gave",
+            since=min((x["since"] for x in state.running.values() if x.get("since")), default=None),
+            why="each method is fitted on every split of the rows, as the plan says",
+        )  # fmt: skip
+    if working:
+        return Stand("me", "The next step of the locked plan", next="I tell you what it gave")
+    if due(state) is not None or review_due(state):
+        return None  # the assistant or the reviewer is about to be called
+    if state.reading is not None:
+        part = "package" if stage_of(state) == "conclusions" else "conclusions"
+        return Stand(
+            "you",
+            "read the result, then ask for the package" if part == "package"
+            else "read the result and write what you conclude, in your own words",
+            next="the research package is assembled",
+            answer=[{"by": "screen", "part": part}],
+        )  # fmt: skip
+    if state.family.confirms and state.seal is None and _results(state, "development"):
+        return Stand(
+            "you", "open the rows kept aside for the final check, or stop at this first answer"
+            + _chance(state.family),
+            next="the final check runs once and is read by the rule fixed before",
+            answer=[{"by": "screen", "part": "seal"}],
+        )  # fmt: skip
+    return None

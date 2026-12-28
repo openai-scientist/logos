@@ -10,6 +10,7 @@ the development rows and of explorations are adjusted within their design, at th
 
 from __future__ import annotations
 
+from logos_design import survey
 from logos_design.model import MODEL_COMPARISONS, Protocol
 from logos_design.standard import standard_of
 from pydantic import BaseModel, ConfigDict
@@ -222,7 +223,9 @@ def read_family(members: list[Member]) -> list[Reading]:
                 continue
             # the design part runs within the design, so a development lead is never in the
             # family's confirmation set
-            few = few_for(item, alpha) if m.label.level == "confirmation" else None
+            few = None
+            if m.label.level == "confirmation":
+                few = few_for(item, alpha) or survey.not_done(m.protocol, item.method)
             level = "exploration" if few else m.label.level
             why[key] = [few] if few else m.label.reasons
             notes[key] = [room[item.key]] if item.key in room else []
@@ -231,6 +234,7 @@ def read_family(members: list[Member]) -> list[Reading]:
                     f"The rows repeat their units: {item.units['units']} independent units are "
                     "behind this estimate, and its interval is computed over them."
                 )
+            notes[key] += item.counted
             by = m.protocol.validation.group_by
             if item.evidence.method == "paired_bootstrap" and by:
                 notes[key].append(

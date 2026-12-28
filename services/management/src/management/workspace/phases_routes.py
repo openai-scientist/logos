@@ -16,7 +16,7 @@ from management.core.sessions import Principal, require_active_csrf, require_act
 from management.datasets.service import require_dataset_reader
 from management.db.session import get_db
 from management.infra.file_store import attachment_headers
-from management.workspace import kinds, phases, results
+from management.workspace import kinds, phases, results, waiting
 from management.workspace.access import open_workspace
 from management.workspace.record import Actor, RecordMoved
 
@@ -56,9 +56,12 @@ async def read_phases(
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> Item:
     """Every phase with what it is worth, its outputs, its exit conditions and its state; the
-    current phase, the summaries of the moves and the limitations they carried."""
+    current phase, the summaries of the moves and the limitations they carried. ``waiting``: who
+    the study waits for now (``on``: you, me or nobody), in one ``line`` worked out by code, with
+    what comes next and, for you, what answers it (``answer``)."""
     workspace = await open_workspace(db, principal, project_id, workspace_id, write=False)
-    return ok(await _served(phases.progress(request.app.state, workspace, _actor(principal))))
+    now = await _served(phases.progress(request.app.state, workspace, _actor(principal)))
+    return ok({**now, "waiting": await waiting.stands(request.app.state, workspace, now["phases"])})
 
 
 @router.get("/preview", response_model=Item)

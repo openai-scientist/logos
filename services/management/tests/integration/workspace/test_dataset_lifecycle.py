@@ -312,7 +312,8 @@ async def test_a_version_published_under_an_older_rule_is_published_again_on_req
             await db.commit()
         publish = f"{s.base}/{ws['id']}/data/revisions/1/publish"
         again = await client.post(publish, headers=s.headers)
-        assert again.status_code == 409 and again.json()["error"]["code"] == "ALREADY_PUBLISHED"
+        # what the next stage reads did not change: the version it has is given back
+        assert again.status_code == 201 and again.json()["data"]["id"] == first["id"]
         again = await client.post(publish, json={"republish": True}, headers=s.headers)
         assert again.status_code == 201, again.text
         second = again.json()["data"]
@@ -930,6 +931,7 @@ async def test_every_quality_limitation_goes_into_the_label_and_refuses_nothing(
             "uncalibrated_exploration",
             "parent_withdrawn",
             "verify_critique",  # no independent model is set here
+            "level_held_back",  # the conditions the version does not meet for the next level
         }
         assert label["claim_level"] == "exploratory"
 

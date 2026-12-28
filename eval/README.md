@@ -1,10 +1,19 @@
 # Bench
 
-Answers three questions about LOGOS: does it conclude something false, in which Workspace does it
-break, and does a fix make it better. Each metric is defined in
-`eval/metrics.md`; the method and the work in hand are in the team's local planning notes.
+Answers four questions about LOGOS: does it conclude something false, in which Workspace does it
+break, does a fix make it better, and how does a whole study compare with that of an agent. Where
+each fact stands:
 
-Every command is `task bench -- <command>`. Only `run` calls models, and it needs `--max-usd`.
+| Fact | Place |
+|---|---|
+| The question, the rules, the decisions, the state | `plans/benchmark/benchmark.md` (local notes, not in git) |
+| What a metric is and how it is computed | `eval/metrics.md` |
+| The runs planned | `eval/batches/<name>.json`; `whole-study.json` is the comparison of four arms, `history/` the closed batches |
+| What a case asks and what is planted in it | `eval/cases/<case>.toml` |
+| The commands | this file |
+
+Every command is `task bench -- <command>`. `run`, `plain-agent run` and `plain-agent read` call
+models; the first two need a cap in USD, given or fixed by the batch's matrix.
 
 | Command | Does |
 |---|---|
@@ -15,9 +24,13 @@ Every command is `task bench -- <command>`. Only `run` calls models, and it need
 | `workspaces [RUN...]` | Each Workspace against what it is for, over scored runs, beside how many runs meant to use it did; free |
 | `plan-faults` | Faults planted in right plans, and how many the platform's code tells of; free |
 | `answer CODE [JSON]` | Shows the question waiting on a desk, or answers it |
-| `import FOLDER` | Brings runs kept before this bench (`.cache/chain/runs`) into its folder |
 | `score [RUN...]` | Scores kept runs by code, no model and no platform |
-| `report` | Every run in one table, and `eval/results.jsonl` |
+| `plain-agent run CODE --start file\|natural\|bare [--batch B --repetition R]` | One run of an agent told the whole procedure, of an agent as people use one, or of the model alone; `--start design` hands it what LOGOS's Design is handed |
+| `plain-agent score RUN...`, `plain-agent report` | An agent's own claims scored by code; every agent run and its verdict |
+| `plain-agent read RUN... --env-file FILE` | A blind model reads which answer each run gave, of any arm, into `reading.json`. Costs money |
+| `study [RUN...] [--batch B] [--sandbox local]` | Kept runs of any arm scored as whole studies; with `--batch`, how many passed over every run opened. Read the runs first |
+| `prove CASE... [--builds N]` | Over many builds of a newcomer case, how a sound study and three careless ones answer |
+| `report [BATCH]` | Every run in one table, and `eval/results.jsonl`; with a batch, its report |
 | `compare BEFORE AFTER` | Each case before and after a change: runs of one seed paired (McNemar), all runs as two groups (Fisher) |
 | `calibrate [CELL...] [--draws N] [--again] [--workers N]` | The platform's own statistics on data whose truth is known: false conclusions, coverage, bias, power (analytic or simulated), with 2000 bootstrap draws as the platform takes; `eval/calibration.jsonl`. No model |
 | `probe tables\|sizes [NAME...]` | The data core on every table of the sixty topics, and the whole chain at 1 thousand to 1 million rows: time, findings, peak memory, where it breaks; `eval/probe.jsonl`. No model |
@@ -37,6 +50,10 @@ researcher) and, when it differs from the URL, `BENCH_PLATFORM_ORIGIN`.
 ```
 eval/
   cases/<case>.toml     the brief and what is planted; one file per case
+  persons/<kind>.md     how a kind of person answers, shared by the cases that name it
+  batches/<name>.json   the planned runs of a batch
+  plain_agent/*.md      what the agents and the reader are told; handin.md is what every arm with
+                        tools leaves behind
   topics.json           the sixty topics, with their items about the data
   results.jsonl         one line per run; stays when .cache is gone
   faults.jsonl          the fault log: found, cause, fix, the run that shows it fixed
@@ -47,7 +64,8 @@ eval/
     truth.py    the truth of a locked comparison, and the rule written again
     drive.py    a run through the API     trace.py   the event tree and its check
     score.py    the scorer                report.py  the table of all runs
-    saved.py    old runs into new folders cli.py     the commands
+    study.py    a whole study of any arm  reader.py  the blind reading of an answer
+    plain_agent/  the other three arms    cli.py     the commands
     calibrate.py  the platform's statistics, simulated   probe.py  tables and sizes
     topics.py   the sixty topics' key     explain.py the judged explanations
 .cache/bench/
@@ -102,6 +120,18 @@ design made from the Design Input Standard for `design`; `execution` locks that 
   holds the truth and whether the package's numbers come again when its code is run again. Each
 thing handed on to Design carries the bench's reading (`state`) and the plan's own `received[]`
 (`platform`); `platform_says_kept` lists the changes the plan calls kept.
+
+## Four arms on a whole study
+
+1. Build each case of `whole-study.json` with its seed; run its cells with `--batch whole-study`.
+2. An arm with tools leaves `handin/`: `table.csv` (with `source_row`), `main_number.py` and
+   `main_number.json`. The platform's package is its hand-in. The model alone hands in nothing,
+   so it can never pass conditions 2, 3 and 5.
+3. `plain-agent read` every run, then `study RUN...`, then `study --batch whole-study`.
+
+A run kept before the hand-in was asked has none. `study RUN --recover
+SCRIPT:FRAME:GROUP:OUTCOME:A:B` runs the named script of the run again and reads the table in it, a
+person having found which; the result says it was not handed in.
 
 ## Tests
 

@@ -42,8 +42,9 @@ def write_purpose(
     users: str = "",
     same_action: bool = False,
 ) -> Purpose:
-    """The purpose a person states; the same words for A and B count as the same action."""
-    same = same_action or _norm(if_a) == _norm(if_b)
+    """The purpose a person states; the same words for A and B count as the same action, and
+    words nobody said yet (blank) as nothing."""
+    same = same_action or bool(_norm(if_a)) and _norm(if_a) == _norm(if_b)
     item = Purpose(use=use, users=users, if_a=if_a, if_b=if_b, same_action=same, by=by)
     return record.append(item)  # type: ignore[return-value]
 

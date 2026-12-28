@@ -154,7 +154,51 @@ def _sparse_levels(f: Finding) -> tuple[str, str]:
     )
 
 
+def _ambiguous_dates(f: Finding) -> tuple[str, str]:
+    formats = f.statistics.get("formats") or []
+    how = (
+        f"fit both {' and '.join(formats)}: no cell says which number is the day"
+        if formats
+        else "are written in more than one way"
+    )
+    return (
+        f"The dates of {f.columns[0]} {how}.",
+        "Read the wrong way, the rows are put in another order. Is it day first or month first? "
+        "Record the answer in the column's meaning (dd/mm/yyyy or mm/dd/yyyy); until then no seal "
+        "by time is recommended.",
+    )
+
+
+def _grouped_numbers(f: Finding) -> tuple[str, str]:
+    marks = f.statistics.get("decimal_marks") or []
+    how = (
+        "They read as whole numbers (1,234 is 1234) or with a decimal comma (1.234): a document "
+        "or the size of the others says which"
+        if len(marks) > 1
+        else f"Their decimal mark is '{marks[0]}'"
+    )
+    return (
+        f"{f.columns[0]} holds numbers with a mark between their thousands, so its "
+        f"{count(f.counts.get('n_rows'))} filled cells are read as text.",
+        f"No mean or model reads them until they are cast to numbers (a cast step to float with "
+        f"`decimal`). {how}.",
+    )
+
+
 def _mixed_types(f: Finding) -> tuple[str, str]:
+    if "kept_as" in f.statistics:
+        levels = f.counts.get("levels") or {}
+        lost = f.counts["n_minority"]
+        told = ", ".join(f"“{t}” on {count(n)} rows" for t, n in levels.items())
+        rest = lost - sum(levels.values())
+        if told and rest:
+            told += f", and {count(rest) if rest >= FEW else 'a few'} in rarer texts"
+        return (
+            f"{f.columns[0]} is read as numbers, and {_of_rows(f, 'n_minority')} hold a text that "
+            f"is no number{f': {told}' if told else ''}.",
+            "Those cells are empty in the table; the file keeps their text. A bound such as <0.5 "
+            "is a measured low value, not a missing one: say what each text means.",
+        )
     return (
         f"{f.columns[0]} mixes numbers and words: the rarer kind is on "
         f"{_of_rows(f, 'n_minority')} ({share(_value(f))}).",
@@ -506,6 +550,8 @@ SENTENCES: dict[str, Sentence] = {
     "rare_event": _rare_event,
     "sparse_levels": _sparse_levels,
     "mixed_types": _mixed_types,
+    "ambiguous_dates": _ambiguous_dates,
+    "grouped_numbers": _grouped_numbers,
     "drift": _drift,
     "linear_combination": _linear_combination,
     "cluster_icc": _cluster_icc,
@@ -600,6 +646,8 @@ READINGS: dict[str, tuple[str, ...]] = {
     "sparse_levels": ("The answers are rare but real.", "Some are other spellings of one answer."),
     "label_variant": ("The spellings are one answer.", "They are different answers."),
     "unit_scale": ("Those rows are in another unit.", "They are real values that far away."),
+    "ambiguous_dates": ("The day comes first.", "The month comes first."),
+    "grouped_numbers": ("The cells are amounts.", "The cells are codes."),
     "mixed_types": ("The words are codes for a missing value.", "The column holds two measures."),
     "drift": (
         "What was measured or who answered changed over the collection.",

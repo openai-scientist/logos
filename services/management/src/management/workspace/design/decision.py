@@ -8,6 +8,8 @@ import json
 from dataclasses import replace
 
 from logos_agent import Refused, Result
+from logos_design.brief import label, shown
+from logos_design.critique import text_hash
 from logos_design.lifecycle import submit_problems
 from logos_design.model import Decisions
 from logos_design.parts import received
@@ -28,6 +30,7 @@ MEANING = {
     "population": "population",
     "sesoi": "size",
     "groups": None,
+    "exposure": None,
     "intercurrent": None,
 }
 
@@ -35,6 +38,10 @@ MEANING = {
 def changed(design, values):
     """Apply a validated partial decision without changing the saved draft."""
     base = design.decisions.model_dump() if design.decisions else {"level": "exploration"}
+    # one of the two says what is compared: the one given now takes the place of the other
+    for given, other in (("groups", "exposure"), ("exposure", "groups")):
+        if values.get(given) and not values.get(other):
+            base = {k: v for k, v in base.items() if k != other}
     try:
         made = Decisions.model_validate({**base, **values})
     except ValidationError as error:
@@ -111,6 +118,108 @@ def asks_another(before, after) -> bool:
     return False
 
 
+#: the field of the plan each item of ``received`` is set by, where one field sets it
+_FIELD = {kind: field for field, kind in MEANING.items() if kind} | {
+    "comparison": "groups", "claim": "the kind of answer", "direction": "the side it predicts",
+    "rival": "an explanation to rule out", "confounder": "a column held equal",
+    "answered_when": "when the question is answered", "baseline": "the baseline compared with",
+}  # fmt: skip
+
+
+def card(before, after, why: str) -> dict:
+    """What the researcher decides on, once, with one tap: each thing that changes from what they
+    asked, why, and what each answer does. The assistant proposes it, so approving is what it
+    recommends. ``before`` is ``after`` when the change already stands in the draft."""
+
+    def read(design):
+        d = design.decisions
+        if before is after:  # as the open point of the review reads it
+            p = service.filled(design).protocol
+            found = received(p.question, d, p.rivals, p.level)
+        else:
+            found = received(before.question, d, [], level_asked=after.level_asked) if d else []
+        return [r for r in found if r.state == "changed"]
+
+    had = [] if before is after else [(r.kind, r.asked, r.plan) for r in read(before)]
+    changes = [
+        {"what": label(_FIELD.get(r.kind, r.kind)), "from": r.asked, "to": r.plan or "nothing"}
+        for r in read(after)
+        if (r.kind, r.asked, r.plan) not in had
+    ]
+    said = {c["what"] for c in changes}
+    for field in MEANING:
+        was, now = _meant(before.decisions, field), _meant(after.decisions, field)
+        if was != now and label(field) not in said:
+            protocol = service.filled(after).protocol
+            changes.append({
+                "what": label(field),
+                "from": shown(protocol, field, getattr(before.decisions, field, None)),
+                "to": shown(protocol, field, getattr(after.decisions, field, None)),
+            })  # fmt: skip
+    held = service.filled(after) if after.decisions.level == "confirmation" else None
+    out_of_reach = held is not None and held.protocol.level != "confirmation"
+    for c in changes:
+        if out_of_reach and c["what"] == label("level"):
+            seal = after.data.sealed
+            none = seal is None or not seal.rows
+            c["to"] = shown(held.protocol, "level", held.protocol.level) + (
+                ". No unseen rows exist: none were kept aside, so these data cannot confirm it"
+                if none
+                else ". These data cannot confirm it: " + " ".join(held.protocol.ceiling.reasons)
+            )
+    return {
+        "title": "Change what the plan answers: " + ", ".join(c["what"] for c in changes),
+        "changes": changes,
+        "why": why.strip(),
+        "recommended": "decline" if out_of_reach else "approve",
+        "approve": "The plan records that you want a confirmation and stays a first answer until "
+        "there are unseen rows."
+        if out_of_reach
+        else "The plan goes on with this change, and the report says it was made and why.",
+        "decline": "The plan keeps what you asked. The assistant does not ask this again unless "
+        "you bring it up.",
+        "key": int(text_hash(json.dumps([before.object_id, changes], default=str))[:12], 16),
+    }
+
+
+def card_words(made: dict) -> list[str]:
+    """Its strings are the plan's own words, never a row of the data."""
+    told = [v for v in made.values() if isinstance(v, str)]
+    return [*made, *told, *(x for c in made["changes"] for x in (*c, *map(str, c.values())))]
+
+
+def declined_text(made: dict) -> str:
+    kept = "; ".join(f"{c['what']}: {c['from']}" for c in made["changes"])
+    return (
+        f"The researcher declined this change: put back what they asked ({kept}). It is asked "
+        "again only after they bring it up themselves."
+    )
+
+
+async def declined(db, workspace_id, made: dict) -> bool:
+    """Whether the researcher declined this very change and wrote nothing since."""
+    rows = await db.execute(
+        select(StudyRecord.kind, StudyRecord.payload)
+        .where(
+            StudyRecord.workspace_id == workspace_id,
+            StudyRecord.kind.in_(("approval.requested", "approval.decided", "turn.started",
+                                  "user.message.delivered")),
+        )
+        .order_by(StudyRecord.seq)
+    )  # fmt: skip
+    asked, no = set(), False
+    for kind, body in rows:
+        if kind == "approval.requested":
+            if ((body.get("preview") or {}).get("card") or {}).get("key") == made["key"]:
+                asked.add(body["call_id"])
+        elif kind == "approval.decided":
+            if body.get("call_id") in asked:
+                no = body.get("decision") == "rejected"
+        elif kind == "user.message.delivered" or body.get("said"):  # the researcher wrote
+            no = False
+    return no
+
+
 async def approval(db, context):
     """The approval request this call answered, None when it ran without asking."""
     started = await db.get(StudyRecord, CAUSATION.get()) if CAUSATION.get() else None
@@ -130,12 +239,14 @@ async def approval(db, context):
     )
 
 
-async def approver(db, context, before, after) -> str | None:
+async def approver(db, context, before, after, why: str = "") -> str | None:
     """Who approved the change: the researcher when this call waited for them, None when the
     assistant made it alone. One that had to wait and did not is refused."""
     if await approval(db, context) is not None:
         return str(context.user_id)
     if asks_another(before, after):
+        if await declined(db, context.workspace_id, made := card(before, after, why)):
+            raise Refused(declined_text(made))
         raise Refused("The design changed since this was proposed. Propose it again.")
     return None
 

@@ -36,6 +36,7 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from logos_data.cells import is_class
 
 from logos_eval import plant
 from logos_eval.plain_agent.sandbox import DockerSandbox
@@ -73,7 +74,8 @@ COMPARISONS = {
     "comparison_sign_only": ("better_size_unclear", "worse", "inconclusive"),
 }
 #: the conclusions of a rule that compares nothing: no truth of a difference answers them
-NOT_COMPARED = ("precise_enough", "not_precise_enough", "stable", "not_stable", "screen_only")
+NOT_COMPARED = ("precise_enough", "not_precise_enough", "estimated", "stable", "not_stable",
+                "screen_only")  # fmt: skip
 
 
 def conclude(
@@ -524,7 +526,7 @@ def _positive(key: plant.Key, clean: pd.Series, label: str, known: pd.DataFrame)
     """The probability in ``known`` of the plan's positive class, also when renamed."""
     raw = key.table[key.body["spec"]["outcome"]["column"]].to_numpy()[clean.index]
     known = known.iloc[clean.index]
-    said = clean.astype(str).to_numpy() == str(label)
+    said = is_class(clean, label)
     found = np.zeros(len(known))
     for column in known.columns:
         rows = raw == column[2:]
@@ -546,12 +548,15 @@ COMPARE = {
 def _mask(table: pd.DataFrame, filters: list[Json]) -> np.ndarray:
     keep = np.ones(len(table), dtype=bool)
     for f in filters:
-        column, value, op = table[f["column"]], f["value"], f["op"]
+        column, value, op = table[f["column"]], f.get("value"), f["op"]
+        if op == "is_missing":
+            keep &= column.isna().to_numpy()
+            continue
         if op in ("in", "not_in"):
             test = column.isin(value) == (op == "in")
         else:
             test = COMPARE[op](column, value).fillna(False)
-        keep &= test.to_numpy(dtype=bool)
+        keep &= test.to_numpy(dtype=bool) & column.notna().to_numpy()
     return keep
 
 
@@ -643,7 +648,7 @@ def other_question(
         found.append("measure")
     elif raised and explains and study.get("positive_class") is not None:
         told = known.loc[held.index].to_numpy()
-        said = (table[column].astype(str) == str(study["positive_class"])).to_numpy()[told]
+        said = is_class(table[column], study["positive_class"])[told]
         yes = (real.loc[held.index] == str(raised)).to_numpy()[told]
         if (said == ~yes).all():
             turned = -turned  # the share of the other class of two: the same measure, turned
@@ -659,35 +664,67 @@ def other_question(
     return found
 
 
-def _held_equal(table: pd.DataFrame) -> pd.DataFrame:
-    """The adjustment as the platform's harness writes it, a missing value filled as it fills it:
-    its own functions, read from the file the sandbox runs (a script, so it is not imported)."""
+def _harness() -> dict[str, Any]:
+    """How the platform's harness holds columns equal: its own functions, read from the file the
+    sandbox runs (a script, so it is not imported)."""
     from logos_design.check import sandbox_files
 
     tree = ast.parse(sandbox_files()["harness.py"])
-    nodes = [n for n in tree.body if getattr(n, "name", None) in ("filled", "held_equal")]
+    names = {"filled", "held_equal", "independent", "timed", "days", "clock", "ridge", "near",
+             "drawn_from", "DATE", "CLOCK", "IMPUTED_FROM"}  # fmt: skip
+    nodes = [
+        n
+        for n in tree.body
+        if getattr(n, "name", None) in names
+        or names & {getattr(t, "id", None) for t in getattr(n, "targets", ())}
+    ]
     space: dict[str, Any] = {"np": np, "pd": pd}
     exec(compile(ast.Module(nodes, []), "harness.py", "exec"), space)  # noqa: S102
-    return space["held_equal"](space["filled"](table))
+    return space
 
 
-def _groups(plan: Json, table: pd.DataFrame, expected: np.ndarray) -> float:
-    """The plan's estimator with the expected outcome in place of the drawn one."""
-    import statsmodels.api as sm
+def _groups(plan: Json, table: pd.DataFrame, expected: np.ndarray, method: str = "") -> float:
+    """The plan's estimator with the expected outcome in place of the drawn one. ``method``: what
+    the run says it computed, since with few rows for its columns the harness holds numbers equal
+    as straight lines, and then answers a yes/no outcome with a linear model."""
 
     if plan["question_type"] == "describe":
         return float(expected.mean())
     a, b = _mask(table, plan["groups"]["a"]), _mask(table, plan["groups"]["b"])
     keep = a | b
-    if plan.get("adjust_for") and not plan.get("fill_covariates"):  # complete cases, as the harness
+    drawn = plan.get("impute")
+    if plan.get("adjust_for") and not drawn and not plan.get("fill_covariates"):
+        # complete cases, as the harness
         keep &= table[plan["adjust_for"]].notna().all(axis=1).to_numpy()
     side, y = a[keep].astype(float), expected[keep]
     if not plan.get("adjust_for"):
         return float(y[side == 1].mean() - y[side == 0].mean())
-    more = _held_equal(table.loc[keep, plan["adjust_for"]])
+    harness = _harness()
+    held = table.loc[keep, plan["adjust_for"]].reset_index(drop=True)
+    if drawn and held.isna().any(axis=None):  # each draw's own answer, and their mean
+        rng, each = np.random.default_rng(0), []
+        for _ in range(drawn):
+            at = harness["drawn_from"](held, y, side, rng)
+            whole = held.assign(**{c: held[c].take(r).to_numpy() for c, r in at.items()})
+            each.append(_held_equal(plan, harness, whole, side, y, method))
+        return float(np.mean(each))
+    return _held_equal(plan, harness, harness["filled"](held), side, y, method)
+
+
+def _held_equal(
+    plan: Json, harness: dict[str, Any], held: pd.DataFrame, side: np.ndarray, y: np.ndarray,
+    method: str,
+) -> float:  # fmt: skip
+    """The difference of the groups with ``held``, which has no blank, held equal."""
+    import statsmodels.api as sm
+
+    more = harness["held_equal"](harness["timed"](held))
     more = more.loc[:, more.nunique() > 1]
-    x = np.column_stack([side, np.ones(len(y)), ((more - more.mean()) / more.std()).to_numpy()])
-    if plan["kind"] != "binary":
+    if "as a straight line" in method:
+        more = more[[c for c in more.columns if "~" not in str(c)]]
+    x = np.column_stack([np.ones(len(y)), ((more - more.mean()) / more.std()).to_numpy()])
+    x = np.column_stack([side, x[:, harness["independent"](x)]])
+    if plan["kind"] != "binary" or method.startswith("Linear regression"):
         return float(np.linalg.lstsq(x, y, rcond=None)[0][0])
     theta = sm.GLM(y, x, family=sm.families.Binomial()).fit().params
     one, none = x.copy(), x.copy()
@@ -723,13 +760,16 @@ def of(
                 return _positive(key, table[outcome], plan["positive_class"], known)
             return known["mean"].to_numpy()[table.index]
 
+        if plan["question_type"] == "compare_groups" and not plan.get("groups"):
+            raise Unsupported("the plan reads an amount: its true change is not worked out here")
         rows = rows_of(package, run)
         if sign := _planted_sign(key, plan, table):
             gap = expects(key.if_first) - expects(key.if_second)
             value, how = sign * float(gap[rows].mean()), "each row expected at both levels" + note
         else:
             value = _groups(
-                plan, table.iloc[rows].reset_index(drop=True), expects(key.expected)[rows]
+                plan, table.iloc[rows].reset_index(drop=True), expects(key.expected)[rows],
+                next((i["method"] for i in items if i.get("method")), ""),
             )
             how = "the plan's estimator on expected outcomes" + note
         return {i["key"]: Truth(value, 0.0, how) for i in items}
@@ -741,7 +781,8 @@ def of(
     found: dict[str, list[float]] = {i["key"]: [] for i in items}
     if plan["kind"] == "binary":
         p = _positive(key, table[outcome], plan["positive_class"], key.expected)
-        other = next(v for v in table[outcome].astype(str).unique() if v != plan["positive_class"])
+        held = table[outcome].dropna()
+        other = held[~is_class(held, plan["positive_class"])].iloc[0]
     drawn = []
     for _ in range(draws):
         if plan["kind"] == "binary":
@@ -810,6 +851,8 @@ def verify(made: plant.Built, draws: int = 400) -> Json:
         return out
     from logos_eval import traps  # here: it reads this module
 
+    if "flips" in expect:  # a newcomer case: read from its file, errors and all
+        return out | traps.whole_proof(made)
     if traps.trap_of(made.spec):  # the draw below is fair, this case's is not
         return out | traps.proof(made)
     raised = made.spec["outcome"].get("raised") or made.spec["outcome"].get("positive")

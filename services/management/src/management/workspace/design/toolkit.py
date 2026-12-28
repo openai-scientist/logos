@@ -82,6 +82,7 @@ SUGGESTIBLE = (
     "outcome",
     "primary_metric",
     "groups",
+    "exposure",
     "arms",
     "feature_sets",
     "full_against_baseline",
@@ -105,6 +106,14 @@ SUGGESTIBLE = (
 Suggestible = Annotated[str, Field(json_schema_extra={"enum": list(SUGGESTIBLE)})]
 
 
+class FieldValue(BaseModel):
+    """One field of the plan, its value as JSON, and its own reason (else the call's)."""
+
+    field: Suggestible
+    value_json: str
+    why_text: str = ""
+
+
 class AnswerItem(BaseModel):
     """The draft of one critique item's answer."""
 
@@ -120,12 +129,17 @@ def _result(data: Any) -> Result:
     return Result({"design": text}, words=["design", text])
 
 
+def _held(decisions) -> list[str]:
+    """The columns the main comparison holds equal."""
+    return [c for c, role in roles(decisions).items() if role == "confounder"] if decisions else []
+
+
 def _adjustment(decisions) -> dict[str, Any]:
     """The columns the main comparison holds equal, and those its answers leave out."""
     found = roles(decisions)
     left_out = [column for column, role in found.items() if role != "confounder"]
     said: dict[str, Any] = {
-        "held_equal": [column for column, role in found.items() if role == "confounder"],
+        "held_equal": _held(decisions),
         "left_out": left_out,
     }
     if left_out:
@@ -143,10 +157,12 @@ def _adjustment(decisions) -> dict[str, Any]:
 #: how the platform's code compares two groups with columns held equal (``sandbox/harness.py``):
 #: a live design asked Data twice, which cannot know
 HELD_EQUAL_BY = (
-    "A row with no outcome or in neither group is left out. An empty cell of a column held equal "
-    "is filled, a number with its median and a category with a level of its own, so every other "
-    "row stays; where any was empty the full rows alone run beside it. A number enters "
-    "as a curve, not a straight line. The platform's code does all this: Data does not hold it."
+    "A row with no outcome, or with an empty group column, is left out and counted. Where a column "
+    "held equal has empty cells the plan's missing-data part says which of two ways is the main "
+    "one, by how many rows are full: the full rows alone, or every row with the empty cells drawn "
+    "many times; the other runs beside it. A number enters "
+    "as a curve, or a straight line when the rows are few. The platform's code does all this: "
+    "Data does not hold it."
 )
 #: said with the assignment and the rivals' checks while the main comparison holds nothing equal
 CRUDE = (
@@ -300,9 +316,7 @@ def design_toolkit(context) -> list[ToolSpec]:
                     "estimator": p.estimator.model_dump(mode="json") if p.estimator else None,
                     **(
                         {"how": HELD_EQUAL_BY}
-                        if p.adjust_for
-                        and p.missing is not None
-                        and p.missing.primary != "complete_case"
+                        if p.adjust_for and p.missing is not None
                         else {}
                     ),
                 },
@@ -410,23 +424,59 @@ def design_toolkit(context) -> list[ToolSpec]:
             )
         return _result({"suggested": field, "waits_for": "the researcher", "seq": str(row.seq)})
 
+    def _change(design, answers) -> tuple[Any, dict[str, Any]] | None:
+        """The open change of the question among ``answers``, with the card that asks for it."""
+        given = [a if isinstance(a, AnswerItem) else AnswerItem.model_validate(a) for a in answers]
+        mine = next((a for a in given if a.item_id == review.PROMISE), None)
+        made = _filled(design) if mine is not None and context.design_id is None else None
+        critique = None if made is None else made.protocol.critique
+        items = critique.items if critique else []
+        item = next((i for i in items if i.id == review.PROMISE), None)
+        if item is None or item.resolution == "limit":
+            return None
+        return item, decision.card(design, design, mine.answer_text)
+
+    async def _change_waits(arguments) -> bool:
+        """A change of the question is put to the researcher on one card, once."""
+        try:
+            async with study_reads(context.app_state, context.workspace_id) as db:
+                _, design = await _load(db, str(arguments.get("design_id")))
+                asked = _change(design, arguments.get("answers") or [])
+                return asked is not None and not await decision.declined(
+                    db, context.workspace_id, asked[1]
+                )
+        except (Refused, ValidationError):
+            return False
+
+    async def _change_preview(design_id: str, answers: list[AnswerItem]) -> Result:
+        async with study_reads(context.app_state, context.workspace_id) as db:
+            _, design = await _load(db, design_id)
+        asked = _change(design, answers)
+        if asked is None:
+            raise Refused("The plan no longer changes the question: read the design again.")
+        return Result({"card": asked[1]}, words=["card", *decision.card_words(asked[1])])
+
     @tool(
         reads_outcome=False,
         changes_data=False,
-        decision=False,
+        decision=True,
         title="Answer the points of the review",
+        waits=_change_waits,
+        preview=_change_preview,
     )
     async def design_draft_answer(design_id: str, answers: list[AnswerItem]) -> Result:
         """Answer the critique items (the lock step), every one in one call: resolution 'limit'
-        with the reason (20 characters at least), 'fixed' with what changed at which step, once
-        the plan has changed, or 'answered' with the evidence that the point does not hold here,
-        or with where the plan already covers it: the reviewer may be wrong. The independent
-        reviewer then reads each answer 'fixed' or 'answered' against the plan and says whether
-        it is settled (``checked``); for an item that blocks and
-        that the plan already covers, answer 'fixed' with where the plan does it. Each is
+        with the reason, 'fixed' with what changed at which step, or 'answered' with the evidence
+        that the point does not hold here or with where the plan already covers it: the reviewer
+        may be wrong. The independent reviewer then reads each answer 'fixed' or 'answered'
+        against the plan, with what changed in the main number since the review, and says whether
+        it is settled (``checked``): make every change first, so one check reads them all. A point
+        it does not find settled goes with the plan as a limitation and holds nothing back, unless
+        it breaks a level one rule. Each is
         recorded as your answer; the researcher reads them
-        before the lock and may change any. A change of the question itself is theirs: that
-        answer waits for them. One that cannot be taken is refused alone, with why. An item that
+        before the lock and may change any. A change of the question itself (code:promise) is
+        theirs: the call puts it to them on one card, with your answer as the reason, and goes on
+        with what they say. One that cannot be taken is refused alone, with why. An item that
         blocks is fixed, never accepted as a limit. An item whose verdict is 'fix' can usually be
         settled in the plan (a value left open, a secondary result with no threshold; a doubt about
         the model's form, the overlap of the groups or a few extreme rows, by a method of your own
@@ -439,17 +489,14 @@ def design_toolkit(context) -> list[ToolSpec]:
         waiting: list[str] = []
         refused: dict[str, str] = {}
         flaws: list[str] = []
+        accepted = False
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
+            change, card = _change(design, answers), await decision.approval(db, context)
             made = _filled(design)
             critique = None if made is None else made.protocol.critique
             items = {i.id: i for i in (critique.items if critique else [])}
-            now = None if made is None else dry_check.content_hash(made.protocol)
-
-            def unchanged(item_id: str) -> bool:
-                return service.finding_basis(design, item_id) == now
-
             for answer in answers:
                 item, text = items.get(answer.item_id), answer.answer_text.strip()
                 limit, given = answer.resolution == "limit", answer.resolution
@@ -459,26 +506,27 @@ def design_toolkit(context) -> list[ToolSpec]:
                     why_not = "no such critique item: read the design first"
                 elif limit and item.blocking:
                     why_not = "this item blocks: it is fixed at its step, never accepted as a limit"
-                elif given != "fixed" and len(text) < 20:
-                    what = "a limit" if limit else "an answer"
-                    why_not = f"{what} needs a reason of at least 20 characters"
-                elif (
-                    given == "fixed"
-                    and item.source == "critic"
-                    and not item.blocking  # the critic itself reads the reason of one that blocks
-                    and unchanged(item.id)
-                ):
-                    why_not = (
-                        "the plan has not changed since this note: change it, or answer "
-                        "'answered' with the evidence or with where the plan covers it"
-                    )
                 else:
                     why_not = None
                 if why_not is not None:
                     refused[answer.item_id] = why_not
                     continue
+                if item.id == review.PROMISE and context.design_id is None:
+                    shown = ((card or {}).get("preview") or {}).get("card") or {}
+                    if change is None:
+                        refused[item.id] = "the researcher already accepted this change"
+                    elif shown.get("key") == change[1]["key"]:
+                        await researcher.settle_change(
+                            db, context.workspace_id, design_id, context.user_id, item, text
+                        )
+                        accepted = True
+                    elif card is not None:
+                        refused[item.id] = "the plan changed since they were asked: ask again"
+                    else:
+                        refused[item.id] = decision.declined_text(change[1])
+                    continue
                 # beside a researcher who works the design by hand, an answer is a suggestion
-                if context.design_id is None and item.id != review.PROMISE:
+                if context.design_id is None:
                     await append_record(
                         db,
                         context.workspace_id,
@@ -518,9 +566,11 @@ def design_toolkit(context) -> list[ToolSpec]:
                     object_kind=service.KIND,
                 )
                 waiting.append(item.id)
-        if not drafted and not waiting:
+        if not drafted and not waiting and not accepted:
             raise Refused("; ".join(f"{k}: {v}" for k, v in refused.items()))
         said: dict[str, Any] = {"answered": drafted}
+        if accepted:
+            said["the_researcher_accepted"] = "the change of the question"
         fixed = {a.item_id for a in answers if a.resolution != "limit"}
         if any(items[i].source == "critic" for i in drafted if i in fixed):
             from management.workspace.design.routes import check_fixes
@@ -531,6 +581,8 @@ def design_toolkit(context) -> list[ToolSpec]:
                 said["checked"] = f"the reviewer could not read the fixes: {error.message}"
             else:
                 said["checked"] = found["checks"] or found.get("reason")
+                if found.get("items"):
+                    said["new_points"] = found["items"]
         if waiting:
             said["waits_for_the_researcher"] = waiting
         if refused:
@@ -628,21 +680,25 @@ def design_toolkit(context) -> list[ToolSpec]:
         development rows with the outcome shuffled. It shows no result. For a prediction to
         be confirmed on sealed rows, it then also measures, on the real development outcome, how
         much the score varies, and keeps that spread alone. Read the design after it
-        ended (design_dry_run_wait). Tries are counted for one plan with one code: a repair of
-        either starts them again."""
+        ended (design_dry_run_wait). Only the lock needs one that passed."""
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
             made = _filled(design)
             if made is None:
                 raise Refused("the design has no decisions yet")
+            if run.running(design):
+                return _result({"status": "running already", "next": "design_dry_run_wait"})
+            if made.protocol.dry_run is not None and made.protocol.dry_run.status == "passed":
+                return _result({"status": "passed already on this very plan: nothing to run again"})
             try:
                 started = await run.begin(context.app_state, db, workspace, design, made, actor)
             except run.Blocked as blocked:
                 raise Refused(" ".join(p.message for p in blocked.problems)) from blocked
             except APIError as error:
                 raise Refused(error.message) from error
-        return _result({"job": started["job_id"], "attempt": str(started["attempt"])})
+        said = {"job": started["job_id"], "attempt": str(started["attempt"])}
+        return _result(said | ({"note": started["note"]} if "note" in started else {}))
 
     @tool(
         reads_outcome=False,
@@ -697,38 +753,65 @@ def design_toolkit(context) -> list[ToolSpec]:
             }
         )
 
-    def _values(field, value_json, why_text):
-        if field not in SUGGESTIBLE:
-            raise Refused(
-                "field is one of: " + ", ".join(SUGGESTIBLE) + "; the SESOI is set with "
-                "design_propose_sesoi"
-            )
-        if not why_text.strip():
-            raise Refused("Give the reason for this decision.")
-        try:
-            return {field: json.loads(value_json)}
-        except json.JSONDecodeError as error:
-            raise Refused("value_json is not JSON.") from error
+    def _choices(arguments) -> dict[str, tuple[Any, str]]:
+        """Each field the call sets, with its value and its reason."""
+        given = [
+            x if isinstance(x, FieldValue) else FieldValue.model_validate(x)
+            for x in arguments.get("fields") or []
+        ]
+        why_all = str(arguments.get("why_text") or "").strip()
+        asked = [(x.field, x.value_json, x.why_text.strip() or why_all) for x in given]
+        if arguments.get("field"):
+            asked.insert(0, (arguments["field"], arguments.get("value_json"), why_all))
+        found: dict[str, tuple[Any, str]] = {}
+        for field, value_json, why_text in asked:
+            if field not in SUGGESTIBLE:
+                raise Refused(
+                    "field is one of: " + ", ".join(SUGGESTIBLE) + "; the SESOI is set with "
+                    "design_propose_sesoi"
+                )
+            if not why_text:
+                raise Refused(f"Give the reason for {field}.")
+            try:
+                found[field] = (json.loads(str(value_json)), why_text)
+            except json.JSONDecodeError as error:
+                raise Refused(f"value_json of {field} is not JSON.") from error
+        if not found:
+            raise Refused("Give a field with its value, or several in `fields`.")
+        return found
 
-    async def _preview(design_id: str, field: str, value_json: str, why_text: str, refs: list[str]):
-        values = _values(field, value_json, why_text)
+    def _set(design, choices):
+        return decision.changed(design, {f: value for f, (value, _) in choices.items()})
+
+    async def _preview(
+        design_id: str, field=None, value_json=None, why_text="", refs=(), fields=(),
+    ):  # fmt: skip
+        choices = _choices(
+            {"field": field, "value_json": value_json, "why_text": why_text, "fields": fields}
+        )
         async with study_reads(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id)
             await _may_change(db, workspace, design)
-            after = decision.changed(design, values)
+            after = _set(design, choices)
             result = await decision.compare(db, workspace, design, after)
-            result.data["base_seq"] = design.revision
-            return result
+            made = decision.card(design, after, "; ".join(why for _, why in choices.values()))
+            return Result(
+                {**result.data, "base_seq": design.revision, "card": made},
+                words=[*result.words, "card", *decision.card_words(made)],
+            )
 
     async def _decision_waits(arguments) -> bool:
         """Whether a decision waits for the researcher. One that cannot be read runs at once and
         the tool refuses it."""
         try:
-            values = _values(arguments.get("field"), str(arguments.get("value_json")), "read")
+            choices = _choices({**arguments, "why_text": arguments.get("why_text") or "read"})
             async with study_reads(context.app_state, context.workspace_id) as db:
                 _, design = await _load(db, str(arguments.get("design_id")))
-            return decision.asks_another(design, decision.changed(design, values))
-        except Refused:
+                after = _set(design, choices)
+                return decision.asks_another(design, after) and not await decision.declined(
+                    db, context.workspace_id, decision.card(design, after, "")
+                )
+        except (Refused, ValidationError, DesignError):
             return False
 
     @tool(
@@ -736,9 +819,17 @@ def design_toolkit(context) -> list[ToolSpec]:
         title="Set one part of the plan", preview=_preview, waits=_decision_waits,
     )  # fmt: skip
     async def design_decide(
-        design_id: str, field: Suggestible, value_json: str, why_text: str, refs: list[str]
+        design_id: str,
+        field: Annotated[
+            str | None, Field(json_schema_extra={"enum": [*SUGGESTIBLE, None]})
+        ] = None,
+        value_json: str | None = None,
+        why_text: str = "",
+        refs: list[str] = [],  # noqa: B006 - never changed
+        fields: list[FieldValue] = [],  # noqa: B006 - never changed
     ) -> Result:
-        """Set a design field, with the reason. It is recorded as your choice and the researcher
+        """Set one design field (``field``, ``value_json``) or several at once (``fields``), with
+        the reason. It is recorded as your choice and the researcher
         reads it in the plan they lock. A value that makes the plan answer another question than
         the one they chose (its outcome, groups, population, level or size) waits for them, with
         its impact shown. ``value_json`` is the value alone, as JSON: level "exploration" or
@@ -746,7 +837,12 @@ def design_toolkit(context) -> list[ToolSpec]:
         features ["..."]; full_against_baseline true or false; missing_mechanism "mcar", "mar" or
         "mnar"; variables [{"column", "before": "yes"|"no"|"unknown", "changed_by_exposure":
         "yes"|"no"|"maybe"|"unknown"}]; groups {"a": [{"column", "op": "==", "value"}], "b": [...],
-        "a_label", "b_label"}; assignment text: how each row came to be in its group, in the
+        "a_label", "b_label"}; exposure, for a relation with an amount in place of groups,
+        {"column", "step", "words"}: the answer is the change in the outcome with ``step`` more of
+        it, so give a step a person thinks in (1, "hour of study"; 10, "10 minutes of exercise")
+        and set the size that matters for that step. The platform computes it, with what is held
+        equal, and checks whether the relation bends; never cut an amount into two groups only to
+        have a comparison; assignment text: how each row came to be in its group, in the
         researcher's words. A value that does not fit is answered with the shape it takes.
 
         ``variables`` is where the main comparison is adjusted: every column with before "yes"
@@ -768,41 +864,63 @@ def design_toolkit(context) -> list[ToolSpec]:
         "arm"}]. Give one for each rival a column of these data can speak to (a mix of ages:
         adjust for age), and add an explanation of your own when you see one. Execution carries
         them out after the lock: read them in ``checks_beside_it``, not in the matrix."""
-        values = _values(field, value_json, why_text)
+        choices = _choices(
+            {"field": field, "value_json": value_json, "why_text": why_text, "fields": fields}
+        )
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id, for_update=True)
             await _may_change(db, workspace, design)
             card = await decision.approval(db, context)
             if card is not None and (card.get("preview") or {}).get("base_seq") != design.revision:
                 raise Refused("The design changed since the impact preview. Propose it again.")
-            after = decision.changed(design, values)
-            by = await decision.approver(db, context, design, after)
+            after = _set(design, choices)
+            by = await decision.approver(db, context, design, after)  # refused when declined
             impact = await decision.compare(db, workspace, design, after)
-            row = await append_record(
-                db, context.workspace_id, kind=DECIDED,
-                payload={
-                    "decisions": after.decisions.model_dump(mode="json"),
-                    "accepted": list(dict.fromkeys([*design.accepted, field]))
-                    if by else design.accepted,
-                    "summary": ("You approved: " if by else "The assistant decided: ")
-                    + field_label(field),
-                    "field": field, "value": values[field], "why": why_text.strip()[:2000],
-                    "refs": list(dict.fromkeys(refs)), "set_by": "agent",
-                    "approved_by": by,
-                },
-                actor_kind="agent", actor_user_id=context.user_id, actor_label=actor.label,
-                object_id=design_id, object_kind=service.KIND,
-            )  # fmt: skip
+            accepted_fields, step = list(design.accepted), design
+            for name, (value, why_one) in choices.items():
+                step = decision.changed(step, {name: value})
+                if by:
+                    accepted_fields = list(dict.fromkeys([*accepted_fields, name]))
+                row = await append_record(
+                    db, context.workspace_id, kind=DECIDED,
+                    payload={
+                        "decisions": step.decisions.model_dump(mode="json"),
+                        "accepted": accepted_fields,
+                        "summary": ("You approved: " if by else "The assistant decided: ")
+                        + field_label(name),
+                        "field": name, "value": value, "why": why_one[:2000],
+                        "refs": list(dict.fromkeys(refs)), "set_by": "agent",
+                        "approved_by": by,
+                    },
+                    actor_kind="agent", actor_user_id=context.user_id, actor_label=actor.label,
+                    object_id=design_id, object_kind=service.KIND,
+                )  # fmt: skip
+            had, accepted = _held(design.decisions), False
+            if by:  # approved here or answered at the stop: one decision, not asked again
+                accepted = await researcher.accept_change(
+                    db, workspace, design_id, context.user_id,
+                    "; ".join(f"{field_label(f)}: {why}" for f, (_, why) in choices.items()),
+                    set(choices),
+                )  # fmt: skip
         # the counts precision, balance and missing data are read from follow the decision at once
         async with study_writes(context.app_state, context.workspace_id) as db:
             workspace, design = await _load(db, design_id)
             await aggregates.ensure(context.app_state, db, workspace, design, actor)
-        said = {"decided": field, "seq": row.seq}
+        said = {"decided": ", ".join(choices), "seq": row.seq}
         if added := impact.data["impact_preview"]["blocking_added"]:
-            said["now_to_repair"] = [p["message"] for p in added]
-        if field == "variables":
+            left = [p["message"] for p in added if not (accepted and p["field"] == review.PROMISE)]
+            if left:
+                said["now_to_repair"] = left
+        if "variables" in choices:
             said |= _adjustment(after.decisions)
-        elif field in ("assignment", "rival_checks") and after.decisions.groups is not None:
+            if gone := [c for c in had if c not in said["held_equal"]]:
+                said["no_longer_held_equal"] = gone
+            counted = [a.get("held_levels") or {} for a in design.aggregates.values()]
+            if many := aggregates.wide(
+                {c: n for a in counted for c, n in a.items() if c in said["held_equal"]}
+            ):
+                said["many_values"] = many
+        elif {"assignment", "rival_checks"} & set(choices) and after.decisions.exposed:
             if "confounder" not in roles(after.decisions).values():
                 said["held_equal"] = CRUDE
         return _result(said)
@@ -856,7 +974,8 @@ def design_toolkit(context) -> list[ToolSpec]:
                     "link from the Question."
                 )
             if design.data.publication_id is None or not await facts.data_stale(db, design):
-                raise Refused("This design already reads the newest published version.")
+                return _result({"design": design_id, "reads": "the newest published version "
+                                "already: nothing changed, go on"})  # fmt: skip
             try:
                 data = await facts.newer_publication(
                     context.app_state, db, workspace.project_id, design
@@ -888,7 +1007,9 @@ def design_toolkit(context) -> list[ToolSpec]:
 
     @tool(reads_outcome=False, changes_data=False, decision=False, title="Critique the protocol")
     async def design_critique(design_id: str) -> Result:
-        """Ask the independent critic to review the current protocol."""
+        """Ask the independent reviewer to read the plan: whole the first time; later only what
+        changed in what makes the main number, with the points still open. With nothing changed
+        there, it answers with the review as it stands."""
         from management.workspace.design.routes import _filled_or_refused, critique_design
 
         async with study_reads(context.app_state, context.workspace_id) as db:
@@ -907,12 +1028,19 @@ def design_toolkit(context) -> list[ToolSpec]:
                 "next": "No independent review was made. Tell the researcher why; the plan cannot "
                 "be locked before one.",
             })  # fmt: skip
+        if found.get("seq") is not None:
+            return _result({
+                "critiqued": design_id, "stands": "nothing that makes the main number changed "
+                "since the reviewer read it: no other review is needed",
+            })  # fmt: skip
         return _result(
             {
                 "critiqued": design_id,
-                "next": "Read the current critique with design_read and answer every note with "
-                "design_draft_answer, those the plan was changed for too: the next review reads "
-                "the answers, and a note left with none is raised again.",
+                "points": found["items"],
+                "checked": found.get("checks", {}),
+                "next": "Make the changes the points ask for, then answer them all in one call of "
+                "design_draft_answer. A point left open goes with the plan as a limitation; only "
+                "one that breaks a level one rule (`blocking`) holds the lock.",
             }
         )
 
@@ -940,7 +1068,8 @@ def design_toolkit(context) -> list[ToolSpec]:
         function. An ``estimator`` (comparison of groups, description) is ``code`` here:
         ``estimate(rows, y, group, adjust_for)`` returning (estimate, standard error, degrees of
         freedom or None). ``rows``: a DataFrame in file order with the columns to hold equal and
-        ``columns``, whatever else it needs (a time, a unit); ``y``: the outcome as numbers;
+        ``columns``, whatever else it needs (a time, a unit), only the rows with a known outcome
+        and a group: it cannot count or fill missing outcomes; ``y``: the outcome as numbers;
         ``group``: 1 for the first group, 0 for the second, None in a description;
         ``adjust_for``: names to hold equal. numpy, pandas, scipy, statsmodels and scikit-learn
         are there: errors clustered by day, Newey-West, a block bootstrap, a mixed model,

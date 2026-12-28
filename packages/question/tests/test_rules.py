@@ -164,12 +164,14 @@ def _hypothesis(question, *, rival=False, look="before", looked=()):
     )
 
 
-def test_a_describe_question_stands_without_a_pair_but_holds_its_hypotheses():
+def test_only_a_question_that_claims_something_owes_a_hypothesis():
     data = data_view.read(_record())
     question = _question("describe", {"target": ["gpa"]}, "describe")
     assert rules.question_problems(question, data) == []
+    assert rules.set_problems(question, []) == []
+    question = _question("associate", {"x": ["work_hours"], "y": ["gpa"]}, "association")
     (owed,) = rules.set_problems(question, [])
-    assert owed.startswith("a describe question holds no hypothesis")
+    assert owed.startswith("a associate question holds no hypothesis")
     assert question.id in owed  # the agent is told which question needs them
     held = [_hypothesis(question)]
     assert rules.set_problems(question, held) == []

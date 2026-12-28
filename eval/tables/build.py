@@ -9,9 +9,9 @@ the spec sheet and the sources.
 rerun gives the same 16 tables. The rule only reads OpenML's metadata (size, columns, classes,
 missing values, licence, date), never the rows, and was written before it was applied.
 
-The input audit (plans/benchmark/input-audit.md, 2026-12-21) then failed some tables. REMOVED
-and LEFT_45 say which and why, with the evidence; the UCI tables of ``tables.UCI_NEW`` (the audit's
-section 7, then tables of clear licence that pass every check) take their place.
+The input audit (plans/benchmark/history/input-audit.md, 2026-12-21) then failed some tables.
+REMOVED and LEFT_45 say which and why, with the evidence; the UCI tables of ``tables.UCI_NEW``
+(the audit's section 7, then tables of clear licence that pass every check) take their place.
 Every table is built again from the files kept in ``.cache/bench/raw``: a second run downloads
 nothing and writes the same bytes."""
 

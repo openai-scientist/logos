@@ -36,9 +36,9 @@ CHECKS: dict[str, str] = {
     "scale_spread": "1",
     "label_variants": "3",  # 2: a stray mark at the ends of a label is a spelling; 3: a slip
     "unit_scale": "1",
-    "intake_cells": "1",
+    "intake_cells": "2",
     "sorted_by_outcome": "1",
-    "structured_text": "1",
+    "structured_text": "2",
     # after the seal, reading the outcome
     "outcome_profile": "2",
     "outcome_relation": "1",
@@ -103,6 +103,14 @@ SKILLS = Path(__file__).parent / "skills"
 #: where a value stands and how many rows hold it; it never chooses the meaning. Each reading stays
 #: open (the finding's status ``unknown``) until a document or a person answers.
 READINGS: dict[str, tuple[tuple[str, ...], str]] = {
+    "ambiguous_dates": (
+        ("the day comes first", "the month comes first", "the cells are written in several ways"),
+        "dataset-context",
+    ),
+    "grouped_numbers": (
+        ("amounts to cast to numbers with their decimal mark", "codes to keep as text"),
+        "cleaning-decisions",
+    ),
     "structured_text_candidate": (
         (
             "the text carries a structure (an order, a number with a unit, a band, a list)",

@@ -20,6 +20,7 @@ Conclusion = Literal[
     "inconclusive",
     "precise_enough",
     "not_precise_enough",
+    "estimated",
     "stable",
     "not_stable",
     "screen_only",
@@ -33,6 +34,7 @@ TEXTS: dict[str, str] = {
     "inconclusive": "Inconclusive: a valid result, reported as such",
     "precise_enough": "Estimated with the precision asked",
     "not_precise_enough": "Not estimated with the precision asked",
+    "estimated": "Estimated, with its interval",
     "stable": "Stable clusters",
     "not_stable": "Clusters not stable",
     "screen_only": "Hypotheses only, not tested",
@@ -107,6 +109,14 @@ def precision_rule(target: float) -> Rule:
     )
 
 
+def estimate_rule() -> Rule:
+    return Rule(
+        template="estimate",
+        text="The estimate is reported with its 95% interval. No precision was asked for and "
+        "nothing is compared, so no conclusion is drawn from it.",
+    )
+
+
 def stability_rule(target: float) -> Rule:
     return Rule(
         template="stability",
@@ -135,6 +145,8 @@ def apply(rule: Rule, low: float, high: float) -> Conclusion:
     if rule.template == "stability":
         assert rule.target is not None
         return "stable" if low >= rule.target else "not_stable"
+    if rule.template == "estimate":
+        return "estimated"
     if rule.template == "screen":
         return "screen_only"
     if not rule.higher_is_better:

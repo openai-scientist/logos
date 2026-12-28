@@ -102,7 +102,8 @@ def toolkit(context) -> list[ToolSpec]:
         Args:
             link_id: The accepted link, from design_inputs.
             sha256: The snapshot hash, from design_inputs.
-            hypothesis_id: An approved hypothesis id of that snapshot.
+            hypothesis_id: An approved hypothesis id of that snapshot; when it holds none, the
+                id of its question, which the plan then answers without a prediction.
             title: The design title, at most 120 characters.
             fields_json: A JSON object. ``data.dictionary`` is an array with one item per
                 column used (name, meaning, kind, role, measured); a hypothesis ``outcome`` is
@@ -119,7 +120,10 @@ def toolkit(context) -> list[ToolSpec]:
                 "origin": {"kind": "exploration"}, "contrast": {"kind": "groups",
                 "text": "Hanoi versus Hue", "groups": {"a": [{"column": "city", "op": "==",
                 "value": "hanoi"}], "b": [{"column": "city", "op": "==", "value": "hue"}],
-                "a_label": "Hanoi", "b_label": "Hue"}}}]}.
+                "a_label": "Hanoi", "b_label": "Hue"}}}]}. Whether an amount goes with the outcome
+                takes "contrast": {"kind": "amount", "text": "each extra hour of study",
+                "exposure": {"column": "hours", "step": 1, "words": "hour of study"}} in place
+                of groups: never cut the amount into two.
                 kind is one of numeric, binary, categorical, ordinal, date, text, id; role one
                 of outcome, exposure, candidate_predictor, covariate, id, time, unit_key,
                 weight, other; measured one of before_time_zero, at_time_zero,

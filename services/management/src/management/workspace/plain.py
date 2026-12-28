@@ -104,6 +104,7 @@ _STATES = {
     "exploration_rows": "the rows already open",
     "exploratory_only": "good only for finding ideas",
     "fill_covariates": "empty cells of the other columns filled",
+    "multiple_imputation": "empty cells drawn many times from what the other columns say",
     "forbidden_column": "a column that must not be used",
     "impute_in_fold": "empty cells filled from the rows each model learns from",
     "in_fold": "learned later, only from the rows each model learns from",

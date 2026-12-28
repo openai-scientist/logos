@@ -40,6 +40,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from logos_data.masks import MISSING_TOKENS
 from logos_data.params import Params
 from logos_dataset.layers import (
     _INT64_DIGITS,
@@ -57,6 +58,10 @@ CellState = Literal["value", "missing", "unreadable", "coded_missing"]
 NOT_A_NUMBER = "not_a_number"
 ROUND_TRIP_DIFFERS = "round_trip_differs"
 #: A number written with a decimal comma, and one whose comma may as well separate thousands.
+#: A cell written as an amount: a decimal point or a signed exponent ("5.00E-01"), never "1E10",
+#: which a code may be.
+_AMOUNT = re.compile(r"[+-]?\d*\.\d+(?:[eE][+-]?\d+)?|[+-]?\d+[eE][+-]\d+")
+_PADDED = re.compile(r"0\d+")
 _COMMA_DECIMAL = re.compile(r"[+-]?\d*,\d+")
 _THOUSANDS = re.compile(r"[+-]?[1-9]\d{0,2},\d{3}")
 #: The largest whole number every float below it holds exactly.
@@ -230,10 +235,31 @@ def _decimal_comma(present: Collection[str]) -> bool:
     )
 
 
-def _form(present: Counter[str]) -> str:
+def _all_amounts(present: Collection[str]) -> bool:
+    """Whether every cell but the missing words is a number and some are written as amounts
+    ("36.5", "5.00E-01"): numbers however they are padded and however many cells are missing. Whole
+    numbers alone may be codes, and so may a number written with a leading zero."""
+    cells = [c for c in present if c.strip() not in MISSING_TOKENS]
+    return (
+        any(_AMOUNT.fullmatch(c) for c in cells)
+        and all(_parses(c) and not _PADDED.match(c) for c in cells)
+        and not _beyond_float(cells)
+    )
+
+
+def _zero_padded(present: Collection[str]) -> bool:
+    """Whether a column's whole numbers are codes of one width written with leading zeros
+    ("00779", "20500")."""
+    whole = [c for c in present if c.isascii() and c.isdigit()]
+    return any(_PADDED.fullmatch(c) for c in whole) and len({len(c) for c in whole}) == 1
+
+
+def _form(present: Counter[str], by_writing: bool = True) -> str:
     """The numeric form that gives back the most cells, when it gives back more than half of
-    them; else ``text``. ``present``: each filled cell with how often it is there, so a cell
-    written alike is read once."""
+    them, or, read ``by_writing``, when the cells are amounts (``_all_amounts``); else ``text``.
+    Read so, the missing words are no part of the count, and a column of zero-padded codes is
+    text. ``present``: each filled cell with how often it is there, so a cell written alike is
+    read once."""
     if not present:
         return "text"
     counts = {"int": 0, "float": 0, "float_plain": 0}
@@ -251,7 +277,13 @@ def _form(present: Counter[str]) -> str:
         if _float_text(number, True) == cell:
             counts["float_plain"] += times
     best = max(counts, key=lambda k: (counts[k], k == "int"))
-    return best if counts[best] * 2 > present.total() else "text"
+    # a missing word says nothing of what the other cells are
+    missing = sum(n for c, n in present.items() if by_writing and c.strip() in MISSING_TOKENS)
+    if counts[best] * 2 > present.total() - missing:
+        return "text" if by_writing and _zero_padded(present) else best
+    if by_writing and _all_amounts(present):
+        return "float" if counts["float"] >= counts["float_plain"] else "float_plain"
+    return "text"
 
 
 def _text_type(present: Counter[str], p: Params) -> str:
@@ -288,7 +320,11 @@ def _beyond_float(present: Collection[str]) -> bool:
 
 
 def _typed_text(
-    readable: Readable, p: Params, decimal_comma: bool = True, int_decimal_comma: bool = True
+    readable: Readable,
+    p: Params,
+    decimal_comma: bool = True,
+    int_decimal_comma: bool = True,
+    by_writing: bool = True,
 ) -> Intake:
     names = [str(c) for c in readable.frame.columns]
     columns: dict[str, pd.Series] = {}
@@ -308,7 +344,7 @@ def _typed_text(
         cells = readable.texts.column(j) if readable.texts else []
         present = Counter(cells)
         present.pop("", None)
-        form = _form(present)
+        form = _form(present, by_writing)
         # a column that reads as numbers only with its commas as decimal points, or, in a file
         # not separated by ',', a column of whole numbers with some decimal commas ("48,5"),
         # which then holds floats: none may be thousands ("1,500") nor past a float's precision
@@ -324,7 +360,7 @@ def _typed_text(
             pointed: Counter[str] = Counter()
             for cell, times in present.items():
                 pointed[cell.replace(",", ".")] += times
-            form = _form(pointed)
+            form = _form(pointed, by_writing)
             if form == "int":
                 form = "float_plain"
         forms[name] = form
@@ -407,17 +443,20 @@ def build_intake(
     sheet: str | None = None,
     decimal_comma: bool = True,
     int_decimal_comma: bool = True,
+    by_writing: bool = True,
 ) -> Intake:
     """The Intake of a raw file; ``IntakeError`` when it does not give back every cell. A text
     column is categorical within the limits of ``p``. ``header``: whether a text file's first row
     names its columns (None guesses); ``sheet``: the sheet of a workbook (None: the first). The
     same values must be given to build it again. ``decimal_comma=False`` keeps decimal commas as
     text, as Intakes recorded before they were read as numbers did; ``int_decimal_comma=False``
-    keeps them as text in a column of whole numbers, as Intakes recorded before that did."""
+    keeps them as text in a column of whole numbers, as Intakes recorded before that did.
+    ``by_writing=False``: missing words count as cells that are no number, and zero-padded codes
+    are numbers, as Intakes recorded before ``_all_amounts`` and ``_zero_padded`` read them."""
     p = p or Params()
     readable = readable_from_bytes(data, file_name, header, sheet)
     typed = (
-        _typed_text(readable, p, decimal_comma, int_decimal_comma)
+        _typed_text(readable, p, decimal_comma, int_decimal_comma, by_writing)
         if readable.texts is not None
         else _typed_other(readable, p)
     )

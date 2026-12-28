@@ -2,7 +2,6 @@
 
 import pytest
 from agents.testing import assistant_message, function_call
-from logos_agent.runtime import SETTLE_NUDGES
 
 from management.research.models import CredentialVersion, ModelProfile
 from tests.helpers.harness import Harness
@@ -91,8 +90,8 @@ async def test_question_and_answer_on_stream(harness: Harness):
             client,
             [
                 [function_call("ask_researcher", question, call_id="q1")],
-                # told to go on before the handoff, up to the limit
-                *([assistant_message("thank you")] for _ in range(1 + SETTLE_NUDGES)),
+                # told to go on before the handoff, once in the phase
+                *([assistant_message("thank you")] for _ in range(2)),
             ],
             data=False,
         )

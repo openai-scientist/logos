@@ -36,6 +36,7 @@ import pandas as pd
 
 from logos_data.checks import level_text, order_candidates
 from logos_data.harmonise import numbers_of
+from logos_data.masks import dates_of
 from logos_data.params import Params
 from logos_data.scales import read_scale
 
@@ -138,14 +139,10 @@ def alike_pairs(frame: pd.DataFrame, columns: Sequence[str], p: Params) -> dict[
     return out
 
 
-def _dates(series: pd.Series) -> pd.Series:
-    return pd.to_datetime(series, errors="coerce", format="mixed")
-
-
 def _date_orders(
     frame: pd.DataFrame, columns: Sequence[str], anchors: Collection[str], a: _RequestLimits
 ) -> list[dict[str, Any]]:
-    parsed = {c: _dates(frame[c]) for c in sorted(columns)}
+    parsed = {c: dates_of(frame[c]) for c in sorted(columns)}
     found = []
     for first, second in combinations(parsed, 2):
         if not _touches((first, second), anchors):

@@ -39,6 +39,8 @@ class Origin:
     decimal_comma: bool = False
     #: whether it read them in a column of whole numbers too (one recorded before did not)
     int_decimal_comma: bool = False
+    #: whether it read columns by how their cells are written (``build_intake``)
+    by_writing: bool = False
 
 
 @dataclass
@@ -79,6 +81,7 @@ class FilePart:
     output_sha256: str | None
     decimal_comma: bool = False  # an intake: as ``Origin.decimal_comma``
     int_decimal_comma: bool = False  # an intake: as ``Origin.int_decimal_comma``
+    by_writing: bool = False  # an intake: as ``Origin.by_writing``
 
 
 @dataclass
@@ -118,6 +121,7 @@ def part_table(part: FilePart, data: bytes) -> pd.DataFrame:
             header=True,
             decimal_comma=part.decimal_comma,
             int_decimal_comma=part.int_decimal_comma,
+            by_writing=part.by_writing,
         )
         return table_from_bytes(built.table_bytes())
     return table_from_bytes(data)
@@ -136,6 +140,7 @@ def replay(
         header=True,
         decimal_comma=study.origin.decimal_comma,
         int_decimal_comma=study.origin.int_decimal_comma,
+        by_writing=study.origin.by_writing,
     )
     frame = table_from_bytes(intake.table_bytes())
     hidden = study.hidden()
@@ -309,7 +314,8 @@ def _part_cells(study: Study) -> list[tuple[str, str]]:
             f"'not the same file: {p.file_name}'",
             f"part = FilePart({p.role!r}, {p.label!r}, {p.key!r}, {p.file_name!r}, "
             f"{p.stored_name!r}, {p.file_sha256!r}, {p.kind!r}, {p.output_sha256!r}, "
-            f"decimal_comma={p.decimal_comma!r}, int_decimal_comma={p.int_decimal_comma!r})",
+            f"decimal_comma={p.decimal_comma!r}, int_decimal_comma={p.int_decimal_comma!r}, "
+            f"by_writing={p.by_writing!r})",
             "table = part_table(part, data)",
         ]
         if p.kind == "published":
@@ -371,7 +377,8 @@ def _cells(study: Study) -> list[tuple[str, str]]:
             f"raw = Path({o.file_name!r}).read_bytes()\n"
             f"assert hashlib.sha256(raw).hexdigest() == {o.raw_sha256!r}, 'not the same raw file'\n"
             f"intake = build_intake(raw, {o.stored_name!r}, header=True, "
-            f"decimal_comma={o.decimal_comma!r}, int_decimal_comma={o.int_decimal_comma!r})\n"
+            f"decimal_comma={o.decimal_comma!r}, int_decimal_comma={o.int_decimal_comma!r}, "
+            f"by_writing={o.by_writing!r})\n"
             "df = table_from_bytes(intake.table_bytes())\n"
             f"OUTCOME = {study.outcome!r}\n"
             f"OUTCOMES = {study.hidden()!r}  # every outcome: no step sees one",
