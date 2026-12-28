@@ -312,6 +312,9 @@ class ColumnMeaning(Stored):
     sourced: bool = False
     proposed_by: str
     confirmed_by: str | None = None
+    #: a date written with figures: whether the day comes before the month, as who read the source
+    #: says; None when nobody said
+    day_first: bool | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Step(Stored):
@@ -437,6 +440,8 @@ class DataContext(Stored):
     #: the understanding of the data, one item per topic of ``UNDERSTANDING`` (``logos_dataset
     #: .context``), each {topic, conclusion, evidence, confidence, unknowns, implication}
     understanding: list[dict[str, Any]] = []
+    #: the column whose groups the researcher's question compares, as the agent read their words
+    compares: str = Field(default="", exclude_if=lambda value: not value)
 
 
 class ParamsChange(Stored):

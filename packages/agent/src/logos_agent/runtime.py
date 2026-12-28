@@ -16,9 +16,8 @@ The rules live here, in code around each tool, not in a prompt or a Skill:
    before it is sent; ``message.delta`` alone is sent and not written.
 6. The assistant has no critic inside its turn: the independent critique runs after the turn,
    on another model, in a runtime of its own (``role = critic``). In its blind analysis
-   (``blind``) every tool's result passes ``blind_guardrail`` too, a ``ToolOutputGuardrail`` that
-   refuses a result holding the assistant's work (``source = agent`` or ``role = assistant``),
-   whatever tool gave it.
+   (``blind``) a tool's result that holds the assistant's work (``source = agent`` or
+   ``role = assistant``) is refused, whatever tool gave it.
 
 A turn's tokens are the SDK's ``Usage`` (which a waiting turn's state carries on, so a resumed
 turn reports the turn's running totals) and its times come from the SDK's spans, kept in this
@@ -26,9 +25,8 @@ process by ``tracing.local_tracing``: both go into the turn's ``usage`` event, w
 reasoning effort the model settings sent.
 
 The phase of the method the study is in (``phase``, read before each model call) heads the
-instructions and the Skills of that phase head the index. The phases are steps: a tool
-that does the work of another phase (``PhaseNow.refused``) is refused while the study is not in
-it, and every call records the phase it was made in.
+instructions and the Skills of that phase head the index. Every call records the phase it was
+made in.
 
 ``stream`` and ``resume_stream`` yield the events; ``run`` and ``resume`` read the stream to its
 end. The state of a turn that waits (``Outcome.state``) holds the pending approvals: keep it on
@@ -69,9 +67,6 @@ from agents import (
     Runner,
     RunResultStreaming,
     RunState,
-    ToolGuardrailFunctionOutput,
-    ToolOutputGuardrail,
-    ToolOutputGuardrailData,
     ToolsToFinalOutputResult,
 )
 from agents.function_schema import function_schema
@@ -264,12 +259,10 @@ class ToolSpec:
 @dataclass(frozen=True)
 class PhaseNow:
     """The phase the study is in, as the agent reads it before a model call: its ``key`` (the
-    Skills of that phase head the index), the ``text`` that heads the instructions and the tools
-    of other phases refused in it (``refused``: name -> why)."""
+    Skills of that phase head the index) and the ``text`` that heads the instructions."""
 
     key: str
     text: str
-    refused: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -531,36 +524,27 @@ NEVER_TRIMMED = frozenset({"ask_researcher", "propose_phase_change"})
 PHASE_MOVE = "propose_phase_change"
 PHASE_LEFT = (
     " [the calls made before this move are not repeated here: what they decided is on the "
-    "study's record; read it again there, or call the tool again]"
+    "study's record; read it again there]"
 )
 
 
-def _sections(arguments: Any, output: Any) -> list[tuple[int, str, Any, str]]:
-    """What is left of a ``run_together`` output, by call: its number, tool, arguments and text."""
-    calls = (_parsed(arguments) or {}).get("calls") if isinstance(arguments, str) else None
-    if not isinstance(calls, list) or not isinstance(output, str):
-        return []
-    text, at, found = f"\n\n{output}", 0, []
-    for n, call in enumerate(calls, start=1):
-        call = call if isinstance(call, Mapping) else {}
-        head = f"\n\n### {n}. {call.get('tool')}\n"
-        if (start := text.find(head, at)) >= 0:
-            at = start + len(head)
-            found.append((n, str(call.get("tool")), call.get("arguments"), start, at))
-    ends = [start for *_, start, _ in found[1:]] + [len(text)]
-    return [
-        (n, name, given, text[at:end])
-        for (n, name, given, _, at), end in zip(found, ends, strict=False)
-    ]
+#: a move that happened, in the output of ``run_together``: a result is one line of JSON, so its
+#: text never holds such a head
+MOVED = re.compile(r'(?m)^### \d+\. propose_phase_change\n(?=\{"phase")')
 
 
-def _together(sections: Iterable[tuple[int, str, Any, str]]) -> str:
-    return "\n\n".join(f"### {n}. {name}\n{text}" for n, name, _, text in sections)
-
-
-def _moved(name: Any, text: Any) -> bool:
-    """Whether ``text``, what the tool ``name`` gave, says the phase changed."""
-    return name == PHASE_MOVE and str(text).startswith('{"phase"')
+def _move_in(name: Any, output: Any) -> tuple[str, str] | None:
+    """The last phase move that happened in what the tool ``name`` gave, and what it gave after
+    the move; None when it holds none."""
+    if name not in (PHASE_MOVE, TOGETHER) or not isinstance(output, str):
+        return None
+    if name == PHASE_MOVE:
+        return (output, "") if output.startswith('{"phase"') else None
+    found = [m.start() for m in MOVED.finditer(output)]
+    if not found:
+        return None
+    move, head, after = output[found[-1] :].partition("\n\n### ")
+    return move, head + after
 
 
 def folded(items: list[Any]) -> list[Any]:
@@ -574,40 +558,20 @@ def folded(items: list[Any]) -> list[Any]:
     def of(item: Any, kind: str) -> bool:
         return isinstance(item, Mapping) and item.get("type") == kind
 
-    calls = {i.get("call_id"): i for i in items if of(i, "function_call")}
-    names = {c: i.get("name") for c, i in calls.items()}
-    parts = {
-        n: _sections(calls[i["call_id"]].get("arguments"), i.get("output"))
-        for n, i in enumerate(items)
-        if of(i, "function_call_output") and names.get(i.get("call_id")) == TOGETHER
-    }
-    moves = [
-        n for n, i in enumerate(items)
-        if of(i, "function_call_output") and (
-            _moved(names.get(i.get("call_id")), i.get("output"))
-            or any(_moved(name, text) for _, name, _, text in parts.get(n, ()))
-        )
-    ]  # fmt: skip
+    names = {i.get("call_id"): i.get("name") for i in items if of(i, "function_call")}
+    moves = {
+        n: move for n, i in enumerate(items)
+        if of(i, "function_call_output")
+        and (move := _move_in(names.get(i.get("call_id")), i.get("output"))) is not None
+    }  # fmt: skip
     if not moves:
         return items
-    moved = {items[n].get("call_id") for n in moves}
-    kept = moved | {c for c, name in names.items() if name in NEVER_TRIMMED - {PHASE_MOVE}}
-    last = moves[-1]
-    for n in moves[:-1]:
-        if n in parts:
-            items = [*items]
-            items[n] = {**items[n], "output": _together(
-                s for s in parts[n] if s[1] == PHASE_MOVE)}  # fmt: skip
-    if last in parts:
-        at = max(n for n, name, _, text in parts[last] if _moved(name, text))
-        left = _together(
-            (n, name, given, f"{text}{PHASE_LEFT}" if n == at else text)
-            for n, name, given, text in parts[last] if n >= at or name == PHASE_MOVE
-        )  # fmt: skip
-    else:
-        left = f"{items[last]['output']}{PHASE_LEFT}"
+    last = max(moves)
+    kept = {items[n].get("call_id") for n in moves}
+    kept |= {c for c, name in names.items() if name in NEVER_TRIMMED - {PHASE_MOVE}}
+    move, after_it = moves[last]
     out = [
-        i for i in items[:last]
+        {**i, "output": moves[n][0]} if n in moves else i for n, i in enumerate(items[:last])
         if not (of(i, "reasoning")
                 or (of(i, "function_call") or of(i, "function_call_output"))
                 and i.get("call_id") not in kept)
@@ -620,13 +584,13 @@ def folded(items: list[Any]) -> list[Any]:
         or any(of(c, "function_call") and c.get("call_id") == i.get("call_id")
                for c in items[last + 1 :])
     ]  # fmt: skip
-    return [*out, {**items[last], "output": left}, *after]
+    return [*out, {**items[last], "output": f"{move}{PHASE_LEFT}{after_it}"}, *after]
 
 
 def _shortened(name: Any, arguments: Any, output: str) -> str:
     return (
         f"[an earlier result of {name}({arguments or ''}), {len(output)} "
-        "characters, not repeated here: call the tool again if you need it]"
+        "characters, not repeated here: read it again if you need it; what the call wrote stands]"
     )
 
 
@@ -656,15 +620,10 @@ def trimmed(items: list[Any]) -> list[Any]:
             and len(output) > TRIM_ABOVE
             and name not in NEVER_TRIMMED
         ):
-            parts = _sections(arguments, output) if name == TOGETHER else []
-            if any(_moved(p, text) for _, p, _, text in parts):  # the move itself stays
-                short = _together(
-                    (n, p, given, text if p in NEVER_TRIMMED or len(text) <= TRIM_ABOVE
-                     else _shortened(p, given, text))
-                    for n, p, given, text in parts
-                )  # fmt: skip
-            else:
-                short = _shortened(name, arguments, output)
+            short = _shortened(name, arguments, output)
+            if (moved := _move_in(name, output)) is not None:  # the move itself stays
+                move, after = moved
+                short = f"{move}\n\n{_shortened(name, arguments, after)}" if after else move
             item = {**item, "output": short}
         out.append(item)
     return out
@@ -689,7 +648,7 @@ def fitted(items: list[Any]) -> list[Any]:
         out[n] = {
             **item,
             "output": f"{text[:CUT_TO]}\n[cut here: {len(text)} characters in all, too long to "
-            "send again. Call the tool again, for a part of it if you can]",
+            "send again. Read it again, a part of it if you can; what the call wrote stands]",
         }
         over -= sizes[n] - len(json.dumps(out[n], ensure_ascii=False, default=str))
         if over <= 0:
@@ -1224,11 +1183,11 @@ class Runtime:
         phase: Callable[[], Any] | None = None,
         sandboxes: LiveSandboxes | None = None,
         plain: Callable[[Any], Any] | None = None,
-        goes_on: Callable[[float | None], Any] | None = None,
+        goes_on: Callable[[Mapping[str, Any] | None], Any] | None = None,
     ) -> None:
         self.record = record
-        # when a turn a usage limit stopped goes on by itself, given the seconds the provider
-        # asks to wait (an ISO time, or awaitable of one, or None: it waits for the researcher)
+        # when a turn cut off goes on by itself, given what the provider said, if it cut it (an
+        # ISO time, or awaitable of one, or None: it waits for the researcher)
         self.goes_on = goes_on
         # what a person is about to read, with the codes left in its sentences said in words (a
         # value, or awaitable of one): every card and message passes it
@@ -1303,8 +1262,6 @@ class Runtime:
                 name=name, instructions=instructions_now, tools=guarded, model=model, **settings
             )
             self._sandbox_config = None
-            self._sandbox = None
-            self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
         else:
             self.agent = SandboxAgent(
                 name=name,
@@ -1318,7 +1275,6 @@ class Runtime:
             self._sandbox_config = sandbox.run_config
         self._sandbox = sandbox
         self.sandboxes = sandboxes if sandboxes is not None else LIVE_SANDBOXES
-        self._hooks = _Ledger(self)
         self._traces = local_tracing()
         self._turn: _Turn | None = None
         self.outcome: Outcome | None = None
@@ -1829,7 +1785,7 @@ class Runtime:
             turn.inflight.add(task)
             task.add_done_callback(turn.inflight.discard)
             text = await asyncio.shield(task)
-            if self.phase is not None:  # a move opens the next phase's tools to the calls after it
+            if self.phase is not None:  # the calls after a move are recorded in the next phase
                 self.phase_now = await _settled(self.phase())
             return text
 
@@ -1975,10 +1931,11 @@ class Runtime:
             finished["error"] = type(turn.error).__name__
         if status == "interrupted":
             finished["reason"] = PROVIDER_UNAVAILABLE
-            if "wait_s" in turn.provider and self.goes_on is not None:
-                turn.provider["resume_at"] = await _settled(self.goes_on(turn.provider["wait_s"]))
             finished["provider"] = turn.provider
-            finished["summary"] = ev.provider_text(turn.provider or {})
+        if status in ("interrupted", "incomplete") and self.goes_on is not None:
+            finished["resume_at"] = await _settled(self.goes_on(turn.provider))
+        if status == "interrupted":
+            finished["summary"] = ev.provider_text(turn.provider, finished.get("resume_at"))
         await turn.channel.emit(finished)
         state = None
         if pending:
@@ -2210,28 +2167,6 @@ class Runtime:
                 return None
         return list(ids)
 
-    def blind_guardrail(self) -> ToolOutputGuardrail[Any]:
-        """The second wall of the blind analysis: a result that holds the assistant's work never
-        reaches the critic, even from a tool chosen by mistake; the record says it was refused."""
-
-        async def check(data: ToolOutputGuardrailData) -> ToolGuardrailFunctionOutput:
-            if not assistant_work(data.output):
-                return ToolGuardrailFunctionOutput.allow()
-            turn = self._turn
-            if turn is not None:
-                await turn.channel.emit(
-                    {
-                        **self._base(turn, ev.WITHHELD),
-                        "tool": data.context.tool_name,
-                        "call_id": data.context.tool_call_id,
-                        "summary": ev.WITHHELD_TEXT,
-                        "reason": "blind",
-                    }
-                )
-            return ToolGuardrailFunctionOutput.reject_content(BLIND_REFUSED)
-
-        return ToolOutputGuardrail(guardrail_function=check, name="blind_analysis")
-
     async def _over(self) -> bool:
         return self.budget is not None and bool(await _settled(self.budget()))
 
@@ -2300,7 +2235,6 @@ class Runtime:
             on_invoke_tool=invoke,
             strict_json_schema=True,
             needs_approval=ask_researcher,
-            tool_output_guardrails=[self.blind_guardrail()] if self.blind else None,
         )
 
     async def _call(
@@ -2352,7 +2286,7 @@ class Runtime:
                     text += REFUSED_AGAIN.format(n=seen, tool=spec.name)
             if self.blind and status != "refused" and assistant_work(text):
                 # the blind analysis never sees the assistant's work: the record keeps what the
-                # model is sent instead (the guardrail after it would replace it too late)
+                # model is sent instead
                 await turn.channel.emit(
                     {
                         **base(ev.WITHHELD),
@@ -2397,10 +2331,6 @@ class Runtime:
         if call_id in turn.unpreviewable:
             reason = turn.unpreviewable.pop(call_id)
             return await finish("refused", f"refused: {reason}", extra={"reason": "preview"})
-        if self.phase_now is not None and spec.name in self.phase_now.refused:
-            return await finish(
-                "refused", self.phase_now.refused[spec.name], extra={"reason": "other_phase"}
-            )
         try:
             parsed = schema.params_pydantic_model.model_validate_json(arguments or "{}")
             args, kwargs = schema.to_call_args(parsed)

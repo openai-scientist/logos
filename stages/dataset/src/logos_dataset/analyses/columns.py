@@ -18,7 +18,6 @@ from .common import (
     OTHER,
     Table,
     analysis,
-    dates,
     hid,
     is_number,
     num,
@@ -199,7 +198,7 @@ def calendar(t: Table) -> dict:
     """Each date column: the rows of every year, month, week, day, weekday and hour it covers."""
     rows, spans, small_rows, small_days = [], [], 0, 0
     for c in t.of("date"):
-        when = dates(t.after[c]).dropna()
+        when = t.dates(c).dropna()
         if when.empty:
             continue
         days = when.dt.normalize().drop_duplicates().sort_values()

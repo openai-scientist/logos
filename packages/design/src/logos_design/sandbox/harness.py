@@ -14,9 +14,11 @@ Run from the folder that holds plan.json, table.parquet and runfn.py:  python3 h
 
 import contextlib
 import json
+import operator
 import os
 import time
 import traceback
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -135,6 +137,26 @@ def order_key():
     if pd.api.types.is_numeric_dtype(key) or pd.api.types.is_datetime64_any_dtype(key):
         return key
     return pd.to_datetime(key, errors="coerce")
+
+
+OPS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
+       ">": operator.gt, ">=": operator.ge}  # fmt: skip
+
+
+def keeps(table, filters):
+    """The rows every filter of a plan keeps. A blank cell satisfies none but ``is_missing``, not
+    ``!=`` or ``not_in`` either; a size may come as text ("5")."""
+    keep = np.ones(len(table), dtype=bool)
+    for f in filters:
+        column, value = table[f.column], f.value
+        keep &= (column.isna() if f.op == "is_missing" else column.notna()).to_numpy()
+        if f.op in ("in", "not_in"):
+            keep &= column.isin(value).to_numpy() == (f.op == "in")
+        elif f.op in OPS:
+            if f.op[0] in "<>":
+                column, value = pd.to_numeric(column, errors="coerce"), float(value)
+            keep &= OPS[f.op](column, value).fillna(False).to_numpy(dtype=bool)
+    return keep
 
 
 def together(table, by):
@@ -504,34 +526,7 @@ def run_models(y, frame, out):
 
 
 def mask(filters):
-    """The rows every filter keeps. A blank cell is no value: it satisfies no filter, ``!=`` and
-    ``not_in`` included, but ``is_missing``."""
-    keep = np.ones(len(TABLE), dtype=bool)
-    for f in filters:
-        column = TABLE[f["column"]]
-        if f["op"] == "is_missing":
-            keep &= column.isna().to_numpy()
-            continue
-        keep &= column.notna().to_numpy()
-        value = f["value"]
-        op = f["op"]
-        if op in ("<", "<=", ">", ">="):  # a size may come as text: "5"
-            value = float(value)
-        if op == "in":
-            keep &= column.isin(value).to_numpy()
-        elif op == "not_in":
-            keep &= ~column.isin(value).to_numpy()
-        else:
-            ops = {
-                "==": column == value,
-                "!=": column != value,
-                "<": column < value,
-                "<=": column <= value,
-                ">": column > value,
-                ">=": column >= value,
-            }
-            keep &= ops[op].fillna(False).to_numpy()
-    return keep
+    return keeps(TABLE, [SimpleNamespace(**{"value": None, **f}) for f in filters])
 
 
 def independent(design):

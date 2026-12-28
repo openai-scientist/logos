@@ -852,12 +852,6 @@ async def start_critic_review(
     locked, then the comparison with the assistant's work. Its state is read from
     ``critique``."""
     workspace = await _data_workspace(db, principal, project_id, workspace_id, write=True)
-    from management.workspace import final_review
-
-    if not await final_review.rounds_available(request.app.state, db, workspace.id):
-        raise APIError(
-            409, "REVIEW_LIMIT", "Review limit reached. Recheck findings and record repairs."
-        )
     await db.commit()
     started = critic.critics_of(request.app.state).start(
         request.app.state, workspace.id, principal.user.id

@@ -5,34 +5,34 @@ project; starting and finishing need a member who contributes."""
 from __future__ import annotations
 
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
-from logos_dataset.combine import CombineRefused
 from logos_dataset.handoff import PHASES
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.access.service import ensure_writable_project, require_project_access
 from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
-from management.datasets.models import Dataset, DatasetVersion
+from management.datasets.models import Dataset
 from management.db.session import get_db
-from management.workspace import closing, final_review, kinds, results, runs
+from management.workspace import closing, kinds, results, runs
 from management.workspace import intake as question_intake
 from management.workspace.access import workspace_in
-from management.workspace.data import lifecycle
-from management.workspace.data.lifecycle_routes import open_version
-from management.workspace.data.routes import checked, submit_checks
-from management.workspace.data.tables import ParentUnreadable, label_of, measure_line
 from management.workspace.intake import QuestionIntake
+from management.workspace.kinds import Chosen
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.record import Actor, study_writes
-from management.workspace.turns import ensure_turn_allowed, make_runtime, set_running, turns_of
+from management.workspace.turns import (
+    ensure_turn_allowed,
+    free_session,
+    make_runtime,
+    set_running,
+    turns_of,
+)
 
 router = APIRouter(tags=["workspace runs"])
 
@@ -168,22 +168,15 @@ async def start_run(
                             "turn_id": None}  # fmt: skip
     session = None
     try:
-        if workspace.kind == "data" and (chosen.primary is not None or body.until):
-            if chosen.opened is None:
-                revision, _, _ = await open_version(
-                    app_state, db, principal, workspace, chosen.primary.dataset_version_id,
-                    body.aim, body.outcome, chosen.specs,
-                )  # fmt: skip
-                work["opened"] = True
-            else:
-                revision = chosen.opened
-            if not await checked(app_state, db, workspace.id):
-                work["checks_job_id"] = await submit_checks(
-                    app_state, db, Actor("user", principal.user.id), workspace,
-                    revision.opened_from_version_id, by_run=True,
-                )  # fmt: skip
+        files = kinds.kind_of(workspace.kind).run_files
+        if files is not None and (chosen.primary is not None or body.until):
+            work |= await files.begin(app_state, db, principal, workspace, chosen, body)
         if body.until:
-            session = await _session_for(db, app_state, workspace, principal)
+            # one that still waits on a card of an earlier Run does not hold this one
+            session = await free_session(
+                db, app_state, workspace.id, principal.user.id, alone=False
+            )
+            await db.commit()
             runtime = await make_runtime(app_state, workspace, session, principal.user.id)
             session = await set_running(app_state, workspace.id, session.id, waiting=False)
             turns_of(app_state).start(
@@ -216,97 +209,28 @@ async def preview_run(
     await _contributes(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     chosen = await _resolve(request.app.state, db, project_id, workspace, body)
+    files = kinds.kind_of(workspace.kind).run_files
     return ok(
         {
             "datasets": chosen.described,
             "combination": chosen.report,
             "opens_workspace": chosen.opened is None and chosen.primary is not None,
-            "queues_checks": workspace.kind == "data"
+            "queues_checks": files is not None
             and (chosen.primary is not None or bool(body.until))
-            and not await checked(request.app.state, db, workspace.id),
+            and not await files.checked(request.app.state, db, workspace.id),
             "starts_agent": bool(body.until),
         }
     )
-
-
-@dataclass
-class Chosen:
-    """The files of a Run, checked: the primary one, the latest revision of a Workspace already
-    opened, each version described, the specs its revision keeps and the measured
-    combination."""
-
-    primary: RunInput | None
-    opened: lifecycle.Revision | None
-    described: list[dict[str, Any]]
-    specs: list[dict[str, Any]]
-    report: dict[str, Any] | None
 
 
 async def _resolve(
     app_state, db: AsyncSession, project_id: UUID, workspace: Workspace, body: RunStart
 ) -> Chosen:
     primary = _primary(workspace, body)
-    others = [i for i in body.inputs if i.role != "primary"]
-    ids = [i.dataset_version_id for i in body.inputs]
-    if len(set(ids)) != len(ids):
-        raise APIError(422, "INPUT_TWICE", "Each dataset version is chosen once")
-    if any(i.role == "lookup" and not (i.key or "").strip() for i in others):
-        raise APIError(422, "KEY_REQUIRED", "A lookup names the column both tables share")
-    opened = await lifecycle.latest_revision(db, workspace) if workspace.kind == "data" else None
-    if opened is None and primary is not None and body.aim is None:
-        raise APIError(422, "AIM_REQUIRED", "Say how the data will be used to open the Workspace")
-    if opened is None and primary is None and body.until:
-        raise APIError(422, "INPUT_REQUIRED", "Choose the data the Workspace opens on")
-    if opened is not None and primary is not None:
-        if primary.dataset_version_id != opened.opened_from_version_id:
-            raise APIError(
-                409, "INPUT_NOT_IN_WORKSPACE",
-                "This research line studies the version it was opened on; other data is another "
-                "Workspace",
-            )  # fmt: skip
-        declared = sorted((s["version_id"], s["role"], s.get("key")) for s in opened.inputs)
-        asked = sorted((str(i.dataset_version_id), i.role, i.key) for i in others)
-        if others and asked != declared:
-            raise APIError(
-                409, "INPUTS_FIXED",
-                "The files of a research line are fixed when it opens: the checks, the seal and "
-                "the steps read the table they make. Other files are another Workspace",
-            )  # fmt: skip
-    if opened is not None or primary is None:
-        return Chosen(primary, opened, [], [], None)
-    described, specs, versions = [], [], {}
-    for chosen in [primary, *others]:
-        entry = await runs.describe_version(
-            db, chosen.dataset_version_id, chosen.role,
-            **({"key": chosen.key.strip()} if chosen.key else {}),
-        )  # fmt: skip
-        if entry is None or not await _in_project(db, project_id, entry):
-            raise APIError(404, "NOT_FOUND", "Dataset version was not found")
-        if entry["kind"] not in lifecycle.OPENABLE:
-            raise APIError(409, "VERSION_NOT_OPENABLE", "Choose an intake or a published version")
-        version = await db.get(DatasetVersion, chosen.dataset_version_id)
-        versions[chosen.dataset_version_id] = version
-        described.append(entry)
-        if chosen.role != "primary":
-            spec = {
-                "version_id": entry["version_id"],
-                "dataset_id": entry["dataset_id"],
-                "role": chosen.role,
-                "label": label_of(await db.get(Dataset, version.dataset_id), version),
-                "output_sha256": entry["output_sha256"],
-            }
-            if chosen.key:
-                spec["key"] = chosen.key.strip()
-            specs.append(spec)
-    report = None
-    if specs:
-        try:
-            report = await measure_line(app_state, db, versions[primary.dataset_version_id], specs)
-        except CombineRefused as error:
-            raise APIError(422, "INPUTS_DO_NOT_COMBINE", str(error), reason=error.reason) from error
-        except ParentUnreadable as error:
-            raise APIError(409, "PARENT_UNREADABLE", str(error), reason=error.code) from error
-    return Chosen(primary, None, described, specs, report)
+    files = kinds.kind_of(workspace.kind).run_files
+    if files is None:
+        return Chosen()
+    return await files.choose(app_state, db, project_id, workspace, body, primary)
 
 
 def _primary(workspace: Workspace, body: RunStart) -> RunInput | None:
@@ -324,34 +248,6 @@ def _primary(workspace: Workspace, body: RunStart) -> RunInput | None:
     if body.inputs and len(primaries) != 1:
         raise APIError(422, "ONE_PRIMARY", "A Run studies one primary table")
     return primaries[0] if primaries else None
-
-
-async def _in_project(db: AsyncSession, project_id: UUID, described: dict[str, Any]) -> bool:
-    dataset = await db.get(Dataset, UUID(described["dataset_id"]))
-    return dataset is not None and dataset.project_id == project_id
-
-
-async def _session_for(
-    db: AsyncSession, app_state, workspace: Workspace, principal: Principal
-) -> AgentSession:
-    """The Workspace's latest assistant session, when it is idle; else a new one."""
-    latest = await db.scalar(
-        select(AgentSession)
-        .where(AgentSession.workspace_id == workspace.id, AgentSession.role == "assistant")
-        .order_by(AgentSession.created_at.desc())
-        .limit(1)
-    )
-    if latest is not None and latest.status == "idle":
-        return latest
-    row = AgentSession(
-        workspace_id=workspace.id,
-        role="assistant",
-        status="idle",
-        created_by=principal.user.id,
-    )
-    db.add(row)
-    await db.commit()
-    return row
 
 
 def _turn_text(run: runs.Run, body: RunStart) -> str:
@@ -462,11 +358,6 @@ async def _complete_handoff(request, db, workspace, run_id, body, principal):
             if replay(run):
                 return run.item()
             await runs.ensure_finishable(app_state, writes, held, run)
-            handed = prepared.handed is not None and await prepared.handed(writes, held, run)
-            if kinds.kind_of(held.kind).review_gates_completion and not handed:
-                await final_review.require_review(
-                    writes, held, run, missing_message=prepared.review_required_message
-                )
             await prepared.publish(writes, held, run, cleanup)
             done = await runs.finish_run(
                 app_state,

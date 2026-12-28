@@ -2,8 +2,8 @@
 agent's instructions name the current phase and change when it changes; ``propose_phase_change``
 moves forward at once when nothing is left open, and waits for the researcher, in auto mode too,
 when it goes back; a move writes ``phase.summary`` and ``phase.entered``; the phases go in order,
-so a move past the next phase is refused; going back needs a reason; a tool that reads runs in any
-phase and records it, a tool that writes another phase's outputs is refused;
+so a move past the next phase is refused; going back needs a reason; a tool runs in any phase and
+records it;
 ``data_propose_meaning`` takes several columns, each checked on its own."""
 
 import json

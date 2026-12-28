@@ -11,6 +11,7 @@ from management.workspace import kinds, tutor
 from management.workspace.context import context_toolkit
 from management.workspace.data.agent import agent_toolkit
 from management.workspace.data.tools import data_toolkit
+from management.workspace.design.toolkit import design_toolkit
 from management.workspace.question.agent import question_toolkit
 from management.workspace.turns import read_input_tool
 
@@ -34,10 +35,10 @@ def _tools(kind: str) -> list:
     shared = [read_input_tool(context), *context_toolkit(context), tutor.review_tool(context)]
     if kind == "data":
         return [*shared, *data_toolkit(context), *agent_toolkit(context)]
-    return [*shared, *question_toolkit(context)]
+    return [*shared, *(design_toolkit if kind == "design" else question_toolkit)(context)]
 
 
-@pytest.mark.parametrize("kind", ["data", "question"])
+@pytest.mark.parametrize("kind", ["data", "question", "design"])
 def test_every_tool_a_tutor_may_use_exists_and_writes_nothing(kind):
     tools = {t.name: t for t in _tools(kind)}
     allowed = kinds.kind_of(kind).tutor_tools

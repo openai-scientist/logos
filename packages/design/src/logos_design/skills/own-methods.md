@@ -18,8 +18,7 @@ uses randomness. Keep tuning and every learned transformation inside the trainin
 
 Work only with the named features the harness passes in. The harness reads rows and the scorer
 reads predictions. The run function does neither. Run the twin check and fix any reported
-mismatch within the allotted dry-run attempts. The researcher records a reason if they confirm
-the method, subject to the other claim-ceiling rules.
+mismatch within the allotted dry-run attempts.
 
 ## An estimator, for a comparison of groups or a description
 

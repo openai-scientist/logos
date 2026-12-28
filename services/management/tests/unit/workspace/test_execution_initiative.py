@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from logos_execution.contents import review_rounds
 
 from management.workspace.execution import initiative, service
@@ -250,3 +251,39 @@ def test_the_numbers_of_a_conclusion_are_held_against_the_results():
     given = [{"estimate": 1573.2, "interval": [1419.5, 1725.7], "alpha": 0.05}]
     assert numbers_not_given("Video sells for 1,573 more (95% 1,420 to 1,726).", given) == []
     assert numbers_not_given("Video sells for 2,850 more.", given) == ["2,850"]
+    # the range printed for two results read together
+    pair = {"readings": [{"decision": {"alpha": 0.05, "read_with": ["d/sealed/E2"]}}]}
+    said = "The 97.5% range is above zero."
+    assert numbers_not_given(said, given) == ["97.5%"]
+    assert numbers_not_given(said, [service._levels(pair), *given]) == []
+    share = [{"estimate": -0.0643}]
+    assert numbers_not_given("The change is -6.4 points.", share) == []
+    assert numbers_not_given("The change is -7.4 points.", share) == ["-7.4"]
+
+
+def test_a_study_that_sees_the_size_that_matters_easily_has_a_power_of_one():
+    """The far tail came out as not a number, which read as a study without power."""
+    from management.workspace.execution.results import _t_power
+
+    assert _t_power(250.0, 12.4, 1e9, 0.05) == pytest.approx(1.0)
+    assert _t_power(250.0, 23.93, 1e9, 0.05) == pytest.approx(1.0)
+
+
+def test_a_study_less_sensitive_than_planned_is_told_with_its_numbers():
+    """Its takeaway read a field the rows of the analysis did not hold, and only its failure was
+    told: "could not be made" on two of four stored studies."""
+    from management.workspace.execution.results import results
+
+    found = {
+        "designs": [{"design": "d", "member": "H1", "rule": {"smallest_difference": 250.0},
+                     "estimand": {"measure": "risk_difference"},
+                     "diagnosis": {"se": 0.01, "power_at_sesoi": 0.9}}],
+        "results": [{"key": "d/development/E1", "design": "d", "member": "H1",
+                     "part": "development", "estimate": 0.1,
+                     "sensitivity": {"se": 0.05, "power": 0.06, "true_difference": 0.02}}],
+    }  # fmt: skip
+    made = results(found, [])["overview"]
+    assert made["failed"] == []
+    [told] = [t["text"] for t in made["takeaways"] if "standard error" in t["text"]]
+    assert "of 1 percentage points and power 90% at 2 percentage points" in told
+    assert "measured a standard error of 5 percentage points (5 times larger)" in told

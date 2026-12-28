@@ -925,6 +925,11 @@ async def test_data_taken_in_later_is_what_an_opened_workspace_reads(harness: Ha
             reason="wrong unit",
         )
         assert stepped.is_success, stepped.text
+        base = f"{w.s.base}/{w.ws['id']}/data"
+        sealed = await client.post(f"{base}/seal", json={"method": "random", "fraction": 0.2},
+                                   headers=w.s.headers)  # fmt: skip
+        assert sealed.is_success, sealed.text
+        await jobs_of(harness.app.state).settle()
         csv_url = "https://www.openml.org/data/get_csv/1061"
         _network(harness, {csv_url: httpx.Response(200, content=csv_bytes(table(400)))})
         await turn(harness, client, w.s, w.ws["id"], w.session["id"])
@@ -939,7 +944,14 @@ async def test_data_taken_in_later_is_what_an_opened_workspace_reads(harness: Ha
             r.payload["data"] for r in await records(harness, w.ws["id"])
             if r.object_kind == "recipe" and "data" in r.payload
         ]  # fmt: skip
+        previews = [
+            await client.get(f"{base}/revisions/{n}/publish-preview")
+            for n in (1, len(recipes))
+        ]  # fmt: skip
+        seals = [p.json()["data"]["seal"] for p in previews]
     assert read == 400
+    # each revision has the seal of the table it is made of
+    assert seals[0] is not None and seals[1] is None
     assert recipes[-1]["opened_from_version_id"] != first and recipes[-1]["steps"] == []
     assert recipes[-2]["steps"] and recipes[-2]["opened_from_version_id"] == first
 

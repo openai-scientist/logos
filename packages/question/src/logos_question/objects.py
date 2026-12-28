@@ -176,6 +176,10 @@ class HypothesisCandidate(Stored):
     proposed_by: str = Field(min_length=1)
 
 
+#: what an answer to a yes-or-no stop means; ``open``: it settles nothing
+Meaning = Literal["yes", "no", "open"]
+
+
 class Decision(Stored):
     """What was decided at a stop of the stage: which stop, what, in the person's words. Where
     they do not know, the assistant decides: ``known`` is then False, ``by`` is the assistant and
@@ -187,6 +191,9 @@ class Decision(Stored):
     reason: str = ""
     known: bool = True
     by: str = Field(min_length=1)
+    #: at a yes-or-no stop, what the answer means: the option says it, or the assistant who read
+    #: the words in their context; code never works it out from them
+    reads_as: Meaning | None = Field(default=None, exclude_if=lambda value: value is None)
     approval_key: str = Field(default="", exclude_if=lambda value: not value)
     #: the smallest difference that matters, when it was settled with the choice of the question
     size: Sesoi | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -668,8 +675,9 @@ class Critique(Stored):
     ``done`` by a model other than the assistant's, or ``not_independent`` (no critic model, or
     the assistant's own) with its ``reason``. ``blind``: the reviewer's blind analysis, committed
     first; ``agreement``: its screening against the review's. It changes nothing: each finding is
-    rechecked and answered. Once the research basis changes, it is stale. ``unavailable``: it was
-    started again and failed again, so the study goes on without one, a limitation."""
+    rechecked and answered. Once the research basis changes, it is stale. ``failed``: one attempt,
+    which the platform counts; ``unavailable``: no review can be had (the Run's rounds are spent;
+    in an older record, it failed again), so the study goes on without one, a limitation."""
 
     state: Literal["done", "not_independent", "failed", "unavailable"]
     model: str | None = None

@@ -8,6 +8,7 @@ from logos_data.objects import DatasetVersion, Look
 from logos_data.record import MemoryRecord
 from logos_dataset import told
 from logos_dataset.cleaning import Cleaning
+from logos_dataset.context import settle_context
 from logos_dataset.dictionary import add_document
 from logos_dataset.impact import examples
 from logos_dataset.study import check
@@ -63,7 +64,7 @@ def test_a_date_answered_settles_its_finding_without_the_checks(tmp_path):
     assert not told.questions(work)
 
 
-def test_the_event_of_a_coded_outcome_is_asked_once_unless_a_source_says_it(tmp_path):
+def test_the_event_of_a_coded_outcome_is_asked_once_until_somebody_says_it(tmp_path):
     columns = {"age": [*range(20, 60)] * (N // 40), "hospdead": [0, 1] * (N // 2)}
     work = _table(tmp_path, "hospdead", **columns)
     add_document(work.record, "codebook", "hospdead: death in hospital", "file")
@@ -75,7 +76,7 @@ def test_the_event_of_a_coded_outcome_is_asked_once_unless_a_source_says_it(tmp_
     assert told.EVENT_UNSURE in [x.kind for x in work.limitations()]
 
     work = _table(tmp_path, "hospdead", **columns)
-    add_document(work.record, "codebook", "hospdead: death in hospital (1 = died)", "file")
+    work.declare_positive("1")  # the agent read it in a source
     assert not told.questions(work)
     assert not told.questions(
         _table(tmp_path, "died", age=columns["age"], died=["yes", "no"] * 200)
@@ -87,22 +88,24 @@ def test_the_first_picture_waits_for_the_repairs_and_follows_the_table(tmp_path)
     price = np.where(np.arange(N) % 2, 300, 200) + rng.integers(0, 50, N)
     price[:40] *= 100
     work = _table(tmp_path, "price", page_media=["photos", "video"] * (N // 2), price=price)
-    said = "Does the video sell for more? (column page_media)"
-    first = told.first_picture(work, said, None, opened=False)
+    assert told.first_picture(work, None, opened=False) is None  # nobody said what is compared
+    settle_context(work.record, domain="listings", evidence=[{"ref": "column:page_media"}],
+                   certainty="settled", by="agent:a", compares="page_media")  # fmt: skip
+    first = told.first_picture(work, None, opened=False)
     assert first["picture"]["title"] == "Rows by page_media"
     assert not [x for x in work.record.items(Look) if x.check == "first_look"]
-    shown = told.first_picture(work, said, first, opened=True)
+    shown = told.first_picture(work, first, opened=True)
     assert shown["headline"].startswith("First look, not a fair comparison yet")
     assert "your file as uploaded" in shown["picture"]["reads"]
     (look,) = [x for x in work.record.items(Look) if x.check == "first_look"]
     assert "320 of 400 rows are open" in shown["evidence"][1]["says"] and look
-    assert told.first_picture(work, said, shown, opened=True) is None
+    assert told.first_picture(work, shown, opened=True) is None
 
     step = work.propose("convert_units", ["price"], {"factor": 0.01, "above": 5000},
                         reason="cents", by="a")  # fmt: skip
-    assert told.first_picture(work, said, shown, opened=True) is None  # a repair is still open
+    assert told.first_picture(work, shown, opened=True) is None  # a repair is still open
     work.approve(step.id, "lead", "right whatever the outcome")
-    again = told.first_picture(work, said, shown, opened=True)
+    again = told.first_picture(work, shown, opened=True)
     assert "after 1 approved change" in again["picture"]["reads"]
     assert "no longer hold" in again["evidence"][-1]["says"]
     assert again["picture"]["source"] != shown["picture"]["source"]

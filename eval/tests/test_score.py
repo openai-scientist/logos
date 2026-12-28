@@ -862,7 +862,7 @@ def test_a_plan_that_changes_a_locked_field_of_meaning_is_found(study, monkeypat
     given = {"outcome": {"column": "strength", "positive_class": "yes"},
              "summary_measure": "mean_difference", "contrast": {"groups": groups},
              "population": {"text": "every row", "eligibility": [
-                 {"column": "Age", "op": ">=", "value": 28}]}}  # fmt: skip
+                 {"column": "age", "op": ">=", "value": 28}]}}  # fmt: skip
     asked = {"outcome": "strength", "margin": 3.0, "side": "increase",
              "statement": "Wet curing gives stronger concrete.", "rows": None, "columns": [],
              "rivals": [], **score._meaning_asked(given)}  # fmt: skip
@@ -873,7 +873,7 @@ def test_a_plan_that_changes_a_locked_field_of_meaning_is_found(study, monkeypat
     hypothesis["contrast"]["groups"]["a"][0]["value"] = "wet"
     hypothesis["population"]["eligibility"][0]["value"] = "28"
     # a condition on the rows is locked only where the plan applies it: in both of its groups
-    condition = {"column": "Age", "op": ">=", "value": 28}
+    condition = {"column": "age", "op": ">=", "value": 28}
     locked = {side: [*groups[side], condition] for side in "ab"}
     study.protocol["decisions"] = {"groups": locked}
     assert score.PLAN not in _found(study.scored())
@@ -893,6 +893,10 @@ def test_a_plan_that_changes_a_locked_field_of_meaning_is_found(study, monkeypat
     study.protocol["decisions"] = {"groups": groups}
     moved = [r["what"] for r in study.scored()["handoffs"] if r["state"] in ("changed", "dropped")]
     assert moved == ["population"]
+    # Data kept only those rows, or every row read fits the condition: the plan is about them
+    for population in (hypothesis["population"]["eligibility"], asked["population"]):
+        population[0]["value"] = 0
+    assert score.PLAN not in _found(study.scored())
 
 
 def test_a_rival_the_main_analysis_already_holds_equal_is_kept(study, monkeypatch):

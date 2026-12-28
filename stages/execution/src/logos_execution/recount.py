@@ -105,6 +105,10 @@ def kept(cell: Any, f: dict[str, Any]) -> bool:
         return not any(cell == v for v in (value if op == "not_in" else [value]))
     if op == "is_missing":
         return False
+    try:  # a size may be stored as text; a word is none
+        cell = float(cell)
+    except ValueError:
+        return False
     return {"<": cell < float(value), "<=": cell <= float(value), ">": cell > float(value),
             ">=": cell >= float(value)}[op]  # fmt: skip
 

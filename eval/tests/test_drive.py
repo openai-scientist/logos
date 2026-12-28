@@ -912,10 +912,10 @@ def test_a_run_waits_out_a_provider_that_is_down_and_asks_nobody(monkeypatch, tm
     asyncio.run(run.settle(space))
     assert run.said == ["continue", "continue"]
 
-    # a usage limit: the platform goes on by itself at the time it gives, so nothing is said
+    # the platform goes on by itself at the time it gives, so nothing is said
     ended("interrupted", "provider_unavailable")
     at = drive.datetime.now(drive.UTC).isoformat()
-    space.records[-1]["payload"]["provider"] = {"resume_at": at}
+    space.records[-1]["payload"]["resume_at"] = at
 
     async def resumed(_space):
         if len(waits) == 1:

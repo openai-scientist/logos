@@ -12,6 +12,14 @@ limitation in the report. Never fix a failed run by adding a refusal, a 409, a b
 a required phase exit or a minimum count. Before writing one, name the integrity rule it protects;
 if none, write guidance or a limitation instead.
 
+## A fix replaces, it does not pile up
+
+A fault is not a reason to add a thing for that fault. Ask in this order: can its cause be taken
+away; can what already handles this case be changed to cover it; only then, what is the least to add.
+Before adding, answer: "what does this make unnecessary?" The same change removes that, its texts and
+its tests. When nothing goes, the commit body says why in one line starting `Grows:`. Two ways to do
+one thing are a fault, also when both work.
+
 ## Commit messages
 
 Use Conventional Commits for every commit: `<type>(<scope>): <short description>`.

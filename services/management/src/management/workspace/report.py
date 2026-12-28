@@ -12,9 +12,8 @@ reads a field of the analysis itself (its ``columns``), ``{"overview": "a.b.c"}`
 overview, ``"field"`` of an object or a place a field inside it; ``"count": true`` (or
 ``"distinct"``) counts the values found, ``"sum": true`` adds them, ``{"ratio": [a, b]}`` divides
 the first value of one source by that of another. A place or field that holds a whole part of
-the overview is counted or added, never read as it is: it would hold nearly any number. A list cut
-short (``a, b and 4 more``) is right when the names of its own clause and ``4`` make a number a
-source counted. ``checked`` looks
+the overview is counted or added, never read as it is: it would hold nearly any number. ``checked``
+looks
 each number up in
 those cells and nowhere else: among the thousands of numbers of a study, nearly any invented one
 would be found somewhere. A number not found is written beside its sentence; it never stops the
@@ -28,7 +27,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from logos_agent import Refused, Result, tool
-from logos_dataset.numbers import NUMBER, known, unknown
+from logos_dataset.numbers import NUMBER, unknown
 
 #: the sections of a data Workspace's report in reading order, and what each answers
 SECTIONS = {
@@ -202,7 +201,7 @@ def _holds(value: Any, wanted: Any) -> bool:
 def _looked_up(sentence: Mapping[str, Any], overview: Mapping[str, Any]) -> dict[str, Any]:
     text, given = str(sentence.get("text", "")), sentence.get("from") or []
     sources = [given] if isinstance(given, Mapping | str) else list(given)
-    found, counted, wrong = [], [], []
+    found, wrong = [], []
     for source in sources:
         values, why = (
             cells(source, overview)
@@ -211,13 +210,10 @@ def _looked_up(sentence: Mapping[str, Any], overview: Mapping[str, Any]) -> dict
         )
         if why is None:
             found.append(values)
-            if source.get("count"):
-                counted.append(values)
         else:
             wrong.append(why)
     read = LEVEL.sub("", text)
     strange = unknown(read, *found) if found else list(NUMBER.findall(read))
-    strange = _cut_short(read, strange, counted)
     # a name may hold digits (euribor3m): a number written inside a column's whole name is no
     # number of the sentence; the same number standing alone still is
     names = {str(c["name"]) for c in overview.get("columns") or []}
@@ -241,52 +237,6 @@ def _without(text: str, words: list[str]) -> str:
     for w in sorted(set(words), key=len, reverse=True):
         text = re.sub(rf"(?<![\w.]){re.escape(w)}(?![\w])", " ", text)
     return text
-
-
-#: a list cut short: ``a, b, c and 4 more`` (``, and``)
-MORE = re.compile(r",?\s+and\s+(\d+)\s+more\b")
-#: where a list opens: after a colon, a bracket or a semicolon, or after a word that opens one
-#: (``the columns include a, b``)
-OPENED = re.compile(r"[:(;]\s*")
-OPENS = re.compile(r"\b(?:include|includes|including|are|were|is|was|such as|like|namely|when)\s+")
-
-
-def _listed(before: str) -> list[str] | None:
-    """The names of the list that ends ``before``, or None when nothing says where it opens."""
-    sentence = re.split(r"[.!?]\s", before)[-1]
-    # a bracket closed again is part of a name (``age 0.23 (0.12)``), not where the list opens
-    marks = [m.end() for m in OPENED.finditer(sentence)
-             if m.group(0)[0] != "(" or ")" not in sentence[m.end() :]]  # fmt: skip
-    marks += [m.end() for m in OPENS.finditer(sentence)]
-    if not marks:
-        return None
-    listing = sentence[max(marks) :]
-    split = r",\s*" if "," in listing else r"\s+and\s+"
-    return [n for n in re.split(split, listing) if n.strip()]
-
-
-def _cut_short(text: str, strange: list[str], counted: list[Any]) -> list[str]:
-    """``strange`` without the ``N more`` of a list whose names written and ``N`` make a number
-    the sources counted (that number itself checked like any other), and with the ``N`` of one
-    that makes none. The names are those of the
-    list's own clause: after a colon, a bracket or the word that opens the list; a list that does
-    not say where it opens keeps its ``N`` among the numbers not found."""
-    if not counted:
-        return strange
-    values = known(*counted)
-    left = list(strange)
-    for match in MORE.finditer(text):
-        names, more = _listed(text[: match.start()]), match.group(1)
-        if names is None:
-            continue
-        # the N of a list is the rest of the list: judged by the list's count alone, never by
-        # another number of the sources that happens to be N
-        if any(abs(int(more) + len(names) - v) < 1e-9 for v in values):
-            if more in left:
-                left.remove(more)
-        elif more not in left:
-            left.append(more)
-    return left
 
 
 def kind_of(workspace_kind: str) -> str:
@@ -383,8 +333,7 @@ def tools(kind: str, read: Any, context: Any, sections: Mapping[str, str]) -> li
         Every number comes from a source the sentence names: ``{"takeaway": 3}``, or
         ``{"analysis": key, "where": {field: value}, "field": name}``. ``notes_json``: short words
         on an analysis, by its key, on a takeaway (``takeaway:3``) or on a phase, in the same form.
-        A list cut short opens after a colon or a word such as "are" ("the columns are a, b and 4
-        more"), with a source that counts the whole list (``"count": true``).
+        For a long list, give the whole count and name some ("7 columns, a and b among them").
         Say what a finding means and how far it holds; keep what did not hold; never say one thing
         causes another. The answer names the sentences whose numbers are not in their source:
         write it again with them repaired. A new report replaces the one before."""

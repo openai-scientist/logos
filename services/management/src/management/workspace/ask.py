@@ -6,8 +6,7 @@ the agent chose is told and does not wait, and the researcher's response is one 
 written as a record of the Workspace (``ask.*``):
 
 - ``choose`` (one of the options) or ``answer`` (Other, their own words): kept as given
-  (``ask.resolved``). "I don't know" is an answer too: the agent decides on the evidence, under
-  its own name, and says why;
+  (``ask.resolved``); what their own words mean, the agent reads in their context;
 - ``clarify``: they asked back, the agent answers then asks again (``ask.clarified``);
 - ``defer``: the question stays open and the tools it ``blocks`` wait (``ask.deferred``).
 
@@ -41,12 +40,11 @@ DEFERRED = "ask.deferred"
 RESOLVED = "ask.resolved"
 CLARIFIED = "ask.clarified"
 METHOD_CHOSEN = "ask.method_chosen"
-#: What the agent does with the researcher's own words: an answer is kept as given, and when it
-#: says they do not know, the agent decides under its own name and says why.
+#: What the agent does with the researcher's own words.
 OWN_WORDS_NEXT = (
-    "the researcher answered in their own words: act on them; if they say they do not know (or the "
-    "documents do not say), not knowing is not a no: decide it yourself on the evidence, as your "
-    "decision, say why and what would change it, and go on"
+    "the researcher answered in their own words: read them as in any conversation, and act on what "
+    "they mean. Where they confirm nothing, your reading on the card stands as an assumption of "
+    "yours: record it as that, never as theirs, and name it beside any result that rests on it"
 )
 #: The words of a result of the flow, besides the researcher's own.
 WORDS = ("response", "answer", "still_open", "chosen", "clarify", "blocked", "next",

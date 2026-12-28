@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
+import re
 from typing import Any, Literal
 
 from jsonschema import Draft202012Validator
@@ -51,6 +53,7 @@ from logos_question.feasibility import (
 from logos_question.literature import screening
 from logos_question.literature import work as review_work
 from logos_question.objects import (
+    Critique,
     DataHandoffRef,
     Decision,
     EvidenceFinding,
@@ -60,6 +63,7 @@ from logos_question.objects import (
 )
 from logos_question.phases import (
     PLAN,
+    SESOI,
     critique_of,
     critique_state,
     current_hypotheses,
@@ -314,6 +318,28 @@ def _fields(model: type[BaseModel], item: Any, **given: Any) -> dict[str, Any]:
 _SHOWN = ("kind", "description", "columns", "counts", "statistics", "size", "part", "command")
 
 
+def _size(record: StudyRecord, h: Any) -> dict[str, Any] | None:
+    """The size that matters to ``h``, with ``given_by`` when the researcher gave it: the last
+    decision on it is theirs and their words say it, as written or a share in percentage points.
+    One recorded with no size says it only when that is the one amount in it: which of the numbers
+    in a sentence is meant is not for code to guess."""
+    if h.sesoi is None:
+        return None
+    value = h.sesoi.value
+    ways = (value, value * 100) if value < 1 else (value,)
+
+    def says(d: Decision) -> bool:
+        found = re.findall(r"\d+(?:[.,]\d+)?", d.choice)
+        hits = [any(math.isclose(float(n.replace(",", ".")), w) for w in ways) for n in found]
+        if d.size is None:
+            return bool(hits) and all(hits)
+        return math.isclose(d.size.value, value) and any(hits)
+
+    last = {d.subject: d for d in record.items(Decision) if d.stop == SESOI}
+    theirs = any(d.known and says(d) for d in last.values())
+    return h.sesoi.model_dump() | ({"given_by": "researcher"} if theirs else {})
+
+
 def _looked_after(h: Any, data: DataView | None) -> list[str]:
     """The looks at the columns of ``h`` the ledger holds that its label does not name."""
     if data is None:
@@ -552,12 +578,16 @@ def _left_open(record: StudyRecord) -> list[str]:
     decides to hand on with them. One confirmed, or never answered, is such a limit too (a missed
     study, a screening the reviewer reads otherwise)."""
     review_ = critique_of(record)
-    if review_ is None or review_.state not in ("done", "unavailable"):
+    if review_ is None:
         return []
-    if review_.state == "unavailable":
-        return [f"No independent review: {review_.reason}"]
+    missing = []
+    if critique_state(record) == "unavailable":
+        why = list(record.items(Critique))[-1].reason  # type: ignore[attr-defined]
+        new = ", ".join(unreviewed(record)) if review_.state == "done" else ""
+        of = f" of what changed since the last one: {new}" if new else ""
+        missing = [f"No independent review{of}. None could be had ({why})"]
     points = review_points(record, review_)
-    return [
+    return missing + [
         f"Open after the independent review (#{p.index}): {p.text}" for p in points if p.stops
     ] + [
         f"Noted by the independent review (#{p.index}): {p.text}"
@@ -602,8 +632,8 @@ def readiness(
                    "a hypothesis is handed" if mine else "the question is answered as it stands",
                    "no hypothesis is handed"),
         _condition("critique", state in COMPLETE or (repaired and not unread),
-                   "review and repairs recorded" if repaired
-                   else "the review failed again: a limitation" if state == "unavailable"
+                   "no review of this version could be had: a limitation" if state == "unavailable"
+                   else "review and repairs recorded" if repaired
                    else "read by no other model: a limitation" if state == "not_independent"
                    else "this version was reviewed",
                    "the independent review did not read what is handed: "
@@ -726,8 +756,9 @@ def handoff(
         if d.stop == REQUEST_BACK  # type: ignore[attr-defined]
     ]
     critique = _critique(record)
-    if repair_note and critique is not None and critique["state"] == "stale":
-        critique = {**critique, "state": "repaired", "repair_note": repair_note}
+    if repair_note and critique is not None and critique["state"] in ("stale", "unavailable"):
+        state = "repaired" if critique["state"] == "stale" else "unavailable"
+        critique = {**critique, "state": state, "repair_note": repair_note}
     document = Handoff(
         data_version=data_version,
         outcome="handed" if chosen else "stopped",
@@ -758,6 +789,7 @@ def handoff(
                     HandedHypothesis,
                     h,
                     status="proposed, not tested",
+                    sesoi=_size(record, h),
                     confirm_on=(where := confirm_on(h, data)),
                     score=None
                     if (s := challenge.score_of(record, h.id)) is None

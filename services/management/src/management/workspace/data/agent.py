@@ -72,6 +72,7 @@ from logos_dataset.rebuild import readable_from_bytes
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from management.core.errors import APIError
 from management.core.sessions import Principal
 from management.datasets.dataset_ingest import create_dataset_with_version, upload_target
 from management.datasets.intake import raw_bytes
@@ -96,8 +97,9 @@ from management.workspace.ask import (  # noqa: F401 - names other modules read 
     open_questions,
     waits,
 )
-from management.workspace.data import fetch, service
+from management.workspace.data import critic, fetch, service
 from management.workspace.data.brief import brief
+from management.workspace.data.critic import ANSWER_CHECK
 from management.workspace.data.jobs import KNOWN, jobs_of
 from management.workspace.data.lifecycle import (
     corrected_by_the_researcher,
@@ -105,6 +107,12 @@ from management.workspace.data.lifecycle import (
     published_from_recipe,
     published_of_revision,
 )
+from management.workspace.data.lifecycle_routes import (
+    PublishBlocked,
+    publication_open,
+    publish_revision_as,
+)
+from management.workspace.data.reading import gathered
 from management.workspace.data.tables import TABLE_NAME, cached_parent
 from management.workspace.exposure import OPEN
 from management.workspace.models import StudyRecord, Workspace
@@ -115,6 +123,7 @@ from management.workspace.record import (
     object_id,
     study_reads,
 )
+from management.workspace.turns import NOW_SAYS, STUDY_RECORD
 
 #: The kind of a finding of the agent: the library's word for it when there is one, so one thing
 #: has one name in the record. Read from the library's own templates, never copied.
@@ -201,7 +210,9 @@ def _looked(evidence: list[dict[str, Any]]) -> bool:
 
 class MeaningItem(BaseModel):
     """One column of ``data_propose_meaning``: its meaning, role and unit, and the document
-    (its sha256, or ``message`` for the researcher's own message) with the words that say so."""
+    (its sha256, or ``message`` for the researcher's own message) with the words that say so.
+    ``day_first``: of a date written with figures, whether the day comes before the month, when a
+    source says it."""
 
     column: str
     meaning: str
@@ -209,6 +220,7 @@ class MeaningItem(BaseModel):
     unit: str = ""
     document: str = ""
     quote: str = ""
+    day_first: bool | None = None
 
 
 class TimingItem(BaseModel):
@@ -283,9 +295,6 @@ DOCUMENT_SOURCE = "catalogue"
 ANSWER_SOURCE = "researcher"  # the researcher's answer to a question, kept to be quoted
 MESSAGE = "message"  # evidence that quotes what the researcher wrote in a message
 MESSAGE_SOURCE = "researcher_message"  # that message, kept as a document to be quoted
-#: Where a turn's text goes on after the summary of an unfinished turn (``turns.continuation``):
-#: the researcher's words follow it.
-NOW_SAYS = "The researcher now says: "
 
 
 def researcher_words(started: dict[str, Any]) -> str:
@@ -337,9 +346,6 @@ DATA_ASK = AskPlan(sources=SOURCES)
 def asks_for(app_state, workspace_id: UUID):
     """The check of a question in a data Workspace (``ask.asks_for``)."""
     return ask_flow.asks_for(app_state, workspace_id, DATA_ASK)
-
-
-STUDY_RECORD = "study_record"
 
 
 def _phase_summaries(record) -> list[dict[str, Any]]:
@@ -603,7 +609,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                     out.append((item.column, propose_meaning(
                         work, column=item.column, meaning=item.meaning, role=item.role, by=by,
                         unit=item.unit or None, document_sha256=documents[i] or None,
-                        quote=item.quote or None,
+                        quote=item.quote or None, day_first=item.day_first,
                     )))  # fmt: skip
                 except CleaningError as error:
                     out.append((item.column, str(error)))
@@ -1116,8 +1122,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
 
     ask_researcher.fn.__doc__ = ASK_DESCRIPTION + EASY
     context_of_tool = context
-
-    from management.workspace.data.critic import ANSWER_CHECK  # it imports this module
 
     async def settle(asked: Asked, made: ask_flow.Answered) -> None:
         """An answer to a question code wrote (``logos_dataset.told``) is recorded by code."""
@@ -1634,6 +1638,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
         history_evidence_json: str = "[]",
         prior_processing_json: str = "[]",
         understanding_json: str = "[]",
+        compares: str = "",
     ) -> Result:
         """Settle the context of the data yourself (no one has to confirm it): the domain, the
         evidence (a JSON list of items, each {"ref": ...}: "column:<name>", a finding id, a
@@ -1656,7 +1661,9 @@ def agent_toolkit(context) -> list[ToolSpec]:
         high|medium|low, "unknowns": [...], "implication"}: what you concluded, on what, how
         sure, what stays open, what it means for the analysis. Short of high confidence, name
         the unknowns; a topic nobody can answer is concluded so, on the search you made. Each
-        version replaces the last: give every topic you concluded. Read the Skill
+        version replaces the last: give every topic you concluded. ``compares``: the one
+        column whose groups the researcher's question sets side by side, as you read their words;
+        they are shown its groups first. Empty when they name none or several. Read the Skill
         dataset-context first."""
         try:
             evidence = json.loads(evidence_json or "[]")
@@ -1714,6 +1721,7 @@ def agent_toolkit(context) -> list[ToolSpec]:
                 history_evidence=stored(said),
                 prior_processing=[{**p, "evidence": stored(p["evidence"])} for p in prior],
                 understanding=[{**t, "evidence": stored(t["evidence"])} for t in topics],
+                compares=compares,
             )  # fmt: skip
 
         made = await run(settle)
@@ -1825,7 +1833,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
         a question to ask again. One that does is theirs to decide: tell them what each
         measurement shows (ask_researcher), recommend what they support, and do not withdraw the
         step yourself. When it asks for a source, record one (data_propose_meaning)."""
-        from management.workspace.data import critic  # it imports this module
 
         task = critic.critics_of(context.app_state).tasks.get(context.workspace_id)
         if task is not None:
@@ -1851,7 +1858,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
         """The first version waits for the researcher. A correction of it does not when they
         approved every step it adds: they agreed to it there, for the whole study. Nor does a
         revision published before with nothing new to hand on: there is nothing to approve."""
-        from management.workspace.data.lifecycle_routes import publication_open
 
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
@@ -1888,11 +1894,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
         every limitation on its label); an integrity error refuses it with its codes. Once it is
         published the handoff is done: end the turn with a short summary of what was published
         and its limits, from this result, without reading the record again."""
-        from management.core.errors import APIError
-        from management.workspace.data.lifecycle_routes import (
-            PublishBlocked,
-            publish_revision_as,
-        )
 
         if why := await handed_off({"revision": revision}):
             raise Refused(why)
@@ -1931,7 +1932,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
     # ---- the report ---------------------------------------------------------------------------
 
     async def overview() -> dict[str, Any]:
-        from management.workspace.data.reading import gathered
 
         async with context.app_state.session_factory() as db:
             workspace = await db.get(Workspace, context.workspace_id)
@@ -1983,7 +1983,6 @@ def agent_toolkit(context) -> list[ToolSpec]:
 async def phase_inputs(app_state, workspace_id: UUID) -> tuple[bool, str | None]:
     """What the phases need beside the core record: whether a version published from the
     Workspace's recipe is active, and the state of the independent critique."""
-    from management.workspace.data import critic  # it imports this module
 
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)

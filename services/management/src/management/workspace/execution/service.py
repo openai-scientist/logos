@@ -28,7 +28,7 @@ import io
 import json
 import logging
 from collections import OrderedDict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -41,7 +41,7 @@ from logos_data.cells import main_unit, unit_codes
 from logos_design import check
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
-from logos_design.standard import standard_of
+from logos_design.standard import coverage, standard_of
 from logos_execution import contents, package, page, recount, report
 from logos_execution.family import (
     Member,
@@ -59,12 +59,12 @@ from logos_execution.measured import describe as describe_rows
 from logos_execution.phases import Progress
 from logos_execution.plan import Part, run_plan
 from logos_execution.results import Arm, Result, read
-from logos_execution.words import Scale
 from logos_question.handoff import HandoffRefused, read_snapshot
 from logos_question.objects import Handed
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from management.access.service import lock_project_scope
 from management.core import ablation
 from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
@@ -73,8 +73,15 @@ from management.workspace.configuration import in_use
 from management.workspace.design.facts import handoff_row
 from management.workspace.design.hand_on import HANDED
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.opened import rows_opened
-from management.workspace.record import Actor, append_record, study_reads, study_writes
+from management.workspace.opened import UNOPENED, rows_opened
+from management.workspace.record import (
+    CONCLUSION,
+    INITIAL,
+    Actor,
+    append_record,
+    study_reads,
+    study_writes,
+)
 from management.workspace.show import numbers_not_given
 
 logger = logging.getLogger("management.workspace.execution")
@@ -85,11 +92,6 @@ LOST = "execution.run_lost"
 SEAL = "execution.seal_opened"
 DEVIATION = "execution.deviation"
 READ = "execution.read"
-CONCLUSION = "execution.conclusion"
-#: what the researcher concludes while the sealed rows stay closed: the development rows' reading,
-#: labelled exploration. Never ``state.reading``: a sealed analysis and a later opening still wait
-#: for the reading of the whole family, as locked
-INITIAL = "execution.initial_conclusion"
 PACKAGE = "execution.package"
 #: an analysis the assistant wrote beside the locked one (``analyse``)
 ANALYSIS = "execution.analysis"
@@ -116,6 +118,11 @@ GRACE_SECONDS = 300
 #: this process: a run it started and no longer runs was cut short by a crash
 WORKER = uuid4().hex
 _tasks: dict[str, asyncio.Task] = {}
+
+
+def held(app_state) -> set[str]:
+    """The runs of locked plans this process runs, by id."""
+    return set(_tasks)
 
 
 #: how much of the runs' predictions this process keeps, over every Workspace
@@ -1011,6 +1018,8 @@ async def open_seal(
     Refused before every such design ran on its development rows with its code checked: a seal
     is not spent on a plan that cannot run."""
     async with study_writes(app_state, workspace.id) as db:
+        # one opening of the project at a time: another Workspace's may hold the same rows
+        await lock_project_scope(db, workspace.project_id)
         held = await db.get(Workspace, workspace.id, with_for_update=True)
         state = await state_of(db, held)
         family = state.family
@@ -1117,6 +1126,13 @@ def lead(state: State) -> list[dict[str, Any]]:
         return []
     keys = [(d, "development") for d in state.family.protocols]
     return [r.model_dump(mode="json") for r in read_family(members_of(state, keys)[0])]
+
+
+async def worked_out(db: AsyncSession, workspace: Workspace) -> list[dict[str, Any]]:
+    """What execution_reading shows before the sealed rows open: it is worked out, never stored."""
+    state = await state_of(db, workspace)
+    plans = state.family.protocols.values() if state.family else ()
+    return [*lead(state), *({"rule": p.analysis.rule.said()} for p in plans)]
 
 
 def standing(state: State) -> dict[str, Any] | None:
@@ -1311,11 +1327,10 @@ def _carried_out(state: State) -> list[ForkReading]:
     return out
 
 
-#: said with every initial conclusion: what it is, and what stands beside it
-UNOPENED = (
-    "It was read on the rows that were open from the start, and the decision to stop here came "
-    "after seeing it. The rows kept aside for a final check were not opened."
-)
+def _levels(reading: dict[str, Any]) -> list[str]:
+    """The levels its ranges are printed at: alone, and widened for those read together."""
+    read = [d for r in reading["readings"] if (d := r.get("decision"))]
+    return [coverage(d["alpha"] / k) for d in read for k in (1, len(d["read_with"]) + 1)]
 
 
 async def conclude(
@@ -1348,7 +1363,7 @@ async def conclude(
                                 actor_user_id=user_id)  # fmt: skip
             return body
         given = [
-            state.reading, *state.done.values(), *state.forks.values(),
+            _levels(state.reading), state.reading, *state.done.values(), *state.forks.values(),
             *({"items": (a.get("result") or {}).get("items")} for a in state.analyses),
             *({"rule": p.analysis.rule.said()} for p in state.family.protocols.values()),
         ]  # fmt: skip
@@ -1479,68 +1494,28 @@ async def _products(db: AsyncSession, workspace: Workspace, state: State) -> lis
 
 
 def render(
-    state: State,
-    products: list[package.Product],
-    title: str,
-    reporting: Iterable[dict] = (),
-    first_page: str = "",
-    scales: Mapping[str, Scale] | None = None,
+    state: State, products: list[package.Product], held: dict[str, Any], first_page: str
 ) -> str:
-    """The report: what the reviewer reads, and with its points, what the package holds."""
+    """The report: what the reviewer reads, and with its points, what the package holds.
+    ``held``: ``contents_of``."""
     f = state.family
     now_read = standing(state)
     assert f is not None and now_read is not None
     unopened = state.reading is None
-    readings = [Reading.model_validate(r) for r in now_read["readings"]]
-    limitations = [UNOPENED] * unopened
-    limitations += [x for r in readings for x in r.reasons if r.level != "confirmation"]
-    # what Execution asked of an earlier Workspace stays open in this package
-    limitations += [
-        f"Asked of the {q['to']} Workspace and not part of this result: {q['what']} ({q['why']})"
-        for q in state.unmet()
-    ]
-    review = state.critique
-    said: set[str] = set()
-    if review is not None and review.get("basis") != state.basis():
-        limitations.append("The current version of the work has yet to be independently reviewed.")
-    elif review is not None and review["state"] == "done":
-        limitations += [
-            f"An independent reviewer ({review['model']}) noted, on {p['on']}: {p['text']}"
-            for p in review["points"]
-        ]
-        said = {p["id"] for p in review["points"]}
-        if not review["points"]:
-            new = " new" if len(state.reviews) > 1 else ""
-            limitations.append(
-                f"An independent reviewer ({review['model']}) read the work and noted no{new} "
-                "point."
-            )
-    elif review is not None:
-        limitations.append(f"Not independently reviewed: {review['reason']}")
-    # a point stands until something takes it up, whatever became of the reviews after it
-    limitations += [
-        f"An independent reviewer noted, on {p['on']}, and nothing took it up: {p['text']}"
-        for p in state.open_points()
-        if p["id"] not in said
-    ]
     text = report.render(
-        title=title,
+        held=held,
         products=products,
         protocols=f.protocols,
-        readings=readings,
+        readings=[Reading.model_validate(r) for r in now_read["readings"]],
         deviations=state.deviations,
         conclusions={
             k: v["text"] for k, v in (state.initial if unopened else state.conclusions).items()
         },
-        limitations=limitations,
         not_computed=now_read["not_computed"],
         forks=_carried_out(state),
         analyses=state.analyses,
-        reporting=reporting,
         run_coverage=run_coverage(state),
-        answers=contents.answers_section(work(state, now_read)),
         first_page=first_page,
-        scales=scales,
         arms=[
             (str(done["result"]["member"]), part, Arm.model_validate(a))
             for (_, part), done in sorted(state.done.items())
@@ -1611,8 +1586,7 @@ async def assemble(app_state, workspace: Workspace, title: str, *, user_id: UUID
         products = await _products(db, held, state)
         held_in = await contents_of(db, held, state, title)
         first, drawn = page.first_page(held_in)
-        scales = {d["design"]: Scale(d, held_in["data"]) for d in held_in["designs"]}
-        text = render(state, products, title, held_in["reporting"], first, scales)
+        text = render(state, products, held_in, first)
         # a bench arm: its label heads the report, and the check it lacked is a limitation
         held_in, text = ablation.marked(held_in, text)
         arm = ablation.label()

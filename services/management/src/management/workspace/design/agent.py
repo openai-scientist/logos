@@ -7,7 +7,7 @@ import json
 from logos_data.objects import Limitation
 from logos_data.record import MemoryRecord
 from logos_design.critique import points
-from logos_design.lifecycle import lock_hash
+from logos_design.lifecycle import lock_hash, submit_problems
 from logos_design.own import rehearsed
 from logos_design.phases import Member, Progress, rows
 from logos_design.problems import DesignError, Problem
@@ -201,6 +201,23 @@ def drafted(designs) -> str:
         "again only for a part you need; a move to another phase gives back the plans as they "
         "stand. design_inputs is for a hypothesis that has no plan yet."
     )
+
+
+async def on_screen(db, workspace: Workspace, design_id: str) -> list[str]:
+    """The plan open on the researcher's screen, as their tutor is told of it."""
+    design = await service.design_of(db, workspace.id, design_id)
+    if design is None:
+        return []
+    lines = [f'The plan open on their screen: "{design.title}" (id {design_id}), {design.status}.']
+    try:
+        made = service.filled(design)
+    except DesignError as error:
+        return [*lines, f"It cannot be read: {error.message}"]
+    left = [] if made is None or design.status == service.LOCKED else submit_problems(
+        made.protocol, made.problems)  # fmt: skip
+    if left:
+        lines.append("What still stops its submission: " + "; ".join(p.message for p in left))
+    return lines
 
 
 def standing(designs) -> str:

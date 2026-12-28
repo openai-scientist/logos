@@ -1346,6 +1346,7 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
                     "source": "sample_size",
                     "member": member,
                     "kind": "too_few_rows",
+                    "text": size.text,
                     "required": size.required,
                     "rows": size.n,
                 }
@@ -1363,7 +1364,7 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
     rounds = review_rounds(work)
     standing = {p.index for p in review_points(work.reviews, work.answers) if not p.resolved}
     out += [
-        {"source": "review", "on": pt["on"], "text": pt["text"]}
+        {"source": "review", "model": x["model"], "on": pt["on"], "text": pt["text"]}
         for x in rounds
         for pt in x["points"]
         if pt["id"] in standing
@@ -1371,6 +1372,9 @@ def limitations(work: Work, sources: Sources, r: Reader) -> list[dict[str, Any]]
     if rounds and rounds[-1]["state"] != "done":
         last = rounds[-1]
         out.append({"source": "review", "kind": last["state"], "text": last["reason"]})
+    elif rounds and work.review_basis is not None and not rounds[-1]["covers_current_work"]:
+        why = "The current version of the work has yet to be independently reviewed."
+        out.append({"source": "review", "kind": "not_current", "text": why})
     doc = sources.question or {}
     out += [{"source": "question", "text": t} for t in r.texts(doc.get("limitations"))]
     return out

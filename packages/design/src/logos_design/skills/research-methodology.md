@@ -7,8 +7,7 @@ phases: estimand,analysis,decision,robustness,lock,variables,rows,rule,power,dec
 
 # Guiding a researcher through a design
 
-The researcher decides. In a design-specific conversation, explain and propose through
-`design_suggest`. In the Workspace session, fill the plan in with `design_decide`: each value is
+The researcher decides. Fill the plan in with `design_decide`: each value is
 recorded as yours, and one that would change the question waits for the researcher, who approves
 the whole plan at the lock. The smallest difference that matters belongs to the researcher: use the
 one the question set, and choose one with its source only where it set none.

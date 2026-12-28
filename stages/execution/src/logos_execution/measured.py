@@ -10,41 +10,28 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from logos_data.cells import is_class, main_unit, unit_codes
+from logos_data.cells import is_class, keeps, main_unit, unit_codes
 from logos_design import survey
 from logos_design.check import blanks
-from logos_design.model import Protocol, RowFilter
+from logos_design.model import Protocol
 
 #: the script that computes the curves of the figures in the sandbox, after the scorer
 CURVES = Path(__file__).with_name("sandbox") / "curves.py"
 BINS = 20
 LEVELS_SHOWN = 6
+#: why rows are not in the estimate, by step of the count
+LEFT = {
+    "group_missing": "the group was blank",
+    "outside_groups": "they are in neither group",
+    "exposure_missing": "the amount was blank",
+    "outcome_missing": "the outcome was blank",
+    "held_equal_missing": "a column held equal was blank",
+    "weight_missing": "they have no weight above zero",
+}
 
 
 def _finite(x: float) -> float | None:
     return float(x) if np.isfinite(x) else None
-
-
-def _mask(table: pd.DataFrame, filters: list[RowFilter]) -> np.ndarray:
-    """As the harness reads them: a blank cell satisfies no filter but ``is_missing``."""
-    keep = np.ones(len(table), dtype=bool)
-    for f in filters:
-        c = table[f.column]
-        if f.op == "is_missing":
-            keep &= c.isna().to_numpy()
-            continue
-        found = {
-            "in": lambda c=c, f=f: c.isin(f.value),
-            "not_in": lambda c=c, f=f: ~c.isin(f.value),
-            "==": lambda c=c, f=f: c == f.value,
-            "!=": lambda c=c, f=f: c != f.value,
-            "<": lambda c=c, f=f: c < f.value,
-            "<=": lambda c=c, f=f: c <= f.value,
-            ">": lambda c=c, f=f: c > f.value,
-            ">=": lambda c=c, f=f: c >= f.value,
-        }[f.op]()
-        keep &= found.fillna(False).to_numpy(dtype=bool) & c.notna().to_numpy()
-    return keep
 
 
 def outcome_of(protocol: Protocol, table: pd.DataFrame) -> pd.Series | None:
@@ -168,8 +155,8 @@ def describe(
         flow.append({"step": step, "rows": int(keep.sum()), "dropped": gone})
 
     if groups is not None:
-        a = _mask(table, groups.a)  # a row both groups name counts in the first, as in the run
-        masks = {groups.a_label: a, groups.b_label: _mask(table, groups.b) & ~a}
+        a = keeps(table, groups.a)  # a row both groups name counts in the first, as in the run
+        masks = {groups.a_label: a, groups.b_label: keeps(table, groups.b) & ~a}
         in_one = np.logical_or.reduce(list(masks.values()))
         named = list(dict.fromkeys(f.column for f in [*groups.a, *groups.b]))
         blank = table[named].isna().any(axis=1).to_numpy() & ~in_one

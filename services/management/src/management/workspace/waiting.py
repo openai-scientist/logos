@@ -7,7 +7,6 @@ or ``nobody``. A kind adds what only it knows (``WorkspaceKind.stands``)."""
 
 from __future__ import annotations
 
-import itertools
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -17,9 +16,12 @@ from uuid import UUID
 from logos_agent import Role
 from sqlalchemy import select
 
-from management.workspace import kinds, requests, runs
+from management.workspace import continuity, kinds, requests, runs
+from management.workspace.ask import left_open
+from management.workspace.final_review import background_of
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import study_reads
+from management.workspace.turns import turns_of
 
 #: from here a wait says which work takes the time and why
 LONG = timedelta(minutes=3)
@@ -28,13 +30,6 @@ KINDS = (
     "approval.requested", "approval.decided", "job.queued", "job.finished", "job.failed",
     "ask.deferred", "ask.resolved",
 )  # fmt: skip
-QUESTION_MARKS = ("?", "？", "؟")
-
-
-def asks_in_words(text: str | None) -> bool:
-    """Whether a message ends on a question: its last paragraph holds one."""
-    last = str(text or "").strip().rsplit("\n\n", 1)[-1]
-    return any(mark in last for mark in QUESTION_MARKS)
 
 
 @dataclass
@@ -49,8 +44,6 @@ class Stand:
     why: str | None = None
     since: datetime | str | None = None
     answer: list[dict[str, Any]] = field(default_factory=list)
-    #: it holds also while the assistant works beside it
-    meanwhile: bool = False
 
     def item(self, now: datetime) -> dict[str, Any]:
         since = datetime.fromisoformat(self.since) if isinstance(self.since, str) else self.since
@@ -143,7 +136,6 @@ def on_cut(
 ) -> Stand | None:  # fmt: skip
     """The last turn ended before its work: it goes on by itself, or the person says so.
     ``goes_on``: this process holds the next try (``continuity.going_on``); ``why`` it does not."""
-    from management.workspace import continuity
 
     ends = [
         r for r in reversed(rows)
@@ -161,22 +153,14 @@ def on_cut(
         cause = "My last turn was cut off before its end"
     else:
         cause = "The AI service stopped answering"
-    if goes_on and provider.get("resume_at"):
-        at = datetime.fromisoformat(provider["resume_at"])
-        return Stand(
-            "me", "The AI service asked me to pause", since=_at(last), next=back,
-            why=f"its usage limit is reached; I go on by myself at {at:%H:%M} UTC",
-        )  # fmt: skip
-    tries = sum(1 for _ in itertools.takewhile(
-        lambda r: r.payload.get("status") in continuity.CUT
-        and not (r.payload.get("provider") or {}).get("resume_at"), ends,
-    ))  # fmt: skip
-    if goes_on:
-        wait = continuity.DELAYS[min(tries, len(continuity.DELAYS)) - 1]
-        return Stand(
-            "me", cause, since=_at(last), next=back,
-            why=f"I try again by myself within {wait:.0f} seconds",
-        )  # fmt: skip
+    if goes_on and (at := last.payload.get("resume_at")):
+        at = datetime.fromisoformat(at)
+        if "wait_s" in provider:
+            cause = "The AI service asked me to pause"
+            why = f"its usage limit is reached; I go on by myself at {at:%H:%M} UTC"
+        else:
+            why = f"I try again by myself within {(at - _at(last)).total_seconds():.0f} seconds"
+        return Stand("me", cause, since=_at(last), next=back, why=why)
     if last.payload["status"] == "failed":
         why = None  # the reason kept is that of a cut turn
     return Stand(
@@ -188,13 +172,11 @@ def on_cut(
 
 
 def _message(sessions: Sequence[Any]) -> list[dict[str, Any]]:
-    main = next((s for s in sessions if s.design_id is None), None)
-    return [{"by": "message", "session_id": None if main is None else str(main.id)}]
+    return [{"by": "message", "session_id": str(sessions[0].id) if sessions else None}]
 
 
 def on_words(rows: Sequence[Any], sessions: Sequence[Any], then: str | None) -> Stand:
     """Nothing runs and no card is open: the last word is the person's."""
-    from management.workspace.ask import left_open
 
     left = left_open(rows)
     said = next(
@@ -205,10 +187,8 @@ def on_words(rows: Sequence[Any], sessions: Sequence[Any], then: str | None) -> 
         what = "the question you put off: " + "; ".join(left)
     elif said is None:
         what = "say what you want to find out, and I start"
-    elif asks_in_words(said.payload.get("text")):
-        what = "answer the question at the end of my last message"
     else:
-        what = "read my last message, then say “go on” or what to change"
+        what = "answer my last message, or say “go on” or what to change"
     since = _at(said) if said is not None else None
     return Stand("you", what, next=then, since=since, answer=_message(sessions))
 
@@ -245,18 +225,18 @@ async def _elsewhere(app_state, db, workspace_id: UUID, then: str | None) -> Sta
 
 
 async def _sessions(app_state, db, workspace_id: UUID) -> list[Any]:
-    from management.workspace.turns import turns_of
 
     found = await db.scalars(
         select(AgentSession)
         .where(
             AgentSession.workspace_id == workspace_id,
             AgentSession.role.not_in((Role.TUTOR.value, Role.CRITIC.value)),
+            AgentSession.design_id.is_(None),  # an older conversation about one plan: read only
         )
         .order_by(AgentSession.created_at.desc())
     )
     turns = turns_of(app_state)
-    return [_Session(s.id, s.turn_id, turns.status_of(s), s.design_id) for s in found]
+    return [_Session(s.id, s.turn_id, turns.status_of(s)) for s in found]
 
 
 @dataclass
@@ -264,7 +244,6 @@ class _Session:
     id: Any
     turn_id: str | None
     status: str
-    design_id: str | None = None
 
 
 async def _rows(db, workspace_id: UUID) -> list[StudyRecord]:
@@ -284,7 +263,7 @@ def on_ended(run: Mapping[str, Any]) -> Stand:
         return Stand("nobody", "Nothing is waited for: the work here is done")
     why = str(run.get("reason") or "").rstrip(".")
     return Stand(
-        "nobody", f"The work here {runs.ENDED_TEXT[run['status']]} before it was done"
+        "nobody", f"The work here {run['status']} before it was done"
         + (f" ({why})" if why else ""), next="a message starts it again",
     )  # fmt: skip
 
@@ -293,9 +272,6 @@ async def stands(
     app_state, workspace: Workspace, phases: Sequence[Mapping[str, Any]]
 ) -> dict[str, Any]:
     """The line for the Workspace now. ``phases``: its progress (``phases.progress``)."""
-    from management.workspace import continuity
-    from management.workspace.data.jobs import jobs_of
-    from management.workspace.final_review import background_of
 
     then, now = after(phases), datetime.now(UTC)
     kind = kinds.kind_of(workspace.kind)
@@ -305,10 +281,9 @@ async def stands(
         found = on_cards(rows, sessions, then)
         if found is None and kind.stands is not None:
             found = await kind.stands(app_state, db, workspace)
-        if found is None or not found.meanwhile:
-            found = on_turn(rows, sessions, then) or found
+        found = on_turn(rows, sessions, then) or found
         if found is None:
-            jobs = jobs_of(app_state).tasks
+            jobs = continuity.held_jobs(app_state)
             job = next((r for r in reversed(rows) if r.kind == "job.queued"
                         and r.payload.get("job_id") in jobs), None)  # fmt: skip
             if job is not None:

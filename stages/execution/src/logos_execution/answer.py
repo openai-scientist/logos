@@ -20,6 +20,7 @@ import math
 from typing import Any
 
 from logos_design.model import Protocol
+from logos_design.reading import predicts
 from logos_design.rules import apply
 from scipy import stats
 
@@ -56,6 +57,11 @@ def _numbers(reading: Reading, p: Protocol) -> dict[str, Any]:
         out["alpha"] = d.alpha
     if wide := widened(d):
         out["together"] = wide
+    # wholly on the side the hypothesis did not predict, however small
+    side, up = predicts(p.question, p.analysis.rule), p.analysis.rule.higher_is_better
+    low, high = d.interval_together or d.interval
+    if side in ("better", "worse") and (high < 0 if (side == "better") == up else low > 0):
+        out["opposite"] = True
     if kind_of(reading, p) != "inconclusive" or p.analysis.rule.template not in COMPARISON:
         return out
     at = d.estimate

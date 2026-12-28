@@ -16,13 +16,13 @@ import pandas as pd
 
 from logos_dataset.cards import measured
 from logos_dataset.combine import Part, combine
-from logos_dataset.intake import build_intake
+from logos_dataset.intake import ReadAs, build_intake
 from logos_dataset.rebuild import table_bytes, table_from_bytes
 from logos_dataset.steps import STEP_WORDS, apply_step
 
 
 @dataclass
-class Origin:
+class Origin(ReadAs):
     """Where the raw file came from. ``how``: ``uploaded``, ``found by the agent``, ``public
     catalogue`` or ``database connection``. ``stored_name`` picks the reader."""
 
@@ -34,13 +34,6 @@ class Origin:
     raw_sha256: str
     details: dict[str, Any]
     refs: list[dict[str, Any]]
-    #: whether its Intake read decimal commas as numbers (an Intake recorded before kept them as
-    #: text): built again the same way
-    decimal_comma: bool = False
-    #: whether it read them in a column of whole numbers too (one recorded before did not)
-    int_decimal_comma: bool = False
-    #: whether it read columns by how their cells are written (``build_intake``)
-    by_writing: bool = False
 
 
 @dataclass
@@ -65,7 +58,7 @@ class Stage:
 
 
 @dataclass
-class FilePart:
+class FilePart(ReadAs):
     """A file a research line's table is made of besides the primary one (``combine``): its
     role (``stack`` or ``lookup``), the label its rows carry, its ``key`` for a lookup, and the
     file that gives it back: an intake is built again from its raw file (``kind`` intake), a
@@ -79,9 +72,6 @@ class FilePart:
     file_sha256: str
     kind: str
     output_sha256: str | None
-    decimal_comma: bool = False  # an intake: as ``Origin.decimal_comma``
-    int_decimal_comma: bool = False  # an intake: as ``Origin.int_decimal_comma``
-    by_writing: bool = False  # an intake: as ``Origin.by_writing``
 
 
 @dataclass
@@ -115,14 +105,7 @@ def recipe_entry(step: dict[str, Any]) -> dict[str, Any]:
 def part_table(part: FilePart, data: bytes) -> pd.DataFrame:
     """A part's table from its file, as the Platform read it."""
     if part.kind == "intake":
-        built = build_intake(
-            data,
-            part.stored_name,
-            header=True,
-            decimal_comma=part.decimal_comma,
-            int_decimal_comma=part.int_decimal_comma,
-            by_writing=part.by_writing,
-        )
+        built = build_intake(data, part.stored_name, header=True, **part.read_as)
         return table_from_bytes(built.table_bytes())
     return table_from_bytes(data)
 
@@ -134,14 +117,7 @@ def replay(
     ``parts``: the tables of ``study.parts``, in their order, combined with the table before
     the last stage (the revision's), as the line's table was."""
     # the Platform's Intake reads the first row as the header: built again the same way
-    intake = build_intake(
-        data,
-        study.origin.stored_name,
-        header=True,
-        decimal_comma=study.origin.decimal_comma,
-        int_decimal_comma=study.origin.int_decimal_comma,
-        by_writing=study.origin.by_writing,
-    )
+    intake = build_intake(data, study.origin.stored_name, header=True, **study.origin.read_as)
     frame = table_from_bytes(intake.table_bytes())
     hidden = study.hidden()
     for position, stage in enumerate(study.stages):
@@ -292,6 +268,10 @@ def _origin_text(study: Study) -> str:
     return "\n".join(lines)
 
 
+def _keywords(read: ReadAs) -> str:
+    return ", ".join(f"{k}={v!r}" for k, v in read.read_as.items())
+
+
 def _part_cells(study: Study) -> list[tuple[str, str]]:
     """The cells that read the line's other files and combine them with the table, the way the
     Platform did (``logos_dataset.combine``)."""
@@ -314,8 +294,7 @@ def _part_cells(study: Study) -> list[tuple[str, str]]:
             f"'not the same file: {p.file_name}'",
             f"part = FilePart({p.role!r}, {p.label!r}, {p.key!r}, {p.file_name!r}, "
             f"{p.stored_name!r}, {p.file_sha256!r}, {p.kind!r}, {p.output_sha256!r}, "
-            f"decimal_comma={p.decimal_comma!r}, int_decimal_comma={p.int_decimal_comma!r}, "
-            f"by_writing={p.by_writing!r})",
+            f"{_keywords(p)})",
             "table = part_table(part, data)",
         ]
         if p.kind == "published":
@@ -377,8 +356,7 @@ def _cells(study: Study) -> list[tuple[str, str]]:
             f"raw = Path({o.file_name!r}).read_bytes()\n"
             f"assert hashlib.sha256(raw).hexdigest() == {o.raw_sha256!r}, 'not the same raw file'\n"
             f"intake = build_intake(raw, {o.stored_name!r}, header=True, "
-            f"decimal_comma={o.decimal_comma!r}, int_decimal_comma={o.int_decimal_comma!r}, "
-            f"by_writing={o.by_writing!r})\n"
+            f"{_keywords(o)})\n"
             "df = table_from_bytes(intake.table_bytes())\n"
             f"OUTCOME = {study.outcome!r}\n"
             f"OUTCOMES = {study.hidden()!r}  # every outcome: no step sees one",

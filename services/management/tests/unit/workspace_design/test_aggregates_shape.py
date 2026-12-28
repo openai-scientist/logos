@@ -46,6 +46,28 @@ def test_a_class_written_as_text_is_found_in_a_column_of_numbers():
         assert found["p_a"] == found["p_b"] == 0.3
 
 
+def test_groups_are_counted_where_the_column_that_names_them_has_a_blank_cell():
+    """An Intake stores whole numbers with a blank as ``Int64``: the count stopped on them."""
+    from types import SimpleNamespace as N
+
+    from logos_design.model import RowFilter
+
+    table = pd.DataFrame({"arm": pd.array([1, 1, 1, 2, 2, None], dtype="Int64"), "y": range(6)})
+    groups = N(a=[RowFilter(column="arm", op="==", value=1)],
+               b=[RowFilter(column="arm", op="!=", value=1)])  # fmt: skip
+    protocol = N(
+        strategy=None,
+        validation=N(group_by=[]),
+        decisions=N(outcome="y", groups=groups, exposure=None, exposed=[]),
+        data=N(outcome="y", outcome_kind="continuous", positive_class=None),
+        question_type="compare_groups",
+        features=[],
+        adjust_for=[],
+    )
+    found = aggregates._compute(table, table, protocol)
+    assert (found["n_a"], found["n_b"]) == (3, 2)  # the blank is in neither
+
+
 def test_rows_that_repeat_a_unit_are_planned_as_fewer_whatever_the_groups_show():
     """60 classes of 20: the plan promised a power of 1.00 where half the studies found it."""
     rng = np.random.default_rng(0)

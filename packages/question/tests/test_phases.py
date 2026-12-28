@@ -136,23 +136,7 @@ def test_the_agent_reads_its_phase_minimum_and_can_explore_across_phases():
     assert "open_reasons" in text and "propose_phase_change" in text
 
 
-def test_research_access_is_open_while_formal_hypotheses_and_publication_are_gated():
-    research = {
-        "question_screen",
-        "question_search_literature",
-        "question_note_paper",
-        "question_add_gap",
-        "question_propose",
-        "question_propose_hypothesis_candidates",
-    }
-    assert not research.intersection(phases.PLAN.tools_refused("context"))
-    assert not research.intersection(phases.PLAN.tools_refused("critique"))
-    # a rival the literature suggests is written where it is found
-    assert "question_propose_hypothesis" not in phases.PLAN.tools_refused("literature")
-    assert "question_request_handoff" in phases.PLAN.tools_refused("context")
-    assert "run_final_review" in phases.PLAN.tools_refused("literature")
-    assert "run_final_review" not in phases.PLAN.tools_refused("critique")
-    assert "read_review_feedback" not in phases.PLAN.tools_refused("handoff")
+def test_every_minimum_names_an_exit_condition_of_its_phase():
     for phase in phases.PLAN.phases:
         keys = {e.key for e in phase.exits}
         assert set(phases.MINIMUM[phase.key]) <= keys, phase.key
@@ -195,13 +179,17 @@ def test_not_knowing_whether_the_study_is_sensitive_asks_the_ethics_checklist():
 
 
 @pytest.mark.parametrize(
-    ("choice", "sensitive"),
-    [("no", False), ("No, it does not", False), ("Không", False),
-     ("yes", True), ("nobody knows", True)],
+    ("choice", "reads_as", "sensitive"),
+    [("no", None, False), ("Dữ liệu không nhạy cảm", "no", False), ("Không chắc", "open", True),
+     # words nobody read settle nothing: the study is treated with care
+     ("Không chắc", None, True), ("It is not sensitive", None, True)],
 )  # fmt: skip
-def test_a_no_in_the_researchers_own_words_is_read_as_not_sensitive(choice, sensitive):
+def test_an_answer_means_what_was_recorded_with_it_never_what_its_words_look_like(
+    choice, reads_as, sensitive
+):
     record = MemoryRecord()
-    record.append(Decision(stop="sensitive", subject="study", choice=choice, by="person:dat"))
+    record.append(Decision(stop="sensitive", subject="study", choice=choice, by="person:dat",
+                           reads_as=reads_as))  # fmt: skip
     assert phases.sensitive_of(record) is sensitive
 
 

@@ -55,6 +55,7 @@ from logos_question.objects import (
     Gap,
     GapJustification,
     GapKind,
+    Meaning,
     Prediction,
     ProposedSources,
     Question,
@@ -99,9 +100,20 @@ STOPS = frozenset(
 )
 
 
+class Reply(Option):
+    """An option of a stop, in the researcher's own language. ``reads_as``: at a yes-or-no stop
+    (sensitive, row_order, attribute), what choosing it means. ``amount``: at sesoi, the number
+    it names, in the unit agreed before."""
+
+    reads_as: Meaning | None = None
+    amount: float | None = None
+
+
 #: Where the question agent looks before it asks what it could find itself.
 #: The stops whose decision is about one named item (a checklist item, a column, a hypothesis),
 #: never the study as a whole.
+#: The stops answered by yes or no: what an answer means is recorded with it (``Decision.reads_as``)
+YES_NO = frozenset({phases.SENSITIVE, ROW_ORDER, ATTRIBUTE})
 NAMED = frozenset({phases.ETHICS, ATTRIBUTE, phases.SESOI, TIMING, VALUES})
 #: The stops the agent settles itself, under its own name: they ask for
 #: research training, not for something only the researcher knows. They read them at the handoff.
@@ -110,7 +122,8 @@ ASSISTANTS = frozenset({phases.GAP, phases.THEORY, phases.RIVALS})
 RECORD_ANSWER = (
     "the researcher answered in their own words: record it with question_record_answer, known "
     "false when they say they do not know: then decide it yourself on the evidence (decide, "
-    "because). When the answer also asks for or adds something else (another outcome, a column, a "
+    "because); at sensitive, row_order and attribute with reads_as, what they mean. When the "
+    "answer also asks for or adds something else (another outcome, a column, a "
     "limit, a doubt), act on that too now, and tell them what you did with it"
 )
 SOURCES = (
@@ -988,15 +1001,15 @@ def question_toolkit(context) -> list[ToolSpec]:
         change points over time, columns that move together, codes, limits), the patterns, the
         subgroups and rules its mining kept, the looks, limitations, constraints, timing and the
         directions it left. Read all of it before you open a question: each item's id is what a
-        question rests on (refs), and read_input gives an item whole. Also the data version, its
-        columns and their confirmed roles, whether a person confirmed the domain, what its checks
-        found (``issues``:
-        carry them as limitations, never build a question on a column they make unusable) and
-        the checks it skipped for want of an outcome. Consult this when the Run has a data
-        input. In a literature-only Run, frame a question from the selected documents and
-        literature without dataset columns. Ask for a missing domain only when it matters to the
-        question. ``part``: once you have read the whole, one part of it by the name it has here
-        (such as ``package``, ``leads``, ``issues`` or ``dictionary``)."""
+        question rests on (refs), and read_input gives an item whole. The package also holds the
+        role of each column. Beside it: the data version, its columns, whether a person confirmed
+        the domain, what its checks found (``issues``: carry them as limitations, never build a
+        question on a column they make unusable) and the checks it skipped for want of an
+        outcome. Consult this when the Run has a data input. In a literature-only Run, frame a
+        question from the selected documents and literature without dataset columns. Ask for a
+        missing domain only when it matters to the question. ``part``: once you have read the
+        whole, one part of it by the name it has here or in ``package`` (such as ``leads``,
+        ``issues`` or ``dictionary``)."""
 
         def work(record, data):
             return {
@@ -1007,10 +1020,7 @@ def question_toolkit(context) -> list[ToolSpec]:
                 "readiness": data.readiness,
                 "constraints": list(data.constraints),
                 "publication": (record.facts or {}).get("publication"),
-                "dictionary": (record.facts or {}).get("dictionary", []),
-                "limitations": (record.facts or {}).get("limitations", []),
                 "columns": sorted(data.columns),
-                "roles": data.roles,
                 "confirmed": data.confirmed,
                 "domain": data.domain,
                 "domain_known": data.domain_known,
@@ -1060,9 +1070,10 @@ def question_toolkit(context) -> list[ToolSpec]:
             }
 
         found, _ = await run(work)
-        if part and part not in found:
-            raise Refused(f"no part {part}: one of {', '.join(found)}")
-        return Result({part: found[part]} if part else found)
+        parts = found["package"] | found
+        if part and part not in parts:
+            raise Refused(f"no part {part}: one of {', '.join(parts)}")
+        return Result({part: parts[part]} if part else found)
 
     @tool(
         reads_outcome=False,
@@ -2322,7 +2333,9 @@ def question_toolkit(context) -> list[ToolSpec]:
             return
         own = made.response == "method" and asked.extra["stop"] in ASSISTANTS
         taken = next((o for o in asked.options if o.recommended), None)
+        chosen = next((o for o in asked.options if o.label.strip() == made.text.strip()), None)
         decision = Decision(
+            reads_as=getattr(chosen, "reads_as", None),
             stop=asked.extra["stop"],
             subject=_subject(asked.extra["stop"], asked.extra["subject"]),
             choice=made.text,
@@ -2332,7 +2345,8 @@ def question_toolkit(context) -> list[ToolSpec]:
         )
 
         def work(r, _d):
-            sized = proposals.size_said(r, decision.subject, made.text)
+            amount = getattr(chosen, "amount", None)
+            sized = proposals.size_chosen(r, decision.subject, amount, made.text)
             if decision.stop != phases.SESOI or sized is None:
                 return r.append(decision)
             return r.append(decision.model_copy(update={"size": sized}))
@@ -2355,6 +2369,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         decide: str = "",
         because: str = "",
         size: Sesoi | None = None,
+        reads_as: Meaning | None = None,
     ) -> Result:
         """``question``: the text of your question as you asked it (never their answer).
         Record the researcher's answer in their own words (Other) to ``question`` as the
@@ -2372,7 +2387,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         and check whether your result holds without it. When the columns asked together differ,
         call once per group, its columns in ``subject``. At stop sesoi give ``size``: the number
         their words give or confirm (or you decide), its unit and its source; the answer replaces
-        the size agreed before, so without ``size`` none is agreed any more."""
+        the size agreed before, so without ``size`` none is agreed any more. At stops sensitive,
+        row_order and attribute give ``reads_as``: yes, no or open (it settles nothing), as the
+        decision means it, read in the whole conversation; their words are kept beside it."""
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
         given = await ask_flow.own_words(context.app_state, context.workspace_id, question)
@@ -2385,11 +2402,13 @@ def question_toolkit(context) -> list[ToolSpec]:
             raise Refused("they do not know: decide it yourself (decide) and say why (because)")
         if not known and stop == TIMING and decide not in (KNOWN_BEFORE, KNOWN_AFTER):
             raise Refused(f"at timing, decide is {KNOWN_BEFORE} or {KNOWN_AFTER}")
+        if stop in YES_NO and reads_as is None:
+            raise Refused(f"at {stop}, say what the answer means: reads_as yes, no or open")
         decision = Decision(
             stop=stop, subject=subject, choice=words if known else decide,
             reason=question if known else because, known=known,
             by=str(context.user_id) if known else by,
-            size=size if stop == phases.SESOI else None,
+            size=size if stop == phases.SESOI else None, reads_as=reads_as,
         )  # fmt: skip
         saved, refs = await run(lambda r, _d: r.append(decision))
         told = {} if stop != phases.SESOI else {
@@ -2585,7 +2604,7 @@ def question_toolkit(context) -> list[ToolSpec]:
         question: str,
         kind: Literal["self_answerable", "method", "fact", "value"],
         context: Context,
-        options: list[Option],
+        options: list[Reply],
         explanation: str,
         scope: list[str] | None = None,
         blocks: list[str] | None = None,
@@ -2607,7 +2626,9 @@ def question_toolkit(context) -> list[ToolSpec]:
         change, as ``subject``), timing (whether a column is known before the outcome, the column
         as ``subject``, when no document says), values (what recorded values mean or how they were
         entered, the column as ``subject``, when they look wrong and the answer turns on them),
-        row_order (whether the rows are in time order),
+        row_order (whether the rows are in time order); at sensitive, attribute and row_order give
+        each option its ``reads_as``: yes, no or open (it settles nothing), whatever its words,
+        and at sesoi its ``amount`` in the unit agreed before,
         sesoi (the smallest difference that would change the decision, the hypothesis or question
         as ``subject``: ask it soon after the goal, before you show any estimate; ask what
         acting on the answer costs them, or what gain would change what
@@ -2634,6 +2655,8 @@ def question_toolkit(context) -> list[ToolSpec]:
             raise Refused(refusal)
         if stop not in STOPS:
             raise Refused(f"stop is one of {sorted(STOPS)}")
+        if stop in YES_NO and any(o.reads_as is None for o in options):
+            raise Refused(f"at {stop}, give each option its reads_as: yes, no or open")
         subject = _subject(stop, subject)
         kind = "method" if is_the_assistants(stop) else kind
         asked = Asked(

@@ -44,8 +44,6 @@ CHECKED = {
     ANSWER_UNCHECKED: "unchecked",
 }
 SETTLED = ("role.settled", "timing.settled")
-#: Records that say what a claim may not be read as.
-LIMITS = (CLAIM_LOWERED, "ask.limitation")
 
 
 async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[dict[str, Any]]]:
@@ -60,7 +58,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
                     StudyRecord.workspace_id == workspace_id,
                     StudyRecord.kind.in_(
                         ["approval.requested", "approval.decided", *CHECKED, *SETTLED,
-                         METHOD_CHOSEN, *LIMITS]
+                         METHOD_CHOSEN, CLAIM_LOWERED]
                     ),
                 )
                 .order_by(StudyRecord.seq.asc())
@@ -115,7 +113,7 @@ async def from_turns(app_state, workspace_id: UUID) -> tuple[list[Entry], list[d
     limits = [
         {"id": str(r.id), "kind": r.kind, "text": (r.payload or {}).get("summary")}
         for r in rows
-        if r.kind in LIMITS
+        if r.kind == CLAIM_LOWERED
     ]
     return entries, limits
 
@@ -141,7 +139,7 @@ async def pins(db: AsyncSession, workspace_id: UUID) -> list[tuple[Workspace, in
 
 async def _limits_of(db: AsyncSession, workspace_id: UUID, until: int | None) -> list[StudyRecord]:
     query = select(StudyRecord).where(
-        StudyRecord.workspace_id == workspace_id, StudyRecord.kind.in_(LIMITS)
+        StudyRecord.workspace_id == workspace_id, StudyRecord.kind == CLAIM_LOWERED
     )
     if until is not None:
         query = query.where(StudyRecord.seq <= until)

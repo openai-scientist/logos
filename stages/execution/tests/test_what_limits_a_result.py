@@ -6,7 +6,6 @@ from __future__ import annotations
 import pytest
 from test_family_run import _protocols
 
-from logos_execution.answer import answers
 from logos_execution.evidence import bootstrap, fewest_units, registered
 from logos_execution.family import (
     Member,
@@ -99,37 +98,11 @@ def test_a_locked_analysis_that_disagrees_makes_the_result_fragile_wherever_it_i
     (one,) = with_forks(readings, [fork])
     assert one.fragile == ["unseen seeds: Inconclusive"]
     text = render(
-        title="T", products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
-        conclusions={}, limitations=[], not_computed=[], forks=[fork],
+        held={"title": "T"}, products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
+        conclusions={}, not_computed=[], forks=[fork],
     )  # fmt: skip
     results, ours = text.split("## 3. Results")[1], text.split("## 6. ")[1]
     assert "fragile" in results.split("## 4.")[0] and "fragile" in ours
-
-
-def test_the_first_lines_say_when_the_analyses_beside_the_number_conclude_otherwise():
-    """A live report opened on 1,573 while the fair comparisons, far below, said about zero."""
-    p, _, readings = _read(100)
-    key = readings[0].key
-    d = readings[0].decision
-
-    def beside(name: str, at: float, holds: bool) -> ForkReading:
-        return ForkReading(
-            design="D-H1", member="H1", part="sealed", fork=name, name=name, kind="run",
-            key=key.rsplit("/", 1)[-1], holds=holds,
-            decision=d.model_copy(update={"estimate": at, "interval": (at - 1, at + 1)}),
-        )  # fmt: skip
-
-    def top(forks) -> str:
-        return render(
-            title="T", products=[], protocols={"D-H1": p}, readings=readings, deviations=[],
-            conclusions={}, limitations=[], not_computed=[], forks=forks,
-            answers=answers({"D-H1": p}, {"D-H1": "H1"}, readings, {}),
-        ).split("## 1.")[0]  # fmt: skip
-
-    held = beside("same", d.estimate, True)
-    said = top(iter([held, beside("near", 2.0, False), beside("far", -51.0, False)]))
-    assert "2 of the 3 analyses" in said and "(far) gives -51" in said
-    assert "Do not read this number alone" not in top([held])
 
 
 def _group_item(a: int, b: int) -> Item:
@@ -186,8 +159,8 @@ def test_the_interval_is_said_by_the_methods_of_the_rows_that_ran(part):
     p, _, (one,) = _read(8)
     one = one.model_copy(update={"part": part})
     text = render(
-        title="T", products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
-        conclusions={}, limitations=[], not_computed=[],
+        held={"title": "T"}, products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
+        conclusions={}, not_computed=[],
     )  # fmt: skip
     said = text.split("The interval is the 95% interval")[1].split("The conclusion")[0]
     assert ("bootstrap over the independent units on the sealed rows" in said) == (part == "sealed")
@@ -208,8 +181,8 @@ def test_each_fold_shows_the_share_of_positives_a_guess_scores_beside_each_model
     assert guess.by_fold == [0.04, 0.14] and abs(guess.value - 0.09) < 1e-9
     p, result, (one,) = _read(8)
     text = render(
-        title="T", products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
-        conclusions={}, limitations=[], not_computed=[],
+        held={"title": "T"}, products=[], protocols={"D-H1": p}, readings=[one], deviations=[],
+        conclusions={}, not_computed=[],
         arms=[("H1", "development", a) for a in arms],
     )  # fmt: skip
     table = text.split("fold by fold")[1]

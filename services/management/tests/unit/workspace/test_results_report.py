@@ -70,11 +70,9 @@ def _derived(text: str, *sources: dict) -> list:
 
 def test_a_number_worked_out_of_cells_is_kept_and_a_wrong_one_is_named():
     listed = {"object": "f1", "field": "columns", "count": True}
-    assert not _derived("7 columns: a, b, c and 4 more.", listed)
-    [wrong] = _derived("8 columns: a, b, c and 4 more.", listed)
+    assert not _derived("7 columns, a and b among them.", listed)
+    [wrong] = _derived("8 columns, a and b among them.", listed)
     assert wrong["numbers"] == ["8"]
-    [short] = _derived("7 columns: a, b, c and 5 more.", listed)
-    assert short["numbers"] == ["5"]
     assert not _derived("A model on 3 columns.", {"analysis": "plain", "of": "columns", "count": 1})
     two = {"analysis": "plain", "where": {"extra": {">=": 0.04}}, "count": True}
     assert not _derived("2 pairs add more.", two) and _derived("3 pairs add more.", two)
@@ -100,18 +98,6 @@ def test_a_source_that_points_at_a_whole_tree_checks_nothing_and_says_so():
     assert not _derived("330 cells.", {"overview": "comparisons.cells.a"})
 
 
-def test_n_more_is_checked_against_a_count_only_and_names_of_its_own_clause():
-    largest = {"object": "f1", "field": "statistics.largest"}  # 4918, no count
-    [named] = _derived("a, b and 4916 more.", largest)
-    assert named["numbers"] == ["4916"]
-    listed = {"object": "f1", "field": "columns", "count": True}  # 7
-    # the clause before the colon names no column: a, b, c and 4 more make the 7
-    assert not _derived("Seen in the data, a model, a test: a, b, c and 4 more.", listed)
-    assert _derived("Seen in the data, a model, a test: a, b and 4 more.", listed)
-    # the words before the list are no name of it, commas or not
-    assert not _derived("In the data, the columns include a, b, c and 4 more.", listed)
-
-
 def test_a_number_inside_a_column_name_is_no_reason_to_pass_the_same_number_alone():
     assert not _problems("euribor3m moves first.")
     [alone] = _problems("It moves 3 times.", _source(50))
@@ -123,18 +109,6 @@ def test_rows_where_one_field_passes_another_are_counted():
     above = {"analysis": "plain", "where": {"pair": {">": {"field": "extra"}}}, "count": True}
     assert not _derived("Ahead in 5 of 6.", above, {"analysis": "plain", "count": True})
     assert _derived("Ahead in 4 of 6.", above, {"analysis": "plain", "count": True})
-
-
-def test_a_list_cut_short_counts_only_its_own_names():
-    listed = {"object": "f1", "field": "columns", "count": True}  # 7
-    # nothing says where the list opens: the words before it could be a name, so N is named
-    [unsure] = _derived("In this table, a, b and 4 more are kept.", listed)
-    assert unsure["numbers"] == ["4"]
-    for right in ("The columns are a, b and 5 more.", "The columns are a, b, and 5 more.",
-                  "The columns are a and b and 5 more.",
-                  "Kept (a, b, c, and 4 more)."):  # fmt: skip
-        assert not _derived(right, listed), right
-    assert _derived("The columns are a, b and 4 more.", listed)
 
 
 def test_a_bound_that_names_no_field_matches_nothing_and_stops_nothing():
@@ -150,13 +124,3 @@ def test_adding_or_counting_what_holds_no_value_of_its_own_is_named():
     # an object counted as a whole is one object, not its fields
     assert not _derived("1 finding.", {"object": "f1", "count": True})
     assert _derived("2 findings.", {"object": "f1", "count": True})
-
-
-def test_the_n_of_a_list_cut_short_is_judged_as_the_rest_of_the_list_alone():
-    listed = {"object": "f1", "field": "columns", "count": True}  # 7 columns
-    # 2 is a number of the sources (a pair read), yet "2 more" after the three names says 5
-    # columns: only the list's count may back it
-    rows = {"analysis": "plain", "where": {"pair": 2}, "field": "pair"}
-    assert not _derived("The columns are a, b, c and 4 more.", listed, rows)
-    [named] = _derived("The columns are a, b, c and 2 more.", listed, rows)
-    assert named["numbers"] == ["2"]

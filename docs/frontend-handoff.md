@@ -51,8 +51,7 @@ show an unknown code as text. **Problem and refusal codes** (`code`, `error.reas
 | `EX-ED-37` | `GROUPS_NOT_RUNNABLE` (no longer raised) |
 | `EX-ED-38` | `OWN_METHOD_INVALID` |
 
-**Steps of a design** (`steps[].step`, `reviews`, `/steps/{step}/review`, the chat's
-`screen.step`): `S1` to `S9` are `estimand`, `variables`, `rows`, `analysis`, `rule`, `power`,
+**Steps of a design** (`steps[].step`, the chat's `screen.step`): `S1` to `S9` are `estimand`, `variables`, `rows`, `analysis`, `rule`, `power`,
 `robustness`, `dry_run`, `lock`. The seven steps `B0` to `B6` are gone:
 only design standard `ed-1.2` exists, and no design of the Workspace was made on an older one.
 
@@ -111,7 +110,7 @@ contributor access, a writable project, and the normal session/CSRF headers. Suc
 
 | Method and path | Body | Success `data` and status |
 |---|---|---|
-| GET `/sessions` | — | 200: the workspace's sessions, oldest first; another researcher's design conversations and tutors are not listed. |
+| GET `/sessions` | — | 200: the workspace's sessions, oldest first; another researcher's tutor is not listed, nor their older conversations about one plan. |
 | POST `/sessions` | `{role?: "guide"\|"demo"\|"tutor"\|"assistant"\|"critic"}` | 201: session; role defaults to `assistant`. |
 | POST `/sessions/{session_id}/turns` | `{text}` (1–20000 characters) | 202: `{turn_id}`. |
 | POST `/sessions/{session_id}/messages` | `{text}` (1–20000 characters) | 202: `{turn_id, queued: true}`; delivered before the next model call. Start a turn when idle. |
@@ -163,7 +162,7 @@ need not have these fields. Render `summary` and preserve unknown `kind`/payload
 | `approval.requested` for `ask_researcher` | Also `question`, `kind`, `context` (`seen`, `refs`), `options` (`label`, `consequence`, `recommended`), `explanation`, `responses`; `arguments` also carries `safe_default`, `scope`, `blocks`. Submit the exact `call_id` and selected label. Codes and record ids are already in words in `why`, `question`, `context`, `explanation`, each `consequence`, the sentences of `preview` and the `text` of `message.done`: show those fields, and `arguments` only behind a detail. A live `message.delta` is as the model wrote it: replace it with `message.done`. |
 | `researcher.shown` | A card to read, nothing to answer: `headline`, `evidence` (`says`, `source`, `ref`), `picture` (`form`, `title`, `unit`, `items`, `source`) or null, `unsure`, `undo`; draw the picture. The agent writes some; code writes the others, which have a `key`: `how_read:…` after the checks of an upload (how each column was read, and in `unsure` the question when two readings fit), `groups:…` and `comparison:…` (the first picture; `picture.reads`, also on the agent's pictures when their run says it, is the version of the data read; a later `comparison:` card takes the place of the one before it, whose figures no longer hold), `objection:…` (the critic disagrees with a change they approved). |
 | `approval.decided` | `call_id`, `tool`, `decision` (`approved`/`rejected`), `elapsed_ms`, optional `response`, `answer`. |
-| `turn.finished` | `status`: `done`, `waiting_approval`, `failed`, `cancelled`, `incomplete`, `paused`, or `interrupted`; optional `error`, `reason`, `provider`. |
+| `turn.finished` | `status`: `done`, `waiting_approval`, `failed`, `cancelled`, `incomplete`, `paused`, or `interrupted`; optional `error`, `reason`, `provider`, and `resume_at`: when the platform goes on with a turn that was cut off, by itself (no longer inside `provider`). |
 | `usage` | `calls_started`, `calls`, `requests`, `input_tokens`, `output_tokens`, `cached_tokens`, `reasoning_tokens`, `reasoning_effort`, `total_tokens`, `timing`, `spans`, `retries`. |
 | `critic.answer_unchecked` | `summary`, `question`, `limitation`; `critic.answer_contradiction` adds `answer`, `text`, `evidence`. A critique itself is an object record with `object_kind: "critic.critique"`, `payload.data` containing `state`, `model`, `dataset_version` and either `reason`, `limitation` or `blind_analysis`, `findings`, `disagreements`, `text` and counts. Refresh progress for critique state. |
 | `phase.entered`, `phase.summary` | `summary`, `phase`, `by`, `number`; entered adds `from_phase`, `reason`, and summary adds `text`, `open`, `counts`. Refresh `/data/progress` for current phase, exit conditions and limitations. |
@@ -470,7 +469,8 @@ waits for it before the handoff. `POST /question/critique` runs it on demand, wi
 rounds per Run (`WORKSPACE_FINAL_REVIEW_MAX_ROUNDS`, default `3`; outside a Run it has no round
 limit). A round after the first runs only on work that changed since the last review (a question
 or hypothesis revised or added, or a last round that did not end): otherwise `409
-REVIEW_UNCHANGED`; a spent budget answers `409 REVIEW_LIMIT`. Both say what to do instead. The handoff
+REVIEW_UNCHANGED`; it says what to do instead. With the budget spent, changed work gets
+`state: "unavailable"`, with `reason`, in place of a round (no `409 REVIEW_LIMIT` any more). The handoff
 is published one way only: `POST /workspaces/{w}/runs/{run_id}/finish` with
 `status: "completed"`. `POST /question/handoff` is gone; `GET /question/handoff` still previews the
 document. A review that is `not_independent` (no critic model, or the assistant's own) lets the
@@ -641,6 +641,12 @@ design), `FAMILY_DATA_DIFFERS` (members locked on different data versions). Then
 and send a link to an Execution Workspace (`POST /links`) as for every Workspace: the item's
 `preview` lists the members (`member`, `title`, `level`, `primary`, `lock_hash`).
 
+`GET .../design/designs/{design_id}/handoff` and `GET .../design/families/{key}/handoff` are gone
+(404), with the experiment index and the result package sections they returned. Nothing read them:
+Execution runs the locked Protocol of `design.handed`. For a plan as a file use
+`GET .../design/designs/{design_id}/export/json`. The routes `.../design/handoff/{link_id}`, by
+which Design takes an accepted link, stay.
+
 The design input now takes a question without a hypothesis: a `hypotheses[]` item with
 `kind: "question"`, no `prediction` or `falsification`, and `answered_when` (what answers it).
 A hypothesis keeps `kind: "hypothesis"` (the default) with both.
@@ -720,9 +726,8 @@ minutes: `line` then says which work, why and what comes next. With `on: you`, e
 
 - `card`: the open card `call_id` of `session_id`, in `workspace_id` (it may be another Workspace
   this one waits on);
-- `screen`: a `part` of this Workspace's page: `critique` (with `design_id`, `item_id` and `card`:
-  accept with `PUT .../designs/{id}/critique/{item_id}`, resolution `limit`), `lock`, `handoff`,
-  `inputs`, `seal`, `conclusions` or `package`;
+- `screen`: a `part` of this Workspace's page: `lock`, `handoff`, `inputs`, `seal`, `conclusions` or
+  `package` (`critique` is gone: a change of the question is an approval card);
 - `message`: words to the assistant in `session_id` (null: a new conversation).
 
 A change of what the plan answers (its outcome, groups, population, level, size, or the review's
@@ -730,6 +735,31 @@ A change of what the plan answers (its outcome, groups, population, level, size,
 `changes[]` (`what`, `from`, `to`), `why`, `recommended` and what `approve` and `decline` do. A
 declined one is not asked again until the researcher writes. `GET .../designs` adds `replaced_by`:
 an open draft a later package of its question took the place of; show it apart from the plan.
+
+### The tutor beside a plan
+
+A design Workspace has the tutor Data and Question have, in place of the chat bound to one plan.
+
+| Was | Now |
+|---|---|
+| `POST .../design/designs/{id}/ask` `{text, screen}` (404 now) | `POST .../workspaces/{w}/ask` `{text, screen: {..., object_id: "<id of the open plan>"}}`: 202 `{turn_id, session_id}` |
+| `GET .../design/sessions/waiting?design_id=` | the same without `design_id` (ignored when sent); each item is `{id, turn_id}`: the assistant's cards only |
+| 409 `USE_DESIGN_ASK` | gone; 409 `USE_WORKSPACE_ASK` |
+| 409 `APPROVAL_WAITING` from the chat | gone: the tutor asks for no approval; while it answers, 409 `SESSION_BUSY` |
+
+`screen.object_id` is optional and new: send the id of the plan on the page, so the tutor knows
+which one "this" is and what stops it. The other parts of `screen` are as before. There is one
+conversation per researcher and Workspace, not one per plan, its events have `role: "tutor"` and no
+`design_id`, and its text opens with the researcher's own words. The tutor changes nothing: to have
+the plan changed, the code of the run written or a rehearsal made, write to the assistant
+(`POST .../sessions/{id}/turns`). It makes no new `suggestions` and no new `drafts`.
+
+A rehearsal a person starts that fails goes to the Workspace's assistant, not to the chat of the
+plan: its turn (`role: "assistant"`) opens with "[platform] The rehearsal the researcher started".
+
+Sessions made by the old chat stay in `GET .../sessions` for their owner and their events, which
+have `design_id`, stay on the stream. They can only be read: a turn or an approval sent to one
+answers 409 `USE_WORKSPACE_ASK`, with where to ask now.
 
 ### Newer data under a question
 
@@ -753,6 +783,14 @@ starts and adds `note`. `ask_researcher` cards of Design may come with no `stop`
 is kept (`design.critique_failed`); the second in a row answers 200 with `critique.independent:
 false`, and the plan can be locked with that limit. A later review takes its place. A question read
 by no other model, or from literature alone, can be handed on: its state says so.
+
+The independent critic is the only reviewer of a plan. The two agents that read each step are
+gone: `POST .../designs/{id}/steps/{step}/review` answers 404, nothing reads a plan by itself when
+it is made or changed, the design has no `reviews`, and the results of the Workspace have no
+analysis `step_reviews` and no part `reviews`. Take the "ask the agents" button and their panel
+away and show `POST .../designs/{id}/critique` in their place. `suggestions` stays: it holds what
+the input document proposed. A study made before keeps its `design.review_started`,
+`design.step_review`, `design.review_failed` and `design.suggested` records on the stream.
 
 ### What a plan says about its data, its size and its lock
 
@@ -778,9 +816,10 @@ by no other model, or from literature alone, can be handed on: its state says so
   (in `steps.<id>.examples` when the card holds several changes). Show them as "before → after"
   under the question. Absent for a step that removes rows, and for a column of the outcome.
 - `options[]` of `ask_researcher` in Design may carry `reads_as` (`exploration`, `confirmation`,
-  `amount`, `unknown`, `delegated`) and `amount`: for the server, not for the screen. The label is in
+  `amount`, `unknown`, `delegated`, `wait`) and `amount`: for the server, not for the screen. The label is in
   the person's language; submit it as it is. Words of their own are always taken: "I don't know" in
   any language makes the assistant propose a size, listed under "What the assistant chose for you".
+  No card asks at `stop: "lock"` any more: the plan's page asks for the lock.
 - `preview.card` of a change of level may have `recommended: "decline"`, when the data have no rows
   that could confirm: highlight the button it names, and show `changes[].to` whole.
 - A plan with no primary metric chosen fills one in: its choice has `set_by: "platform"` and its
@@ -1039,9 +1078,7 @@ hashes:
   platform error code) or `error` (it broke). An Execution analysis record adds `exit_code` and
   `stopped_by` (`error`, `refusal`, `unavailable` or null).
 - Causes: a critic's turn names the call or request that asked for it (`causation_id`); what it
-  found (`critic.answer_*`, `execution.critique`) names its `turn.finished`; a design proposal
-  (`design.suggested`) names the methodologist's `step_propose` call, the skeptic's turn the
-  methodologist's `turn.finished`, `design.step_review` the last agent's.
+  found (`critic.answer_*`, `execution.critique`) names its `turn.finished`.
 
 ## The words of the record are English
 
@@ -1295,10 +1332,9 @@ One page for the study, from data to question to design to execution.
 | `first_screen` | `question`, `why_it_matters`, `decides`, `answer`, `in_words`, `answered` (else `why_not_answered`), `level`, `why`, `usable_for`, `not_usable_for`, `most_important` (5), `also_important` (the other points of importance 5), `stages` |
 | `flow[]` | one per stage: `received`, `did`, `headline`, `concluded`, `usable_for`, `handed`, `journey`, `take_away` |
 | `handovers[]` | `from`, `to`, `rows`, `counted`: what one stage gave (`given`) beside what the next took (`received`), with `state` and `why` |
-| `columns`, `hypotheses`, `limitations` | each one from where it was born to where it ended; `limitations.by_theme` groups them |
+| `columns`, `hypotheses`, `limitations` | each one from where it was born to where it ended |
 | `lineage.numbers[]` | each number of the result back to its source, in `chain` |
 | `breaks` | what does not carry from one stage to the next |
-| `report.sections` | an IMRaD draft: `introduction`, `methods`, `results`, `discussion`; each sentence with its `source` |
 | `effort` | what was done, by whom, and how often the outcome was read |
 | `failed` | as above |
 
@@ -1319,7 +1355,6 @@ One page for the study, from data to question to design to execution.
 - `lineage.numbers[].made_by` is `run`, `plan`, `review`, `seal` or `exploration`, with `how_made`
   in words. Only `run` numbers are results of the planned analysis. `missing` and `why_missing`
   name a link that is not recorded.
-- `report.unsourced` counts the sentences of the draft that name no source.
 - A basis here also has `stage`, since the same analysis key can exist in two Workspaces.
 
 **Files.** A file download answers 202 with `working: true` only when no stage has results yet.

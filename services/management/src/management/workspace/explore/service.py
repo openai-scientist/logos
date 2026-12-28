@@ -34,7 +34,7 @@ from management.configuration.resolve import effective
 from management.core.errors import APIError
 from management.datasets.governance import ensure_data_use
 from management.datasets.models import DatasetVersion
-from management.workspace import objects
+from management.workspace import kinds, objects
 from management.workspace.data.tables import ParentUnreadable, cached_parent
 from management.workspace.explore import catalog, issues, rules
 from management.workspace.explore.sandbox_run import Rerun, SandboxFailed, rerun
@@ -45,13 +45,12 @@ from management.workspace.model_lease import (
     workspace_usage,
 )
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record, study_writes
+from management.workspace.record import CELL, append_record, study_writes
 from management.workspace.sandbox import client_and_options
 
 logger = logging.getLogger("management.workspace.explore")
 
 KIND = "explore"
-CELL = "explore.cell"
 #: The rows of a result a cell keeps; ``rows_total`` counts them all.
 RESULT_ROWS = 500
 #: The rows of the parent cell's result the explorer is sent with a follow-up question.
@@ -97,7 +96,6 @@ async def min_cell_of(
 ) -> int:
     """The fewest rows a group shown here may rest on: this project's setting, or the higher rule
     of the data record that published the version the question reads."""
-    from management.workspace import kinds
 
     own = (await effective(db, workspace.project_id, workspace.id)).values["data.min_cell"]
     source = await db.scalar(

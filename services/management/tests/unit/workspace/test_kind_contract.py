@@ -2,6 +2,7 @@
 whose agent works in phases."""
 
 import ast
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -79,35 +80,41 @@ def test_the_phases_are_steps_with_their_minimum_and_the_tools_of_its_work(name)
         assert set(phase.tools) <= defined, f"{phase.key}: {set(phase.tools) - defined}"
 
 
-#: Where the kernel still reaches into a kind's package: each is a gap of the contract to close
-#: (the kind gives it through the registry instead). The list only shrinks.
-KERNEL = ("turns", "runs", "runs_routes", "links", "ask", "evidence", "objects", "context",
-          "record", "exposure", "models", "model_lease", "phases", "phases_routes")  # fmt: skip
-KNOWN = {
-    ("exposure", "management.workspace.data.store"),
-    ("runs", "management.workspace.data"),
-    ("runs_routes", "management.workspace.data"),
-    ("runs_routes", "management.workspace.data.lifecycle_routes"),
-    ("runs_routes", "management.workspace.data.routes"),
-    ("runs_routes", "management.workspace.data.tables"),
-    ("turns", "management.workspace.data.agent"),
-    ("turns", "management.workspace.data.sandbox"),
-}
-KIND_PACKAGES = tuple(
-    f"management.workspace.{k}" for k in ("data", "question", "design", "explore", "execution")
-)
+#: Where the application is put together: the one list of the kinds, and the router.
+COMPOSITION = {"every_kind", "router"}
+KIND_PACKAGES = tuple(f"management.workspace.{k}" for k in kinds.NAMES)
 
 
-def test_the_kernel_reaches_into_no_kind_package_beyond_the_known_gaps():
-    root = Path(kinds.__file__).parent
-    found = set()
-    for module in KERNEL:
-        tree = ast.parse((root / f"{module}.py").read_text(encoding="utf-8"))
-        for node in tree.body:  # module level only: a lazy import in a function is the registry's
-            if (
-                isinstance(node, ast.ImportFrom)
-                and node.module
-                and node.module.startswith(KIND_PACKAGES)
-            ):
-                found.add((module, node.module))
-    assert found == KNOWN
+def _of_a_kind(node: ast.AST) -> list[str]:
+    """The packages of the kinds an import statement names."""
+    if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        named = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
+    elif isinstance(node, ast.Import):
+        named = [a.name for a in node.names]
+    else:
+        return []
+    return [n for n in named if any(n == p or n.startswith(f"{p}.") for p in KIND_PACKAGES)]
+
+
+def test_the_kernel_reaches_into_no_kind_package():
+    """Inside a function too: a hidden import is the same dependency."""
+    found = {
+        (path.stem, name)
+        for path in Path(kinds.__file__).parent.glob("*.py")
+        if path.stem not in COMPOSITION
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        for name in _of_a_kind(node)
+    }
+    assert found == set()
+
+
+def test_the_import_rule_lists_every_shared_module():
+    root = Path(__file__).parents[3]
+    rules = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    (rule,) = [
+        c for c in rules["tool"]["importlinter"]["contracts"]
+        if c["name"] == "The shared code of the Workspaces imports no Workspace"
+    ]  # fmt: skip
+    shared = {p.stem for p in Path(kinds.__file__).parent.glob("*.py")} - {"__init__"}
+    assert set(rule["source_modules"]) == {f"management.workspace.{name}" for name in shared}
+    assert set(rule["forbidden_modules"]) == set(KIND_PACKAGES)

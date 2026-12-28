@@ -227,6 +227,7 @@ def settle_context(
     history_evidence: list[dict[str, Any]] | None = None,
     prior_processing: list[dict[str, Any]] | None = None,
     understanding: list[dict[str, Any]] | None = None,
+    compares: str = "",
 ) -> DataContext:
     """The agent settles the context, as a new version of the one before when there is one.
     Refused without evidence, with an item that points to nothing or a quote not in its document;
@@ -267,6 +268,7 @@ def settle_context(
         history_evidence=said,
         prior_processing=operations,
         understanding=items,
+        compares=compares.strip(),
         based_on=[before.id] if before is not None else [],
     )
     stored = record.append(made)
@@ -312,6 +314,7 @@ def correct_context(
         history_evidence=list(before.history_evidence),
         prior_processing=list(before.prior_processing),
         understanding=list(before.understanding),
+        compares=before.compares,
         based_on=[before.id],
     )
     return record.append(made)  # type: ignore[return-value]

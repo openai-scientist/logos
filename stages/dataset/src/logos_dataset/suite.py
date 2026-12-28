@@ -246,7 +246,7 @@ def _far_dates(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     the time between them, as a year typed wrongly gives."""
     found = []
     for column in view.of("datetime"):
-        times = dates_of(view.typed[column], view.day_first.get(column))
+        times = view.dates(column)
         first, third = times.quantile(0.25), times.quantile(0.75)
         reach = p.date_distance * (third - first)
         if not reach > pd.Timedelta(0):
@@ -299,7 +299,7 @@ def _unit_scale(view: View, p: Params, based_on: list[str]) -> list[Finding]:
 def _cross_rules(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     params = {"min_rows": p.cross_min_rows, "violation_max": p.cross_violation_max}
     found = cross_rule_candidates(
-        view.typed,
+        view.timed,
         anchors=view.features,
         mask_only=[],
         dates=view.of("datetime"),

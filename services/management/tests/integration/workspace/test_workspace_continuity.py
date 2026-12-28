@@ -15,7 +15,7 @@ from logos_question.objects import Critique, Question, Resolution
 
 from management.workspace import continuity, final_review, objects, runs, settled
 from management.workspace.data.jobs import jobs_of
-from management.workspace.design import researcher
+from management.workspace.design import initiative, researcher
 from management.workspace.design.researcher import pending_requests
 from management.workspace.models import AgentSession, Workspace
 from management.workspace.question import phase_hooks
@@ -115,7 +115,7 @@ async def test_a_usage_limit_is_waited_for_and_a_restart_does_not_lose_the_wait(
         assert (end.payload["status"], end.payload["reason"]) == (
             "interrupted", "provider_unavailable",
         )  # fmt: skip
-        on = end.payload["provider"]["resume_at"]
+        on = end.payload["resume_at"]
         assert on[11:16] in end.payload["summary"] and 5300 < waits[0] <= 5400
         assert await _status(harness, session) == "idle"  # the researcher may write meanwhile
 
@@ -171,7 +171,7 @@ async def test_a_restart_while_a_cut_turn_waits_to_go_on_does_not_lose_the_try(h
                 db, UUID(ws["id"]), kind="turn.finished", actor_kind="agent",
                 actor_user_id=UUID(s.session["user"]["id"]),
                 payload={"turn_id": "cut", "session_id": session["id"], "role": "assistant",
-                         "status": "interrupted",
+                         "status": "interrupted", "resume_at": "2026-12-24T15:00:00+00:00",
                          "reason": continuity.RESTARTED if ended == "restart" else None},
             )  # fmt: skip
         assert await continuity.recover(harness.app.state) == 0
@@ -234,13 +234,13 @@ async def test_a_review_a_restart_cut_off_starts_again_and_spends_no_round(harne
                 actor_user_id=UUID(s.session["user"]["id"]), payload={"run_id": run.id},
             )  # fmt: skip
         async with study_reads(harness.app.state) as db:
-            assert not await final_review.rounds_available(harness.app.state, db, here)
+            assert final_review._active_attempt(await final_review._events(db, here, run))
         await continuity.recover(harness.app.state)
         await final_review.background_of(harness.app.state).settle()
         async with study_reads(harness.app.state) as db:
-            assert await final_review.rounds_available(harness.app.state, db, here)
             events = await final_review._events(db, here, run)
-    assert began == [here] and final_review._rounds_used(events) == 0
+    assert began == [here] and not final_review._active_attempt(events)
+    assert final_review._rounds_used(events) == 0
 
 
 async def _asked(harness, s, source, target):
@@ -333,6 +333,31 @@ async def test_a_request_waits_for_the_turn_that_runs(harness):
         found = await records(harness, data["id"])
     assert len([r for r in found if r.kind == "request.told"]) == 1
     assert "names a case" in str(s.model.last_call.input)
+
+
+async def test_a_session_a_failure_left_running_holds_nothing(harness):
+    """The row says ``running`` and no turn runs here: a request is told, and the design and the
+    question assistants go on, each in that same session."""
+    async with harness.client() as client:
+        s = await study(harness, client, steps=[[assistant_message("ok")]] * 40)
+        app, user_id = harness.app.state, UUID(s.session["user"]["id"])
+        left = {}
+        for kind in ("data", "question", "design"):
+            app.workspace_toolkits[kind] = lambda ctx: []
+            left[kind] = await workspace(client, s, kind=kind, name=kind)
+            session = await agent_session(client, s, left[kind]["id"])
+            async with study_writes(app, UUID(left[kind]["id"])) as db:
+                (await db.get(AgentSession, UUID(session["id"]))).status = "running"
+            left[kind]["session"] = session["id"]
+        await _asked(harness, s, left["design"], left["data"])
+        await settle(harness)
+        assert await phase_hooks._start(app, UUID(left["question"]["id"]), user_id, "go on")
+        await settle(harness)
+        await initiative._start(app, UUID(left["design"]["id"]), user_id, received=True, mend=None)
+        await settle(harness)
+        for kind, ws in left.items():
+            starts = await _starts(harness, ws)
+            assert starts and {t["session_id"] for t in starts} == {ws["session"]}, kind
 
 
 @pytest.mark.parametrize("approve", [True, False])
@@ -506,9 +531,9 @@ def test_the_preview_and_the_hand_on_read_the_same_repairs():
                                     basis_sha256=phases.review_basis(record)))  # fmt: skip
     record.append(question.model_copy(update={"version": 2, "population": "clients"}))
     assert phases.critique_state(record) == "stale"
-    assert _handoff_terms(record, None)["repair_note"] is None  # nothing was shown repaired
-    assert _handoff_terms(record, "I changed it.")["repair_note"] is None
+    assert _handoff_terms(record, None, None)["repair_note"] is None  # nothing was shown repaired
+    assert _handoff_terms(record, None, "I changed it.")["repair_note"] is None
     record.append(Resolution(critique=review.id, objection=0, outcome="fixed", by="agent:q",
                              why="The population is named.", evidence=[question.id]))  # fmt: skip
-    assert _handoff_terms(record, None)["repair_note"] == "#0: The population is named."
-    assert _handoff_terms(record, "I named it.")["repair_note"] == "I named it."
+    assert _handoff_terms(record, None, None)["repair_note"] == "#0: The population is named."
+    assert _handoff_terms(record, None, "I named it.")["repair_note"] == "I named it."

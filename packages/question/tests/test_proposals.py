@@ -601,10 +601,9 @@ def test_the_size_settled_with_the_question_goes_to_its_hypothesis_and_never_to_
     )  # fmt: skip
     assert reworded.rival and reworded.rival_prediction == rival.rival_prediction
     assert reworded.prediction == rival.prediction and reworded.columns == rival.columns
-    # an option gives the size only in the unit agreed before
-    assert proposals.size_said(record, main.id, "0.3 GPA points").value == 0.3
-    assert proposals.size_said(record, main.id, "5%") is None
-    assert proposals.size_said(record, main.id, "0") is None
+    # an option gives the size by the amount it carries, whatever its words
+    assert proposals.size_chosen(record, main.id, 0.3, "ba phần mười điểm").value == 0.3
+    assert proposals.size_chosen(record, main.id, None, "0.3 GPA points") is None
     # words about one hypothesis that give no size leave the agreed one
     record.append(Decision(stop="sesoi", subject=main.id, choice="5% or so", by=BY))
     assert proposals.agreed_size(record, effect.id) == size

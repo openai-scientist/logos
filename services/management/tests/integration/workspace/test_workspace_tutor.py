@@ -8,6 +8,8 @@ from logos_agent import Result, tool
 
 from management.workspace.record import append_record, study_writes
 from tests.helpers.harness import Harness
+from tests.helpers.identity import login
+from tests.helpers.projects import add_member
 from tests.integration.workspace.helpers import (
     agent_session,
     records,
@@ -100,7 +102,7 @@ async def test_the_tutor_reads_with_its_own_tools_and_writes_nothing_of_the_work
 async def test_the_tutor_is_asked_only_from_the_ask_and_only_where_a_kind_offers_one(
     harness: Harness,
 ):
-    async with harness.client() as client:
+    async with harness.client() as client, harness.client() as other:
         s = await study(harness, client, steps=[[assistant_message("hi")]])
         ws = await workspace(client, s)
         made = await ask(client, s, ws["id"])
@@ -114,14 +116,19 @@ async def test_the_tutor_is_asked_only_from_the_ask_and_only_where_a_kind_offers
         )
         assert refused.status_code == 409
         assert refused.json()["error"]["code"] == "USE_WORKSPACE_ASK"
+        # another researcher of the study is not shown the conversation
+        await login(harness, other, uid="member", email="member@example.com")
+        await add_member(client, s.session, s.project["id"], "member@example.com", "researcher")
+        listed = await other.get(f"{s.base}/{ws['id']}/sessions")
+        assert tutor_id not in {x["id"] for x in listed.json()["data"]}
+        hidden = await other.get(f"{s.base}/{ws['id']}/sessions/{tutor_id}")
+        assert hidden.status_code == 404
         made = await client.post(
             f"{s.base}/{ws['id']}/sessions", json={"role": "tutor"}, headers=s.headers
         )
         assert made.status_code == 409
         assert made.json()["error"]["code"] == "USE_WORKSPACE_ASK"
-        design = await workspace(client, s, kind="design", name="Design")
         explore = await workspace(client, s, kind="explore", name="Explore")
-        assert (await ask(client, s, design["id"])).json()["error"]["code"] == "USE_DESIGN_ASK"
         assert (await ask(client, s, explore["id"])).json()["error"]["code"] == "NO_TUTOR"
 
 

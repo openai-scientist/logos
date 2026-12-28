@@ -20,6 +20,7 @@ import pytest_asyncio
 for _name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(_name, "1")
 
+import management.workspace.every_kind  # noqa: E402, F401 - a test may read the kinds without the app
 from tests.helpers.harness import (  # noqa: E402
     APP_URL,
     GOOGLE_CLIENT_ID,

@@ -149,3 +149,73 @@ forbidden_modules = [
     "management.*.router",
 ]
 allow_indirect_imports = true
+
+# What the Workspaces share imports none of them: a kind declares its part (`<kind>/kind.py`) and
+# the kernel reads it from the registry (`management.workspace.kinds`). Only the two modules the
+# application is put together in name them. Every shared module is listed: a unit test
+# (test_kind_contract) says when one is missing.
+[[tool.importlinter.contracts]]
+name = "The shared code of the Workspaces imports no Workspace"
+type = "forbidden"
+source_modules = [
+    "management.workspace.access",
+    "management.workspace.answer_check",
+    "management.workspace.ask",
+    "management.workspace.closing",
+    "management.workspace.configuration",
+    "management.workspace.configuration_proposal",
+    "management.workspace.configuration_routes",
+    "management.workspace.context",
+    "management.workspace.continuity",
+    "management.workspace.data_use",
+    "management.workspace.every_kind",
+    "management.workspace.drawn",
+    "management.workspace.evidence",
+    "management.workspace.exposure",
+    "management.workspace.final_review",
+    "management.workspace.guard",
+    "management.workspace.intake",
+    "management.workspace.kinds",
+    "management.workspace.links",
+    "management.workspace.links_routes",
+    "management.workspace.model_lease",
+    "management.workspace.models",
+    "management.workspace.notebook",
+    "management.workspace.objects",
+    "management.workspace.opened",
+    "management.workspace.phases",
+    "management.workspace.phases_routes",
+    "management.workspace.plain",
+    "management.workspace.products",
+    "management.workspace.record",
+    "management.workspace.report",
+    "management.workspace.requests",
+    "management.workspace.research",
+    "management.workspace.research_routes",
+    "management.workspace.result_files",
+    "management.workspace.results",
+    "management.workspace.router",
+    "management.workspace.runs",
+    "management.workspace.runs_routes",
+    "management.workspace.sandbox",
+    "management.workspace.screen",
+    "management.workspace.settled",
+    "management.workspace.show",
+    "management.workspace.skill_context",
+    "management.workspace.timeline",
+    "management.workspace.turns",
+    "management.workspace.tutor",
+    "management.workspace.waiting",
+]
+forbidden_modules = [
+    "management.workspace.data",
+    "management.workspace.question",
+    "management.workspace.design",
+    "management.workspace.execution",
+    "management.workspace.explore",
+]
+ignore_imports = [
+    "management.workspace.every_kind -> management.workspace.*.kind",
+    "management.workspace.router -> management.workspace.*.*",
+]
+allow_indirect_imports = true

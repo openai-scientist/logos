@@ -1,8 +1,10 @@
-"""Which cells hold a named class, and which rows are one unit. A class is named in text and its
-column may store numbers, and one blank cell makes whole numbers decimal: ``1``, ``1.0`` and
-``"1"`` are one class everywhere."""
+"""Which cells hold a named class, which rows a filter keeps and which rows are one unit. A class
+is named in text and its column may store numbers, and one blank cell makes whole numbers decimal:
+``1``, ``1.0`` and ``"1"`` are one class everywhere."""
 
 from __future__ import annotations
+
+import operator
 
 import numpy as np
 import pandas as pd
@@ -20,6 +22,26 @@ def is_class(column, named):
             pass
     same = column.astype(str).str.strip() == str(named).strip()
     return (same & column.notna()).to_numpy(dtype=bool)
+
+
+OPS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
+       ">": operator.gt, ">=": operator.ge}  # fmt: skip
+
+
+def keeps(table, filters):
+    """The rows every filter of a plan keeps. A blank cell satisfies none but ``is_missing``, not
+    ``!=`` or ``not_in`` either; a size may come as text ("5")."""
+    keep = np.ones(len(table), dtype=bool)
+    for f in filters:
+        column, value = table[f.column], f.value
+        keep &= (column.isna() if f.op == "is_missing" else column.notna()).to_numpy()
+        if f.op in ("in", "not_in"):
+            keep &= column.isin(value).to_numpy() == (f.op == "in")
+        elif f.op in OPS:
+            if f.op[0] in "<>":
+                column, value = pd.to_numeric(column, errors="coerce"), float(value)
+            keep &= OPS[f.op](column, value).fillna(False).to_numpy(dtype=bool)
+    return keep
 
 
 # The harness holds these two word for word as well.

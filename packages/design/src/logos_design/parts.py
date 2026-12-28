@@ -6,6 +6,7 @@ same inputs give the same parts; an agent may propose a decision, never a part."
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import Any
 
@@ -49,13 +50,29 @@ CLAIMS = {
 }
 
 
+def _population_held(h: dict[str, Any], d: Decisions) -> set[tuple[str, str, Any]]:
+    """The conditions of the question's population both groups of the plan hold: they select its
+    rows and are no part of what the two groups compare."""
+    if d.groups is None:
+        return set()
+    asked = (h.get("population") or {}).get("eligibility") or []
+    both = {f.key() for f in d.groups.a} & {f.key() for f in d.groups.b}
+    return both & {RowFilter.model_validate(f).key() for f in asked}
+
+
+def _compared(h: dict[str, Any], d: Decisions) -> list[str]:
+    """The columns the plan compares by: ``d.exposed`` without the conditions of the population."""
+    if d.groups is None:
+        return d.exposed
+    held = _population_held(h, d)
+    return [f.column for f in (*d.groups.a, *d.groups.b) if f.key() not in held]
+
+
 def claim_of(question: QuestionFacts, d: Decisions) -> str:
     """The claim a plan makes: its type's, but causal when an effect question compares the
     groups, or the amounts, of a column its data source says was assigned at random."""
     assigned = ((question.hypothesis or {}).get("asked") or {}).get("assigned") or {}
-    compared = {f.column for f in (*d.groups.a, *d.groups.b)} if d.groups else set()
-    if d.exposure is not None:
-        compared = {d.exposure.column}
+    compared = set(_compared(question.hypothesis or {}, d))
     if question.question_type == "compare_groups" and compared and compared <= set(assigned):
         return "causal"
     return CLAIMS[question.question_type]
@@ -197,15 +214,10 @@ def estimand(
         contrast = "None"
         summary = "No population-level number: a pattern to test later"
     population = d.population or _population(data, d, level)
-    found = group_exposure(d.groups) if d.population and d.groups is not None else None
-    gap = found is not None and (
-        bool(found.get("population"))
-        or any(t.get("into") == "design_gap" for t in found.get("transforms", []))  # type: ignore[union-attr]
-    )
-    if gap:
+    if d.population and d.groups is not None and _rows_between(d.groups):
         # the rows between the two groups are left out: the population says so (live run v5)
         population = (
-            f"{population.rstrip('.')}, only those in {d.groups.a_label} or {d.groups.b_label} "  # type: ignore[union-attr]
+            f"{population.rstrip('.')}, only those in {d.groups.a_label} or {d.groups.b_label} "
             "(the rows between the two groups are left out)"
         )
     if missed := not_applied(question, d):
@@ -262,12 +274,10 @@ def _read(data: DataFacts, level: str) -> int:
 def not_applied(question: QuestionFacts, d: Decisions) -> str:
     """The row conditions of the hypothesis's population this plan does not apply, as text. A plan
     selects rows by its two groups only: a condition both groups hold is applied, no other is."""
-    asked = ((question.hypothesis or {}).get("population") or {}).get("eligibility") or []
-    held: set[str] = set()
-    if d.groups is not None:
-        held = {f.said() for f in d.groups.a} & {f.said() for f in d.groups.b}
-    said = [RowFilter.model_validate(f).said() for f in asked]
-    return " and ".join(x for x in said if x not in held)
+    h = question.hypothesis or {}
+    held = _population_held(h, d)
+    asked = map(RowFilter.model_validate, (h.get("population") or {}).get("eligibility") or [])
+    return _filters([f for f in asked if f.key() not in held])
 
 
 def _population(data: DataFacts, d: Decisions, level: str) -> str:
@@ -643,10 +653,6 @@ def forks(
     ]
 
 
-def _filter_text(f: dict[str, Any]) -> str:
-    return f"{f.get('column')} {f.get('op')} {f.get('value')}"
-
-
 def _rival_check(
     check: dict[str, Any], names: set[str], arms: frozenset[str] = frozenset()
 ) -> tuple[str, str] | None:
@@ -663,7 +669,7 @@ def _rival_check(
         f = check["filter"]
         if f.get("column") in names:
             return (
-                f"Repeat the main analysis on the rows where {_filter_text(f)}.",
+                f"Repeat the main analysis on the rows where {RowFilter.model_validate(f).said()}.",
                 "If the difference holds where the rival cannot act, the rival does not explain "
                 "it.",
             )
@@ -784,18 +790,22 @@ def _words(text: Any) -> str:
     return " ".join(str(text or "").lower().split()).rstrip(" .;")
 
 
-def _side(filters: list[Any]) -> list[str]:
-    """One side of a comparison, as its filters say it, in no order."""
-    dumped = [f if isinstance(f, dict) else f.model_dump(mode="json") for f in filters]
-    return sorted(_filter_text(f) for f in dumped)
-
-
-def _sides(h: dict[str, Any], d: Decisions) -> tuple[list[list[str]], list[list[str]]] | None:
-    """The two groups of the question's input and those of the plan; None when either has none."""
+def _asked_groups(h: dict[str, Any]) -> list[list[RowFilter]]:
+    """The two groups of the question's input; empty when it has none."""
     asked = (h.get("contrast") or {}).get("groups") or {}
-    if d.groups is None or not asked.get("a") or not asked.get("b"):
+    if not asked.get("a") or not asked.get("b"):
+        return []
+    return [[RowFilter.model_validate(f) for f in asked[side]] for side in "ab"]
+
+
+def _sides(h: dict[str, Any], d: Decisions) -> tuple[list[set], list[set]] | None:
+    """The two groups of the question's input and those of the plan, each as what its filters
+    keep; None when either has none."""
+    asked, held = _asked_groups(h), _population_held(h, d)
+    if d.groups is None or not asked:
         return None
-    return [_side(asked["a"]), _side(asked["b"])], [_side(d.groups.a), _side(d.groups.b)]
+    pairs = asked, [d.groups.a, d.groups.b]
+    return tuple([{f.key() for f in side} - held for side in pair] for pair in pairs)  # type: ignore[return-value]
 
 
 def _swapped(h: dict[str, Any], d: Decisions) -> bool:
@@ -811,13 +821,15 @@ def _comparison(h: dict[str, Any], d: Decisions) -> tuple[str, str, str | None]:
     ones: ``_swapped`` tells that. ``stated`` when there is nothing to compare."""
     words = str((h.get("asked") or {}).get("contrast") or "")
     text = (h.get("contrast") or {}).get("text")
-    named, planned = set((h.get("asked") or {}).get("compared") or []), set(d.exposed)
-    if named and planned and named != planned:
+    named, planned = set((h.get("asked") or {}).get("compared") or []), set(_compared(h, d))
+    # the question may name the column of a condition both its own groups hold
+    if named and planned and not planned <= named <= set(d.exposed):
         asked = f"{words} (by {', '.join(sorted(named))})".strip()
         return "changed", asked, f"by {', '.join(sorted(planned))}"
     sides = _sides(h, d)
-    if sides is not None and sorted(sides[0]) != sorted(sides[1]):
-        asked, plan = (" against ".join(" and ".join(s) for s in pair) for pair in sides)
+    if sides is not None and sides[0] not in (sides[1], sides[1][::-1]):
+        pairs = _asked_groups(h), [d.groups.a, d.groups.b]  # type: ignore[union-attr]
+        asked, plan = (" against ".join(map(_filters, pair)) for pair in pairs)
         return "changed", asked, plan
     return "kept" if sides is not None or (named and planned) else "stated", words, text
 
@@ -956,7 +968,7 @@ def dag_check(
     diagram = h.get("diagram")
     if not diagram or question.question_type != "compare_groups" or not d.exposed or not outcome:
         return None
-    exposure = d.exposed[0]
+    exposure = (_compared(h, d) or d.exposed)[0]
     measured = {c.name for c in data.columns}
     named = [c["name"] for c in h.get("confounders") or []]
     unmeasured = [c["name"] for c in h.get("confounders") or [] if not c.get("measured")]
@@ -1032,19 +1044,8 @@ def margins(
     return out
 
 
-# --- the two groups as one exposure Execution can read --------------------------------------------
-
-GROUP_COLUMN = "design_group"
-
-
-def _listed(value: object) -> list[str]:
-    return [str(v) for v in value] if isinstance(value, list) else [str(value)]
-
-
 def _interval(f) -> tuple[float, bool, float, bool] | None:
     """A numeric filter as an interval: (low, low included, high, high included)."""
-    import math
-
     if isinstance(f.value, bool) or not isinstance(f.value, int | float):
         return None
     v = float(f.value)
@@ -1057,108 +1058,19 @@ def _interval(f) -> tuple[float, bool, float, bool] | None:
     }.get(f.op)
 
 
-def _numeric_groups(col: str, a, b) -> dict[str, object] | None:
-    """Two disjoint numeric intervals of one column as one 0/1 exposure. Two sides of one
-    threshold are one ``at_least``. Intervals with a gap between them (``= 0`` against ``> 15``)
-    leave the rows of the gap empty, so the complete cases drop them: a column of ones, the gap
-    marked by two thresholds, and the group divided by one minus the gap (a ratio is empty where
-    its divisor is 0). Rows outside both intervals are left out by a population range."""
-    import math
-
-    ia, ib = _interval(a), _interval(b)
-    if ia is None or ib is None:
-        return None
-    (lower, upper, reference) = (ib, ia, "0") if ia[0] > ib[0] or ia[2] > ib[2] else (ia, ib, "1")
-    lo_l, lo_inc, hi_l, hi_inc = lower
-    up_lo, up_inc, up_hi, up_hi_inc = upper
-    # the two must not overlap
-    if hi_l > up_lo or (hi_l == up_lo and hi_inc and up_inc):
-        return None
-    cut_upper = up_lo if up_inc else math.nextafter(up_lo, math.inf)
-    transforms: list[dict[str, object]] = []
-    complementary = hi_l == up_lo and (hi_inc != up_inc)
-    if complementary:
-        transforms.append(
-            {"kind": "at_least", "variables": [col], "into": GROUP_COLUMN, "cut": cut_upper}
-        )
-    else:
-        cut_gap = hi_l if not hi_inc else math.nextafter(hi_l, math.inf)
-        transforms += [
-            {"kind": "at_least", "variables": [col], "into": "design_upper", "cut": cut_upper},
-            {"kind": "at_least", "variables": [col], "into": "design_from_gap", "cut": cut_gap},
-            {
-                "kind": "difference",
-                "variables": ["design_from_gap", "design_upper"],
-                "into": "design_gap",
-            },
-            {"kind": "at_least", "variables": [col], "into": "design_one", "cut": -1e300},
-            {
-                "kind": "difference",
-                "variables": ["design_one", "design_gap"],
-                "into": "design_keep",
-            },
-            {"kind": "ratio", "variables": ["design_upper", "design_keep"], "into": GROUP_COLUMN},
-        ]
-    bounds: dict[str, float] = {}
-    if math.isfinite(lo_l):
-        bounds["min"] = lo_l if lo_inc else math.nextafter(lo_l, math.inf)
-    if math.isfinite(up_hi):
-        bounds["max"] = up_hi if up_hi_inc else math.nextafter(up_hi, -math.inf)
-    return {
-        "kind": "threshold",
-        "column": col,
-        "transforms": transforms,
-        "population": [{"variable": col, **bounds}] if bounds else [],
-        "exposure": GROUP_COLUMN,
-        "reference": reference,
-    }
-
-
-def group_exposure(groups: Groups) -> dict[str, object] | None:
-    """The two groups of a comparison as one 0/1 exposure, in the shared contract's transforms:
-    two numeric intervals of a column, the rows between them left out (``_numeric_groups``; ``> c``
-    read as at least the next number after ``c``), or two sets of one column's levels
-    (``binarize``). ``kind``: ``threshold`` or ``levels``; ``reference``: the level of the second
-    group (the rule reads the first minus the second); ``population``: the range that leaves out
-    rows outside both groups. None for groups on two columns or that overlap."""
-
-    if len(groups.a) != 1 or len(groups.b) != 1:
-        return None
-    a, b = groups.a[0], groups.b[0]
-    if a.column != b.column:
-        return None
-    col = a.column
-    found = _numeric_groups(col, a, b)
-    if found is not None:
-        return found
-    if a.op in ("==", "in"):
-        levels = _listed(a.value)
-        if b.op in ("==", "in"):
-            against = _listed(b.value)
-            if set(levels) & set(against):
-                return None
-            binarize = {
-                "kind": "binarize",
-                "variables": [col],
-                "into": GROUP_COLUMN,
-                "levels": levels,
-                "against": against,
-            }
-        elif b.op in ("!=", "not_in") and set(_listed(b.value)) == set(levels):
-            binarize = {
-                "kind": "binarize",
-                "variables": [col],
-                "into": GROUP_COLUMN,
-                "levels": levels,
-            }
-        else:
-            return None
-        return {
-            "kind": "levels",
-            "column": col,
-            "transforms": [binarize],
-            "population": [],
-            "exposure": GROUP_COLUMN,
-            "reference": "0",
-        }
-    return None
+def _rows_between(groups: Groups) -> bool:
+    """Whether the two groups are apart on one column of numbers and leave some of its rows out:
+    those between them (``= 0`` against ``> 15``) or beyond them."""
+    if len(groups.a) != 1 or len(groups.b) != 1 or groups.a[0].column != groups.b[0].column:
+        return False
+    a, b = _interval(groups.a[0]), _interval(groups.b[0])
+    if a is None or b is None:
+        return False
+    (low, _, end, end_in), (start, start_in, high, _) = (
+        (b, a) if a[0] > b[0] or a[2] > b[2] else (a, b)
+    )
+    if end != start:
+        return end < start
+    if end_in == start_in:  # both hold the value, or neither does: it is the row between
+        return not end_in
+    return low > -math.inf or high < math.inf

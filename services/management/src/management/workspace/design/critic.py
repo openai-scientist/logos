@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
@@ -35,7 +36,6 @@ from management.core.errors import APIError
 from management.workspace import final_review
 from management.workspace.configuration import Critic, critic_of
 from management.workspace.design import guidance
-from management.workspace.design.review import numbers
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
 from management.workspace.turns import (
@@ -65,6 +65,14 @@ CHECKED_BY = {
     "learning_in_folds": ("L1.1", "L1.2"),
     "no_leaking_columns": ("L2",),
 }
+
+
+_NUMBER = re.compile(r"(?<![\w.])-?\d+(?:[.,]\d+)?")
+
+
+def numbers(text: str) -> set[str]:
+    """The numbers a text states, each in one form."""
+    return {n.replace(",", ".").rstrip("0").rstrip(".") or "0" for n in _NUMBER.findall(text)}
 
 
 def holds(protocol: Protocol, rule: str) -> bool:
@@ -163,13 +171,11 @@ def _finished(outcome) -> None:
 
 
 async def gave_up(
-    app_state, workspace_id: UUID, design_id: str, user_id: UUID, error: Exception,
-    whole: bool = True,
-) -> str:  # fmt: skip
-    """Keep that a review of the plan failed, and refuse it: it can be asked for again. From the
-    second in a row that was to read the plan (``whole``; else only answers), why the plan goes on
-    without one: a limitation it carries, never a plan that cannot be locked. A later review still
-    takes its place."""
+    app_state, workspace_id: UUID, design_id: str, user_id: UUID, error: Exception
+) -> str:
+    """Keep that a review of the plan, or of its repairs, failed, and refuse it: it can be asked
+    for again. From the second in a row, why the plan goes on without one: a limitation it carries,
+    never a plan that cannot be locked. A later review still takes its place."""
     if isinstance(error, APIError) and error.code not in ("CRITIC_UNAVAILABLE", "REVIEW_TIMED_OUT"):
         raise error
     why = error.message if isinstance(error, APIError) else type(error).__name__
@@ -188,7 +194,7 @@ async def gave_up(
             object_id=design_id, object_kind="design.protocol",
             payload={"summary": "The independent review did not finish.", "reason": why},
         )  # fmt: skip
-    if not (whole and shared.gave_up(failures)):
+    if not shared.gave_up(failures):
         raise APIError(503, "CRITIC_UNAVAILABLE", f"The review did not finish: {why}") from error
     return f"it was started {failures} times and failed each time: {why}"
 

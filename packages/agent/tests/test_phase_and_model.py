@@ -1,9 +1,7 @@
 """The phase heads the instructions and the Skill index and changes between two model calls of one
-turn; a tool of another phase is refused with why, and every call records the phase. The
-reasoning effort is sent only
-when set, for the assistant and the critic apart, and the usage event names it. On the Responses
-API the encrypted reasoning comes back and is sent again; an endpoint without it is refused at
-once."""
+turn, and every call records the phase. The reasoning effort is sent only when set, for the
+assistant and the critic apart, and the usage event names it. On the Responses API the encrypted
+reasoning comes back and is sent again; an endpoint without it is refused at once."""
 
 from __future__ import annotations
 
@@ -133,21 +131,6 @@ async def test_the_skills_of_the_phase_come_whole_in_the_instructions_read_once(
     assert "Survey rule." in first and first == second  # the same text at each call
     assert "General rule." not in first  # a Skill of no phase is read on demand
     assert [r["name"] for r in skills.reads] == ["zeta-survey"]  # read once, and recorded
-
-
-async def test_a_tool_of_another_phase_is_refused_with_the_phase_it_belongs_to():
-    why = "refused: count_rows does the work of Survey; the study is in Understand."
-    model = Seen(
-        [
-            [function_call("count_rows", {"group": "a"}, call_id="c1")],
-            [assistant_message("It belongs to the survey.")],
-        ]
-    )
-    record = MemoryRecord()
-    phase = PhaseNow("understand", "## Current phase", {"count_rows": why})
-    await make(model, [count_rows], record, phase=lambda: phase).run("count")
-    (finished,) = record.of_type("tool.finished")
-    assert (finished["status"], finished["reason"]) == ("refused", "other_phase")
 
 
 def test_a_skill_names_its_phases_and_the_index_puts_them_first():
@@ -445,7 +428,7 @@ def test_a_move_made_in_run_together_folds_the_phase_left_and_keeps_the_next_one
     assert out[2]["output"] == f"### 1. propose_phase_change\n{move}"
     kept = f"### 2. propose_phase_change\n{move}{PHASE_LEFT}\n\n### 3. read\n"
     assert out[4]["output"] == kept + new
-    # many calls later the read is a line like any other; the move with its state stays
+    # many calls later what came after the move is a line; the move with its state stays
     later = [x for n in range(KEPT_RESULTS + TRIM_STEP) for x in together(f"l{n}", ("read", "x"))]
     cut = trimmed(folded([*items, *later]))[4]["output"]
-    assert cut.startswith(kept + "[an earlier result of read({})")
+    assert cut.startswith(kept.partition("### 3.")[0] + "[an earlier result of run_together(")

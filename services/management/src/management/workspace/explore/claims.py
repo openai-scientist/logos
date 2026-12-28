@@ -29,7 +29,7 @@ from management.datasets.models import DatasetVersion
 from management.workspace import links, objects, runs
 from management.workspace.explore import service
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record
+from management.workspace.record import CELL, append_record
 
 NOMINATION = "explore.nomination"
 #: The names a result column of p values goes by (the coding rules ask for ``p_value``; a model
@@ -169,7 +169,7 @@ async def nominate(
         states.add(state)
         shown.append(
             {
-                "ref": objects.ref(service.CELL, row.object_id, row.version),
+                "ref": objects.ref(CELL, row.object_id, row.version),
                 "question": cell.get("question"),
                 "code": cell.get("code"),
                 "output_variable": cell.get("output_variable"),

@@ -1,21 +1,23 @@
-"""Start a Design turn when its accepted Question inputs arrive."""
+"""Start a Design turn when its accepted Question inputs arrive, when a turn ended with work left
+and when a rehearsal a person started failed."""
 
 import asyncio
 import logging
 
-from logos_agent import Role
 from logos_agent.runtime import SETTLE_NUDGES
-from logos_design.critique import PROMISE
 from logos_design.lifecycle import submit_problems
 from logos_design.problems import DesignError
+from logos_design.standard import standard_of
 from sqlalchemy import select
 
-from management.workspace.design import assistant, decision, run, service
+from management.workspace.design import run, service
 from management.workspace.design.follow import follow
 from management.workspace.design.hand_on import HANDED
-from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_writes
-from management.workspace.waiting import Stand, asks_in_words
+from management.workspace.screen import short
+from management.workspace.turns import free_session, start
+from management.workspace.waiting import Stand
 
 logger = logging.getLogger(__name__)
 
@@ -32,21 +34,45 @@ MOVED = ("design.researcher_answered", "design.statement", "approval.decided",
 CONTINUE = (
     "[platform] Go on with the plan from the evidence in the Study Record. When something stands "
     "in the way, or the next step is the researcher's, end the turn and say what it is. When your "
-    "last words only asked leave for work that is yours, do it now and tell what it showed."
-)
-#: in place of it when the last words asked something: a live study was asked one thing four times
-#: in 84 seconds, each time in words with nothing to tap
-ON_A_CARD = (
-    "[platform] Your last words asked the researcher something. If only they can say, put it to "
-    "them once as a question they can answer with one tap (ask_researcher). If you can decide it, "
-    "decide, say what you assumed and that they may change it, and go on. Do not ask it in words "
-    "again."
+    "last words asked the researcher something only they can say, put it to them once as a "
+    "question they can answer with one tap (ask_researcher), never in words again. What you can "
+    "decide, decide: say what you assumed and that they may change it, and tell what it showed."
 )
 #: added only when the plan moved since the assistant was last asked to go on
 CORRECTED = " The plan now reads a corrected table: make its trial runs again on it."
+#: the first words of a turn that repairs a rehearsal a person started
+MEND = "[platform] The rehearsal the researcher started of the plan"
 
 
-def _schedule(app_state, workspace_id, user_id, *, received: bool) -> None:
+def mending(design) -> str | None:
+    """What the assistant is asked when that rehearsal failed; None when no try is left or the
+    plan moved since."""
+    if design is None or not _open([design]) or (made := service.filled(design)) is None:
+        return None
+    dry = made.protocol.dry_run
+    failed = len(run.failures(design, made.protocol))
+    allowed = 1 + int(standard_of(made.protocol).budgets["dry_run_fixes"])
+    if dry is None or dry.status == "passed" or failed >= allowed:
+        return None
+    found = [
+        *(f"{c.id}: {short(c.error or 'failed', 300)}" + (f" (line {c.line})" if c.line else "")
+          for c in dry.configs if not c.ok),
+        *(short(p.message) for p in dry.problems),
+        *(f"{x.code} {x.status}: {short(x.detail or '')}" for x in dry.leakage
+          if x.status in ("fail", "warn")),
+    ]  # fmt: skip
+    return (
+        f'{MEND} "{design.title}" (id {design.object_id}) ended {dry.status} (try {failed} of '
+        f"{allowed}). What it found: {'; '.join(found[:12])}. Find the cause. If it is in the run "
+        "function, read it (design_read_run_function gives the platform's own beside it: going "
+        "back to that one is often the fix), write the fix (design_write_run_function), rehearse "
+        "again (design_dry_run) and wait for it (design_dry_run_wait), while tries are left. If "
+        "the cause is in the plan, change nothing: tell the researcher what to change and where. "
+        "Then end the turn. Keep it short."
+    )
+
+
+def _schedule(app_state, workspace_id, user_id, *, received: bool, mend: str | None = None) -> None:
     key = (workspace_id, user_id)
     tasks = getattr(app_state, "design_initiative_tasks", None)
     if tasks is None:
@@ -58,7 +84,7 @@ def _schedule(app_state, workspace_id, user_id, *, received: bool) -> None:
         try:
             if not received:  # Data may have published while the turn held its plan
                 await follow(app_state, workspace_id, user_id)
-            await _start(app_state, workspace_id, user_id, received=received)
+            await _start(app_state, workspace_id, user_id, received=received, mend=mend)
         except Exception as error:  # noqa: BLE001 - background failures never quote study data
             logger.warning("Design initiative failed: %s", type(error).__name__)
 
@@ -72,6 +98,10 @@ def received(app_state, workspace_id, user_id) -> None:
 
 def turn_ended(app_state, workspace_id, user_id) -> None:
     _schedule(app_state, workspace_id, user_id, received=False)
+
+
+def rehearsal_failed(app_state, workspace_id, user_id, design_id: str) -> None:
+    _schedule(app_state, workspace_id, user_id, received=False, mend=design_id)
 
 
 def _current(designs: list) -> list:
@@ -98,27 +128,46 @@ def _waits_for_the_lock(designs) -> bool:
     return True
 
 
-async def _start(app_state, workspace_id, user_id, *, received: bool) -> None:
+async def _not_taken_up(db, workspace_id) -> str | None:
+    """The design whose latest rehearsal a person started and nobody was asked to mend: a card was
+    open, or a turn ran, when it failed."""
+    last = await db.scalar(
+        select(StudyRecord).where(
+            StudyRecord.workspace_id == workspace_id, StudyRecord.kind == service.DRY_RUN,
+        ).order_by(StudyRecord.seq.desc()).limit(1)
+    )  # fmt: skip
+    if last is None or last.actor_kind != "user" or not run.counted(last.payload["dry_run"]):
+        return None
+    told = await db.scalar(
+        select(StudyRecord.id).where(
+            StudyRecord.workspace_id == workspace_id, StudyRecord.kind == ASKED,
+            StudyRecord.seq > last.seq,
+            StudyRecord.payload["mends"].as_string() == str(last.object_id),
+        ).limit(1)
+    )  # fmt: skip
+    return None if told is not None else str(last.object_id)
+
+
+async def _start(app_state, workspace_id, user_id, *, received: bool, mend: str | None) -> None:
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
         if workspace is None:
             return
-        sessions = list(await db.scalars(
-            select(AgentSession).where(
-                AgentSession.workspace_id == workspace_id, AgentSession.role == Role.ASSISTANT,
-                AgentSession.design_id.is_(None),
-            ).order_by(AgentSession.created_at.desc())
-        ))  # fmt: skip
-        if any(session.status != "idle" for session in sessions):
+        go_on = GREET if received else CONTINUE
+        if mend is not None:
+            go_on = mending(await service.design_of(db, workspace_id, mend))
+        elif not received and getattr(app_state, "design_auto_fix", True):
+            late = await _not_taken_up(db, workspace_id)
+            if late and (text := mending(await service.design_of(db, workspace_id, late))):
+                go_on, mend = text, late
+        nudge = not received and mend is None
+        designs = _current(await service.designs_of(db, workspace_id)) if nudge else []
+        if nudge and not any(d.status in service.EDITABLE for d in designs):
             return
-        session = next((s for s in sessions if s.created_by == user_id), None)
-        go_on = CONTINUE
-        if not received:
-            if session is None:
-                return
-            designs = _current(await service.designs_of(db, workspace_id))
-            if not any(d.status in service.EDITABLE for d in designs):
-                return
+        session = go_on and await free_session(db, app_state, workspace_id, user_id)
+        if not session:
+            return
+        if nudge:
             records = list(await db.scalars(
                 select(StudyRecord).where(
                     StudyRecord.workspace_id == workspace_id,
@@ -127,49 +176,39 @@ async def _start(app_state, workspace_id, user_id, *, received: bool) -> None:
             ))  # fmt: skip
             if _waits_for_the_lock(designs):
                 return
-            answers = [
-                r
-                for r in records
-                if r.kind in (ASKED, "design.researcher_answered", "design.refreshed")
-            ]
-            if answers and answers[0].payload.get("stop") == "lock":
+            said = next((r.payload for r in records
+                         if r.kind not in ("design.statement", ASKED)), {})  # fmt: skip
+            if said.get("reads_as") == "wait" or said.get("stop") == "lock":  # as older studies say
                 return
             # nudges in a row with nothing moved: the assistant has no more to do by itself
             since = next((i for i, r in enumerate(records) if r.kind in MOVED), len(records))
             if sum(r.payload.get("nudge", False) for r in records[:since]) >= SETTLE_NUDGES:
                 return
-            last = await db.scalar(
-                select(StudyRecord).where(
-                    StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "message.done",
+            asked_for = await db.scalar(
+                select(StudyRecord.payload["text"].as_string()).where(
+                    StudyRecord.workspace_id == workspace_id, StudyRecord.kind == "turn.started",
                     StudyRecord.payload["session_id"].as_string() == str(session.id),
                 ).order_by(StudyRecord.seq.desc()).limit(1)
             )  # fmt: skip
-            on_a_card = last is not None and asks_in_words(last.payload.get("text"))
-            if on_a_card:
-                if any(r.payload.get("on_a_card") for r in records[:since]):
-                    return  # told once: the question stands, and the next word is theirs
-                go_on = ON_A_CARD
+            if since and (asked_for or "").startswith(MEND):
+                return  # the person rehearses by hand: what is left is theirs
             asked = next((i for i, r in enumerate(records) if r.kind == ASKED), len(records))
             if any(r.kind == "design.refreshed" for r in records[:asked]):
                 go_on += CORRECTED
-        if session is None:
-            session = AgentSession(
-                workspace_id=workspace_id, role=Role.ASSISTANT, status="idle", created_by=user_id,
-            )  # fmt: skip
-            db.add(session)
-            await db.flush()
         await append_record(
             db, workspace_id, kind=ASKED, actor_kind="platform", actor_user_id=user_id,
-            payload={"session_id": str(session.id), "nudge": not received,
-                     **({"on_a_card": True} if go_on.startswith(ON_A_CARD) else {}),
-                     "summary": "Question package received." if received else "Continue Design."},
+            payload={"session_id": str(session.id), "nudge": nudge,
+                     **({"mends": mend} if mend is not None else {}),
+                     "summary": "Question package received." if received
+                     else "Continue Design." if mend is None else "Repair the rehearsal."},
         )  # fmt: skip
-    await assistant.start(
+
+    await start(
         app_state,
         workspace,
         session,
         user_id,
-        GREET if received else go_on,
+        go_on,
         title="Design",
     )
 
@@ -177,36 +216,9 @@ async def _start(app_state, workspace_id, user_id, *, received: bool) -> None:
 # ---- who it waits for --------------------------------------------------------------------------
 
 
-def on_change(designs: list) -> Stand | None:
-    """A change of the question the assistant argued for and nobody accepted: it waits for the
-    researcher, on the plan's page when no card holds it."""
-    for d in designs:
-        draft = d.drafts.get(PROMISE)
-        if draft is None or d.status not in service.EDITABLE:
-            continue
-        try:
-            made = service.filled(d)
-        except DesignError:
-            continue
-        critique = None if made is None else made.protocol.critique
-        item = next((i for i in critique.items if i.id == PROMISE), None) if critique else None
-        if item is None or item.resolution == "limit":
-            continue
-        card = decision.card(d, d, draft["text"])
-        return Stand(
-            "you", card["title"][0].lower() + card["title"][1:], since=draft["at"],
-            next="the plan is made ready to lock", meanwhile=True,
-            answer=[{"by": "screen", "part": "critique", "design_id": d.object_id,
-                     "item_id": PROMISE, "card": card}],
-        )  # fmt: skip
-    return None
-
-
 async def stands(app_state, db, workspace: Workspace) -> Stand | None:
     """What only Design knows of who is waited for; None: the conversation says."""
     designs = _current(await service.designs_of(db, workspace.id))
-    if found := on_change(designs):
-        return found
     if going := next((d for d in designs if run.running(d)), None):
         return Stand(
             "me", f"The rehearsal of “{going.title}” runs", since=min(going.started.values()),

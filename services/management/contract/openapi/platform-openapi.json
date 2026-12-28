@@ -6112,6 +6112,22 @@
             "title": "Known",
             "type": "boolean"
           },
+          "reads_as": {
+            "anyOf": [
+              {
+                "enum": [
+                  "yes",
+                  "no",
+                  "open"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reads As"
+          },
           "reason": {
             "default": "",
             "maxLength": 4000,
@@ -12790,6 +12806,38 @@
       },
       "PurposeWritten": {
         "properties": {
+          "a_when": {
+            "default": [],
+            "description": "The answers of the study that lead to action A",
+            "items": {
+              "enum": [
+                "yes",
+                "more_unclear_size",
+                "no",
+                "inconclusive",
+                "not_answerable"
+              ],
+              "type": "string"
+            },
+            "title": "A When",
+            "type": "array"
+          },
+          "b_when": {
+            "default": [],
+            "description": "The answers of the study that lead to action B",
+            "items": {
+              "enum": [
+                "yes",
+                "more_unclear_size",
+                "no",
+                "inconclusive",
+                "not_answerable"
+              ],
+              "type": "string"
+            },
+            "title": "B When",
+            "type": "array"
+          },
           "if_a": {
             "default": "",
             "maxLength": 4000,
@@ -14344,6 +14392,18 @@
             "maxItems": 12,
             "title": "In View",
             "type": "array"
+          },
+          "object_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Object Id"
           },
           "shown": {
             "items": {
@@ -38503,80 +38563,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/ask": {
-      "post": {
-        "description": "A question to the researcher's assistant about this design, with what they have on\nscreen: the conversation goes on in their own session (its memory kept), the answer comes on\nthe Workspace's stream.",
-        "operationId": "ask_assistant_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__ask_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Ask"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Ask Assistant",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/critique": {
       "post": {
         "description": "The independent critique: a model of another family reads the Protocol alone (not the\nassistant's reasoning) and notes what it finds, once. When what makes the main number changed\nsince, it reads that change and the points still open; when nothing there changed, the plan\ncomes back as it is. With no independent model it records \"not reviewed independently\".",
@@ -39205,70 +39191,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/handoff": {
-      "get": {
-        "description": "What a locked design hands on, in the shared contract: the experiment index and the\n``protocol`` and ``design`` sections of the result package. Only a locked design has one.",
-        "operationId": "read_handoff_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__handoff_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Read Handoff",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/refresh": {
       "post": {
         "description": "Read the data Workspace's handoff again. A new clean version is recorded and\nthe design is filled on it; the same one changes nothing.",
@@ -39617,79 +39539,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/steps/{step}/review": {
-      "post": {
-        "description": "The step's agents (ed-flow.html): the methodologist proposes, the skeptic challenges, code\nchecks each proposal; each proposal waits for the researcher. Changes no decision. They work\nin the background: ``design.review_started`` now, their calls as they make them, and\n``design.step_review`` when they are done, on the Workspace's stream.",
-        "operationId": "review_step_api_v1_projects__project_id__workspaces__workspace_id__design_designs__design_id__steps__step__review_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "design_id",
-            "required": true,
-            "schema": {
-              "title": "Design Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "step",
-            "required": true,
-            "schema": {
-              "title": "Step",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Review Step",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/designs/{design_id}/submit": {
       "post": {
         "description": "Submit the draft to the Project Manager: a new ``proposed`` version holding the\nwhole Protocol. Refused with every blocking problem listed when anything blocks it.",
@@ -40027,70 +39876,6 @@
         ]
       }
     },
-    "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/families/{key}/handoff": {
-      "get": {
-        "description": "What the family hands on once every one of its designs is locked: one experiment index\nwith an experiment per hypothesis, and the hypotheses in one ``protocol`` section.",
-        "operationId": "read_family_handoff_api_v1_projects__project_id__workspaces__workspace_id__design_families__key__handoff_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "project_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Project Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "format": "uuid",
-              "title": "Workspace Id",
-              "type": "string"
-            }
-          },
-          {
-            "in": "path",
-            "name": "key",
-            "required": true,
-            "schema": {
-              "title": "Key",
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiResponse_dict_str__Any__"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            },
-            "description": "Request validation failed"
-          }
-        },
-        "summary": "Read Family Handoff",
-        "tags": [
-          "workspaces",
-          "workspace design"
-        ]
-      }
-    },
     "/api/v1/projects/{project_id}/workspaces/{workspace_id}/design/handoff/{link_id}": {
       "get": {
         "operationId": "design_handoff_api_v1_projects__project_id__workspaces__workspace_id__design_handoff__link_id__get",
@@ -40378,22 +40163,6 @@
               "format": "uuid",
               "title": "Workspace Id",
               "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "design_id",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Design Id"
             }
           }
         ],

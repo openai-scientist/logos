@@ -5,7 +5,7 @@ import pytest
 from logos_data.record import MemoryRecord
 from logos_question import design_input
 from logos_question.handoff import HandoffRefused, publish
-from logos_question.objects import Sesoi, TestPlan
+from logos_question.objects import Decision, Sesoi, TestPlan
 
 from .test_handoff import _hypothesis, _question, _ready, _theory_citation
 
@@ -180,6 +180,8 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
             }
         )
     )
+    said = "3 points, that is what I act on"
+    record.append(Decision(stop="sesoi", subject=question.id, choice=said, by="person:d"))
     _ready(record)
     spec = {
         "id": original.id,
@@ -226,6 +228,7 @@ def test_the_rivals_columns_and_the_size_that_matters_reach_the_design():
         snapshot, {**fields, "hypotheses": [own]}, at=datetime(2026, 12, 20, tzinfo=UTC)
     )["hypotheses"]
     assert filled["sesoi_suggestion"]["value"] == 0.06 and filled["asked"]["sesoi"] == 0.03
+    assert made["asked"]["sesoi_given_by"] == "researcher"
 
 
 def test_a_set_to_beat_must_lie_inside_the_predictors():
@@ -371,7 +374,7 @@ def test_the_size_goes_with_its_unit_and_source_and_the_compared_columns_by_name
     asked = design_input.asked_of(document, h)
     assert (asked["sesoi"], asked["sesoi_unit"]) == (250.0, "USD per stone")
     assert asked["sesoi_source"] == "Filming costs me about 250"
-    assert asked["compared"] == ["media"]
+    assert asked["compared"] == ["media"] and "sesoi_given_by" not in asked
     one = {**h, "columns": {"group": ["cut"], "measure": ["price"]}}
     assert design_input.asked_of(document, one)["compared"] == ["cut"]
 

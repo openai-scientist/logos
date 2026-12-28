@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from logos_execution.decide import Adjustment, Claimed, Decision, decide
 from logos_execution.evidence import fewest_apart, fewest_units
-from logos_execution.forks import ForkReading, contradicts, is_check
+from logos_execution.forks import ForkReading, speaking
 from logos_execution.label import Label
 from logos_execution.results import Item, Result
 from logos_execution.sensitivity import Sensitivity, retrodesign, spread_of
@@ -143,17 +143,14 @@ def with_forks(readings: list[Reading], forks: list[ForkReading]) -> list[Readin
     half of those that ran or more speak against it, the claim is a lead (``lowered``)."""
     beside: dict[str, list[ForkReading]] = {}
     for f in forks:
-        if f.holds is not None and f.decision is not None and is_check(f.fork):
-            beside.setdefault(f"{f.design}/{f.part}/{f.key}", []).append(f)
+        beside.setdefault(f"{f.design}/{f.part}/{f.key}", []).append(f)
     out = []
     for r in readings:
-        ran = beside.get(r.key, [])
+        if r.decision is None:
+            out.append(r)
+            continue
+        ran, against = speaking(beside.get(r.key, []), r.decision.estimate)
         other = [f"{f.name}: {f.decision.text}" for f in ran if f.holds is False and f.decision]
-        against = [
-            f for f in ran
-            if f.decision and r.decision and contradicts(
-                f.decision.conclusion, f.decision.interval, f.main, r.decision.estimate)
-        ]  # fmt: skip
         r = r.model_copy(update={"fragile": other})
         if against and 2 * len(against) >= len(ran):
             r = lowered(

@@ -10,11 +10,11 @@ from typing import Any
 
 import pandas as pd
 
-from logos_data.objects import DocumentExtract, Finding, Limitation, Look
+from logos_data.objects import Finding, Look
 from logos_data.reads import UNSEALED, date_orders_of
 from logos_dataset.cleaning import Cleaning
+from logos_dataset.context import context_of
 from logos_dataset.dictionary import (
-    Document,
     add_document,
     meanings,
     propose_meaning,
@@ -170,7 +170,7 @@ def date_question(column: str) -> dict[str, Any]:
     def option(label: str, first: str, form: str, recommended: bool) -> dict[str, Any]:
         return {"label": label, "recommended": recommended,
                 "consequence": f"Every date of {column} is read with the {first} first.",
-                "meaning": f"date written {form}"}  # fmt: skip
+                "meaning": f"date written {form}", "day_first": first == "day"}  # fmt: skip
 
     return {
         "column": column,
@@ -191,36 +191,10 @@ def _coded(cleaning: Cleaning) -> tuple[str, str] | None:
     return low, high
 
 
-def _event_told(cleaning: Cleaning, levels: Sequence[str]) -> bool:
-    """Whether the name of the outcome, or a source that speaks of it, says what a level stands
-    for."""
-    column = str(cleaning.outcome)
-    if re.match(r"(is|has|had|was|did)_", column, re.I):
-        return True
-    record = cleaning.record
-    if any(x.kind == EVENT_UNSURE for x in record.items(Limitation)):  # type: ignore[attr-defined]
-        return True  # asked, and the researcher does not know
-    if any(x.kind == "code" and column in x.columns for x in record.items(DocumentExtract)):  # type: ignore[attr-defined]
-        return True
-    texts = [f"{m.meaning}\n{m.quote or ''}" for m in meanings(cleaning)
-             if m.column == column and (m.sourced or m.confirmed_by)]  # fmt: skip
-    named = re.compile(rf"(?<!\w){re.escape(column)}(?!\w)", re.I)
-    for doc in record.items(Document):
-        lines = doc.text.splitlines()  # type: ignore[attr-defined]
-        texts += ["\n".join(lines[i : i + 3]) for i, x in enumerate(lines) if named.search(x)]
-    for level in levels:
-        one = rf"(?<![\w.]){re.escape(level.removesuffix('.0'))}(?:\.0)?"
-        says = rf"{one}\s*(?:=|:|means|stands for|if|when|for)\s*['\"(]?[A-Za-z]"
-        after = rf"[A-Za-z]['\")]?\s*(?:=|:|\(|coded(?: as)?)\s*{one}(?![\w.])"
-        if any(re.search(f"{says}|{after}", t, re.I) for t in texts):
-            return True
-    return False
-
-
 def event_question(cleaning: Cleaning) -> dict[str, Any] | None:
-    """What a coded outcome counts, asked once and early, when no source or name says it."""
+    """What a coded outcome counts, asked once and early, until somebody says it."""
     levels = _coded(cleaning) if cleaning.outcome else None
-    if levels is None or _event_told(cleaning, levels):
+    if levels is None or cleaning.positive() is not None:
         return None
     column = str(cleaning.outcome)
     low, high = levels
@@ -260,7 +234,11 @@ def in_words(question: Mapping[str, Any]) -> str:
         f'"{o["label"]}"{" (recommended)" if o["recommended"] else ""}: {o["consequence"]}'
         for o in question["options"]
     )
-    return (
+    known = (
+        "when a source says it, record it (data_declare_positive_class); else "
+        if "positive" in question["options"][0] else ""
+    )  # fmt: skip
+    return known + (
         f"ask the researcher now, kind fact, in exactly these words, so that the answer is "
         f'recorded for you: "{question["question"]}" Options: {options}'
     )
@@ -282,6 +260,7 @@ def settle(cleaning: Cleaning, question: str, answer: str, by: str) -> str | Non
         )  # fmt: skip
         propose_meaning(
             cleaning, column=column, by=by, document_sha256=doc.sha256, quote=answer,
+            day_first=taken.get("day_first"),
             meaning="; ".join([*([old.meaning] if old else []), taken["meaning"]]),
             role=old.role if old else "outcome" if column == cleaning.outcome else "time",
             unit=old.unit if old else None,
@@ -299,22 +278,6 @@ def settle(cleaning: Cleaning, question: str, answer: str, by: str) -> str | Non
 
 
 # ---- the first picture --------------------------------------------------------------------------
-
-
-def main_column(cleaning: Cleaning, said: str) -> str | None:
-    """The column the researcher's own words name beside the outcome: the one written as a column
-    (``page_media``, "the column media"), else the only one named. None when several could be
-    meant: nothing is guessed."""
-    names = [c for c in map(str, cleaning.frame.columns) if c not in cleaning.protected]
-    named = [c for c in names if re.search(rf"(?<!\w){re.escape(c)}(?!\w)", said, re.I)]
-    written = [
-        c for c in named
-        if re.search(r"[_\d]", c)
-        or re.search(rf"\bcolumn\s+['\"`(]?{re.escape(c)}(?!\w)|[`\"']{re.escape(c)}[`\"']",
-                     said, re.I)
-    ]  # fmt: skip
-    found = written or named
-    return found[0] if len(found) == 1 else None
 
 
 def _groups(values: pd.Series, least: int) -> pd.Series:
@@ -451,17 +414,19 @@ def comparison_card(cleaning: Cleaning, column: str, again: bool = False) -> dic
 
 
 def first_picture(
-    cleaning: Cleaning, said: str, shown: Mapping[str, Any] | None, opened: bool
+    cleaning: Cleaning, shown: Mapping[str, Any] | None, opened: bool
 ) -> dict[str, Any] | None:
     """The next picture due, with its ``key`` and ``column``: the groups, which read no outcome,
     then the outcome over them once its rows are sealed or were read with no seal. A look at the
     outcome before the repairs are chosen would mark each repair as chosen after it, and could
     sway the person who approves them, so the comparison waits until they are (``opened``).
-    ``shown``: the last picture given."""
+    The column is the one the agent recorded that the question compares (``DataContext``): with
+    none, nothing is drawn. ``shown``: the last picture given."""
     if cleaning.outcome is None:
         return None
-    column = shown["column"] if shown else main_column(cleaning, said)
-    if column is None or column not in cleaning.frame.columns:
+    context = context_of(cleaning.record)
+    column = shown["column"] if shown else context.compares if context else ""
+    if column not in cleaning.frame.columns or column in cleaning.protected:
         return None
     before = str(shown["key"]) if shown else ""
     follows = before.startswith("comparison:")

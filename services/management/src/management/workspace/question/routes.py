@@ -14,7 +14,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
-from logos_data.review import COMPLETE, split_review_work
+from logos_data.review import split_review_work
 from logos_question import (
     canvas,
     cards,
@@ -37,6 +37,7 @@ from logos_question.objects import (
     Decision,
     Handed,
     Intake,
+    Meaning,
     Outcome,
     Prediction,
     QuestionSource,
@@ -54,7 +55,7 @@ from management.core.errors import APIError
 from management.core.responses import ApiResponse, ok
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
-from management.workspace import evidence, intake, runs
+from management.workspace import evidence, final_review, intake, runs
 from management.workspace.access import open_workspace
 from management.workspace.models import Workspace
 from management.workspace.question import critic, store
@@ -215,6 +216,8 @@ class DecisionMade(BaseModel):
     choice: str = Field(max_length=4000)
     reason: str = Field(default="", max_length=4000)
     known: bool = True
+    #: at sensitive, row_order and attribute, what the answer means (a bare yes or no says it)
+    reads_as: Meaning | None = None
 
 
 async def _question_workspace(
@@ -808,13 +811,17 @@ async def run_critique(
 async def prepare_completion(
     app_state, db, workspace, principal, revision, restatement, request_id
 ):
-    record = await store.load(db, workspace)
     data_workspace = await store.draft_data_source(db, workspace)
     await db.commit()
     readiness = await store.readiness_of(app_state, data_workspace, _actor(principal))
 
     async def publish(writes, held, run, cleanup):
         record = await store.load(writes, held)
+        # approved on its card in this Run and nothing changed since: the review it was published
+        # on stands. A live one was told "not ready" 19 seconds after approving
+        found = phases.handed_of(record)
+        if found is None or found.run_id != run.id:
+            await final_review.require_ended(writes, held, run)
         if record.question_intake:
             await intake.check_documents(writes, held.project_id, record.question_intake)
         try:
@@ -825,15 +832,7 @@ async def prepare_completion(
         except RecordMoved as error:
             raise APIError(409, "RECORD_MOVED", str(error)) from error
 
-    async def handed(writes, held, run) -> bool:
-        """The person approved the hand-on on its card and nothing changed since: the review it
-        was published on stands. A live one was told "not ready" 19 seconds after approving."""
-        found = phases.handed_of(await store.load(writes, held))
-        return found is not None and found.run_id == run.id
-
-    return runs.PreparedCompletion(
-        publish, review_required_message=_review_required_message(record), handed=handed
-    )
+    return runs.PreparedCompletion(publish)
 
 
 def _review_required_message(record: store.QuestionRecord) -> str:
@@ -855,7 +854,7 @@ def publish_handoff(
 ) -> Handed:
     """Use the same publication contract for the finish action and the agent's card."""
     found = phases.critique_of(record)
-    if found is None or found.state not in COMPLETE or not found.basis_sha256:
+    if phases.critique_state(record) in (None, "failed") or not found.basis_sha256:
         raise APIError(409, "REVIEW_REQUIRED", _review_required_message(record))
     try:
         previous = phases.handed_of(record)
@@ -865,34 +864,43 @@ def publish_handoff(
             and previous.data_handoff == record.data_handoff
         ):
             return previous
+        data = data_view.read(record, readiness, record.facts)
         return handoff.publish(
             record,
-            data=data_view.read(record, readiness, record.facts),
+            data=data,
             by=by,
             data_handoff=record.data_handoff,
             run_id=run_id,
-            **_handoff_terms(record, restatement),
+            **_handoff_terms(record, data, restatement),
         )
     except (ValueError, HandoffRefused) as error:
         raise APIError(422, "QUESTION_REFUSED", str(error)) from error
 
 
-def _handoff_terms(record: store.QuestionRecord, restatement: str | None) -> dict[str, Any]:
+def _handoff_terms(record: store.QuestionRecord, data, restatement: str | None) -> dict[str, Any]:
     """What the handoff document is built with beyond the record, the same for reading it and
-    publishing it: the repair note, once the review is stale and a repair is verified (fixed,
-    with evidence), and the limits. The note is the restatement, or what the record says of those
-    repairs when nobody restated them."""
+    publishing it: the repair note, once the work changed after the review and a repair is
+    verified (fixed, with evidence), and the limits. The note is the restatement, or what the
+    record says of those repairs when nobody restated them. The limits name what the phases not
+    walked leave open too (not the context phase: it is read from a map not at hand here)."""
     found = phases.critique_of(record)
     repairs = [] if found is None else [
         f"#{index}: {item.why}"
         for index, item in sorted(phases.resolutions(record, found).items())
         if item.outcome == "fixed" and item.evidence
     ]  # fmt: skip
-    stale = phases.critique_state(record) == "stale"
+    stale = phases.critique_state(record) in ("stale", "unavailable")
     note = ((restatement or "").strip() or "; ".join(repairs)) if stale and repairs else ""
     return {
         "repair_note": note or None,
-        "limits": [record.pin_reason] if record.pin_reason else [],
+        "limits": [
+            *([record.pin_reason] if record.pin_reason else []),
+            *phases.PLAN.left_open(
+                record,
+                [p for p in phases.progress(record, data) if p["key"] != "context"],
+                last="handoff",
+            ),
+        ],
     }
 
 
@@ -919,6 +927,8 @@ async def read_handoff(
             request,
             workspace,
             principal,
-            lambda r, d: handoff.handoff(r, data=d, **_handoff_terms(r, _published_restatement(r))),
+            lambda r, d: handoff.handoff(
+                r, data=d, **_handoff_terms(r, d, _published_restatement(r))
+            ),
         )
     )

@@ -26,7 +26,15 @@ from management.core.sessions import (
     require_origin,
 )
 from management.db.session import get_db
-from management.workspace import continuity, exposure, objects, runs, skill_context, tutor
+from management.workspace import (
+    continuity,
+    every_kind,  # noqa: F401 - the application is where the kinds are put together
+    exposure,
+    objects,
+    runs,
+    skill_context,
+    tutor,
+)
 from management.workspace.access import workspace_in
 from management.workspace.configuration import agent_model
 from management.workspace.configuration_routes import router as configuration_router
@@ -262,6 +270,17 @@ async def _session(
     return row
 
 
+def _goes_on(session: AgentSession) -> None:
+    """Refuse to go on with a conversation about one plan, from before the Workspace had one
+    assistant and one tutor: it is kept to be read."""
+    if session.design_id is not None:
+        raise APIError(
+            409, "USE_WORKSPACE_ASK",
+            "This older conversation about one plan can only be read: ask the tutor or the "
+            "assistant of the Workspace instead.",
+        )  # fmt: skip
+
+
 async def _input_item(db: AsyncSession, study_id: UUID, item: WorkspaceInput) -> InputItem:
     """``stale``: the Study Record told the Workspace this input has a newer version
     (``input.stale``)."""
@@ -408,7 +427,7 @@ async def list_sessions(
             session_item(row, turns_of(request.app.state).status_of(row))
             for row in rows
             if (row.design_id is None and row.role != Role.TUTOR)
-            or row.created_by == principal.user_id
+            or row.created_by == principal.user.id
         ]
     )
 
@@ -563,8 +582,7 @@ async def send_turn(
     await _writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
-    if session.design_id is not None:
-        raise APIError(409, "USE_DESIGN_ASK", "Start this session's turn from its design.")
+    _goes_on(session)
     if session.role == Role.TUTOR:
         raise APIError(409, "USE_WORKSPACE_ASK", "Ask the tutor from the Workspace's ask.")
     await ensure_turn_allowed(request.app.state, db, project_id)
@@ -615,8 +633,6 @@ async def ask_tutor(
     which it does not steer; the answer comes on the Workspace's stream."""
     await _writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
-    if workspace.kind == "design":
-        raise APIError(409, "USE_DESIGN_ASK", "Ask the design's assistant from the design.")
     if not tutor.offered(workspace.kind):
         raise APIError(409, "NO_TUTOR", "This kind of Workspace has no tutor.")
     await db.commit()
@@ -691,6 +707,7 @@ async def decide_approvals(
     await _writable(db, principal, project_id)
     workspace = await workspace_in(db, project_id, workspace_id)
     session = await _session(db, workspace, session_id, principal.user.id)
+    _goes_on(session)
     standing = turns_of(request.app.state).status_of(session)
     if standing != "waiting_approval" or session.run_state is None:
         raise APIError(409, "NOTHING_WAITING", "No call of this session waits for a decision")

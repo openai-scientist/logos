@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -11,9 +12,11 @@ from logos_design import DesignError
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import result_files
+from management.workspace import drawn, result_files
 from management.workspace.design import results, service
 from management.workspace.design.hand_on import HANDED, preview
+from management.workspace.drawn import part as _part
+from management.workspace.drawn import rows as _rows
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, record_item, study_reads
 
@@ -154,18 +157,7 @@ async def gathered(
     )
 
 
-async def analysed(app_state, workspace: Workspace, actor: Actor, key: str) -> dict | None:
-    made = await gathered(app_state, workspace, actor)
-    return next((a for a in made["overview"]["analyses"] if a["key"] == key), None)
-
-
-def _rows(made: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    return next((a["rows"] for a in made["overview"]["analyses"] if a["key"] == key), [])
-
-
-def _part(made: dict[str, Any], phase: str, key: str) -> Any:
-    parts = next((p["parts"] for p in made["phases"] if p["key"] == phase), [])
-    return next((x["data"] for x in parts if x["key"] == key), None)
+analysed = partial(drawn.analysed, gathered)
 
 
 def _document(made: dict[str, Any], key: str) -> Any:

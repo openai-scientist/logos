@@ -12,7 +12,6 @@ from test_inputs import AGG, gpa_input
 from logos_design import fill
 from logos_design.check import content_hash, plan_hash
 from logos_design.export import document
-from logos_design.fill import readings_of
 from logos_design.inputs import DesignInput, prefilled, question_of, tightened
 
 
@@ -151,14 +150,6 @@ def test_how_the_family_combines_does_not_change_what_the_dry_run_ran():
     assert content_hash(a) != content_hash(b)
 
 
-def test_the_readings_follow_a_new_diagnosis():
-    p = _filled(_two()).protocol
-    assert p.diagnosis is not None
-    low = p.diagnosis.model_copy(update={"adequate": False, "power_at_sesoi": 0.42})
-    again = readings_of(p.model_copy(update={"diagnosis": low}))
-    assert any(r.id == "low_power" and "42%" in r.say for r in again)
-
-
 def test_a_hypothesis_of_a_family_says_so_in_its_analysis():
     """The critic's finding on a live run: the analysis said no correction was needed while the
     hypothesis was read with another primary one."""
@@ -210,17 +201,19 @@ def test_a_description_with_no_precision_asked_claims_nothing_better():
 
 def test_the_precision_of_a_plan_is_the_one_its_own_method_was_rehearsed_at():
     from logos_design import fill
-    from logos_design.fill import Aggregates, rehearsed
+    from logos_design.fill import Aggregates
     from logos_design.model import DryRun
     from tests.fixtures import gpa_data, gpa_decisions, gpa_question
 
-    made = fill(gpa_question(), gpa_data(), gpa_decisions(),
-                aggregates=Aggregates(n_a=400, n_b=400, sd=0.5))  # fmt: skip
-    assert made.protocol.precision.enough
+    given = (gpa_question(), gpa_data(), gpa_decisions())
+    counts = Aggregates(n_a=400, n_b=400, sd=0.5)
+    assert fill(*given, aggregates=counts).protocol.precision.enough
     missed = {"draws": 200, "missed": 0.2, "half_width": 0.17}
     dry = DryRun(plan_hash="p", run_function_sha256="r", status="passed", rows=800,
                  calibration={"platform": {"no_difference": missed, "rows": 800}})  # fmt: skip
-    p, problems = rehearsed(made.protocol.model_copy(update={"dry_run": dry}), made.problems)
+    made = fill(*given, aggregates=counts, dry=dry)
+    p, problems = made.protocol, made.problems
+    assert any(r.id == "low_power" for r in p.readings)
     assert p.precision.half_width == 0.17 and p.precision.enough is False
     assert p.diagnosis.power_at_sesoi < 0.5
     assert {"PRECISION_TOO_LOW", "POWER_TOO_LOW"} <= {x.code for x in problems}

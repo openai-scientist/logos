@@ -178,7 +178,6 @@ def test_methods_questions_and_the_instructors_zip():
     study = _study(_raw(), STEPS, FOLDS[:1])
     records = review_pack.Records(
         limitations=[{"code": "no_holdout", "text": "no held-out part", "ref": REF}],
-        unknown_questions=[{"question": "What is pdays?", "ref": REF}],
         looks=[{"check": "c", "ref": REF}],
         fast_approvals=[{"elapsed_ms": 500, "ref": REF}],
     )
@@ -196,11 +195,9 @@ def test_methods_questions_and_the_instructors_zip():
             "handoff.json",
             "methods.md",
             "limitations.json",
-            "questions_for_instructor.json",
             "fast_approvals.json",
             "looks.json",
         }
-        assert "What is pdays?" in z.read("questions_for_instructor.json").decode()
         assert json.loads(z.read("handoff.json"))["handoff"] == {"schema": "x"}
         assert "why s1" in z.read("methods.md").decode()
 

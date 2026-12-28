@@ -218,7 +218,9 @@ async def declined(db, workspace_id, made: dict) -> bool:
         elif kind == "approval.decided":
             if body.get("call_id") in asked:
                 no = body.get("decision") == "rejected"
-        elif kind == "user.message.delivered" or body.get("said"):  # the researcher wrote
+        elif body.get("role") != "tutor" and (
+            kind == "user.message.delivered" or body.get("said")
+        ):  # the researcher wrote to the assistant
             no = False
     return no
 

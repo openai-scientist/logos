@@ -5,7 +5,7 @@ SDK on the critic's own model, each a fresh ``Runner`` run with its own input an
    tools that read only what the library and the researcher made: the columns, the library's
    findings, the documents; and its own sandbox, with the seal's rule on the outcome. No finding
    of the agent, no step, no recipe, no run and no text of the assistant: the tools are chosen
-   so, and the runtime's blind guardrail refuses any result that holds them anyway. Each finding
+   so, and the runtime's blind mode refuses any result that holds them anyway. Each finding
    it notes cites its own runs or the library's findings; a number of its text they do not give is
    flagged. The analysis is committed as a ``critic.blind_analysis`` object (with its sha256)
    before anything of the assistant is read; it is never changed afterwards.
@@ -71,7 +71,7 @@ from logos_data.objects import (
     Verification,
     digest,
 )
-from logos_data.review import ENDED, ReviewFinding, Severity, gave_up
+from logos_data.review import ENDED, ReviewFinding, Severity, failures, standing
 from logos_data.review import open_blockers as unmet_findings
 from logos_dataset.cleaning import CleaningError
 from logos_dataset.numbers import unknown
@@ -144,8 +144,8 @@ COMPARE_INSTRUCTIONS = (
     "not a disagreement. You may propose a step (data_propose_step); the researcher reviews "
     "it. The data stage prepares and documents the data; how it is split, which models and "
     "metrics are used and how they are tuned are decided by the design stage after it, so a "
-    "difference about those blocks no purpose here: leave blocking_purposes empty and say it "
-    "for the design stage. Do not assume you are right."
+    "difference about those blocks no purpose here: say it for the design stage. Do not "
+    "assume you are right."
 )
 
 
@@ -179,8 +179,6 @@ class Critics:
             return False
 
         async def review_when_ready() -> None:
-            from management.workspace import final_review
-
             if after is not None:
                 await asyncio.gather(after, return_exceptions=True)
             if once_decided and await jobs_of(app_state).run(
@@ -189,8 +187,6 @@ class Critics:
                 return
             if only_if_needed:
                 async with study_reads(app_state, workspace_id) as db:
-                    if not await final_review.rounds_available(app_state, db, workspace_id):
-                        return
                     workspace = await db.get(Workspace, workspace_id)
                     found = await latest(db, workspace)
                 # a newer revision marks the critique stale: one still done or not independent
@@ -251,50 +247,51 @@ async def _rows(db, workspace_id: UUID, kind: str) -> list[StudyRecord]:
 
 
 async def latest(db, workspace: Workspace) -> dict[str, Any] | None:
-    """The latest critique of the Workspace that ended: its object, version, data, and its state
-    ("done", "not_independent", "stale" once a newer revision marked it so), with the limitations
-    it puts on the label (each reproduced difference not yet decided; "not independently
-    critiqued"). While none that ended is current, attempts that failed since read ``failed``, and
-    ``unavailable`` from the second one on: an outage of its model holds no study."""
+    """The latest critique of the Workspace that ended: its object, version, data, how the review
+    stands (``logos_data.review.standing``; a newer revision marked it changed), and the
+    limitations of the label: each reproduced difference not yet decided, no critic of its own,
+    and the attempts that failed since."""
     rows = list(await db.scalars(
         select(StudyRecord)
         .where(StudyRecord.workspace_id == workspace.id,
                or_(StudyRecord.object_kind == CRITIQUE, StudyRecord.kind == FAILED))
         .order_by(StudyRecord.seq.asc())
     ))  # fmt: skip
-    row, failed = None, []
+    row, ends, why = None, [], ""
     for r in rows:
         if r.kind == FAILED:
-            failed.append(r.payload["error"])
+            ends.append("failed")
+            why = r.payload["error"]
         elif r.kind.startswith("object.") and r.kind != "object.stale":
             if r.status not in objects.OFFICIAL:
                 continue
-            if r.payload["data"]["state"] == "failed":
-                failed.append(r.payload["data"].get("reason") or "its run was cut short")
-            else:  # the newest critique, at its newest version
-                row, failed = r, []
-    found = None if row is None else _ended(row, rows)
-    if not failed or (found is not None and found["state"] != "stale"):
-        return found
-    state = "unavailable" if gave_up(len(failed)) else "failed"
-    said = f"the independent review did not finish ({failed[-1]})"
-    if state == "unavailable":
-        said = f"No independent review of this version: {said} each time it was started"
-    earlier = found or {"object_id": None, "version": None, "critique": {"state": state}}
-    # a finding of the review before still asks for its answer; its other limits are of old work
-    return {**earlier, "state": state, "dataset_version": None, "limitations": [said]}
-
-
-def _ended(row: StudyRecord, rows: list[StudyRecord]) -> dict[str, Any]:
-    data = row.payload["data"]
-    stale = any(r.kind == "object.stale" and r.object_id == row.object_id for r in rows)
-    state = "stale" if stale else data["state"]
+            data = r.payload["data"]
+            if data["state"] == "failed":
+                ends.append("failed")
+                why = data.get("reason") or "its run was cut short"
+                continue
+            if row is None or r.object_id != row.object_id:  # an answer to a point is no review
+                ends.append(data["state"])
+            row = r  # the newest critique, at its newest version
+    changed = row is not None and any(
+        r.kind == "object.stale" and r.object_id == row.object_id for r in rows
+    )
+    state = standing(ends, changed)
+    if state is None:
+        return None
+    data = {"state": state} if row is None else row.payload["data"]
+    limits = [] if row is None else limitations(data)
+    if failures(ends) and state not in ENDED:
+        said = f"the independent review did not finish ({why})"
+        if state == "unavailable":
+            said = f"No independent review of this version: {said} each time it was started"
+        limits.insert(0, said)
     return {
-        "object_id": row.object_id,
-        "version": row.version,
+        "object_id": None if row is None else row.object_id,
+        "version": None if row is None else row.version,
         "state": state,
         "dataset_version": data.get("dataset_version"),
-        "limitations": limitations(data),
+        "limitations": limits,
         "critique": data,
     }
 
@@ -491,7 +488,7 @@ async def _critique(app_state, workspace_id: UUID, user_id: UUID) -> dict[str, A
     work = _Work()
 
     # 1. the blind analysis: its own run, its own sandbox, only what the library and the
-    #    researcher made, and the blind guardrail on every result
+    #    researcher made, and the runtime's check of every result
     # no table after the recipe: it is the assistant's work
     blind_box = await data_sandbox_module.data_sandbox(context, clean=False)
     held = await _given(context, actor)

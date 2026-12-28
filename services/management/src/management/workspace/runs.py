@@ -25,6 +25,7 @@ records are the Study Record's, already disclosed by the agent's rules."""
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import uuid as uuid_module
@@ -36,6 +37,7 @@ from importlib import metadata
 from typing import Any
 from uuid import UUID, uuid4
 
+from logos_agent.events import TURN_FINISHED, VERSION
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,10 +46,9 @@ from management.core.clock import as_utc
 from management.core.errors import APIError
 from management.datasets.models import Dataset, DatasetVersion
 from management.research.models import CostEntry
-from management.workspace import configuration
-from management.workspace.data import lifecycle
+from management.workspace import configuration, kinds
 from management.workspace.kinds import MAKING
-from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.models import AgentMemoryItem, AgentSession, StudyRecord, Workspace
 from management.workspace.objects import active_inputs, creation, ref
 from management.workspace.record import append_record, record_item
 
@@ -79,12 +80,6 @@ PACKAGES = (
 )
 #: The most records one read of a Run's timeline returns; the reader asks again after the last.
 PAGE = 200
-ENDED_TEXT = {
-    "completed": "completed",
-    "failed": "failed",
-    "stopped": "stopped",
-    "abandoned": "abandoned",
-}
 
 
 @dataclass
@@ -301,25 +296,8 @@ async def datasets_of(
     version each pinned object names (``linked``: a data handoff names the version it hands
     on)."""
     found: list[dict[str, Any]] = []
-    if workspace.kind == "data":
-        revision = await lifecycle.latest_revision(db, workspace)
-        if revision is not None:
-            entry = await describe_version(
-                db, revision.opened_from_version_id, "primary",
-                revision={"number": revision.number,
-                          "approved_steps": sum(1 for s in revision.steps
-                                                if s.get("state") == "approved"),
-                          "output_sha256": revision.output_sha256},
-            )  # fmt: skip
-            if entry is not None:
-                found.append(entry)
-            for spec in revision.inputs:
-                other = await describe_version(
-                    db, spec["version_id"], spec["role"],
-                    **({"key": spec["key"]} if spec.get("key") else {}),
-                )  # fmt: skip
-                if other is not None:
-                    found.append(other)
+    if (own := kinds.kind_of(workspace.kind).datasets) is not None:
+        found += await own(db, workspace)
     for pin in inputs:
         made = await creation(db, workspace.project_id, pin["object_id"], pin["version"])
         named = ((made.payload or {}).get("data") or {}).get("dataset_version_id") if made else None
@@ -455,8 +433,6 @@ async def start_run(
         ],  # fmt: skip
         based_on=[{"kind": RUN, "id": s["run_id"], "version": s["run_version"]} for s in sources],
     )
-    from management.workspace import kinds
-
     opened = kinds.kind_of(workspace.kind).run_opened
     if opened is not None:
         # the Run before; None for the first, or one opened before Runs kept their configuration
@@ -667,8 +643,6 @@ async def requested_of(
 ) -> list[dict[str, Any]]:
     """The work the researcher said they expect of this Run beside what code counted in it and
     the agent's reason for less; empty when they left the amounts to the agent."""
-    from management.workspace import kinds
-
     values = (run.data.get("configuration") or {}).get("values") or {}
     if not configuration.asked(values):
         return []
@@ -698,6 +672,7 @@ async def ensure_finishable(
             AgentSession.workspace_id == workspace.id,
             AgentSession.status.in_(BUSY),
             AgentSession.role != "tutor",  # a question to the tutor is not work of the Run
+            AgentSession.design_id.is_(None),  # an older conversation about one plan: read only
         )
     )
     busy = BUSY if status == "completed" else ("running",)
@@ -713,9 +688,35 @@ async def ensure_finishable(
 class PreparedCompletion:
     publish: Callable[..., Awaitable[None]]
     dataset_id: UUID | None = None
-    review_required_message: str | None = None
-    #: Whether this Run already handed on what the record still holds.
-    handed: Callable[..., Awaitable[bool]] | None = None
+
+
+async def _close_cards(app_state, db, workspace: Workspace, run: Run, user_id) -> None:
+    """The Run ends over a card nobody answered: its turn ends with it, and the session is free. The
+    record says the Run closed the card; the person declined nothing."""
+    from management.workspace.turns import turns_of
+
+    for s in await db.scalars(
+        select(AgentSession).where(
+            AgentSession.workspace_id == workspace.id, AgentSession.role != "tutor",
+            AgentSession.run_state.is_not(None),
+        ).with_for_update()
+    ):  # fmt: skip
+        if turns_of(app_state).status_of(s) != "waiting_approval":
+            continue
+        # a message it had not read yet stays in the conversation
+        db.add_all(
+            AgentMemoryItem(session_id=str(s.id),
+                            message_data=json.dumps({"role": "user", "content": text}))
+            for text in json.loads(s.run_state).get("inbox") or []
+        )  # fmt: skip
+        s.status, s.run_state = "idle", None
+        await append_record(
+            db, workspace.id, kind=TURN_FINISHED, actor_kind="platform", actor_user_id=user_id,
+            payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": s.turn_id,
+                     "session_id": str(s.id), "role": s.role, "status": "cancelled",
+                     "reason": "run_ended",
+                     "summary": f"Run #{run.number:03d} ended, which closed the open card."},
+        )  # fmt: skip
 
 
 async def finish_run(
@@ -739,6 +740,8 @@ async def finish_run(
         raise APIError(422, "REASON_REQUIRED", f"A Run that ends {status} needs its reason")
     run = await run_of(db, workspace.id, run_id)
     await ensure_finishable(app_state, db, workspace, run, status)
+    if status != "completed":
+        await _close_cards(app_state, db, workspace, run, actor_user_id)
     rows = await _records_between(db, workspace.id, run.start_seq, None)
     finished_at = datetime.now(UTC)
     inputs, _ = await _inputs(db, workspace)
@@ -757,7 +760,7 @@ async def finish_run(
         db,
         workspace.id,
         kind=FINISHED,
-        payload={"summary": f"Run #{run.number:03d} ({title}) {ENDED_TEXT[status]}.",
+        payload={"summary": f"Run #{run.number:03d} ({title}) {status}.",
                  "data": data},
         actor_kind="user",
         actor_user_id=actor_user_id,

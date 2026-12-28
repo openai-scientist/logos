@@ -70,7 +70,7 @@ def test_the_assistants_call_on_the_row_order_and_the_domain_lets_the_study_go_o
     record = _record()
     for stop, choice in (("row_order", "in time order"), ("domain", "student life")):
         record.append(Decision(stop=stop, subject=stop, choice=choice, reason="the codebook",
-                               known=False, by="agent:a"))  # fmt: skip
+                               known=False, by="agent:a", reads_as="yes"))  # fmt: skip
     data = data_view.read(record)
     assert data.domain_known and data.order_judged and not data.order_verified
     assert len(_judged(record)) == 2 and all("the codebook" in line for line in _judged(record))
@@ -172,15 +172,19 @@ def test_what_the_data_stage_found_reaches_the_question_and_its_handoff():
     data = _data(issues=view.issues, skipped=view.skipped)
     met = _met(feasibility(question, [], data))
     assert met["order"] is None and met["outcome_checks"] is None
-    record.append(Decision(stop=ROW_ORDER, subject="study", choice="sorted by date", by="dat"))
+    record.append(
+        Decision(stop=ROW_ORDER, subject="study", choice="sorted by date", by="dat", reads_as="yes")
+    )
     verified = _data(issues=view.issues, order_verified=data_view.read(record).order_verified)
     assert _met(feasibility(question, [], verified))["order"] is True
-    unsure = Decision(stop=ROW_ORDER, subject="study", choice="Not sure", by="dat")
+    unsure = Decision(stop=ROW_ORDER, subject="study", choice="Not sure", by="dat", reads_as="open")
     record.append(unsure)
     view = data_view.read(record)  # settles nothing: neither a no nor a person's yes
     assert not view.order_refused and not view.order_verified
     # a later no takes the place of the yes
-    record.append(Decision(stop=ROW_ORDER, subject="study", choice="No, shuffled", by="dat"))
+    record.append(
+        Decision(stop=ROW_ORDER, subject="study", choice="No, shuffled", by="dat", reads_as="no")
+    )
     view = data_view.read(record)
     denied = _data(issues=view.issues, order_verified=view.order_verified,
                    order_refused=view.order_refused)  # fmt: skip

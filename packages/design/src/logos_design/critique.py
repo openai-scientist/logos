@@ -48,6 +48,10 @@ def _item(
 
 #: how a limit starts when its reviewer asked for a fix
 UNFIXED = "Known weakness:"
+#: how the plan names a repair of a level 1 point its reviewer could not be asked about
+UNCHECKED = "Nobody independent checked this repair"
+#: the same, where the reviewer had read an earlier repair of the point and refused it
+REFUSED_BEFORE = f"{UNCHECKED}, and the reviewer had found the one before it not enough"
 #: how the plan says what changed after its review without touching the main number
 CHANGED_AFTER = "Changed after the review:"
 PROMISE = "code:promise"
@@ -352,7 +356,8 @@ def critique(
 def points(critique: Critique, checks: dict[str, Any] | None = None) -> list[ReviewFinding]:
     """The items that did not pass. An item that breaks a level 1 rule is settled by a fix; one of
     the reviewer's only once the reviewer, reading the plan as it is now, finds it settled
-    (``checks``): a reason alone is not a fix. A change of the question is settled by the
+    (``checks``): a reason alone is not a fix. Where the reviewer could not be asked (``resolved``
+    None), the repair goes with the plan as a limitation. A change of the question is settled by the
     researcher, who accepts it."""
     out = []
     for item in critique.items:
@@ -363,7 +368,7 @@ def points(critique: Critique, checks: dict[str, Any] | None = None) -> list[Rev
         if item.id == PROMISE:
             outcome = outcome if outcome == "limit" else None
         elif item.blocking:
-            unread = item.source == "critic" and not check.get("resolved")
+            unread = item.source == "critic" and check.get("resolved", False) is False
             outcome = None if outcome != "fixed" else "confirmed" if unread else outcome
         out.append(ReviewFinding(
             index=item.id,
@@ -415,14 +420,20 @@ def critique_problems(
     return problems
 
 
-def accepted_limits(critique: Critique | None) -> list[str]:
+def accepted_limits(
+    critique: Critique | None, checks: dict[str, Any] | None = None
+) -> list[str]:
     """What the plan carries as a limit. A note the reviewer asked to fix and nobody fixed says
     so: a reader must not take a known flaw for a limit of the data. A note of the reviewer, or a
     limit code found, that nobody answered goes with the plan too: it holds nothing back and is not
-    lost."""
+    lost. So does a repair nobody independent could check (``checks``)."""
     if critique is None:
         return []
     return [
+        f"{(checks or {})[i.id].get('why') or UNCHECKED}: {i.text}" for i in critique.items
+        if i.blocking and i.resolution == "fixed"
+        and (checks or {}).get(i.id, {}).get("resolved", False) is None
+    ] + [
         (f"{UNFIXED} " if item.verdict == "fix" else "")
         + (f"{item.text} ({item.reason})" if item.reason else item.text)
         for item in critique.items

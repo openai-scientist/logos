@@ -22,7 +22,6 @@ everywhere."""
 from __future__ import annotations
 
 import json
-import re
 from collections.abc import Sequence
 from typing import Any, Literal
 
@@ -31,22 +30,19 @@ from pydantic import BaseModel, Field
 KINDS = ("self_answerable", "method", "fact", "value")
 #: The longest ``detail``: a plain explanation, not a document.
 DETAIL_MAX = 1500
-#: A label that asks the researcher to type: only "Other" is that way, never a listed option.
-OWN_WORDS = re.compile(
-    r"my own words|"
-    r"i('ll| will) (state|type|write|say)|something else|^\s*other\s*$",
-    re.IGNORECASE,
-)
 
 
 class Evidence(BaseModel):
     """One reason, as the researcher reads it: ``says`` in their words; ``source`` where it comes
     from in two to four words ("counted in the table", "your own words"); ``ref`` the id of the
-    record that gives it, empty only for the researcher's own words."""
+    record that gives it, empty only for the researcher's own words. ``numbers``: the recorded
+    numbers behind those ``says`` writes another way: -57.91 for "57.91 less", 1500000 for "1.5
+    million"."""
 
     says: str
     source: str
     ref: str = ""
+    numbers: list[float] = []
 
 
 class Context(BaseModel):
@@ -93,21 +89,24 @@ Pick = Literal["one", "several", "yes_no", "amount"]
 #: How a question is made easy, the same in every Workspace: added to each ``ask_researcher``.
 EASY = """
 
-The card shows why beside the options, and that is what a newcomer decides on.
-``context.evidence``: one to three reasons for the option you recommend (for an amount: why you
-ask them), each one short sentence on their own data or their own words, with its record.
-``context.unsure``: the one thing that could make you wrong, never left out when there is one.
-``picture``: draw what the question rests on whenever a run or finding holds it: bars of how
-many rows sit where, with ``stands_out`` on the group in question; with no numbers to show,
-leave it out and just ask. The question is one sentence, ``context.seen`` at most two; two or
-three options that truly differ, each consequence one short sentence on what happens next and
-what it costs them. An everyday example goes in ``detail``, which opens only on
-request. They tap, they do not type. ``pick`` fits the card to the question: ``yes_no`` to check
-what you understood (two options), ``one`` to choose a way, ``several`` when more than one may
-hold (recommend each you would take), ``amount`` for a number only they know (likely values as
-options, none recommended: it is not yours to say). For how to clean or read the data, show the
-data themselves, never what each option would do to the result: a cleaning chosen by its result
-proves nothing."""
+Find out first, then ask: the card carries your own reading and why, so that someone new to this
+can decide on it at once. ``question`` is one sentence that says what you take to be so, or would
+do, and asks whether that is right. Never an open question they must fill, nor one that only hands
+your uncertainty over. When what you found settles it, do not ask: say it and go on.
+``context.seen``: why it needs them, that is what would come out differently if you were wrong; at
+most two sentences. ``context.evidence``: one to three reasons for your reading, each one short
+sentence on their own data, documents or words, with its record. ``context.unsure``: what could
+make you wrong, never left out when there is something. With nothing to go on, say so plainly: a
+reason made up is worse than none, and one that took a forbidden look at the outcome is no reason.
+``picture``: draw what the question rests on when a run or finding holds it, with ``stands_out``
+on the group in question.
+``options``: the first is your reading, recommended; the others are the readings or ways that
+truly differ, each consequence one short sentence on what happens next and what it costs them.
+``pick`` fits the card: ``yes_no`` to check your reading, ``one`` to choose a way, ``several``
+when more than one may hold (recommend each you would take), ``amount`` for a number (likely
+values, and the one you would take when you have a reason for it). An everyday example goes in
+``detail``, which opens on request. For how to clean or read the data, show the data themselves,
+never what each option would do to the result: a cleaning chosen by its result proves nothing."""
 
 
 def refusal(code: str, message: str, **more: Any) -> str:
@@ -123,9 +122,8 @@ def question_problem(arguments: dict[str, Any], *, sources: Sequence[str] = ()) 
     """Why a question is not fit to ask (a JSON refusal with its ``code``), or None. Every
     question needs its text, its context and its explanation; a ``self_answerable`` one is sent
     back with where to look (``sources``); a ``value`` or ``fact`` one needs options, each with
-    its consequence, one of them recommended and none of them a request to type (only "Other" is
-    that way, and the card adds it); a ``method`` one needs the option chosen (the recommended
-    one). A ``detail`` longer than ``DETAIL_MAX`` is refused."""
+    its consequence, one of them recommended; a ``method`` one needs the option chosen (the
+    recommended one). A ``detail`` longer than ``DETAIL_MAX`` is refused."""
     kind = arguments.get("kind")
     if not _text(arguments.get("question")):
         return refusal("missing_question", "a question needs its text")
@@ -166,14 +164,6 @@ def question_problem(arguments: dict[str, Any], *, sources: Sequence[str] = ()) 
             "a question needs two or more specific options, each with its consequence, and "
             "exactly one recommended (pick several: one or more; pick amount: none needed): the "
             "researcher chooses, never types",
-        )
-    if kind in ("value", "fact") and any(
-        OWN_WORDS.search(_text(o.get("label"))) for o in recommended
-    ):
-        return refusal(
-            "recommended_is_typing",
-            "the recommended option is a specific answer, not a request to type: the card "
-            "already offers Other for the researcher's own words",
         )
     if kind == "method" and not (
         len(recommended) == 1 and _text(recommended[0].get("consequence"))

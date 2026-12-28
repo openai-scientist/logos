@@ -25,7 +25,6 @@ Nothing here blocks: what is missing is said."""
 from __future__ import annotations
 
 import asyncio
-import csv
 import hashlib
 import io
 import json
@@ -40,7 +39,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core import ablation
-from management.workspace import guard, kinds, links, results
+from management.workspace import guard, kinds, links, result_files, results
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor
 
@@ -99,26 +98,6 @@ _SUBJECTS = {
         "expected_power", "measured_power_t", "se_ratio", "detectable", "inflation",
         "exaggeration", "target power"},
 }  # fmt: skip
-#: what a limitation is about, first match wins
-_THEMES = (
-    ("what the independent review asks of the literature", r"noted by the independent review"),
-    ("leads and other questions not followed", r"\bleads of the data|other questions were opened"),
-    ("the sealed rows: exploration, not confirmation",
-     r"sealed|as an exploration|needs the data at confirmation"),
-    ("rival explanations not tested", r"\brival"),
-    ("what is known: the literature read",
-     r"literature:|synthesis:|\bpapers?\b|kept card|kept stud"),
-    ("the unit of observation and repeated rows",
-     r"unit of observation|repeat customers|unit may recur|exact_duplicates|same unit"
-     r"|rows that repeat another"
-     r"|copy of a training row"),
-    ("missing values and codes", r"missing"),
-    ("how the models were tuned and can be rerun", r"random search|not reproducible"),
-    ("how sure: precision, power and folds", r"precision section|\bpower\b|fold scores"),
-    ("calibration and decision thresholds", r"calibration|decision-relevant"),
-    ("change over time", r"change_point|\bdrift\b|sudden change along"),
-    ("what the data checks found in the columns", r"data stage (found|did not check)"),
-)  # fmt: skip
 #: numbers of Execution no planned run made, by the analysis they stand in
 _MAKERS = {"reviews": "review", "explorations": "exploration", "exploration_results": "exploration",
            "exploration_tables": "exploration", "sealed": "seal"}  # fmt: skip
@@ -313,7 +292,6 @@ def build(chosen: dict[str, Any], joined: dict, made: dict[str, dict[str, Any]])
     handovers = part("the handovers", lambda: _handovers(chosen, joined, made), [])
     columns = part("the columns", lambda: _columns(made), {"rows": [], "not_columns": []})
     breaks = part("what does not carry", lambda: _breaks(made, handovers, columns), [])
-    report = part("the report", lambda: _report(made, breaks), {})
     return {
         "schema": SCHEMA,
         # a bench arm made with one mechanism off says so first, with the check it lacked
@@ -336,7 +314,6 @@ def build(chosen: dict[str, Any], joined: dict, made: dict[str, dict[str, Any]])
         "limitations": part("the limitations", lambda: _limitations(made), {}),
         "lineage": part("the lineage", lambda: _lineage(chosen, made), {}),
         "breaks": breaks,
-        "report": report,
         "effort": part("the effort", lambda: _effort(made), {}),
         "take_away": FILES
         + [
@@ -1277,12 +1254,6 @@ def _hypotheses(made: dict) -> list[dict[str, Any]]:
     return out
 
 
-def _theme(text: str) -> str:
-    """What a limitation is about, from its words; one no theme fits says so."""
-    return next((name for name, pattern in _THEMES if re.search(pattern, text, re.I)),
-                "read it as written: no theme fits")  # fmt: skip
-
-
 def _scrub(text: str) -> str:
     """A limitation without the ids one stage spells out and the next leaves off."""
     return " ".join(re.sub(r"\b[a-z_]+-[0-9a-f]{8,}|[,#:]", " ", text.lower()).split())
@@ -1319,7 +1290,6 @@ def _limitations(made: dict) -> dict[str, Any]:
             "kind": x.get("kind") if isinstance(x, dict) else None,
             "carried_to": stage,
             "held_by": [stage],
-            "theme": _theme(text),
         }
         rows.append(row)
         exact[key] = row
@@ -1333,15 +1303,12 @@ def _limitations(made: dict) -> dict[str, Any]:
             add(kind, x, kind)
         for x in (made.get(kind) or {}).get("limitations") or []:
             add(kind, x, kind)
-    themes: dict[str, list[int]] = defaultdict(list)
-    for i, r in enumerate(rows):
+    for r in rows:
         r["held_by"].sort(key=ORDER.index)
-        themes[r["theme"]].append(i)
     return {
         "rows": rows,
         "count": len(rows),
         "by_stage": dict(Counter(r["born"] for r in rows)),
-        "by_theme": {k: {"count": len(v), "rows": v} for k, v in sorted(themes.items())},
         "reached_the_end": sum(r["carried_to"] == "execution" for r in rows),
     }
 
@@ -1350,13 +1317,6 @@ def _matches(made: dict, cell: dict[str, Any]) -> list[dict[str, Any]]:
     where = cell.get("where") or {}
     return [r for r in _rows(made, "execution", cell.get("analysis") or "")
             if all(k in r and str(r[k]) == str(v) for k, v in where.items())]  # fmt: skip
-
-
-def _lookup(made: dict, cell: dict[str, Any]) -> dict[str, Any] | None:
-    """The row of Execution a cell names by every key of its ``where``; none when no row, or more
-    than one, fits: a number is never read from a neighbour."""
-    found = _matches(made, cell)
-    return found[0] if len(found) == 1 else None
 
 
 def _maker(cell: dict[str, Any]) -> str:
@@ -1498,63 +1458,6 @@ def _chain(made: dict, t: dict[str, Any], cell: dict[str, Any]) -> dict[str, Any
     return done()
 
 
-_IMRAD = (
-    ("introduction", "question", "Why this question, and what is known"),
-    ("methods", "data", "The data"),
-    ("methods", "design", "The plan, locked before the result"),
-    ("results", "execution", "What the run found"),
-    ("discussion", None, "What does not carry, and what it may be used for"),
-)
-
-
-def _sentence(text: Any, source: dict[str, Any]) -> dict[str, Any]:
-    return {"text": text, "source": source, "unsourced": not source.get("basis")}
-
-
-def _report(made: dict, breaks: list[dict]) -> dict[str, Any]:
-    """An IMRaD draft: each stage's own written report when it has one, else its takeaways; the
-    introduction adds what the papers kept say. A sentence with no basis is marked."""
-    sections: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for section, kind, title in _IMRAD:
-        if kind is None:
-            sentences = [_sentence(b["text"], {"stage": b.get("stage"), "basis": b.get("basis")})
-                         for b in breaks]  # fmt: skip
-        else:
-            written = _ov(made, kind).get("report")
-            if isinstance(written, dict) and written.get("sections"):
-                sentences = [_sentence(s.get("text"), {"stage": kind, "report": True,
-                                                       "basis": s.get("basis"),
-                                                       "not_found": s.get("not_found")})
-                             for part in written["sections"].values() for s in part]  # fmt: skip
-            else:
-                sentences = [_sentence(t.get("text"), {"stage": kind, "basis": t.get("basis"),
-                                                       "importance": t.get("importance")})
-                             for t in _takeaways(made, kind)]  # fmt: skip
-            if kind == "question":
-                sentences += [_sentence(
-                    f"{r.get('study')}: {r.get('claim')} ({r.get('direction')}; risk of bias "
-                    f"{r.get('risk_of_bias')}; applies {r.get('applies')})",
-                    {"stage": "question", "basis": [_cell("question", "evidence_matrix",
-                                                          study=r.get("study"), field="claim")],
-                     "paper": r.get("doi") or r.get("study")})
-                    for r in _rows(made, "question", "evidence_matrix")]  # fmt: skip
-        sections[section].append(
-            {
-                "title": title,
-                "stage": kind,
-                "sentences": sentences,
-                "unsourced": sum(s["unsourced"] for s in sentences),
-                "empty": None if sentences else "nothing to say yet",
-            }
-        )
-    all_s = [s for parts in sections.values() for p in parts for s in p["sentences"]]
-    return {
-        "sections": dict(sections),
-        "sentences": len(all_s),
-        "unsourced": sum(s["unsourced"] for s in all_s),
-    }
-
-
 def _effort(made: dict) -> dict[str, Any]:
     stages, by = [], Counter()
     for kind in ORDER:
@@ -1565,13 +1468,10 @@ def _effort(made: dict) -> dict[str, Any]:
             d = t.get("decided")
             if not d:
                 continue
-            text = json.dumps(d, ensure_ascii=False, default=str).lower()
-            who = "agent" if ("agent" in text or "assistant" in text) else "person" if (
-                "researcher" in text or "person" in text or (isinstance(d, dict) and d.get("by"))
-            ) and "no person" not in text else "not recorded"  # fmt: skip
-            if text.startswith(('"set by platform', '"set by standard')):
-                who = "platform"  # its reason may name a person who did not decide it
-            decided[who] += 1
+            # who decided is read from its field; a reason in words says nothing of it
+            who = str(d.get("by") or "") if isinstance(d, dict) else ""
+            decided["agent" if who.startswith("agent") else "person" if who
+                    else "not recorded"] += 1  # fmt: skip
         for c in _rows(made, kind, "choices"):
             s = str(c.get("set_by") or "")
             decided["agent" if "agent" in s else "platform" if s in ("platform", "standard")
@@ -1601,18 +1501,6 @@ def _effort(made: dict) -> dict[str, Any]:
 
 
 # ---- files --------------------------------------------------------------------------------------
-
-
-def _csv(rows: list[dict[str, Any]]) -> bytes:
-    fields = list(dict.fromkeys(k for r in rows for k in r))
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fields, extrasaction="ignore")
-    writer.writeheader()
-    for r in rows:
-        writer.writerow({k: v if isinstance(v, (str, int, float)) or v is None
-                         else json.dumps(v, ensure_ascii=False, default=str)
-                         for k, v in r.items()})  # fmt: skip
-    return out.getvalue().encode()
 
 
 def _md(page: dict[str, Any]) -> bytes:
@@ -1661,20 +1549,7 @@ def _md(page: dict[str, Any]) -> bytes:
     lims = (page.get("limitations") or {}).get("rows") or []
     if lims:
         out += ["", f"## Limitations ({len(lims)})", ""]
-        out += [f"- [{x['theme']}] {x['text']}" for x in lims]
-    report = page.get("report") or {}
-    for section, parts in (report.get("sections") or {}).items():
-        out += ["", f"## {section.capitalize()}"]
-        for p in parts:
-            out += ["", f"### {p['title']}", ""]
-            for s in p["sentences"]:
-                src = s.get("source") or {}
-                tag = (
-                    "unsourced" if s.get("unsourced") else json.dumps(src.get("basis"), default=str)
-                )
-                out.append(f"- {s['text']} [{src.get('stage')}: {tag}]")
-            if not p["sentences"]:
-                out.append(f"_{p['empty']}_")
+        out += [f"- [{x['born']}] {x['text']}" for x in lims]
     return "\n".join(out).encode()
 
 
@@ -1697,11 +1572,13 @@ def file(page: dict[str, Any], made: dict[str, Any] | None, name: str,
     if name == "report.md":
         return _md(page)
     if name == "handovers.csv":
-        return _csv([{"handover": h["name"], **r} for h in page["handovers"] for r in h["rows"]])
+        return result_files.table(
+            [{"handover": h["name"], **r} for h in page["handovers"] for r in h["rows"]]
+        )
     if name == "columns.csv":
-        return _csv((page.get("columns") or {}).get("rows") or [])
+        return result_files.table((page.get("columns") or {}).get("rows") or [])
     if name == "limitations.csv":
-        return _csv((page.get("limitations") or {}).get("rows") or [])
+        return result_files.table((page.get("limitations") or {}).get("rows") or [])
     if name == "research.zip":
         files: dict[str, bytes] = {}
         for n in sorted(FILE_NAMES - {"research.zip"}):

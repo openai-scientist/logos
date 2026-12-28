@@ -18,13 +18,11 @@ forward may pass over phases: what each phase left or passed over leaves unmet i
 handoff as a limitation, and an integrity condition of its minimum holds the move (as does any of
 the minimum in a plan without ``open_with_reasons``). Going back is always
 allowed, with a reason. Each phase also names the agent tools that write its outputs and
-decisions (``Phase.tools``): such a tool of another phase is refused while the study is not in
-it. Looking, reading and computing are never refused: the agent reasons on everything the
-engines found, and every look is recorded.
+decisions (``Phase.tools``), and every phase may call them all: a tool says itself what it needs.
 
 This module does the rest the same way for every kind: each phase's state, decision, outputs and
-work, the current phase, what a move would carry to the handoff, the tools refused in the
-current phase, and the text the agent reads before each model call.
+work, the current phase, what a move would carry to the handoff, and the text the
+agent reads before each model call.
 """
 
 from __future__ import annotations
@@ -149,8 +147,7 @@ class Phase:
     roles: Roles
     outputs: tuple[Output, ...]
     exits: tuple[Exit, ...]
-    #: the agent tools that write this phase's outputs and decisions: refused while the study is
-    #: in another phase (looking, reading and computing never are)
+    #: the agent tools that write this phase's outputs and decisions; every phase may call them
     tools: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
@@ -255,7 +252,6 @@ class PhasePlan:
     #: the phase before any move, from the record (the data Workspace: intake once it holds a
     #: data version); None: the first phase
     start: Callable[[Any], str] | None = None
-    cross_phase_tools: frozenset[str] = frozenset()
     guidance: str = GUIDE
     #: a minimum condition that cannot be met may be left open on the move forward, with a
     #: reason for each, which the researcher approves on the card and the handoff carries; an
@@ -334,6 +330,15 @@ class PhasePlan:
         entered = [e for e in record.items(PhaseEntered) if e.plan == self.name]
         return still_carried(self.summaries(record), entered, self.keys)
 
+    def left_open(
+        self, record: Any, progress: Sequence[Mapping[str, Any]], *, last: str
+    ) -> list[str]:
+        """What a package made now states of the phases: the conditions carried, and those open in
+        the current phase and the ones after it, up to ``last`` (which the package itself ends)."""
+        now, end = self.keys.index(self.current(record)), self.keys.index(last)
+        ahead = [t for p in progress if now <= self.keys.index(p["key"]) < end for t in _open(p)]
+        return list(dict.fromkeys([*self.carried(record), *ahead]))
+
     def move(
         self,
         record: Any,
@@ -389,22 +394,6 @@ class PhasePlan:
         if key not in self.keys:
             raise ValueError(f"no phase {key!r}: one of {', '.join(self.keys)}")
         return key
-
-    def tools_refused(self, now: str) -> dict[str, str]:
-        """Each agent tool of another phase, refused in phase ``now``, with why in plain words."""
-        now = self.key_of(now)
-        here = next(p for p in self.phases if p.key == now)
-        owners: dict[str, list[str]] = {}
-        for phase in self.phases:
-            for name in phase.tools:
-                owners.setdefault(name, []).append(phase.name)
-        return {
-            name: f"refused: {name} does the work of {' or '.join(names)}; the study is in "
-            f"{here.name}. Finish it and propose the next phase, or propose going back with a "
-            "reason."
-            for name, names in owners.items()
-            if name not in here.tools and name not in self.cross_phase_tools
-        }
 
     def progress(self, rows: Mapping[str, Row], now: str) -> list[dict[str, Any]]:
         """Every phase with its value, who does what in it, its outputs (each made or not), its
@@ -610,12 +599,7 @@ class PhasePlan:
             )  # fmt: skip
         )
         lines.append(self.guidance)
-        if refused := sorted(self.tools_refused(now["key"])):
-            lines.append(
-                "Refused in this phase, because they write another phase's work: "
-                f"{', '.join(refused)}."
-            )
-        elif not self.by_code:
+        if not self.by_code:
             lines.append(
                 "No tool is refused in this phase: repair what a check or a review finds from "
                 "here, without moving back for it."

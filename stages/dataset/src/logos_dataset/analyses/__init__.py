@@ -7,6 +7,7 @@ give a reader more, write a function and put it in a list."""
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -24,13 +25,17 @@ __all__ = ["Beside", "Table", "beside", "crossed", "describe", "pair", "table_of
 
 
 def table_of(
-    before: pd.DataFrame, after: pd.DataFrame, min_cell: int, roles: Mapping[str, str] | None = None
+    before: pd.DataFrame,
+    after: pd.DataFrame,
+    min_cell: int,
+    roles: Mapping[str, str] | None = None,
+    day_first: Mapping[str, bool] | None = None,
 ) -> Table:
     """Neither frame may hold an outcome. What could not be read as it is (an infinite number,
     a list in a cell) is read as ``common.readable`` says; the ``unreadable`` analysis names it."""
     before, _ = readable(before)
     after, changed = readable(after.reset_index(drop=True))
-    return Table(before, after, min_cell, dict(roles or {}), changed)
+    return Table(before, after, min_cell, dict(roles or {}), changed, dict(day_first or {}))
 
 
 def _made(key: str, question: str, make: Any, *args: Any) -> list[dict[str, Any]]:
@@ -162,7 +167,7 @@ def _beside(
 ) -> Beside:
     """``rows``: those the gate allows; a row whose outcome is empty is left out."""
     held = rows & y.notna().to_numpy()
-    inside = Table(t.before, t.after.loc[held].reset_index(drop=True), t.min_cell, t.roles)
+    inside = replace(t, after=t.after.loc[held].reset_index(drop=True))
     return Beside(inside, y[held].reset_index(drop=True), positive, part, dict(known))
 
 

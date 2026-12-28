@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from logos_execution.page import first_page
-from logos_execution.report import _answer
 
 SEALED = {"part": "sealed", "estimate": 0.064, "low": 0.052, "high": 0.075, "level": "confirmation"}
 
@@ -202,17 +199,6 @@ def test_a_check_that_waits_for_the_final_look_is_not_told_as_one_that_failed():
     assert "1 planned check gave no result: Before adjustment." in text
 
 
-def test_the_appendix_opens_with_the_verdict_of_the_first_page_at_the_same_strength():
-    """The page said "a lead, not a confirmed result"; the appendix "Yes, what it predicted
-    holds"."""
-    answer = {"design": "d", "member": "H1", "answer": "yes", "level": "exploration",
-              "part": "development", "size_that_matters": 0.05, "causes": [],
-              "results": [{"key": "k", "estimate": 0.17, "low": 0.08, "high": 0.26}]}  # fmt: skip
-    plan = SimpleNamespace(question=SimpleNamespace(hypothesis={}, text="Early visits help."))
-    text = "\n".join(_answer(answer, plan, []))
-    assert "**The result fits it.** Level: exploration (a lead, not a confirmed result)." in text
-
-
 def test_rows_that_repeat_the_same_cases_are_counted_as_cases():
     """An Excel file of repeated visits: 38 patients were read as 125 rows."""
     last = SEALED | {"estimate": -0.097, "low": -0.164, "high": -0.03, "units": 38}
@@ -270,6 +256,8 @@ def test_a_final_check_brought_down_says_why_and_is_not_called_a_first_look():
     }))  # fmt: skip
     opening = text.split("## How sure")[0]
     assert "This answer is not steady.** 1 of the 2 planned checks" in opening
+    same = {"d": [{**check, "analysis": "f1", "name": "By category", "holds": True}]}
+    assert "not steady" not in first_page(_contents(main, beside=same))[0]
     sure = text.split("## How sure")[1]
     assert "1 of the 2 analyses planned beside it contradict it." in sure
     assert "first look" not in sure and "were not opened" not in sure
@@ -297,6 +285,20 @@ def test_a_conclusion_stands_beside_what_the_results_say():
     theirs = text.split("## The researcher's own conclusion")[1]
     assert "what the results say: " in theirs and "It is a lead." in theirs
     assert "No result here gives 12.5" in theirs
+    text, _ = first_page(_contents(
+        SEALED, answer={"member": "H1", "level": "not_usable", "answer": "not_answerable"},
+        conclusions={"H1": "Early visits raise deaths."},
+    ))  # fmt: skip
+    assert "cannot be used" in text
+    assert "a lead" not in text.split("## The researcher's own conclusion")[1]
+
+
+def test_a_final_check_says_the_rows_it_read():
+    """A plan blind to every row until the lock keeps none aside."""
+    assert "on the 1,821 rows kept aside, made once" in first_page(_contents(SEALED))[0]
+    every = {**SEALED, "part": "development"}
+    text, _ = first_page(_contents(every, answer={"part": "development"}))
+    assert "final check on all 7,284 rows, made once" in text and "kept aside" not in text
 
 
 def test_a_result_nobody_computed_again_says_so():

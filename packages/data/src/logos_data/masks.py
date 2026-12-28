@@ -150,17 +150,6 @@ def _finite(numbers: pd.Series) -> pd.Series:
     return numbers.where(np.isfinite(numbers))
 
 
-_DAY_FIRST = re.compile(r"\bd{1,2}[-/. ]?m{1,3}\b|%d\W?%[mb]|\bday[ -]?(?:first|/ ?month)", re.I)
-_MONTH_FIRST = re.compile(r"\bm{1,3}[-/. ]?d{1,2}\b|%[mb]\W?%d|\bmonth[ -]?(?:first|/ ?day)", re.I)
-
-
-def day_first_said(text: str) -> bool | None:
-    """Whether a description of a date column writes the day before the month ("dd/mm/yyyy",
-    "day first"), after it, or does not say."""
-    day, month = bool(_DAY_FIRST.search(text)), bool(_MONTH_FIRST.search(text))
-    return day if day != month else None
-
-
 #: a date with a year of two digits, which pandas infers no format for
 _SHORT_YEAR = r"\d{1,2}([-/.])\d{1,2}\1\d{2}"
 

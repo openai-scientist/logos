@@ -28,6 +28,11 @@ from management.workspace.record import CORE, parse
 
 #: the records of an opening: by an Explore confirmation, or by an Execution family's
 OPENINGS = ("explore.confirmation_opened", "execution.seal_opened")
+#: said with every initial conclusion: what it is, and what stands beside it
+UNOPENED = (
+    "It was read on the rows that were open from the start, and the decision to stop here came "
+    "after seeing it. The rows kept aside for a final check were not opened."
+)
 
 
 @dataclass(frozen=True)
@@ -72,9 +77,18 @@ async def _parts(db: AsyncSession, ids: Iterable[str]) -> dict[str, list[Dataset
     return found
 
 
-async def _roots(db: AsyncSession, versions: list[DatasetVersion]) -> set[UUID]:
-    from management.workspace.data.lifecycle import line_root
+async def line_root(db: AsyncSession, version: DatasetVersion) -> UUID:
+    """The raw file a version comes from: each raw file is one line of the lineage."""
+    current_version = version
+    while current_version.parent_version_id is not None:
+        parent = await db.get(DatasetVersion, current_version.parent_version_id)
+        if parent is None:
+            break
+        current_version = parent
+    return current_version.id
 
+
+async def _roots(db: AsyncSession, versions: list[DatasetVersion]) -> set[UUID]:
     return {await line_root(db, v) for v in versions}
 
 
@@ -119,7 +133,8 @@ async def rows_opened(db: AsyncSession, project_id: UUID, seal_id: str) -> Opene
             seen = kept if seen is None else seen | kept
             continue
         same_rows = own and theirs and own.rows_sha256 and own.rows_sha256 == theirs.rows_sha256
-        if same_rows or roots & await _roots(db, held):
+        others = await _roots(db, held)
+        if same_rows or not (roots and others) or roots & others:
             return Opened(None, same_split=False)
     if mine is None or seen is None or not (overlap := int((mine & seen).sum())):
         return None

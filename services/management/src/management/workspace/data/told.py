@@ -28,11 +28,10 @@ _REPAIRED = [key for key, _ in PHASES][[key for key, _ in PHASES].index("treat")
 
 @dataclass
 class Held:
-    """What the cards rest on beside the core record: those shown, the researcher's words, and the
-    file with what its Intake recorded."""
+    """What the cards rest on beside the core record: those shown, and the file with what its
+    Intake recorded."""
 
     shown: list[dict[str, Any]] = field(default_factory=list)
-    said: str = ""
     name: str = "your table"
     details: dict[str, Any] = field(default_factory=dict)
 
@@ -43,14 +42,13 @@ async def held(db, workspace_id, opened_from) -> Held:
             select(StudyRecord)
             .where(
                 StudyRecord.workspace_id == workspace_id,
-                StudyRecord.kind.in_((SHOWN, "turn.started")),
+                StudyRecord.kind == SHOWN,
             )
             .order_by(StudyRecord.seq.asc())
         )
     )
     out = Held(
-        shown=[r.payload for r in rows if r.kind == SHOWN and r.payload.get("key")],
-        said="\n".join(str(r.payload.get("said") or "") for r in rows if r.kind != SHOWN),
+        shown=[r.payload for r in rows if r.payload.get("key")],
     )
     version = await db.get(PlatformVersion, opened_from) if opened_from else None
     if version is not None:
@@ -78,7 +76,7 @@ def due(record: WorkspaceRecord, workspace_id: UUID, given: Held) -> list[dict[s
     pictures = [x for x in given.shown if x.get("column")]
     opened = PLAN.current(record) in _REPAIRED
     start = len(record.lines)
-    picture = core.first_picture(work, given.said, pictures[-1] if pictures else None, opened)
+    picture = core.first_picture(work, pictures[-1] if pictures else None, opened)
     if picture is None:
         record.back_to(start)  # a look nobody was shown is no look
     else:

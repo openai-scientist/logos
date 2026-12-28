@@ -19,7 +19,6 @@ from uuid import UUID
 from logos_design.check import sha256
 from logos_design.lifecycle import lock_hash
 from logos_design.model import Protocol
-from logos_design.runfn import source as platform_source
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -31,20 +30,10 @@ from management.workspace.models import StudyRecord, Workspace
 HANDED = "design.handed"
 
 
-def _run_source(design: service.Design, protocol: Protocol) -> str | None:
-    """The run function the dry run checked for the locked plan: the design's own, else the
-    platform's; None when neither is that one."""
-    wanted = protocol.run_function_sha256
-    for candidate in (design.run_source, platform_source(protocol)):
-        if candidate is not None and (wanted is None or sha256(candidate) == wanted):
-            return candidate
-    return None
-
-
 async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) -> dict[str, Any]:
     committed = design.committed
-    # a version drafted after the lock takes nothing from the locked one
-    if committed is None or design.status not in ("committed", "draft"):
+    # a version made after the lock takes nothing from the locked one, whatever became of it
+    if committed is None:
         raise APIError(
             409, "NOT_LOCKED", f"{design.title} is {design.status}: lock it before handing it on"
         )
@@ -56,7 +45,7 @@ async def _locked(db: AsyncSession, project_id: UUID, design: service.Design) ->
         raise APIError(
             409, "LOCK_BROKEN", f"{design.title}: the locked Protocol no longer has its hash"
         )
-    code = _run_source(design, protocol)
+    code = service.locked_source(design, protocol)
     if code is None:
         raise APIError(
             409, "RUN_FUNCTION_CHANGED",

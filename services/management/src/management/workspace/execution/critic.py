@@ -91,9 +91,9 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
         state = await service.state_of(db, workspace)
         products = await service._products(db, workspace, state)
         papers = papers_of(await service.sources(db, workspace, state))
-        first = ""
+        held = None
         if service.standing(state) is not None:
-            first, _ = page.first_page(await service.contents_of(db, workspace, state, "Draft"))
+            held = await service.contents_of(db, workspace, state, "Draft")
     basis, stage = state.basis(), stage_of(state)
     family = state.family.ref if state.family else None
     if why:
@@ -104,7 +104,7 @@ async def review(app_state, workspace: Workspace, *, user_id: UUID) -> dict[str,
     done = service.work(state, service.standing(state))
     now_read = service.standing(state) or {}
     work = {
-        "report": service.render(state, products, "Draft", first_page=first),
+        "report": service.render(state, products, held, page.first_page(held)[0]),
         "run_coverage": done.run_coverage,
         "readings": now_read.get("readings") or [],
         "rows_read": {

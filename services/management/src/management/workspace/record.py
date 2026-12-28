@@ -36,6 +36,15 @@ PHASE_ENTERED = "phase.entered"
 PHASE_SUMMARY = "phase.summary"
 #: the decision on whether rows are kept sealed
 SEAL_DECIDED = "seal.decided"
+#: the records of a kind that the closing page of a study reads too (``closing``): the code the
+#: design assistant ran, a cell of an Explore notebook, and what the researcher concluded
+COMPUTE = "design.compute"
+CELL = "explore.cell"
+CONCLUSION = "execution.conclusion"
+#: what the researcher concludes while the sealed rows stay closed: the development rows' reading,
+#: labelled exploration. Never ``state.reading``: a sealed analysis and a later opening still wait
+#: for the reading of the whole family, as locked
+INITIAL = "execution.initial_conclusion"
 #: What joins a core id to the Workspace in an object id.
 MARK = "~"
 #: before the id of an object an earlier Workspace handed on

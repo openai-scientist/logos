@@ -37,7 +37,7 @@ import pandas as pd
 
 from logos_data import keys, units
 from logos_data.harmonise import numbers_of
-from logos_data.masks import NUMERIC_SHARE, coded_cells, date_format
+from logos_data.masks import NUMERIC_SHARE, coded_cells, date_format, dates_of
 from logos_data.objects import Column, Finding, Method
 from logos_data.params import Params, screening_args, screening_table
 from logos_data.row_groups import row_groups
@@ -93,6 +93,15 @@ class View:
     @property
     def categorical(self) -> list[str]:
         return self.of("binary", "categorical")
+
+    def dates(self, column: str) -> pd.Series:
+        """A column of dates as times, in the order its meaning says."""
+        return dates_of(self.typed[column], self.day_first.get(column))
+
+    @property
+    def timed(self) -> pd.DataFrame:
+        """``typed`` with its columns of dates as times."""
+        return self.typed.assign(**{c: self.dates(c) for c in self.of("datetime")})
 
     def without(self, columns: list[str]) -> View:
         """The view with ``columns`` taken out of every frame and role."""
@@ -340,7 +349,7 @@ def _drift(view: View, p: Params, based_on: list[str]) -> list[Finding]:
     if view.having("unit"):
         return [skipped("drift", [], SEVERAL_UNITS, based_on=based_on)]
     args = screening_args(p, view.numeric, view.of("datetime"), [])
-    table = screening_table(view.typed, view.raw, view.numeric, view.categorical, args)
+    table = screening_table(view.timed, view.raw, view.numeric, view.categorical, args)
     params = {k: getattr(p, k) for k in ("drift_fraction", "drift_min_d", "drift_alpha")}
     return from_found("drift", structure.drift(table), params=params, based_on=based_on)
 

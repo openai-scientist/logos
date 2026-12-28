@@ -7,8 +7,10 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from logos_data.facts import facts
 from logos_data.objects import Constraint, DatasetVersion, Look, Seal, Step
 from logos_data.params import Params
+from logos_data.reads import sealing
 from logos_data.record import MemoryRecord
 from logos_dataset import handoff
 from logos_dataset.cleaning import AFTER_SEEING, LEARNS, Cleaning, CleaningError
@@ -239,6 +241,33 @@ def test_reading_the_rows_again_shuffled_draws_no_new_seal(tmp_path):
     assert record.count(Seal) == 1
     with pytest.raises(SealBroken):  # the seal's rows are fixed on the order it was drawn on
         SealGate(again.frame, again.seal, record).exploration("x", ["y"])
+
+
+def test_the_seal_is_that_of_the_data_now_read(tmp_path):
+    """Data taken in after a seal has its own: a package named the rows of the table before."""
+    record, first = _checked(tmp_path, _table())
+    data = tmp_path / "taken.csv"
+    _table(700, seed=2).to_csv(data, index=False)
+    check(data, record, outcome="y", positive="yes", p=FAST)
+    assert facts(record)["seal"] is None  # the one before says nothing of these rows
+    taken = check(data, record, outcome="y", positive="yes", seal_text="random:0.2", p=FAST).seal
+    assert facts(record)["seal"]["id"] == taken.id and facts(record)["seal"]["rows"] == 700
+    items = list(record.items())
+    assert sealing(items, first.version).seal.id == first.seal.id
+
+
+def test_rows_read_under_the_seal_of_a_version_before_do_not_confirm(tmp_path):
+    """A corrected cell makes a new version: its seal kept rows the first one had shown."""
+    frame = _table()
+    record, first = _checked(tmp_path, frame)
+    frame.loc[0, "age"] = 17
+    path = tmp_path / "corrected.csv"
+    frame.to_csv(path, index=False)
+    seal = check(path, record, outcome="y", positive="yes", seal_text="random:0.3", p=FAST).seal
+    read = sealing(list(record.items()))
+    assert read.seal.id == seal.id != first.seal.id
+    assert {k.seal for k in read.looks_before_seal} == {first.seal.id}
+    assert read.claim_level == "exploratory" and facts(record)["seal"]["late"]
 
 
 def _visits(n_patients: int = 150, visits: int = 4, seed: int = 4) -> pd.DataFrame:

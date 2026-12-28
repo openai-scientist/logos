@@ -33,7 +33,6 @@ import numpy as np
 import pandas as pd
 
 from logos_data import leads
-from logos_data.masks import dates_of
 from logos_data.objects import (
     Finding,
     Lineup,
@@ -926,7 +925,7 @@ def _multivariate(view: View, findings: list[Finding], p: Params | None = None) 
 def _order(view: View) -> tuple[np.ndarray, str]:
     dates = view.of("datetime")
     if dates:
-        times = dates_of(view.typed[dates[0]], view.day_first.get(dates[0]))
+        times = view.dates(dates[0])
         if times.notna().all():
             return np.argsort(times.to_numpy(), kind="stable"), f"ordered by {dates[0]}"
     return np.arange(len(view.raw)), "in file order"

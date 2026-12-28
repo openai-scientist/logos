@@ -32,8 +32,9 @@ from sqlalchemy import select
 from management.core.errors import APIError
 from management.workspace import phases
 from management.workspace.execution import service
-from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.turns import free_session, main_sessions, start, turns_of
 from management.workspace.waiting import Stand
 
 logger = logging.getLogger("management.workspace.execution")
@@ -195,32 +196,11 @@ def review_due(state: service.State) -> bool:
 # ---- the assistant's turn ----------------------------------------------------------------------
 
 
-async def _session(app_state, workspace_id: UUID, user_id: UUID) -> AgentSession:
-    """The researcher's conversation in this Workspace: the latest, or a new one."""
-    async with study_writes(app_state, workspace_id) as db:
-        row = await db.scalar(
-            select(AgentSession)
-            .where(
-                AgentSession.workspace_id == workspace_id,
-                AgentSession.created_by == user_id,
-                AgentSession.role == "assistant",
-            )
-            .order_by(AgentSession.created_at.desc())
-            .limit(1)
-        )
-        if row is None:
-            row = AgentSession(
-                workspace_id=workspace_id, role="assistant", status="idle", created_by=user_id,
-            )  # fmt: skip
-            db.add(row)
-            await db.flush()
-        return row
-
-
 async def _ask(app_state, workspace: Workspace, user_id: UUID, moment: Moment, family) -> None:
-    from management.workspace.design.assistant import start
-
-    session = await _session(app_state, workspace.id, user_id)
+    async with study_writes(app_state, workspace.id) as db:
+        session = await free_session(db, app_state, workspace.id, user_id)
+    if session is None:
+        return
     turn_id = await start(
         app_state, workspace, session, user_id, f"{ASKED} {moment.text}", title="Execution"
     )
@@ -237,17 +217,9 @@ async def _ask(app_state, workspace: Workspace, user_id: UUID, moment: Moment, f
 async def _turn(app_state, workspace_id: UUID) -> bool:
     """Whether the assistant is in a turn in this Workspace, or waits for the researcher: the
     end of the turn goes on from there (``WorkspaceKind.turn_ended``)."""
-    from management.workspace.turns import turns_of
-
     async with study_reads(app_state, workspace_id) as db:
-        rows = list(
-            await db.scalars(
-                select(AgentSession).where(
-                    AgentSession.workspace_id == workspace_id, AgentSession.role == "assistant"
-                )
-            )
-        )
-    return any(turns_of(app_state).busy(x.id) or x.status == "waiting_approval" for x in rows)
+        rows = await main_sessions(db, workspace_id)
+    return any(turns_of(app_state).status_of(x) != "idle" for x in rows)
 
 
 async def _stopped(app_state, workspace_id: UUID) -> bool:

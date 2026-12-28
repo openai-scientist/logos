@@ -19,9 +19,16 @@ from management.workspace.data_use import use_of, withdrawn_text
 from management.workspace.design import facts, service
 from management.workspace.exposure import OPEN, scope_of
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import CORE, Actor, append_record, parse, study_reads, study_writes
+from management.workspace.record import (
+    COMPUTE,
+    CORE,
+    Actor,
+    append_record,
+    parse,
+    study_reads,
+    study_writes,
+)
 
-COMPUTE = "design.compute"
 #: the first step of every notebook, kept with its code so the run can be made again
 LOADED = 'import pandas as pd\n\ndf = pd.read_parquet("exploration.parquet")'
 

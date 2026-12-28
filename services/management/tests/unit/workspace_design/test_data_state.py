@@ -244,7 +244,7 @@ def test_a_plan_follows_corrected_values_but_never_another_split():
     assert not facts._same_split(version(), SimpleNamespace(source_details={}))
 
 
-async def test_a_locked_plan_and_one_being_worked_on_stay_on_their_data(monkeypatch):
+async def test_a_locked_plan_stays_on_its_data(monkeypatch):
     """A plan fixed before the correction is the one its sealed rows are opened for."""
 
     def plan(name, status="draft"):
@@ -252,16 +252,12 @@ async def test_a_locked_plan_and_one_being_worked_on_stay_on_their_data(monkeypa
                                data=SimpleNamespace(publication_id="old"))  # fmt: skip
 
     async def designs(_db, _id):
-        return [plan("open"), plan("locked", "approved"), plan("busy")]
-
-    async def busy(_db, _id):
-        return {"busy"}
+        return [plan("open"), plan("locked", "approved")]
 
     async def stale(_db, _design):
         return True
 
     monkeypatch.setattr(follow.service, "designs_of", designs)
-    monkeypatch.setattr(follow, "_busy", busy)
     monkeypatch.setattr(follow.facts, "data_stale", stale)
     behind = await follow._behind(None, SimpleNamespace(id=uuid4()))
     assert [d.object_id for d in behind] == ["open"]

@@ -97,10 +97,10 @@ def response_text(response: str, text: str | None) -> str:
     return f"You {name}: {text}." if text else f"You {name}."
 
 
-def provider_text(provider: dict[str, Any]) -> str:
+def provider_text(provider: dict[str, Any], resume_at: str | None = None) -> str:
     code = provider.get("status_code") or "no connection"
     if code == 429:
-        on = str(provider.get("resume_at") or "")
+        on = resume_at or ""
         return (
             "The AI service reached its usage limit, so I had to stop. Nothing is lost: what was "
             "done so far is kept. "

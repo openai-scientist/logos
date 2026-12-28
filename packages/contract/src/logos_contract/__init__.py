@@ -1,4 +1,4 @@
-from .base import EXPERIMENT_DESIGN_EXPERIMENT_INDEX, ContractModel
+from .base import ContractModel
 from .case import (
     Amendment,
     CaseDataset,
@@ -10,14 +10,11 @@ from .case import (
     Reference,
     ResearchCase,
 )
-from .erp import ErpSection, ErpSectionRef
 from .imports import IMPORT_HOSTS
 from .jobs import DiagnosticResult, Estimate
 from .runs import ModelConfig
 
 __all__ = [
-    "ErpSection",
-    "ErpSectionRef",
     "Amendment",
     "CaseDataset",
     "Charter",
@@ -31,6 +28,5 @@ __all__ = [
     "DiagnosticResult",
     "Estimate",
     "IMPORT_HOSTS",
-    "EXPERIMENT_DESIGN_EXPERIMENT_INDEX",
     "ContractModel",
 ]

@@ -21,7 +21,9 @@ from logos_data.objects import Look, PhaseEntered, PhaseSummary, Stored
 from logos_data.product import ProductDraft, sha256
 from logos_data.record import MemoryRecord
 from logos_question import data_view, feasibility
+from logos_question.framing import HYPOTHESIS_WITHDRAWN
 from logos_question.objects import (
+    Appraisal,
     DataHandoffRef,
     Decision,
     EvidenceComparison,
@@ -41,6 +43,7 @@ from logos_question.objects import (
     StudyGroup,
 )
 from logos_question.phases import PLAN, handed_of, publication_basis
+from logos_question.rules import QUESTION_WITHDRAWN
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -74,16 +77,17 @@ def object_kind(item: Stored) -> str:
 
 #: What a new data version leaves as it was: what the literature says and what the answer is for.
 LITERATURE = (
-    EvidenceComparison, EvidenceFinding, ExtractionLimit, FullText, Gap, Protocol,
+    Appraisal, EvidenceComparison, EvidenceFinding, ExtractionLimit, FullText, Gap, Protocol,
     ScreeningDecision, SearchRun, SourceCard, StudyGroup,
 )  # fmt: skip
 
 
 def _carried(rows, selected_only: bool) -> tuple[list[StudyRecord], list[dict[str, str]]]:
     """Of the work before a new Data link: the rows that go on as they are, and the questions and
-    hypotheses that rest on the data before, to be looked at again (the latest of each). A person
-    who chose only selected sources for the new Run gets no earlier paper in it. The looks at the
-    outcome go on always: a hypothesis written again after them was not written before them."""
+    hypotheses that rest on the data before, to be looked at again (the latest of each, but one
+    taken back). A person who chose only selected sources for the new Run gets no earlier paper in
+    it. The looks at the outcome go on always: a hypothesis written again after them was not
+    written before them."""
     kept: list[StudyRecord] = []
     again: dict[str, dict[str, str]] = {}
     for row in rows:
@@ -97,6 +101,8 @@ def _carried(rows, selected_only: bool) -> tuple[list[StudyRecord], list[dict[st
                 again.pop(old, None)
             text = item.text if isinstance(item, Question) else item.statement
             again[item.id] = {"id": item.id, "kind": type(item).__name__.lower(), "text": text}
+        elif isinstance(item, Decision) and item.stop in (QUESTION_WITHDRAWN, HYPOTHESIS_WITHDRAWN):
+            again.pop(item.subject, None)
     return kept, list(again.values())
 
 

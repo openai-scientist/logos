@@ -27,8 +27,10 @@ from logos_design.model import (
     Decisions,
     Deviation,
     Diagnosis,
+    DryRun,
     ExecutionContract,
     FamilyCombine,
+    FamilyPlan,
     Level,
     Precision,
     Protocol,
@@ -38,7 +40,7 @@ from logos_design.model import (
 )
 from logos_design.parts import PREDICTIVE
 from logos_design.problems import Problem
-from logos_design.standard import Standard, load, standard_of
+from logos_design.standard import Standard, load
 
 #: Fields a deviation may change (level 2), and how to read the standard's value of each.
 DEVIABLE = (
@@ -151,19 +153,22 @@ def _main_columns(data: DataFacts, d: Decisions) -> list[str]:
 PREDICTOR_ROLES = (None, "measure", "other", "stratum")
 
 
-def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
+def predictors(
+    question: QuestionFacts, data: DataFacts, d: Decisions
+) -> tuple[list[str], list[str]]:
     """The variables the models read: those the researcher named, or for a prediction every
     usable column (not the outcome, not forbidden, not measured after it, no open timing
     question, not an identifier, a unit, a time or a weight). Where the timing of every usable
-    column is open they are all read, and the plan says on what assumption."""
+    column is open they are all read, and the plan says on what assumption. With them, the columns
+    left out only because their timing is open."""
     if question.question_type not in (*PREDICTIVE, "cluster"):
-        return []
+        return [], []
     if d.feature_sets:
-        return list(dict.fromkeys(c for f in d.feature_sets for c in f.columns))
+        return list(dict.fromkeys(c for f in d.feature_sets for c in f.columns)), []
     if d.features:
-        return list(dict.fromkeys(d.features))
+        return list(dict.fromkeys(d.features)), []
     if question.question_type == "cluster":
-        return []
+        return [], []
     outcome = d.outcome or data.outcome
     usable = [
         c
@@ -172,25 +177,13 @@ def predictors(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[s
         and c.role in PREDICTOR_ROLES
         and not (c.forbidden or c.measured_after_outcome)
     ]
-    return [c.name for c in [c for c in usable if not c.timing_open] or usable]
-
-
-def _left_out(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
-    """The columns the default predictors leave out only because their timing is open."""
-    if question.question_type not in PREDICTIVE or d.features or d.feature_sets:
-        return []
-    read = predictors(question, data, d)
-    placed = data.model_copy(
-        update={"columns": [c.model_copy(update={"timing_open": False}) for c in data.columns]}
-    )
-    return [c for c in predictors(question, placed, d) if c not in read]
+    read = [c.name for c in usable if not c.timing_open] or [c.name for c in usable]
+    return read, [c.name for c in usable if c.name not in read]
 
 
 def _used_columns(question: QuestionFacts, data: DataFacts, d: Decisions) -> list[str]:
     columns = (
-        _main_columns(data, d)
-        + [v.column for v in d.variables]
-        + predictors(question, data, d)
+        _main_columns(data, d) + [v.column for v in d.variables] + predictors(question, data, d)[0]
     )
     return list(dict.fromkeys(c for c in columns if c))
 
@@ -733,7 +726,7 @@ def fill(
     deviations: list[Deviation] | None = None,
     sealed_held_by_other: bool = False,
     statement: str | None = None,
-    twin: dict[str, Any] | None = None,
+    dry: DryRun | None = None,
     family_combine: FamilyCombine | None = None,
     family_reason: str | None = None,
     alpha: float | None = None,
@@ -741,9 +734,9 @@ def fill(
     level_by: Literal["researcher", "platform"] = "researcher",
 ) -> Filled:
     """The Protocol these inputs and decisions give, with every problem found. Raises
-    ``DesignError`` for inputs that may not be pinned. ``twin``: the metric of
-    every fold of one repeat run on a twin of the data (``{config id: [fold, ...]}``), read by the
-    diagnosis of a comparison of models (the power step). ``family_combine``: how the hypotheses
+    ``DesignError`` for inputs that may not be pinned. ``dry``: the dry run
+    made for this plan (``check.plan_hash`` of the fill without it), from which its precision and
+    its power are read. ``family_combine``: how the hypotheses
     handed on with this one are read together, as the researcher set it for the family (the
     standard's default when None), with ``family_reason``. ``alpha``: the level of each primary test
     the study set (``design.alpha``); the standard's when None. ``level_asked``: the level the
@@ -804,10 +797,9 @@ def fill(
         limits.append(f"Unclear variables left out of the main analysis: {', '.join(unclear)}.")
     if decisions.sesoi_unknown:
         limits.append("No smallest difference that matters: the result gives an interval only.")
-    features = predictors(question, data, decisions)
+    features, left_out = predictors(question, data, decisions)
     timing_open = {c.name for c in data.columns if c.timing_open}
     assumed = [c for c in features if c in timing_open]
-    left_out = _left_out(question, data, decisions)
     if assumed and qtype in PREDICTIVE:
         limits.append(
             f"{len(assumed)} columns are used on the assumption that they are known before the "
@@ -822,15 +814,15 @@ def fill(
     if missed := parts.not_applied(question, decisions):
         limits.append(
             f"The question is about the rows where {missed}; this plan does not apply that "
-            "condition, so the result also speaks for the other rows."
+            "condition itself: unless the data hold only those rows, the result also speaks for "
+            "the others."
         )
         problems.append(
             Problem(
                 code="POPULATION_NOT_APPLIED",
                 field="groups",
-                message=f"No row is left out by {missed}. To apply it, have the data Workspace "
-                "keep only those rows, or in a comparison add the condition to both groups. "
-                "Otherwise the plan states it as a limit.",
+                message=f"No row is left out by {missed}. To apply it in a comparison, "
+                "add the condition to both groups. Otherwise the plan states it as a limit.",
                 blocking=False,
             )
         )
@@ -915,7 +907,6 @@ def fill(
         choices += deviation_choices
 
     found = _precision(question, data, decisions, aggregates, s)
-    problems += _too_low(found, None, s)
 
     if qtype in PREDICTIVE:
         choices.append(
@@ -983,19 +974,21 @@ def fill(
                                base=s.alpha)  # fmt: skip
             rule = analysis.rule.model_copy(update={"family": said})
             analysis = analysis.model_copy(update={"rule": rule})
-    found_diagnosis = _diagnosis(
+    rules_of = _power_rules(analysis, family, s)
+    counted = _diagnosis(
         question,
         decisions,
         s,
         matrix,
         validation,
-        analysis,
+        rules_of,
         found,
-        twin,
-        alpha=family.alpha if family is not None else None,
+        dry,
         counts=_counts(aggregates, data),
         shape=_shape(aggregates, data, adjust_for, validation),
     )
+    found, found_diagnosis, told = _rehearsed(qtype, decisions, dry, rules_of, found, counted, s)
+    problems += _too_low(found, found_diagnosis, s)
     rivals_found, rival_forks = parts.rivals(
         question,
         data,
@@ -1021,7 +1014,6 @@ def fill(
                 blocking=False,
             )
         )
-    problems += _too_low(None, found_diagnosis, s)
     choices.append(
         Choice(
             field="sesoi_basis",
@@ -1046,7 +1038,7 @@ def fill(
     )  # fmt: skip
     compared, reference = sides(question, decisions, s)
     sci, found_problems = _science(
-        question, data, decisions, features, adjust_for, analysis, found_diagnosis,
+        question, data, decisions, features, adjust_for, analysis, counted,
         aggregates, s,
     )  # fmt: skip
     problems += found_problems
@@ -1075,7 +1067,7 @@ def fill(
         precision=found,
         deviations=deviations or [],
         choices=choices,
-        limits=list(dict.fromkeys(limits + _not_read(received))),
+        limits=list(dict.fromkeys(limits + _not_read(received) + told)),
         statement=statement,
         execution=_execution(qtype, level, s),
         estimand=parts.estimand(
@@ -1092,6 +1084,7 @@ def fill(
             own.estimator(decisions) is not None,
             amount=decisions.groups is None,
         ),  # fmt: skip
+        dry_run=dry,
         diagnosis=found_diagnosis,
         forks=all_forks,
         rivals=rivals_found,
@@ -1125,38 +1118,6 @@ def fill(
         **sci,
     )
     return Filled(protocol=protocol, problems=problems)
-
-
-def diagnosis_of(
-    protocol: Protocol,
-    twin: dict[str, Any] | None,
-    *,
-    rehearsal: dict[str, Any] | None = None,
-):
-    """The power step again for a filled Protocol, once the dry run brought the twin's folds and
-    the rehearsal of the sealed scoring; None for a Protocol with no diagnosis."""
-    if protocol.diagnosis is None:
-        return None
-    if protocol.diagnosis.method == "simulated":  # from the counts alone: no dry run changes it
-        return protocol.diagnosis
-    s = standard_of(protocol)
-    return _diagnosis(
-        protocol.question,
-        protocol.decisions,
-        s,
-        protocol.matrix,
-        protocol.validation,
-        protocol.analysis,
-        protocol.precision,
-        twin,
-        alpha=protocol.family.alpha if protocol.family is not None else None,
-        counts={
-            k: v
-            for k, v in (protocol.diagnosis.inputs or {}).items()
-            if k in ("n_a", "n_b", "sd", "pooled_share", "planning_share", "design_effect")
-        },
-        rehearsal=rehearsal,
-    )
 
 
 def _shape(
@@ -1194,51 +1155,23 @@ def _counts(agg: Aggregates | None, data: DataFacts) -> dict[str, Any]:
     return found
 
 
-def readings_of(protocol: Protocol, standard: Standard | None = None):
-    """The readings again for a filled Protocol whose diagnosis changed (the twin's folds came)."""
-    if not protocol.readings:
-        return protocol.readings
-    s = standard or standard_of(protocol)
-    compared, reference = sides(protocol.question, protocol.decisions, s)
-    return reading.readings(
-        protocol.question,
-        protocol.analysis.rule,
-        protocol.level,
-        compared=compared,
-        reference=reference,
-        diagnosis=protocol.diagnosis,
-        forks=protocol.forks,
-        rivals=protocol.rivals,
-        family=protocol.family,
-        s=s,
-        science={
-            k: getattr(protocol, k)
-            for k in ("missing", "balance", "e_value", "sample_size", "subgroups")
-        },
-    )
-
-
-def rehearsed(protocol: Protocol, problems: list[Problem]) -> tuple[Protocol, list[Problem]]:
-    """The precision and the power of a comparison of groups, or of a description by the study's
-    own estimator, read again from the method that will answer, once the dry run rehearsed it: its
-    own half-width, not the one of the counts. A method that misses more than it should is a
-    limitation of the plan, never a stop."""
-    dry, d = protocol.dry_run, protocol.decisions
-    described = protocol.question_type == "describe"
-    if dry is None or dry.status != "passed":
-        return protocol, problems
-    if protocol.question_type != "compare_groups" and not described:
-        return protocol, problems
+def _rehearsed(
+    qtype: str, d: Decisions, dry: DryRun | None, rules_of: dict[str, Any],
+    found: Precision | None, power: Diagnosis, s: Standard,
+) -> tuple[Precision | None, Diagnosis, list[str]]:  # fmt: skip
+    """The precision and the power of a comparison of groups or of a description, read from the
+    method that will answer once the dry run rehearsed it (its own half-width, not the one of the
+    counts), and the limits that gives. A method that misses more than it should is a limitation of
+    the plan, never a stop."""
+    if dry is None or dry.status != "passed" or qtype not in ("compare_groups", "describe"):
+        return found, power, []
     limits = [f.message for f in dry.problems if f.code == "MAIN_NOT_COMPUTED"]
     main = "own" if own.estimator(d) is not None else "platform"
-    found = dry.calibration.get(main) or {}
-    half = check.half_width(found)
+    seen = dry.calibration.get(main) or {}
+    half = check.half_width(seen)
     if not half:
-        return protocol.model_copy(update={"limits": protocol.limits + limits}), problems
-    s = standard_of(protocol)
-    before = protocol.diagnosis
-    counts = dict(before.inputs) if before is not None else {}
-    rows = found.get("rows")
+        return found, power, limits
+    counts, rows = dict(power.inputs), seen.get("rows")
     answered = counts.get("n") or counts.get("n_a", 0) + counts.get("n_b", 0)
     if rows and answered:  # rehearsed at the size of the sealed rows, maybe answered on others
         half = float(f"{half * (rows / answered) ** 0.5:.3g}")
@@ -1246,47 +1179,28 @@ def rehearsed(protocol: Protocol, problems: list[Problem]) -> tuple[Protocol, li
         f"Read from the rehearsal of the main method on {rows} rows whose outcome was made up: "
         "the median half-width of its own interval."
     )
-    if seen := check.worst(found):
+    if missed := check.worst(seen):
         said = (
-            f"The main method's interval left out the truth in {seen['missed']:.0%} of its "
+            f"The main method's interval left out the truth in {missed['missed']:.0%} of its "
             "rehearsals, "
             f"where {100 * s.alpha:g}% is meant: it is narrower than it should be on rows "
             "like these."
         )
         note, limits = f"{note} {said}", [*limits, said]
-    judged = (
-        precision.judged(half, d.target, LAKENS_ACCURACY) if described
-        else precision.judged(half, d.sesoi, LAKENS_RESOURCES)
-    )  # fmt: skip
-    update: dict[str, Any] = {
-        "precision": judged.model_copy(update={"note": f"{judged.note} {note}"}),
-        "limits": protocol.limits + limits,
-    }
-    if described:
-        update["diagnosis"] = Diagnosis(
+    if qtype == "describe":
+        judged = precision.judged(half, d.target, LAKENS_ACCURACY)
+        power = Diagnosis(
             method="analytic", se=round(half / float(s.defaults["z"]), 6), adequate=judged.enough,
             inputs={**counts, "half_width": half, "target": d.target}, note=note,
         )  # fmt: skip
-    elif before is not None and (before.method != "simulated" or main == "own"):
-        rules_of = s.data["diagnosis"]
-        update["diagnosis"] = diagnose.analytic(
-            half,
-            z=float(s.defaults["z"]),
-            sesoi=d.sesoi,
-            alpha=float(protocol.family.alpha if protocol.family is not None else s.alpha),
-            target=float(rules_of["power_target"]),
-            margins=[float(m) for m in rules_of["margins"]],
-            comparisons=protocol.analysis.comparisons,
-            multiplicity=protocol.analysis.multiplicity,
-            inputs={**counts, "half_width": half, "rehearsed_rows": rows},
-        ).model_copy(update={"note": note})
-        update["margins"] = parts.margins(
-            protocol.question, d, d.primary_metric, update["diagnosis"]
-        )
-    protocol = protocol.model_copy(update=update)
-    protocol = protocol.model_copy(update={"readings": readings_of(protocol, s)})
-    problems = [p for p in problems if p.code not in ("PRECISION_TOO_LOW", "POWER_TOO_LOW")]
-    return protocol, problems + _too_low(protocol.precision, protocol.diagnosis, s)
+    else:
+        judged = precision.judged(half, d.sesoi, LAKENS_RESOURCES)
+        if power.method != "simulated" or main == "own":
+            inputs = {**counts, "half_width": half, "rehearsed_rows": rows}
+            power = diagnose.analytic(
+                half, z=float(s.defaults["z"]), sesoi=d.sesoi, inputs=inputs, **rules_of
+            ).model_copy(update={"note": note})
+    return judged.model_copy(update={"note": f"{judged.note} {note}"}), power, limits
 
 
 def _too_low(found: Precision | None, power: Diagnosis | None, s: Standard) -> list[Problem]:
@@ -1302,7 +1216,8 @@ def _too_low(found: Precision | None, power: Diagnosis | None, s: Standard) -> l
                 blocking=False,
             )
         )
-    if power is not None and power.adequate is False:
+    # a description has no power: its precision says it all
+    if power is not None and power.adequate is False and power.power_at_sesoi is not None:
         problems.append(
             Problem(
                 code="POWER_TOO_LOW",
@@ -1318,39 +1233,41 @@ def _too_low(found: Precision | None, power: Diagnosis | None, s: Standard) -> l
     return problems
 
 
+def _power_rules(analysis: Analysis, family: FamilyPlan | None, s: Standard) -> dict[str, Any]:
+    """How the power of this test is read: at the level its family gives it, for the comparisons
+    the plan makes."""
+    rules = s.data["diagnosis"]
+    return {
+        "alpha": float(s.alpha if family is None or family.alpha is None else family.alpha),
+        "target": float(rules["power_target"]),
+        "margins": [float(m) for m in rules["margins"]],
+        "comparisons": analysis.comparisons,
+        "multiplicity": analysis.multiplicity,
+    }
+
+
 def _diagnosis(
     question: QuestionFacts,
     d: Decisions,
     s: Standard,
     matrix: list[Config],
     v: Validation,
-    analysis: Analysis,
+    rules_of: dict[str, Any],
     found: Precision | None,
-    twin: dict[str, Any] | None,
+    dry: DryRun | None,
     *,
-    alpha: float | None = None,
     counts: dict[str, Any] | None = None,
-    rehearsal: dict[str, Any] | None = None,
     shape: list[float] | None = None,
 ) -> Diagnosis:
-    """The power step, from the counts (a comparison of groups, a description) or from the twin's
-    folds (a comparison of models). ``alpha``: the level the family of hypotheses gives this test
-    (the standard's when None). ``counts``: the group sizes and the spread the half-width came from,
+    """The power step, from the counts (a comparison of groups, a description) or from the dry run
+    (a comparison of models). ``counts``: the group sizes and the spread the half-width came from,
     shown with it so a reader can redo it."""
     qtype = question.question_type
-    rules_of = s.data.get("diagnosis", {"alpha": 0.05, "power_target": 0.8, "margins": [1.0]})
-    common = {
-        "alpha": float(alpha if alpha is not None else rules_of["alpha"]),
-        "target": float(rules_of["power_target"]),
-        "margins": [float(m) for m in rules_of["margins"]],
-        "comparisons": analysis.comparisons,
-        "multiplicity": analysis.multiplicity,
-    }
     if qtype in ("cluster", "explore"):
         return diagnose.not_applicable()
     if qtype == "describe":
         if found is None or found.half_width is None:
-            return diagnose.pending(common["alpha"])
+            return diagnose.pending(rules_of["alpha"])
         return Diagnosis(
             method="analytic",
             se=round(found.half_width / float(s.defaults["z"]), 6),
@@ -1369,35 +1286,35 @@ def _diagnosis(
                 seed=int(s.execution["seed_base"]),
                 base=float(s.alpha),
                 rows=counts.get("shape_rows"),
-                **common,
+                **rules_of,
             )
         if found is None or found.half_width is None:
-            return diagnose.pending(common["alpha"]).model_copy(update={"inputs": counts or {}})
+            return diagnose.pending(rules_of["alpha"]).model_copy(update={"inputs": counts or {}})
         return diagnose.analytic(
             found.half_width,
             z=float(s.defaults["z"]),
             sesoi=d.sesoi,
             inputs={"half_width": found.half_width, **(counts or {})},
-            **common,
+            **rules_of,
         )
     if v.sealed:
-        band = rules_of.get("rehearsal_band", {})
+        band = s.data["diagnosis"].get("rehearsal_band", {})
+        rehearsal = dry.rehearsal if dry is not None else {}
         made = diagnose.from_rehearsal(
-            rehearsal or {},
+            rehearsal,
             sesoi=d.sesoi,
-            inflation=float(
-                band.get("ordered" if (rehearsal or {}).get("ordered") else "random", 1)
-            ),
-            **common,
+            inflation=float(band.get("ordered" if rehearsal.get("ordered") else "random", 1)),
+            **rules_of,
         )
-        return made or diagnose.pending(common["alpha"])
+        return made or diagnose.pending(rules_of["alpha"])
     baseline = next((c.id for c in matrix if c.role == "baseline"), None)
     compared = [c.id for c in matrix if c.role == "compared"]
+    twin = dry.twin_folds if dry is not None else {}
     if not twin or baseline is None or not compared or not d.primary_metric:
-        return diagnose.pending(common["alpha"])
+        return diagnose.pending(rules_of["alpha"])
     differences = diagnose.fold_differences(twin, baseline, compared, d.primary_metric)
-    return diagnose.from_twin(differences, alpha=common["alpha"]) or diagnose.pending(
-        common["alpha"]
+    return diagnose.from_twin(differences, alpha=rules_of["alpha"]) or diagnose.pending(
+        rules_of["alpha"]
     )
 
 

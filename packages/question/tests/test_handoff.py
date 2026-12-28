@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from logos_data.objects import Run
@@ -13,6 +15,7 @@ from logos_question.objects import (
     Hypothesis,
     Protocol,
     Question,
+    Sesoi,
     SourceCard,
 )
 
@@ -413,3 +416,40 @@ def test_a_study_from_literature_or_read_by_no_other_model_can_be_handed(monkeyp
     assert holds()["critique"] and not holds()["data"]
     record.question_intake = {"mode": "literature_only"}
     assert holds()["data"]
+
+
+def _said(answer, read=None, *, known=True, stop="sesoi"):
+    size = None if read is None else Sesoi(value=read, metric="USD", source="They said it")
+    return Decision(stop=stop, subject="q", choice=answer, known=known, by="p", size=size)
+
+
+@pytest.mark.parametrize(("said", "size", "theirs"), [
+    ([_said("250 dollars, what filming costs", 250)], 250, True),
+    ([_said("Not 5, use 2", 2)], 5, False),
+    ([_said("Not 5, use 2", 2)], 2, True),
+    ([_said("0,5", 0.5)], 5, False),
+    ([_said("0,5", 0.5)], 0.5, True),
+    ([_said("5 percentage points", 0.05)], 0.05, True),
+    # an option they chose is the answer itself when it names one amount
+    ([_said("250 USD")], 250, True),
+    ([_said("0.05 (5 points)")], 0.05, True),
+    ([_said("2 rather than 5")], 5, False),
+    ([_said("500 USD")], 5, False),
+    # nothing says which number is the size, or the number is not theirs: the assistant's
+    ([_said("250, or 300")], 250, False),
+    ([_said("as much as a video costs", 250)], 250, False),
+    ([_said("I do not know", 250, known=False)], 250, False),
+    ([_said("250", 250, stop="goal")], 250, False),
+    # the last answer is the one that counts
+    ([_said("5 USD"), _said("2 USD")], 5, False),
+    ([_said("5 USD"), _said("2 USD")], 2, True),
+])  # fmt: skip
+def test_the_size_is_handed_on_as_the_researchers_only_when_their_answer_gives_it(
+    said, size, theirs
+):
+    record = MemoryRecord()
+    for decision in said:
+        record.append(decision)
+    given = Sesoi(value=size, metric="USD", source="They said it")
+    handed = handoff_api._size(record, SimpleNamespace(sesoi=given))
+    assert handed == given.model_dump() | ({"given_by": "researcher"} if theirs else {})

@@ -188,10 +188,10 @@ def preview(row: StudyRecord) -> dict[str, Any]:
             "question_text": (document.get("question") or {}).get("text"),
             "hypothesis_count": len(document.get("hypotheses", [])),
         }
-    if row.object_kind == "design.handed":
-        from management.workspace.design.hand_on import preview as family_preview
-
-        return {**identity, "summary": (row.payload or {}).get("summary"), **family_preview(data)}
+    for kind in kinds.registry().values():
+        if kind.preview is not None and row.object_kind in kind.hands_to.values():
+            read = kind.preview(data)
+            return {**identity, "summary": (row.payload or {}).get("summary"), **read}
     if row.object_kind == "explore.nomination":
         return {
             "statement": data.get("statement"),

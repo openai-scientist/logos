@@ -4,7 +4,6 @@ and refuses with the reasons (``ValueError``). A change is a new version based o
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from logos_data.record import StudyRecord
@@ -131,18 +130,16 @@ def agreed_size(record: StudyRecord, question_id: str) -> Sesoi | None:
     return None
 
 
-def size_said(record: StudyRecord, subject: str, text: str) -> Sesoi | None:
-    """The size an option chosen at that stop names: its one number, alone or beside the unit
-    agreed before. None when nothing was agreed before, or the option says another unit ("5%" of a
-    size agreed as a share), no single number or zero."""
+def size_chosen(
+    record: StudyRecord, subject: str, amount: float | None, words: str
+) -> Sesoi | None:
+    """The size agreed before with the ``amount`` an option chosen at that stop carries, in the same
+    unit. None when nothing was agreed before or the option carries no amount above zero."""
     held = next((h.question for h in hypotheses(record) if h.id == subject), subject)
-    agreed, numbers = agreed_size(record, held), re.findall(r"\d+(?:\.\d+)?", text)
-    if agreed is None or len(numbers) != 1 or float(numbers[0]) <= 0:
+    agreed = agreed_size(record, held)
+    if agreed is None or not amount or amount <= 0:
         return None
-    beside = text.replace(numbers[0], "").strip().lower()
-    if beside and agreed.metric.lower() not in beside:
-        return None
-    return agreed.model_copy(update={"value": float(numbers[0]), "source": text.strip()})
+    return agreed.model_copy(update={"value": amount, "source": words.strip()})
 
 
 def _framed(fields: dict[str, Any], data: DataView | None) -> Question:

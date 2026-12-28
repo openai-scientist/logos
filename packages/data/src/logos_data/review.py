@@ -19,16 +19,31 @@ ATTEMPTS = 2
 
 
 def failures(ends: Iterable[str]) -> int:
-    """How many attempts failed since the last that ended otherwise; ``ends``, oldest first."""
+    """How many attempts failed since the last that ended otherwise; ``ends``, oldest first. One
+    ``unavailable`` (no round is left, or an older record) stands for all of them."""
     count = 0
     for end in ends:
-        count = count + 1 if end == "failed" else 0
+        count += {"failed": 1, "unavailable": ATTEMPTS}.get(end, -count)
     return count
 
 
 def gave_up(failed: int) -> bool:
     """Whether the work goes on without a review that failed ``failed`` times in a row."""
     return failed >= ATTEMPTS
+
+
+def standing(ends: Iterable[str], changed: bool) -> str | None:
+    """How the review of the work stands, for every Workspace: as the last one that came to its end
+    (``ENDED``) while the work is what it read; once the work ``changed``, ``stale`` until another
+    reads it or was given up (``unavailable``). A failed attempt never hides that one. ``ends``:
+    each attempt, oldest first; None when none ran."""
+    ends = list(ends)
+    read = next((end for end in reversed(ends) if end in ENDED), None)
+    if read is not None and not changed:
+        return read
+    if gave_up(failures(ends)):
+        return "unavailable"
+    return "stale" if read is not None else "failed" if ends else None
 
 
 @dataclass(frozen=True)

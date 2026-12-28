@@ -8,11 +8,11 @@ import pytest
 from logos_design.model import Config, Sealed
 from scipy import stats
 
-from logos_execution.answer import answers, kind_of
+from logos_execution.answer import _numbers, answers, kind_of
 from logos_execution.decide import Claimed, answer_of, decide
 from logos_execution.evidence import Evidence
 from logos_execution.family import Reading
-from logos_execution.report import render
+from logos_execution.words import left_open
 from tests.test_family_run import _protocols
 
 
@@ -121,6 +121,15 @@ def test_a_claim_of_less_than_the_size_read_with_others_is_answered_on_that_size
         assert near[0].interval[1] < size and answer_of(near[0], plan) == "inconclusive"
 
 
+@pytest.mark.parametrize(("direction", "estimate", "opposite"), [
+    ("increase", -0.01, True), ("increase", 0.01, False), ("increase", -0.001, False),
+    ("decrease", 0.01, True), ("no_difference", -0.01, False),
+])  # fmt: skip
+def test_a_result_wholly_on_the_side_not_predicted_says_so(direction, estimate, opposite):
+    p = _protocol(direction)
+    assert _numbers(_read(p, estimate, 0.001), p).get("opposite", False) is opposite
+
+
 def test_a_result_whose_estimate_settles_nothing_either_leans_nowhere():
     from logos_design.rules import comparison
 
@@ -145,13 +154,10 @@ def test_an_open_answer_says_why_and_drafts_a_second_round_on_the_sealed_rows():
     (numbers,) = found["results"]
     assert numbers["low"] < numbers["estimate"] == 0.014 < numbers["high"]
     assert numbers["leans"] == "yes"  # 0.014 is beyond the 0.01 that matters
-    text = render(
-        title="T", products=[], protocols={"D": p}, readings=[], deviations=[], conclusions={},
-        limitations=[], not_computed=[], answers=[found],
-    )  # fmt: skip
-    opening = text.split("## 1.")[0]
-    claim = (p.question.hypothesis or {}).get("statement") or p.question.text
-    assert claim in opening and "0.014" in opening and "leans to yes" in opening
+    assert left_open(found) == (
+        " The range is too wide for the size that matters. The estimate alone leans to yes: a lead "
+        "to go by, not a conclusion."
+    )
     draft = found["round_two"]
     assert draft["changes"][0] == "confirm_on_sealed" and draft["may_confirm"]
     assert draft["rows"] == "sealed_rows_still_closed" and draft["needs_approval"]

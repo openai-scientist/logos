@@ -7,6 +7,13 @@ import logging
 from uuid import UUID
 
 from logos_data.review import COMPLETE
+from logos_question import phases
+
+from management.workspace import final_review
+from management.workspace.models import Workspace
+from management.workspace.question import store
+from management.workspace.record import study_reads, study_writes
+from management.workspace.turns import free_session, start
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +48,6 @@ def handing_on(app_state, workspace_id: UUID):
     """What is left at the handoff: to ask the researcher, until the study is published."""
 
     async def check() -> str | None:
-        from logos_question import phases
-
-        from management.workspace.models import Workspace
-        from management.workspace.question import store
-        from management.workspace.record import study_reads
 
         async with study_reads(app_state, workspace_id) as db:
             record = await store.load(db, await db.get(Workspace, workspace_id))
@@ -94,29 +96,12 @@ async def finish_refused(app_state, workspace_id: UUID, user_id: UUID, error) ->
 
 async def _start(app_state, workspace_id: UUID, user_id: UUID, text: str) -> bool:
     """Whether a turn started: none does while the assistant works or waits."""
-    from logos_agent import Role
-    from sqlalchemy import select
-
-    from management.workspace.design.assistant import start
-    from management.workspace.models import AgentSession, Workspace
-    from management.workspace.record import study_writes
 
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
-        sessions = list(await db.scalars(
-            select(AgentSession).where(
-                AgentSession.workspace_id == workspace_id, AgentSession.role == Role.ASSISTANT,
-            ).order_by(AgentSession.created_at.desc())
-        ))  # fmt: skip
-        if any(s.status != "idle" for s in sessions):
-            return False
-        session = next((s for s in sessions if s.created_by == user_id), None)
-        if session is None:
-            session = AgentSession(
-                workspace_id=workspace_id, role=Role.ASSISTANT, status="idle", created_by=user_id
-            )
-            db.add(session)
-            await db.flush()
+        session = await free_session(db, app_state, workspace_id, user_id)
+    if session is None:
+        return False
     await start(app_state, workspace, session, user_id, text, title="Question")
     return True
 
@@ -139,7 +124,6 @@ def entered(app_state, workspace_id: UUID, user_id: UUID, phase: str) -> None:
         return
     if phase != REVIEW_FROM:
         return
-    from management.workspace import final_review
 
     final_review.background_of(app_state).start(
         workspace_id, lambda: _review(app_state, workspace_id, user_id)
@@ -152,24 +136,15 @@ async def restarted(app_state, workspace, rows) -> None:
 
 
 async def _review(app_state, workspace_id: UUID, user_id: UUID) -> None:
-    """The review, unless a current one stands, or the Run's round is spent and what is handed
-    holds nothing new to it; the agent's review tools wait for it."""
-    from logos_question import phases
-
-    from management.workspace import final_review
-    from management.workspace.models import Workspace
-    from management.workspace.question import store
-    from management.workspace.question.critic import critique  # the critic reads the registry
-    from management.workspace.record import study_reads
+    """The review, unless one stands; the agent's review tools wait for it."""
+    # the critic imports the agent, which imports this module
+    from management.workspace.question.critic import critique
+    from management.workspace.question.review import reviewed_once
 
     async with study_reads(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id)
         record = await store.load(db, workspace)
-        if not phases.beyond_review(record) and not await final_review.rounds_available(
-            app_state, db, workspace_id
-        ):
-            return
     # one round by default: a completed review stands, the researcher asks for another
-    if phases.critique_state(record) in COMPLETE or final_review._reviewed_once(record):
+    if phases.critique_state(record) in COMPLETE or reviewed_once(record):
         return
     await critique(app_state, workspace, user_id)

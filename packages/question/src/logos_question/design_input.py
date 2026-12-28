@@ -230,10 +230,11 @@ def asked_of(document: dict[str, Any], h: dict[str, Any]) -> dict[str, Any]:
         ),
         "direction": h.get("prediction") or test.get("direction") or None,
         # the size that matters as the question set it, whatever the input suggests, with its
-        # unit and where it comes from
+        # unit, where it comes from and whether the researcher gave it
         "sesoi": (h.get("sesoi") or {}).get("value"),
         "sesoi_unit": (h.get("sesoi") or {}).get("metric"),
         "sesoi_source": (h.get("sesoi") or {}).get("source"),
+        "sesoi_given_by": (h.get("sesoi") or {}).get("given_by"),
         # a hypothesis that names its own comparison is not held to its question's
         "compared": _compared(h.get("columns") or {}) or _compared(q.get("targets") or {}),
         "known_after": sorted(

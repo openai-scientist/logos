@@ -26,7 +26,7 @@ import pandas as pd
 from logos_data.masks import MISSING_TOKENS
 from logos_data.params import SUITE_VERSION, Params
 from logos_dataset.facts import FACTS
-from logos_dataset.intake import Intake, build_intake
+from logos_dataset.intake import READ_AS, Intake, build_intake
 from logos_dataset.layers import environment, sheet_names
 from logos_dataset.rebuild import identity_sha256, recipe_sha256
 from sqlalchemy import select
@@ -119,13 +119,8 @@ def _details(intake: Intake, raw_sha256: str) -> dict[str, Any]:
         ],
         "missing_word_cells": len(empty) - len(lost),
         "coded_missing": intake.coded_missing,
-        # how it read decimal commas: it is built again the same way
-        "decimal_comma": True,
-        # it read them in a column of whole numbers too ("11", "48,5")
-        "int_decimal_comma": True,
-        # missing words left out of the count, amounts by how they are written, zero-padded codes
-        # kept as text
-        "by_writing": True,
+        # how it read the file: it is built again the same way
+        **dict.fromkeys(READ_AS, True),
     }
 
 
@@ -139,22 +134,10 @@ def unreadable_of(intake: DatasetVersion) -> dict[str, Any] | None:
     } or None
 
 
-def decimal_comma_of(intake: DatasetVersion) -> bool:
-    """Whether an Intake read decimal commas as numbers; one recorded before it said so kept
-    them as text."""
-    return bool((getattr(intake, "source_details", None) or {}).get("decimal_comma", False))
-
-
-def int_decimal_comma_of(intake: DatasetVersion) -> bool:
-    """Whether an Intake read decimal commas in a column of whole numbers; one recorded before it
-    said so kept them as text there."""
-    return bool((getattr(intake, "source_details", None) or {}).get("int_decimal_comma", False))
-
-
-def by_writing_of(intake: DatasetVersion) -> bool:
-    """Whether an Intake read its columns by how their cells are written (``build_intake``); one
-    recorded before it said so did not."""
-    return bool((getattr(intake, "source_details", None) or {}).get("by_writing", False))
+def read_as(intake: DatasetVersion | None) -> dict[str, bool]:
+    """How an Intake read its file (``ReadAs``), as it recorded."""
+    details = getattr(intake, "source_details", None) or {}
+    return {k: bool(details.get(k, False)) for k in READ_AS}
 
 
 #: The Platform takes only CSV files whose first row names the columns (``inspect_csv``): every
@@ -301,11 +284,9 @@ async def load_intake(store: FileStore, original: DatasetVersion, intake: Datase
     data = await raw_bytes(store, original.storage_key)
     # An Intake recorded before decimal commas were read as numbers kept them as text; one
     # recorded before they were read in a column of whole numbers kept them as text there.
-    recorded = decimal_comma_of(intake)
-    whole = int_decimal_comma_of(intake)
-    for decimal_comma, int_decimal_comma in (
-        (recorded, whole), (not recorded, whole), (recorded, not whole)
-    ):  # fmt: skip
+    recorded = read_as(intake)
+    for other in (None, "decimal_comma", "int_decimal_comma"):
+        read = {k: v != (k == other) for k, v in recorded.items()}
         try:
             built = await run_heavy(
                 len(data),
@@ -313,9 +294,7 @@ async def load_intake(store: FileStore, original: DatasetVersion, intake: Datase
                     build_intake,
                     header=HEADER,
                     sheet=intake.sheet or None,
-                    decimal_comma=decimal_comma,
-                    int_decimal_comma=int_decimal_comma,
-                    by_writing=by_writing_of(intake),
+                    **read,
                 ),
                 data,
                 _file_name(original.storage_key),

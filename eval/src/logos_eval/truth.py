@@ -560,6 +560,26 @@ def _mask(table: pd.DataFrame, filters: list[Json]) -> np.ndarray:
     return keep
 
 
+def numeric(table: pd.DataFrame) -> pd.DataFrame:
+    """The table with each column that holds numbers only read as numbers."""
+    out = table.copy()
+    for c in out.columns:
+        number = pd.to_numeric(out[c], errors="coerce")
+        if number.notna().all():
+            out[c] = number
+    return out
+
+
+def rows_outside(table: pd.DataFrame, rows: np.ndarray, filters: list[Json]) -> set[int] | None:
+    """Which of ``rows`` (positions in ``table``) the conditions leave out, by their place among
+    them; None when the table cannot be cut by the conditions."""
+    try:
+        keep = _mask(numeric(table).iloc[rows], filters)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return set(np.flatnonzero(~keep).tolist())
+
+
 def _planted_sign(key: plant.Key, plan: Json, table: pd.DataFrame) -> int:
     """1 or -1 when the plan compares the two levels of the planted column over all its rows, by
     which comes first; 0 when it compares anything else."""

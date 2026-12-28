@@ -222,11 +222,24 @@ def test_a_check_that_only_settles_less_does_not_contradict():
     assert r.level == "confirmation" and len(r.fragile) == 2
 
 
+def test_a_check_that_gives_the_same_answer_never_contradicts():
+    """Less than 5 was predicted: -8 and -3 both say yes, though the rule calls one worse and the
+    other equivalent."""
+    from logos_execution.family import with_forks
+
+    same = _beside("A", -3.0, "better_meaningful").model_copy(update={"holds": True})
+    [r] = with_forks(_confirmed(("A", 4.0)), [same])
+    assert r.level == "confirmation" and r.fragile == []
+
+
 def test_the_comparison_before_adjustment_speaks_neither_for_nor_against():
     """It differed from the adjusted number in 12 of 14 stored studies: that is why columns are
     held equal."""
     from logos_execution.family import with_forks
+    from logos_execution.forks import speaking
 
     crude = _beside("A", -3.0, "better_meaningful").model_copy(update={"fork": "unadjusted"})
     [r] = with_forks(_confirmed(("A", 4.0)), [crude])
     assert r.level == "confirmation" and r.fragile == []
+    wide, against = (_beside("A", x, "better_meaningful", half) for x, half in ((3, 4), (0, 1)))
+    assert speaking([crude, wide, against], 4.0) == ([wide, against], [against])

@@ -19,6 +19,7 @@ from logos_agent.questions import Evidence, Picture
 from logos_dataset.numbers import NUMBER, known, unknown
 from sqlalchemy import String, cast, select
 
+from management.workspace import kinds
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import (
     INPUT,
@@ -80,14 +81,8 @@ async def _given_by(app_state, workspace_id, source: str) -> list[Any]:
         # the assistant's own words and code give no number: what the runs and analyses gave does
         found += [{k: v for k, v in p.items() if k not in OWN_WORDS} for p in results if p]
         workspace = await db.get(Workspace, workspace_id)
-        if workspace.kind != "execution":
-            return found
-        # what execution_reading shows before the sealed rows open is worked out, never stored
-        from management.workspace.execution import service
-
-        state = await service.state_of(db, workspace)
-        plans = state.family.protocols.values() if state.family else ()
-        return [*found, *service.lead(state), *({"rule": p.analysis.rule.said()} for p in plans)]
+        worked_out = kinds.kind_of(workspace.kind).worked_out
+        return found if worked_out is None else [*found, *await worked_out(db, workspace)]
 
 
 async def picture_problem(app_state, workspace_id, picture: Any) -> str | None:
@@ -175,24 +170,11 @@ async def _persons(app_state, workspace_id) -> list[str]:
         return [str(p[k]) for p in rows for k in ("said", "answer", "reason") if p.get(k)]
 
 
-#: the words by which a sentence says a number is below another, and those that name the unit a
-#: recorded number is written in. Only English is read: in a sentence of another language (one with
-#: letters English lacks) nobody can tell, so any of them may be there
-BELOW = re.compile(
-    r"\b(?:less|lower|fewer|smaller|shorter|cheaper|worse|below|under|minus|negative|down|loss|"
-    r"f[ae]ll\w*|drop\w*|decreas\w*|declin\w*|reduc\w*|los[et]\w*)\b", re.IGNORECASE,
-)  # fmt: skip
-PERCENT = re.compile(r"%|\bper ?cent", re.IGNORECASE)
-SCALES = (
-    (3, re.compile(r"\bthousands?\b|\d ?k\b", re.IGNORECASE)),
-    (6, re.compile(r"\bmillions?\b|\d ?M\b")),
-)
-
-
-def _follows(number: str, values: list[float], says: str) -> bool:
-    """A number the sentence ``says`` needs and no record holds: the level of an interval, a small
-    count, a power of ten ("100 times"), what is left of a recorded share, a recorded fall without
-    its minus, or a recorded one in a unit the sentence names."""
+def _follows(number: str, values: list[float], behind: list[float]) -> bool:
+    """A number a sentence needs and no record holds: the level of an interval, a small count, a
+    power of ten ("100 times"), what is left of a recorded share, or one of ``behind``, the
+    recorded numbers the sentence writes another way: without the minus, in points, in thousands,
+    in millions. Which way that is, its writer says: code does not read it from the words."""
     if number in ("90%", "95%", "99%"):
         return True
     if number.endswith("%"):  # "88% did not" is the recorded 12%
@@ -204,20 +186,14 @@ def _follows(number: str, values: list[float], says: str) -> bool:
         return False
     if value in (*range(10), 10, 100, 1000):
         return True
-    unread = any(c.isalpha() and not c.isascii() for c in says)
-    # "57.91 less" is the recorded -57.91, and "1.1 percentage points" the recorded 0.011
-    ways = [number, *([f"-{number}"] if value > 0 and (unread or BELOW.search(says)) else [])]
-    if unread or PERCENT.search(says):
-        ways += [f"{way}%" for way in ways]
-    ways += [
-        _written(round(float(way.replace(",", "")) * 10**k, 6))
-        for way in ways if not way.endswith("%")
-        for k, unit in SCALES if unread or unit.search(says)
-    ]  # fmt: skip
-    return any(not unknown(way, values) for way in ways)
+    ways = [_written(round(sign * v * 10**k, 6)) for v in behind if not unknown(_written(v), values)
+            for sign in (1, -1) for k in (0, 2, -3, -6)]  # fmt: skip
+    return bool(ways) and not unknown(number, known(" ".join(ways)))
 
 
-def _left(says: str, wrong: list[str], found: Any, own: Any = None) -> list[str]:
+def _left(
+    says: str, wrong: list[str], found: Any, own: Any = None, behind: list[float] | None = None
+) -> list[str]:
     """The numbers of ``wrong`` that ``found`` does not give, not counting one the assistant gave
     itself (``own``). The sum or the difference of two numbers of the sentence it gives counts."""
     values, own = known(found), known(own)
@@ -230,17 +206,19 @@ def _left(says: str, wrong: list[str], found: Any, own: Any = None) -> list[str]
         n for n in wrong
         if n not in given
         and unknown(n, pairs)
-        and not (_follows(n, values, says) and not (own and _follows(n, own, says)))
+        and not (_follows(n, values, behind or []) and not (own and _follows(n, own, behind or [])))
     ]  # fmt: skip
 
 
 def numbers_not_given(says: str, found: Any) -> list[str]:
     """The numbers of ``says`` that ``found`` does not give, each once."""
-    wrong = _left(says, unknown(says, known(found)), found)
+    wrong = _left(says, unknown(says, known(found)), found, behind=known(found))
     return list(dict.fromkeys(wrong))
 
 
-async def _traced(app_state, workspace_id, says: str, ref: str) -> tuple[list[str], str]:
+async def _traced(
+    app_state, workspace_id, says: str, ref: str, behind: list[float]
+) -> tuple[list[str], str]:
     """The numbers of ``says`` nothing gives, and the record to name: ``ref``, or the one that
     gives them when ``ref`` does not. Looked for in the record ``ref`` names, then in what the tools
     showed of it, then in the researcher's own words: an agent cites by the id a tool showed it,
@@ -248,16 +226,16 @@ async def _traced(app_state, workspace_id, says: str, ref: str) -> tuple[list[st
     ref = ref.strip()
     wrong = NUMBER.findall(says)
     if ref and wrong:
-        wrong = _left(says, wrong, await _given_by(app_state, workspace_id, ref))
+        wrong = _left(says, wrong, await _given_by(app_state, workspace_id, ref), behind=behind)
     if wrong and not ref:
-        wrong = _left(says, wrong, await _persons(app_state, workspace_id))
+        wrong = _left(says, wrong, await _persons(app_state, workspace_id), behind=behind)
     if not wrong:
         return [], ref
 
     def back(shown: Iterable[tuple[Any, Any, list[str]]]) -> tuple[list[str], list[str]]:
         left = wrong
         for found, own, names in shown:
-            still = _left(says, left, found, own)
+            still = _left(says, left, found, own, behind)
             if not still:
                 return [], names
             if ref:  # with no record named, one result gives them all
@@ -267,10 +245,10 @@ async def _traced(app_state, workspace_id, says: str, ref: str) -> tuple[list[st
     # off the event loop: long results are read
     wrong, names = await asyncio.to_thread(back, await _shown(app_state, workspace_id, ref))
     if wrong and ref:
-        wrong = _left(says, wrong, await _persons(app_state, workspace_id))
+        wrong = _left(says, wrong, await _persons(app_state, workspace_id), behind=behind)
     for name in names[:-1]:  # the object that holds every number of the sentence
         held = await _given_by(app_state, workspace_id, name)
-        if not _left(says, NUMBER.findall(says), held):
+        if not _left(says, NUMBER.findall(says), held, behind=behind):
             return wrong, name
     return wrong, ref or (names[0] if names else "")
 
@@ -279,12 +257,13 @@ async def evidence_problem(app_state, workspace_id, given: Any) -> str | None:
     """Why a reason may not be shown: it says a number nothing recorded gives, neither a result
     nor the researcher. A reason without a number needs no record."""
     said = given if isinstance(given, Evidence) else Evidence.model_validate(given)
-    wrong, _ = await _traced(app_state, workspace_id, said.says, said.ref)
+    wrong, _ = await _traced(app_state, workspace_id, said.says, said.ref, said.numbers)
     if wrong:
         return (
             f"the evidence says {', '.join(wrong)}, which "
             f"{said.ref.strip() or 'no result here'} does not give: name in ref "
-            "the record that gives it, or say what it gave"
+            "the record that gives it, say what it gave, or, for one written another way (without "
+            "its minus, in millions), give the recorded number in numbers"
         )
     return None
 
@@ -292,7 +271,9 @@ async def evidence_problem(app_state, workspace_id, given: Any) -> str | None:
 async def named(app_state, workspace_id, evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The reasons of a card, each naming the record its numbers come from."""
     return [
-        {**e, "ref": (await _traced(app_state, workspace_id, e["says"], e.get("ref") or ""))[1]}
+        {**e, "ref": (await _traced(
+            app_state, workspace_id, e["says"], e.get("ref") or "", e.get("numbers") or []
+        ))[1]}
         if isinstance(e, dict) and isinstance(e.get("says"), str) else e
         for e in evidence
     ]  # fmt: skip

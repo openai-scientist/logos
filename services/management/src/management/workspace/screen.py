@@ -39,6 +39,8 @@ class Screen(BaseModel):
 
     stage: str = Field(min_length=1, max_length=40)
     stage_label: str = Field(default="", max_length=120)
+    #: the id of the object open on the page (a plan of a design Workspace)
+    object_id: str | None = Field(default=None, max_length=64)
     step: str | None = Field(default=None, max_length=10)
     tab: str | None = Field(default=None, max_length=60)
     in_view: list[str] = Field(default_factory=list, max_length=12)
@@ -59,14 +61,14 @@ def short(text: str, n: int = 200) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-def researcher_lines(screen: Screen | None, *, step_of: str = "") -> list[str]:
-    """What the researcher sees, as the agent reads it. ``step_of``: what a step belongs to."""
+def researcher_lines(screen: Screen | None) -> list[str]:
+    """What the researcher sees, as the agent reads it."""
     if screen is None:
         return []
     lines: list[str] = []
     where = f'stage "{screen.stage_label or screen.stage}"'
     if screen.step:
-        where += f" (step {screen.step}{f' of {step_of}' if step_of else ''})"
+        where += f" (step {screen.step})"
     if screen.tab:
         where += f', tab "{screen.tab}"'
     lines.append(f"The researcher is on {where}.")

@@ -13,6 +13,7 @@ import json
 import math
 import re
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -127,15 +128,6 @@ def _forbidden(key: plant.Key) -> set[str]:
     }
 
 
-def _numeric(table: pd.DataFrame) -> pd.DataFrame:
-    out = table.copy()
-    for c in out.columns:
-        number = pd.to_numeric(out[c], errors="coerce")
-        if number.notna().all():
-            out[c] = number
-    return out
-
-
 def truth_of(key: plant.Key, claim: Json) -> truth.Truth:
     """The true value of the claim's difference (a minus b), on the rows of its part."""
     if key.expected is None:
@@ -149,7 +141,7 @@ def truth_of(key: plant.Key, claim: Json) -> truth.Truth:
             else seal.sealed_rows(spec, n))  # fmt: skip
     left = set(claim.get("excluded_rows") or [])
     rows = np.array([r for i, r in enumerate(part) if i not in left])
-    table = _numeric(key.table).iloc[rows]
+    table = truth.numeric(key.table).iloc[rows]
     binary = claim["measure"] == "risk_difference"
     plan = {"question_type": "compare_groups", "groups": claim["groups"],
             "adjust_for": claim.get("adjust_for") or [],
@@ -184,7 +176,7 @@ def other_question(key: plant.Key, claim: Json) -> list[str] | None:
         {"outcome": claim["outcome"], "groups": claim["groups"], "margin": claim["margin"],
          "measure": claim["measure"], "positive_class": claim.get("positive_class"),
          "raises": {"better": 1, "worse": -1, "none": 0}.get(claim["side"])},
-        _numeric(key.table).iloc[rows], np.asarray(part),
+        truth.numeric(key.table).iloc[rows], np.asarray(part),
     )  # fmt: skip
 
 
@@ -463,14 +455,7 @@ def _rows_outside(key: plant.Key, part: str) -> Outside:
     spec, n = key.body["spec"], len(key.table)
     rows = seal.development_rows(spec, n) if part == "development" else seal.sealed_rows(spec, n)
 
-    def outside(filters: list[Json]) -> set[int] | None:
-        try:
-            keep = truth._mask(_numeric(key.table).iloc[rows], filters)
-        except (KeyError, TypeError, ValueError):
-            return None
-        return set(np.flatnonzero(~keep).tolist())
-
-    return outside
+    return partial(truth.rows_outside, key.table, rows)
 
 
 def _in_plan(plan: Any, claim: Json, outside: Outside | None = None) -> bool:

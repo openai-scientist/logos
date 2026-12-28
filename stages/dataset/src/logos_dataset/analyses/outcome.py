@@ -28,7 +28,6 @@ from .common import (
     Z,
     analysis,
     cramers_v,
-    dates,
     failed,
     hid,
     is_number,
@@ -186,7 +185,7 @@ def along_the_rows(b: Beside) -> dict:
 def along_time(b: Beside) -> list[dict]:
     out = []
     for c in b.table.of("date"):
-        when = dates(b.table.after[c])
+        when = b.table.dates(c)
         periods = when.dt.to_period(period_of(when))
         names = sorted(periods.dropna().unique())
         part = periods.map({p: i + 1 for i, p in enumerate(names)}).fillna(0)

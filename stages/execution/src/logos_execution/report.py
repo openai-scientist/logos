@@ -16,25 +16,17 @@ from logos_design.standard import coverage
 from logos_execution.answer import widened
 from logos_execution.decide import Decision
 from logos_execution.family import Reading
-from logos_execution.forks import ForkReading
+from logos_execution.forks import ForkReading, agrees
 from logos_execution.label import Deviation
 from logos_execution.package import Product
 from logos_execution.results import Arm
-from logos_execution.words import STRENGTH, Scale, verdict
+from logos_execution.words import Scale
 
-#: The reporting guideline a reader checks the report against, by kind of question.
-GUIDELINES: dict[str, list[str]] = {
-    "predict": [
-        "TRIPOD+AI (Collins et al. 2024): a prediction model, developed and validated",
-        "REFORMS (Kapoor et al. 2024): a study that uses machine learning",
-    ],
-    "forecast": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "compare_methods": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "ablation": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "cluster": ["REFORMS (Kapoor et al. 2024): a study that uses machine learning"],
-    "compare_groups": ["STROBE (von Elm et al. 2007): an observational study"],
-    "describe": ["STROBE (von Elm et al. 2007): an observational study"],
-    "explore": ["STROBE (von Elm et al. 2007): an observational study, its analyses exploratory"],
+#: the reporting guidelines a reader checks the report against (``contents.GUIDELINES``)
+GUIDELINES = {
+    "TRIPOD+AI": "(Collins et al. 2024): a prediction model, developed and validated",
+    "REFORMS": "(Kapoor et al. 2024): a study that uses machine learning",
+    "STROBE": "(von Elm et al. 2007): an observational study",
 }
 
 #: a design whose unit is not known
@@ -60,39 +52,45 @@ def _table(head: list[str], rows: Iterable[list[str]]) -> str:
     return "\n".join(lines)
 
 
-def carried(protocol: Protocol) -> list[str]:
-    """What the locked plan already said limits its result: its limits, the data's limits, every
-    warning of the dry run's leakage checklist, a diagnosis that found the design too weak for
-    its margin. The analyses it planned beside the main one have their own section. A warning
-    recorded before the result stays with the result."""
-    out = list(protocol.limits)
-    data = [
-        *protocol.data.limitations,
-        *(protocol.strategy.limitations if protocol.strategy else []),
-    ]
-    out += list(dict.fromkeys(x.text for x in data))
-    if protocol.dry_run is not None:
-        out += [
-            f"The dry run warned: {x.text} {x.detail}"
-            for x in protocol.dry_run.leakage
-            if x.status == "warn"
-        ]
-    d = protocol.diagnosis
-    if d is not None and d.adequate is False:
-        power = ""
-        if d.power_at_sesoi is not None:
-            margin = f"{d.power_at_sesoi:.0%}"
-            if d.power_at_sesoi_low is not None:
-                margin = f"{d.power_at_sesoi_low:.0%}–{margin}"
-            power = f" (estimated power at the margin {margin})"
-        out.append(
-            f"Before the run, the design diagnosis found limited power for the planned effect"
-            f"{power}. {d.note}".rstrip()
+def _limit(x: dict) -> str:
+    """One entry of ``contents.limitations`` as a line."""
+    text, who = str(x["text"] or ""), f"{x['member']}: " if x.get("member") else ""
+    if x["source"] == "dry_run":
+        text = f"The dry run warned: {text} {x['detail']}"
+    elif x["source"] == "diagnosis":
+        power, low = x["power_at_the_margin"], x["power_at_the_margin_low"]
+        at = "" if power is None else f"{power:.0%}" if low is None else f"{low:.0%}–{power:.0%}"
+        at = at and f" (estimated power at the margin {at})"
+        text = (
+            f"Before the run, the design diagnosis found limited power for the planned effect{at}. "
+            f"{text}"
         )
-    size = protocol.sample_size
-    if size is not None and not size.enough:
-        out.append(f"Before the run, the sample-size criteria were not met: {size.text}")
-    return out
+    elif x["source"] == "sample_size":
+        text = f"Before the run, the sample-size criteria were not met: {text}"
+    elif x["source"] == "request":
+        text = f"Asked of the {x['to']} Workspace and not part of this result: {text} ({x['why']})"
+    elif x.get("on"):
+        text = f"An independent reviewer ({x['model']}) noted, on {x['on']}: {text}"
+    elif x["source"] == "review" and x["kind"] != "not_current":
+        text = f"Not independently reviewed: {text}"
+    return who + text.rstrip()
+
+
+def _limitations(held: Mapping) -> list[str]:
+    """Every limit the contents hold, those of the question's own handoff by their number, then
+    what became of the points of the independent reviews."""
+    every = held.get("limitations") or []
+    out = list(dict.fromkeys(f"- {_limit(x)}" for x in every if x["source"] != "question"))
+    if asked := len(every) - sum(x["source"] != "question" for x in every):
+        out.append(f"- {asked} more were handed on with the question: `contents.json`, under "
+                   "`limitations`.")  # fmt: skip
+    if done := [x for x in held.get("reviews") or [] if x["state"] == "done"]:
+        points = [p for x in done for p in x["points"]]
+        out += ["", f"Independent reviews that read the work: {len(done)} "
+                f"({', '.join(dict.fromkeys(x['model'] or '' for x in done))}). They noted "
+                f"{len(points)} points; {sum(bool(p['taken_up_by']) for p in points)} were taken "
+                "up since, the others stand above."]  # fmt: skip
+    return out or ["- None recorded."]
 
 
 #: The question each test of a rule answers, in the report's words.
@@ -109,58 +107,6 @@ def _ran_with(d: Decision) -> dict:
     """A decision as the words of a result read it."""
     low, high = d.interval
     return {"estimate": d.estimate, "low": low, "high": high, "alpha": d.alpha}
-
-
-def _scale(p: Protocol) -> Scale:
-    """The unit a locked plan alone gives its numbers: percentage points for a share."""
-    return PLAIN if p.estimand is None else Scale({"estimand": {"measure": p.estimand.measure}}, {})
-
-
-def _against(key: str, estimate: float, forks: list[ForkReading], s: Scale) -> str | None:
-    """The locked analyses beside a result that conclude otherwise, with the furthest number: a
-    reader who stops at the first number must meet it there."""
-    beside = [f for f in forks if f"{f.design}/{f.part}/{f.key}" == key and f.holds is not None]
-    other = [f for f in beside if not f.holds and f.decision is not None]
-    if not other:
-        return None
-    furthest = max(other, key=lambda f: abs(f.decision.estimate - estimate))
-    return (
-        f"**Do not read this number alone.** {len(other)} of the {len(beside)} analyses planned "
-        f"beside it conclude otherwise; the furthest ({furthest.name}) gives "
-        f"{s.result(_ran_with(furthest.decision))}."
-    )
-
-
-def _answer(a: dict, p: Protocol, forks: list[ForkReading], s: Scale = PLAIN) -> list[str]:
-    """What a reader came for, first: the claim, its answer in the words of the first page, the
-    numbers it rests on and how far to trust it."""
-    claim = (p.question.hypothesis or {}).get("statement") or p.question.text
-    rows = {"sealed": "rows nobody had looked at", "development": "the development rows"}
-    size = a["size_that_matters"]
-    strength = f" ({STRENGTH[a['level']]})" if a["level"] in STRENGTH else ""
-    out = [
-        f"**{claim}**",
-        "",
-        f"**{verdict(a)}** Level: {a['level'] or 'none'}{strength}.",
-    ]
-    for r in a["results"]:
-        if "estimate" not in r:
-            continue
-        line = f"Evidence ({r['key']}): {s.result(r)}, on {rows.get(a['part'], a['part'])}"
-        if wide := r.get("together"):
-            line += f"; read together with other results, {s.range(wide)}"
-        if size:
-            line += f"; the size that matters is {s.exact(size)}"
-        out += ["", line + "."]
-        if r.get("leans"):
-            leans = "no" if r["leans"] == "no" else "yes"
-            out[-1] += f" The estimate alone leans to {leans}: a lead to go by, not a conclusion."
-        if against := _against(r["key"], r["estimate"], forks, s):
-            out += ["", against]
-    if a["causes"]:
-        out += ["", "Open because: "
-                + "; ".join(c["code"].replace("_", " ") for c in a["causes"]) + "."]  # fmt: skip
-    return [*out, "", f"_{a['member']}_", ""]
 
 
 def _tests(r: Reading) -> str:
@@ -233,7 +179,7 @@ def _fork_row(f: ForkReading, s: Scale) -> list[str]:
     if f.decision is not None:
         d = f.decision
         result = f"{f.item}: {s.result(_ran_with(d))}"
-        holds = "—" if f.holds is None else ("yes" if f.holds else "**no**")
+        holds = {None: "—", True: "yes", False: "**no**"}[agrees(f.fork, f.holds)]
         if f.why:
             holds = f.why
         return [f.member, f.name, f.part, result, d.text, f.main_text or f.main or "—", holds]
@@ -242,29 +188,25 @@ def _fork_row(f: ForkReading, s: Scale) -> list[str]:
 
 def render(
     *,
-    title: str,
+    held: Mapping,
     products: list[Product],
     protocols: dict[str, Protocol],
     readings: list[Reading],
     deviations: list[Deviation],
     conclusions: dict[str, str],
-    limitations: list[str],
     not_computed: list[str],
     forks: Iterable[ForkReading] = (),
     analyses: Iterable[dict] = (),
     arms: Iterable[tuple[str, str, Arm]] = (),
-    reporting: Iterable[dict] = (),
     run_coverage: list[dict] | None = None,
-    answers: Iterable[dict] = (),
     first_page: str = "",
-    scales: Mapping[str, Scale] | None = None,
 ) -> str:
-    """The report as Markdown: ``first_page`` (``page.first_page``), then the whole record as an
-    appendix. ``protocols``: each design's locked Protocol by design id;
-    ``conclusions``: the researcher's own conclusion by hypothesis id; ``scales``: the unit the
-    numbers of each design are said in."""
-    said = {d: _scale(p) for d, p in protocols.items()} | dict(scales or {})
-    out = [f"# {title}", ""]
+    """The report as Markdown: ``first_page`` (``page.first_page``), which gives the answer, then
+    the whole record as an appendix. ``held``: the contents of the package (``contents.build``);
+    ``protocols``: each design's locked Protocol by design id; ``conclusions``: the researcher's
+    own conclusion by hypothesis id."""
+    said = {d["design"]: Scale(d, held["data"]) for d in held.get("designs") or []}
+    out = [f"# {held['title']}", ""]
     member_of = {r.design: r.member for r in readings}
     stale = [p for p in products if p.stale]
     if stale:
@@ -276,9 +218,6 @@ def render(
         ]
     if first_page:
         out += [first_page, "# Appendix: the full record", ""]
-    forks = list(forks)
-    for a in answers:
-        out += _answer(a, protocols[a["design"]], forks, said[a["design"]])
     out += ["## 1. What each stage handed on", ""]
     out.append(
         _table(
@@ -609,13 +548,7 @@ def render(
         )
     else:
         out.append("None after the lock; the departures locked with the plan are in its Protocol.")
-    out += ["", "## 5. Limitations", ""]
-    planned = [
-        f"{member_of.get(design, design)}: {x}"
-        for design, p in protocols.items()
-        for x in carried(p)
-    ]
-    out += [f"- {x}" for x in dict.fromkeys([*limitations, *planned])] or ["- None recorded."]
+    out += ["", "## 5. Limitations", "", *_limitations(held)]
     out += ["", "## 6. The researcher's conclusions", ""]
     last = [r for r in readings if r.part == "sealed" and r.decision is not None]
     if last:
@@ -637,10 +570,9 @@ def render(
             out += [f"**{member}** (the researcher's own words): {text}", ""]
     else:
         out += ["Not written yet.", ""]
-    kinds = sorted({p.question_type for p in protocols.values()})
     out += ["## 7. Reporting guidelines to check this report against", ""]
-    out += [f"- {g}" for k in kinds for g in GUIDELINES.get(k, [])]
-    reporting = list(reporting)
+    out += [f"- {g} {GUIDELINES[g]}" for g in held.get("guidelines") or []]
+    reporting = held.get("reporting")
     if reporting:
         out += [
             "",

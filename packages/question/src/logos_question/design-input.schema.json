@@ -1255,6 +1255,19 @@
           "default": null,
           "title": "Sesoi Source"
         },
+        "sesoi_given_by": {
+          "anyOf": [
+            {
+              "const": "researcher",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sesoi Given By"
+        },
         "compared": {
           "default": [],
           "items": {

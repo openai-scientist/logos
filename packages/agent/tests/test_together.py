@@ -73,9 +73,9 @@ async def test_a_call_that_waits_for_the_researcher_never_runs_in_a_group():
 
 
 async def test_a_group_keeps_the_phase_and_the_budget():
-    closed = PhaseNow(key="frame", text="", refused={"count_rows": "refused: another phase"})
-    _, _, sent, _ = await _run([("count_rows", {"group": "a"})], phase=lambda: closed)
-    assert "another phase" in sent
+    phase = PhaseNow(key="frame", text="")
+    _, record, _, _ = await _run([("count_rows", {"group": "a"})], phase=lambda: phase)
+    assert {e["phase"] for e in record.entries if e["type"] == "tool.started"} == {"frame"}
     _, record, sent, _ = await _run([("count_rows", {"group": "a"})], budget=lambda: True)
     assert "alone" in sent and not [e for e in record.entries if e["type"] == "tool.started"]
 

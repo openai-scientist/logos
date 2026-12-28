@@ -35,7 +35,7 @@ from logos_agent import OpenDisclosure, Refused, Result, Role, Runtime, ToolSpec
 from logos_agent.events import TOOL_FINISHED
 from logos_agent.framing import frame, nonce_for
 from logos_data.objects import Run
-from logos_data.review import Severity, gave_up
+from logos_data.review import Severity
 from logos_question import (
     cards,
     data_view,
@@ -65,7 +65,7 @@ from logos_question.objects import (
 )
 
 from management.core.errors import APIError
-from management.workspace import final_review, runs
+from management.workspace import final_review
 from management.workspace.configuration import critic_of
 from management.workspace.context import context_toolkit
 from management.workspace.models import Workspace
@@ -266,46 +266,40 @@ def _findings_on(record, on: list[str]) -> list[str]:
 
 
 async def critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str, Any]:
-    """The review, under the Run's round policy (``final_review``); returns the critique."""
+    """The review, under the Run's round policy (``final_review``); returns the critique. With no
+    round left to read what changed, that is the critique: ``unavailable``, a limitation."""
     async with study_reads(app_state, workspace.id) as db:
         record = await store.load(db, workspace)
     # another round reads something new: the last one did not end, or what it read changed
     changed = phases.critique_state(record) != "done" or bool(phases.beyond_review(record))
     try:
-        found = await final_review.review(
+        return await final_review.review(
             app_state,
             workspace.id,
             user_id,
             lambda: _critique(app_state, workspace, user_id),
             changed=changed,
         )
-    except Exception:
-        await _gave_up(app_state, workspace, user_id)
+    except Exception as error:
+        code = getattr(error, "code", None)
+        if code not in {*final_review.SKIPPED, "NOTHING_TO_CRITIQUE"}:
+            state = "unavailable" if code == "REVIEW_LIMIT" else "failed"
+            made = _failed(record, getattr(error, "message", type(error).__name__), state)
+            await store.add(app_state, workspace, Actor("platform", user_id, "platform"), made)
+            if state == "unavailable":
+                return made.model_dump(mode="json")
         raise
-    if found["state"] == "failed":
-        await _gave_up(app_state, workspace, user_id)
-    return found
 
 
-async def _gave_up(app_state, workspace: Workspace, user_id: UUID) -> None:
-    """Failed again in the open Run: the record says the study goes on without a review, a
-    limitation of what it hands on (``unavailable``)."""
-    async with study_writes(app_state, workspace.id) as db:
-        held = await db.get(Workspace, workspace.id, with_for_update=True)
-        run = await runs.open_run(db, workspace.id)
-        if run is None:
-            return
-        failures = await final_review.failed_in_a_row(db, held.id, run)
-        record = await store.load(db, held)
-        last, on = phases.critique_of(record), phases.subjects(record, include_stop=True)
-        if not gave_up(failures) or not on or (last is not None and last.state != "failed"):
-            return
-        record.append(Critique(
-            state="unavailable", on=on,
-            reason=f"it was started {failures} times and failed each time",
-            basis_sha256=phases.review_basis(record, include_stop=True),
-        ))  # fmt: skip
-        await store.flush(db, held, record, Actor("platform", user_id, "platform"))
+def _failed(record, why: str, state="failed", **more) -> Critique:
+    """An attempt that came to no review, one of its own on the record however alike the one before
+    it (``based_on``): they are counted (``phases.critique_state``)."""
+    before = list(record.items(Critique))[-1:]
+    return Critique(
+        state=state, reason=why, on=phases.subjects(record, include_stop=True),
+        basis_sha256=phases.review_basis(record, include_stop=True),
+        based_on=[c.id for c in before], **more,
+    )  # fmt: skip
 
 
 def _critic_context(app_state, workspace: Workspace, user_id: UUID, name: str | None):
@@ -435,17 +429,6 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     def runtime(tools: list[ToolSpec], instructions: str, trace: _ReviewRecord) -> Runtime:
         return _critic_runtime(context, critic, reviewer.settings, tools, instructions, trace)
 
-    def failed(text: str, why: str, blind: str | None = None) -> Critique:
-        return Critique(
-            state="failed",
-            model=name,
-            reason=why,
-            on=on,
-            text=text,
-            basis_sha256=basis,
-            blind=blind,
-        )
-
     # 1. blind: the brief, the documents and its own searches; committed before the comparison.
     # What it knows of the study is the brief: a later round on the same brief reuses the
     # analysis already committed, so no new search reshuffles what it expects. Its screening
@@ -453,7 +436,9 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
     # the review added since are the ones a review asked for, so screening them blind adds nothing
     blind, output, why = await _blind(app_state, workspace, record, reviewer, context, actor)
     if blind is None:
-        return await store.add(app_state, workspace, actor, failed(output, why))
+        return await store.add(
+            app_state, workspace, actor, _failed(record, why, model=name, text=output)
+        )
     counted = independent.counted(record, blind, on)
     agreement = independent.agreement(record, blind)
 
@@ -486,7 +471,8 @@ async def _critique(app_state, workspace: Workspace, user_id: UUID) -> dict[str,
             if status != "done"
             else "The reviewer did not read the work."
         )
-        return await store.add(app_state, workspace, actor, failed(output, why, blind.id))
+        made = _failed(record, why, model=name, text=output, blind=blind.id)
+        return await store.add(app_state, workspace, actor, made)
     judged = independent.adjudicate(record, findings, blind=blind, data=_data(record))
     return await store.add(
         app_state,

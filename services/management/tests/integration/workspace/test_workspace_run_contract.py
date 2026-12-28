@@ -10,8 +10,9 @@ from agents.testing import assistant_message
 from logos_agent import Role
 
 from management.core.errors import APIError
-from management.workspace import continuity, runs_routes
+from management.workspace import continuity
 from management.workspace.data import routes as data_routes
+from management.workspace.data import run_files
 from management.workspace.data.jobs import DataJobs, jobs_of
 from management.workspace.record import study_reads
 from tests.helpers.datasets import upload_dataset
@@ -166,7 +167,7 @@ async def test_a_run_whose_work_cannot_start_ends_failed_with_the_reason(
         async def unreadable(*_, **__):
             raise APIError(409, "PARENT_UNREADABLE", "The parent table cannot be read")
 
-        monkeypatch.setattr(runs_routes, "submit_checks", unreadable)
+        monkeypatch.setattr(run_files, "submit_checks", unreadable)
         made = await client.post(
             _runs(s, ws),
             json={"title": "Begin", "inputs": [{"dataset_version_id": version_id}],

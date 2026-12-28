@@ -11,8 +11,15 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
-from logos_data.masks import day_first_said
-from logos_data.objects import ColumnMeaning, DataContext, Look, Seal, Stored
+from logos_data.objects import (
+    ColumnMeaning,
+    Constraint,
+    DataContext,
+    DatasetVersion,
+    Look,
+    Seal,
+    Stored,
+)
 from logos_data.record import StudyRecord
 
 #: The prefix of an agent's name in ``by``: what no person settled.
@@ -49,21 +56,32 @@ class Sealing:
         return "confirmatory" if self.held_out and not self.late else "exploratory"
 
 
-def sealing(items: list[Stored]) -> Sealing:
-    """The seal of ``items`` (the record in order) and the looks taken before any seal was
-    decided that came before it. It is the first seal not replaced (a seal is changed only before
-    any look, ``logos_dataset.study.check``): the one whose part the gate keeps and a publication
-    hands on, so every reader of the seal (facts, gate, publication) reads the same."""
+def sealing(items: list[Stored], version: DatasetVersion | None = None) -> Sealing:
+    """The seal of the data ``version`` read (by default the latest of ``items``, the record in
+    order) and the looks that came before it, with no seal or under the seal of another version (its
+    rows may be the same ones). It is the first seal of that content not replaced (a seal is
+    changed only before any look, ``logos_dataset.study.check``): the one whose part the gate
+    keeps and a publication hands on, so every reader of the seal (facts, gate, publication)
+    reads the same."""
     seals = [i for i in items if isinstance(i, Seal)]
     looks = [i for i in items if isinstance(i, Look)]
     # a seal changed before any look replaces the one it is based on
     replaced = {b for s in seals for b in s.based_on}
     seals = [s for s in seals if s.id not in replaced]
+    version = version or next((i for i in reversed(items) if isinstance(i, DatasetVersion)), None)
+    if version is not None:
+        # the same rows in another order keep their seal: the check that found it so says it
+        said = [c for c in items if isinstance(c, Constraint) and version.id in c.based_on]
+        kept = {i for c in said for i in c.based_on}
+        seals = [s for s in seals if s.id in kept or s.raw_sha256 == version.raw_sha256
+                 or s.tier1_sha256 == version.tier1_sha256]  # fmt: skip
     seal = seals[0] if seals else None
     before: list[Look] = []
     if seal is not None:
         position = items.index(seal)
-        before = [i for i in items[:position] if isinstance(i, Look) and i.seal == UNSEALED]
+        others = {i.id for i in items if isinstance(i, Seal) and i.id != seal.id}
+        before = [i for i in items[:position]
+                  if isinstance(i, Look) and i.seal in {UNSEALED, *others}]  # fmt: skip
     return Sealing(seal, looks, before)
 
 
@@ -147,11 +165,8 @@ def roles_of(record: StudyRecord, version_id: str) -> dict[str, str]:
 
 def date_orders_of(record: StudyRecord, version_id: str) -> dict[str, bool]:
     """Whether the day comes first in the dates of each column whose latest meaning says it."""
-    said = {
-        c: day_first_said(f"{m.unit or ''} {m.meaning} {m.quote or ''}")
-        for c, m in latest_meanings(record, version_id).items()
-    }
-    return {c: day for c, day in said.items() if day is not None}
+    latest = latest_meanings(record, version_id)
+    return {c: m.day_first for c, m in latest.items() if m.day_first is not None}
 
 
 def confirmed_roles(record: StudyRecord, version_id: str) -> dict[str, str]:

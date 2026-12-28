@@ -18,7 +18,7 @@ Each phase is worth something to the study and owes the outputs that carry that 
    as the data Workspace asks to publish); the package then goes to design through a Link.
 
 The phases are best done in order: each marks its minimum (``MINIMUM``), the conditions it cannot be
-left forward without, and the agent tools that do its work (``TOOLS``), refused in the others.
+left forward without, and names the agent tools that do its work (``TOOLS``).
 Each exit condition checks one output, read by code from the study record; the stops where a
 person decides (``Decision.stop``) are exit conditions, so no phase passes on an agent's word.
 The Research Canvas joins the outputs across phases; it is not a phase.
@@ -48,11 +48,11 @@ from logos_data.phase_plan import (
 from logos_data.product import sha256
 from logos_data.reads import current as latest
 from logos_data.record import StudyRecord
-from logos_data.review import COMPLETE, ENDED, ReviewFinding
+from logos_data.review import COMPLETE, ENDED, ReviewFinding, standing
 from logos_data.review import open_blockers as unmet_findings
 from logos_question import ethics, framing, hypothesis_candidates, review, rules, synthesis
 from logos_question.cards import current as current_cards
-from logos_question.data_view import LEAD, DataView, evidence_ids, leads, says_no
+from logos_question.data_view import LEAD, DataView, evidence_ids, leads, meaning
 from logos_question.families import FORMS, HYPOTHESES
 from logos_question.feasibility import feasibility, feasible, issues_for
 from logos_question.objects import (
@@ -762,7 +762,7 @@ MINIMUM: dict[str, tuple[str, ...]] = {
     "critique": ("critique", "chosen", "package", "ready"),
     "handoff": ("published",),
 }
-#: Tools displayed with each phase's work. Research drafts can be written across phases.
+#: Tools displayed with each phase's work; none is refused in another phase.
 TOOLS: dict[str, tuple[str, ...]] = {
     "context": ("question_write_purpose",),
     "question": ("question_propose", "question_withdraw", "question_analyse_data",
@@ -784,16 +784,6 @@ TOOLS: dict[str, tuple[str, ...]] = {
 }  # fmt: skip
 PLAN = replace(
     PLAN,
-    cross_phase_tools=frozenset(
-        name
-        for names in TOOLS.values()
-        for name in names
-        if name
-        not in {
-            "question_request_handoff",
-            "run_final_review",
-        }
-    ),
     open_with_reasons=True,
     no_empty=True,
     guidance=(
@@ -905,7 +895,7 @@ def sensitive_of(record: StudyRecord) -> bool | None:
     if not said:
         return None
     last = said[-1]
-    return not last.known or not says_no(last.choice)  # type: ignore[attr-defined]
+    return not last.known or meaning(last) != "no"  # type: ignore[arg-type,attr-defined]
 
 
 def critique_of(record: StudyRecord) -> Critique | None:
@@ -1007,20 +997,18 @@ def publication_basis(record: StudyRecord) -> str:
 
 
 def critique_state(record: StudyRecord) -> str | None:
-    """The outcome of the latest attempt, or stale after its research basis changed."""
+    """How the review of the study stands (``logos_data.review.standing``): the work changed once
+    its research basis is not the one the review read."""
     found = critique_of(record)
     if found is None:
         return None
-    if found.state == "unavailable":  # it read nothing, so no change makes it stale
-        return found.state
     stop = stopped_of(record)
     include_stop = bool(stop and stop.id in found.on)
     if found.basis_sha256 is None:  # an older critique names only the ids it read
-        if sorted(found.on) != subjects(record, include_stop=include_stop):
-            return "stale"
-    elif found.basis_sha256 != review_basis(record, include_stop=include_stop):
-        return "stale"
-    return found.state
+        changed = sorted(found.on) != subjects(record, include_stop=include_stop)
+    else:
+        changed = found.basis_sha256 != review_basis(record, include_stop=include_stop)
+    return standing((c.state for c in record.items(Critique)), changed)  # type: ignore[attr-defined]
 
 
 def stopped_of(record: StudyRecord) -> Stopped | None:
@@ -2054,14 +2042,15 @@ def _critique_row(
     elif critique == "not_independent":
         critiqued = passed("no independent model is set: carried to the handoff as a limitation")
     elif critique == "unavailable":
-        critiqued = passed("the review failed again: carried to the handoff as a limitation")
+        critiqued = passed("no review of it could be had: carried to the handoff as a limitation")
     else:
         assert found is not None
         critiqued = passed(f"the critique ran on {found.model or 'another model'}")
     answers = {} if found is None else resolutions(record, found)
-    if critique in COMPLETE and critique != "done":
+    reviewed = found is not None and found.state == "done"
+    if critique in COMPLETE and not reviewed:
         resolved = not_applicable("no independent critique ran: there is no objection to answer")
-    elif found is None or found.state != "done":
+    elif not reviewed:
         resolved = unknown("no independent critique of the current version to answer yet")
     else:
         unanswered, to_repair = review_left(record)

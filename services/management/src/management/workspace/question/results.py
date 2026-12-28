@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
+from functools import partial
 from typing import Any
 
 from logos_data.objects import Look, Run
@@ -52,7 +53,10 @@ from logos_question.objects import (
     SearchRun,
 )
 
-from management.workspace import guard, report, timeline
+from management.workspace import drawn, guard, report, timeline
+from management.workspace.drawn import analysis as _analysis
+from management.workspace.drawn import count as _count
+from management.workspace.drawn import shown as _shown
 
 IMPORTANCE = {
     5: "would break a conclusion if missed",
@@ -103,21 +107,11 @@ AWAITING = "awaiting_next_round"
 UNAVAILABLE = "unavailable"
 
 
-def listed() -> list[dict[str, Any]]:
-    return [{"name": n, "media_type": m, "what": w, "holds_rows": False}
-            for n, (m, w) in FILES.items()]  # fmt: skip
+listed = partial(drawn.files, FILES)
 
 
 def _dump(x: Any) -> dict[str, Any]:
     return x.model_dump(mode="json")
-
-
-def _analysis(key: str, question: str, rows: list[dict[str, Any]], draw: dict[str, Any],
-              empty: str, **more: Any) -> dict[str, Any]:  # fmt: skip
-    notes = more.pop("notes", [])
-    return {"key": key, "question": question, "rows": rows, "draw": draw, "n": len(rows),
-            "part": None, "table": None, "hidden": None, "skipped": [], "notes": notes,
-            "empty": None if rows else empty, **more}  # fmt: skip
 
 
 def _takeaway(importance: int, kind: str, phase: str, text: str, **more: Any) -> dict[str, Any]:
@@ -126,22 +120,12 @@ def _takeaway(importance: int, kind: str, phase: str, text: str, **more: Any) ->
         # the "and N more" its lists wrote (``_some``): each count names its cell too
         more["basis"] = [*(more.get("basis") or []), *pending]
         pending.clear()
-    kept = {k: v for k, v in more.items() if v not in (None, [], {}, "")}
-    return {"importance": importance, "because": IMPORTANCE[importance], "kind": kind,
-            "section": section, "phase": phase, "text": text, **kept}  # fmt: skip
-
-
-def _shown(key: str, **where: Any) -> dict[str, Any]:
-    return {"analysis": key, **({"where": where} if where else {})}
+    return drawn.takeaway(IMPORTANCE, importance, kind, phase, section, text, **more)
 
 
 def _cell(key: str, field: str, **where: Any) -> dict[str, Any]:
     """The cell a number of a takeaway comes from, in the form ``report.checked`` reads."""
     return {"analysis": key, "field": field, **({"where": where} if where else {})}
-
-
-def _count(n: int, name: str, names: str | None = None) -> str:
-    return f"{n:,} {name if n == 1 else names or name + 's'}"
 
 
 #: while takeaways are made: the counts written as "and N more", and where they are kept

@@ -5,32 +5,18 @@ read before stays on the record. A locked plan keeps the version it was locked o
 import logging
 from uuid import UUID
 
-from sqlalchemy import select
-
 from management.core.errors import APIError
 from management.workspace.design import aggregates, facts, service
-from management.workspace.models import AgentSession, Workspace
+from management.workspace.models import Workspace
 from management.workspace.record import Actor, study_reads, study_writes
 
 logger = logging.getLogger(__name__)
 
 
-async def _busy(db, workspace_id: UUID) -> set[str]:
-    """The designs a session bound to one of them works on: they move once its turn ends."""
-    return set(await db.scalars(
-        select(AgentSession.design_id).where(
-            AgentSession.workspace_id == workspace_id, AgentSession.design_id.is_not(None),
-            AgentSession.status != "idle",
-        )
-    ))  # fmt: skip
-
-
 async def _behind(db, workspace: Workspace) -> list:
-    busy = await _busy(db, workspace.id)
     return [
         d for d in await service.designs_of(db, workspace.id)
         if d.status in service.EDITABLE and d.status != service.LOCKED
-        and d.object_id not in busy
         and d.data.publication_id is not None and await facts.data_stale(db, d)
     ]  # fmt: skip
 
@@ -55,7 +41,9 @@ async def follow(app_state, workspace_id: UUID, user_id: UUID) -> list[str]:
             now = [d for d in await _behind(db, workspace) if d.object_id == found.object_id]
             if not now or now[0].data.publication_id != found.data.publication_id:
                 continue
-            await service.refreshed(db, workspace, now[0], data, user_id, "platform", changed)
+            await service.refreshed(
+                db, workspace, now[0], data, Actor("platform", user_id), changed
+            )
         async with study_writes(app_state, workspace_id) as db:
             (design,) = [
                 d for d in await service.designs_of(db, workspace_id)

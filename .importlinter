@@ -72,8 +72,6 @@ source_modules =
     management.workspace.question
 forbidden_modules =
     management.workspace.data
-; the kernel's own reach into the data package is tracked by the kind contract test
-allow_indirect_imports = True
 ; The experiment design core is pure: the same inputs give the same Protocol. It reads the data
 ; stage's handoff as plain facts the platform hands it, never the data package itself.
 [importlinter:contract:design-is-a-leaf]

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 from logos_dataset.intake import build_intake
 
-from management.datasets.intake import HEADER, _build, load_intake
+from management.datasets.intake import HEADER, _build, load_intake, read_as
 from management.infra.file_store import LocalFileStore
 
 WINE = (
@@ -42,11 +42,11 @@ async def test_an_intake_recorded_with_decimal_commas_as_text_still_loads(tmp_pa
 
 
 def test_an_intake_says_how_it_read_decimal_commas_and_one_recorded_before_did_not():
-    from management.datasets.intake import decimal_comma_of
-
     assert _build(WINE, "wine.csv", "0" * 64).details["decimal_comma"] is True
-    assert decimal_comma_of(SimpleNamespace(source_details={"types": {}})) is False
-    assert decimal_comma_of(SimpleNamespace(source_details={"decimal_comma": True})) is True
+    assert not any(read_as(SimpleNamespace(source_details={"types": {}})).values())
+    assert read_as(SimpleNamespace(source_details={"decimal_comma": True})) == {
+        "decimal_comma": True, "int_decimal_comma": False, "by_writing": False,
+    }  # fmt: skip
 
 
 #: A column of whole numbers with one decimal comma: read as floats since the rule changed, as
@@ -76,10 +76,3 @@ async def test_an_intake_recorded_before_whole_number_columns_read_decimal_comma
         loaded = await load_intake(store, original, recorded)  # type: ignore[arg-type]
         assert loaded.output_sha256 == made.output_sha256
     assert earlier.types["free sulfur"] == "integer"
-
-
-def test_an_intake_says_how_it_read_whole_number_columns_and_one_recorded_before_did_not():
-    from management.datasets.intake import int_decimal_comma_of
-
-    assert int_decimal_comma_of(SimpleNamespace(source_details={"decimal_comma": True})) is False
-    assert int_decimal_comma_of(SimpleNamespace(source_details={"int_decimal_comma": True})) is True

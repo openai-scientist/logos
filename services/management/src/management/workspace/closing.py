@@ -18,11 +18,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.workspace import research
-from management.workspace.design.compute import COMPUTE
-from management.workspace.execution.service import CONCLUSION, INITIAL, UNOPENED
-from management.workspace.explore.service import CELL
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import Actor
+from management.workspace.opened import UNOPENED
+from management.workspace.record import CELL, COMPUTE, CONCLUSION, INITIAL, Actor
 from management.workspace.runs import Run
 
 SCHEMA = "logos.closing/1"
@@ -130,12 +128,19 @@ def _other_looks(made: dict, own: list[StudyRecord], used: set[str]) -> list[dic
     return out
 
 
-def _not_done(made: dict) -> list[str]:
+def _lacking(run: dict, made: dict) -> list[str]:
+    """The steps not reached. A Run that read a published version (an exploration has no line of
+    steps behind it) does not lack the data."""
+    read = any(d.get("kind") == "published" for d in run.get("datasets") or [])
+    return [k for k in research.ORDER if made.get(k) is None and not (k == "data" and read)]
+
+
+def _not_done(made: dict, lacking: list[str]) -> list[str]:
     out = []
     for kind in research.ORDER:
         name, stage = research.NAMES[kind], made.get(kind)
         if stage is None:
-            out.append(_LEFT_OUT[kind])
+            out += [_LEFT_OUT[kind]] if kind in lacking else []
             continue
         if stage.get("failed") or stage.get("working"):
             out.append(f"{name}: its results could not be read for this page")
@@ -170,12 +175,11 @@ def _could_change(made: dict) -> list[str]:
     return list(dict.fromkeys(out))
 
 
-def _why(made: dict) -> str:
+def _why(made: dict, lacking: list[str]) -> str:
     """Why there is no answer: the first thing the line lacks."""
     if research._has(made, "execution"):
         return "the planned test gave no answer that can be read"
-    lacking = next((k for k in research.ORDER if made.get(k) is None), "execution")
-    return _LEFT_OUT[lacking].split(": ", 1)[1]
+    return _LEFT_OUT[next(iter(lacking), "execution")].split(": ", 1)[1]
 
 
 def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) -> dict[str, Any]:
@@ -185,7 +189,8 @@ def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) ->
     found = _tested(made, main.get("sesoi_metric")) or _first_look(made)
     numbers = [n for a in found for n in a["numbers"]]
     looks = _other_looks(made, own, {n["source"].get("run") for n in numbers})
-    why = None if found else _why(made)
+    lacking = _lacking(run, made)
+    why = None if found else _why(made, lacking)
     text = " ".join(a["text"] for a in found) or f"Not answered yet: {why}."
     if looks:
         text += f" {len(looks)} more looks at the data are listed apart and may say otherwise."
@@ -213,7 +218,7 @@ def build(run: dict[str, Any], made: dict[str, dict], own: list[StudyRecord]) ->
         "numbers": numbers,
         "person_says": list(words.values()),
         "other_looks": looks,
-        "not_done": _not_done(made),
+        "not_done": _not_done(made, lacking),
         "could_change_it": _could_change(made),
     }
 

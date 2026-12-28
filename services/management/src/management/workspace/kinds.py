@@ -4,15 +4,19 @@ capabilities here instead of branching on its name.
 A ``WorkspaceKind`` says which tools its agent has, what it hands on to which other kind (the
 object a link carries, approved by the project's manager as every link is), and whether it reads
 dataset versions, so that what it reads may reach the model when the dataset's level allows it.
-A field is added when a second kind needs it, not before."""
+Each Workspace fills its own in ``<kind>/kind.py`` and ``every_kind`` registers them.
+A field is added when a second kind needs it, or when the kernel would otherwise import a kind."""
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from functools import cache
 from typing import Any, Literal, get_args
+
+from sqlalchemy import select
+
+from management.workspace.models import Workspace
 
 #: Every kind of Workspace a project may hold.
 Kind = Literal["data", "question", "design", "execution", "explore"]
@@ -40,6 +44,62 @@ class ResultsOf:
 
 
 @dataclass(frozen=True)
+class ReviewOf:
+    """The independent review of a kind whose agent reads and answers it with the platform's review
+    tools (``final_review``). ``report(db, workspace)`` gives the latest one as that agent reads it
+    (``review_id``, ``version``, ``state``, ``findings``), None before any;
+    ``perform(app_state, workspace, user_id)`` runs one and gives its critique;
+    ``task(app_state, workspace_id)`` is the one code started that runs now, or None;
+    ``recheck(context, actor, workspace, review_id, version, index, verdict, evidence, reason,
+    needs)`` records the recheck of one finding and gives what the answer adds;
+    ``current(db, workspace)`` says whether the review already reads this version, None for a kind
+    that leaves it to its critic."""
+
+    report: Callable[..., Any]
+    perform: Callable[..., Any]
+    task: Callable[..., Any]
+    recheck: Callable[..., Any]
+    current: Callable[..., Any] | None = None
+
+
+@dataclass
+class Chosen:
+    """The files of a Run, checked: the primary one, the latest revision of a Workspace already
+    opened, each version described, the specs its revision keeps and the measured
+    combination."""
+
+    primary: Any = None
+    opened: Any = None
+    described: list[dict[str, Any]] = field(default_factory=list)
+    specs: list[dict[str, Any]] = field(default_factory=list)
+    report: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class RunFilesOf:
+    """How a kind whose Runs are started on dataset files takes them. ``choose(app_state, db,
+    project_id, workspace, body, primary)`` checks what ``body`` (``runs_routes.RunStart``) names,
+    before anything opens, and gives a ``Chosen``; ``begin(app_state, db, principal, workspace,
+    chosen, body)`` starts the work on them once the Run is open and gives what it started;
+    ``checked(app_state, db, workspace_id)`` says whether the check suite ran or runs."""
+
+    choose: Callable[..., Any]
+    begin: Callable[..., Any]
+    checked: Callable[..., Any]
+
+
+@dataclass(frozen=True)
+class SandboxOf:
+    """Where the agent of a kind runs code. ``make(context, no_outcome=False)`` gives the box a
+    runtime is built with; ``instructions`` is what the agent is told of it, and
+    ``open_instructions`` the same where the model may see the data (``exposure.OPEN``)."""
+
+    make: Callable[..., Any]
+    instructions: str
+    open_instructions: str
+
+
+@dataclass(frozen=True)
 class WorkspaceKind:
     name: str
     #: the tools of its agent beside the shared ones (``read_input``, ``ask_researcher``); None:
@@ -56,8 +116,6 @@ class WorkspaceKind:
     #: workspace, actor)`` gives a ``phases.PhaseAccess``; the platform's phase service serves
     #: the progress, the moves and the agent's phase text from it
     phases: Callable[..., Any] | None = None
-    #: A turn can focus on a phase of its bound object, independently of Workspace progress.
-    session_phase: Callable[..., Any] | None = None
     #: its phases, declared on the shared engine (``logos_data.phase_plan.PhasePlan``): the
     #: kernel reads its criteria, readiness and moves from it; None: the kind has none yet
     plan: Any = None
@@ -87,6 +145,7 @@ class WorkspaceKind:
     #: (``final_review``: one round per Run, only open blockers stop it); False: the kind gates
     #: its review in a phase of its own (the data Workspace's Verify) and publishes as before
     review_gates_completion: bool = False
+    review: ReviewOf | None = None
     #: what the kind starts once a phase is entered: ``entered(app_state, workspace_id,
     #: user_id, phase)``, run after the move is written (work that may begin early)
     entered: Callable[..., Any] | None = None
@@ -113,181 +172,59 @@ class WorkspaceKind:
     #: of this one, in the transaction that opens it
     run_opened: Callable[..., Any] | None = None
     instructions: str = ""
-    session_instructions: str | None = None
     #: what code counted in the open Run of the work a researcher may say they expect:
     #: ``counted(db, workspace)``, by setting of the catalogue
     counted: Callable[..., Any] | None = None
     #: the tools the researcher's tutor may use (``tutor``): only tools that write nothing; any
     #: other tool of the kind is withheld from it. Empty: the kind offers no tutor
     tutor_tools: frozenset[str] = frozenset()
+    #: what its tutor is told of the object open on the researcher's screen: ``on_screen(db,
+    #: workspace, object_id)`` gives the lines (``tutor.screen_text``)
+    on_screen: Callable[..., Any] | None = None
+    #: more tools of its agent and its tutor, the same call as ``toolkit``; like its sandbox, they
+    #: go with its own toolkit only, not with one app.state sets
+    agent_tools: Callable[[Any], list[Any]] | None = None
+    sandbox: SandboxOf | None = None
+    #: with ``agent_tools``, the settle hook of its assistant's turn: ``hanging(app_state,
+    #: workspace_id, actor, phase, until)``, what is left when the model answered
+    hanging: Callable[..., Any] | None = None
+    #: what is left in its last phase: ``handing_on(app_state, workspace_id)`` gives the check
+    #: ``phases.going_on`` asks there
+    handing_on: Callable[..., Any] | None = None
+    #: the codes its records hold, in words: ``titles(db, workspace_id)`` gives code -> title
+    titles: Callable[..., Any] | None = None
+    #: the dataset files a Run of it may be started on; None: it reads what a link hands on
+    run_files: RunFilesOf | None = None
+    #: the dataset versions it reads by itself, beside its pinned inputs: ``datasets(db,
+    #: workspace)``, each as ``runs.describe_version`` gives it
+    datasets: Callable[..., Any] | None = None
+    #: the ids of its jobs this process runs (``continuity.JOBS``): ``jobs(app_state)``
+    jobs: Callable[[Any], Iterable[str]] | None = None
+    #: what a reviewer reads of what it hands on (``links.preview``): ``preview(data)``
+    preview: Callable[[dict[str, Any]], dict[str, Any]] | None = None
+    #: the results its screen shows that are worked out and never stored: ``worked_out(db,
+    #: workspace)``, for ``show`` to check a number against
+    worked_out: Callable[..., Any] | None = None
 
 
-async def _data_completion(*args):
-    from management.workspace.data.lifecycle_routes import prepare_completion
-
-    return await prepare_completion(*args)
+_registry: dict[str, WorkspaceKind] = {}
 
 
-async def _question_completion(*args):
-    from management.workspace.question.routes import prepare_completion
+def register(given: Iterable[WorkspaceKind]) -> None:
+    """Fill the registry with every kind, in the order of ``NAMES`` (``every_kind`` does, once)."""
+    found = {k.name: k for k in given}
+    assert list(found) == list(NAMES)
+    _registry.update(found)
 
-    return await prepare_completion(*args)
 
-
-@cache
 def registry() -> dict[str, WorkspaceKind]:
-    """Every kind, by name. The adapters are read here, once, so the kernel imports no kind."""
-    from logos_dataset.phases import PLAN as DATA_PLAN
-    from logos_design.phases import PLAN as DESIGN_PLAN
-    from logos_execution.phases import PLAN as EXECUTION_PLAN
-    from logos_question.phases import PLAN as QUESTION_PLAN
-
-    from management.workspace.data.agent import phase_access as data_phases
-    from management.workspace.data.files import listed as data_files
-    from management.workspace.data.jobs import min_cell_of as data_min_cell
-    from management.workspace.data.jobs import mine_at as data_mine
-    from management.workspace.data.jobs import readiness_level as data_readiness
-    from management.workspace.data.jobs import rows_at as data_rows
-    from management.workspace.data.phase_hooks import entered as data_entered
-    from management.workspace.data.phase_hooks import restarted as data_restarted
-    from management.workspace.data.reading import analysed, filed, gathered
-    from management.workspace.data.service import stale_after_defaults as data_stale_after_defaults
-    from management.workspace.data.store import facts_of as data_facts
-    from management.workspace.data.tools import data_toolkit
-    from management.workspace.design.agent import DESIGN_AGENT_INSTRUCTIONS
-    from management.workspace.design.agent import phase_access as design_phases
-    from management.workspace.design.assistant import phase_reader as design_phase
-    from management.workspace.design.follow import data_published as design_data_published
-    from management.workspace.design.initiative import received as design_received
-    from management.workspace.design.initiative import stands as design_stands
-    from management.workspace.design.initiative import turn_ended as design_turn_ended
-    from management.workspace.design.reading import analysed as design_analysed
-    from management.workspace.design.reading import filed as design_filed
-    from management.workspace.design.reading import gathered as design_gathered
-    from management.workspace.design.results import listed as design_files
-    from management.workspace.design.toolkit import DESIGN_INSTRUCTIONS, design_toolkit
-    from management.workspace.execution.agent import EXECUTION_INSTRUCTIONS
-    from management.workspace.execution.agent import phase_access as execution_phases
-    from management.workspace.execution.initiative import go_on as execution_goes_on
-    from management.workspace.execution.initiative import restarted as execution_restarted
-    from management.workspace.execution.initiative import stands as execution_stands
-    from management.workspace.execution.reading import analysed as execution_analysed
-    from management.workspace.execution.reading import filed as execution_filed
-    from management.workspace.execution.reading import gathered as execution_gathered
-    from management.workspace.execution.results import listed as execution_files
-    from management.workspace.execution.tools import execution_toolkit
-    from management.workspace.question.agent import phase_access as question_phases
-    from management.workspace.question.agent import question_toolkit
-    from management.workspace.question.expectations import counted as question_counted
-    from management.workspace.question.follow import data_published as question_follows
-    from management.workspace.question.phase_hooks import entered as question_entered
-    from management.workspace.question.phase_hooks import finish_refused as question_refused
-    from management.workspace.question.phase_hooks import received as question_received
-    from management.workspace.question.phase_hooks import restarted as question_restarted
-    from management.workspace.question.reading import analysed as question_analysed
-    from management.workspace.question.reading import filed as question_filed
-    from management.workspace.question.reading import gathered as question_gathered
-    from management.workspace.question.results import listed as question_files
-    from management.workspace.question.store import handoff_current as question_handoff_current
-    from management.workspace.question.store import read_pinned as question_read_pinned
-
-    kinds = [
-        WorkspaceKind(
-            "data",
-            data_toolkit,
-            {"question": "data.handoff"},
-            reads_datasets=True,
-            run_opened=data_stale_after_defaults,
-            plan=DATA_PLAN,
-            phases=data_phases,
-            results=ResultsOf(gathered, analysed, data_files, filed),
-            facts=data_facts,
-            readiness=data_readiness,
-            mine=data_mine,
-            rows=data_rows,
-            min_cell=data_min_cell,
-            entered=data_entered,
-            restarted=data_restarted,
-            prepare_completion=_data_completion,
-            tutor_tools=frozenset(
-                {
-                    "read_input",
-                    "study_record",
-                    "data_findings",
-                    "data_coverage",
-                    "data_columns",
-                    "data_eda",
-                    "data_documents",
-                    "data_read_document",
-                    "data_search_document",
-                    "data_treatment_options",
-                    "read_review",
-                }
-            ),
-        ),
-        WorkspaceKind(
-            "question",
-            question_toolkit,
-            {"design": "question.handed"},
-            context=True,
-            phases=question_phases,
-            plan=QUESTION_PLAN,
-            handoff_current=question_handoff_current,
-            counted=question_counted,
-            read_pinned=question_read_pinned,
-            results=ResultsOf(question_gathered, question_analysed, question_files, question_filed),
-            entered=question_entered,
-            received=question_received,
-            restarted=question_restarted,
-            finish_refused=question_refused,
-            data_published=question_follows,
-            prepare_completion=_question_completion,
-            review_gates_completion=True,
-            tutor_tools=frozenset(
-                {
-                    "read_input",
-                    "question_read_papers",
-                    "question_review_work",
-                    "context_index",
-                    "context_read",
-                    "context_search",
-                    "read_review",
-                }
-            ),
-        ),
-        WorkspaceKind(
-            "design",
-            design_toolkit,
-            {"execution": "design.handed"},
-            plan=DESIGN_PLAN,
-            phases=design_phases,
-            session_phase=design_phase,
-            results=ResultsOf(design_gathered, design_analysed, design_files, design_filed),
-            received=design_received,
-            stands=design_stands,
-            turn_ended=design_turn_ended,
-            data_published=design_data_published,
-            instructions=DESIGN_AGENT_INSTRUCTIONS,
-            session_instructions=DESIGN_INSTRUCTIONS,
-        ),
-        WorkspaceKind(
-            "execution",
-            execution_toolkit,
-            plan=EXECUTION_PLAN,
-            phases=execution_phases,
-            results=ResultsOf(
-                execution_gathered, execution_analysed, execution_files, execution_filed
-            ),
-            received=execution_goes_on,
-            restarted=execution_restarted,
-            stands=execution_stands,
-            turn_ended=execution_goes_on,
-            instructions=EXECUTION_INSTRUCTIONS,
-        ),
-        WorkspaceKind("explore", hands_to={"question": "explore.nomination"}),
-    ]
-    assert [k.name for k in kinds] == list(NAMES)
-    return {k.name: k for k in kinds}
+    """Every kind, by name. Each Workspace declares its own (``<kind>/kind.py``), so the kernel
+    imports none."""
+    if not _registry:
+        raise RuntimeError(
+            "No kind of Workspace is registered: import management.workspace.every_kind first"
+        )
+    return _registry
 
 
 def kind_of(name: str) -> WorkspaceKind:
@@ -310,9 +247,6 @@ def toolkits() -> dict[str, Callable[[Any], list[Any]]]:
 async def data_published(app_state, project_id, user_id) -> None:
     """Tell each Workspace of the Study that Data published: what follows is never a reason to
     lose the publication, so a failure is logged and the next turn there tries again."""
-    from sqlalchemy import select
-
-    from management.workspace.models import Workspace
 
     async with app_state.session_factory() as db:
         found = list(await db.scalars(select(Workspace).where(Workspace.project_id == project_id)))

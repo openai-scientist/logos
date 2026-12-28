@@ -71,8 +71,8 @@ def _intake(cleaning: Cleaning, steps: list[dict[str, Any]]) -> list[dict[str, A
     if asks:
         how += (
             f"; the dates of {', '.join(q['column'] for q in asks)} can be read day or month "
-            "first, so settle that before a seal by time: write it in the column's meaning "
-            "(data_propose_meaning, 'dd/mm/yyyy') when a document says it, else ask"
+            "first, so settle that before a seal by time: give day_first with the column's "
+            "meaning (data_propose_meaning) when a document says it, else ask"
         )
     return [
         *(_item(told.in_words(q), "ask_researcher", columns=[q["column"]]) for q in asks),

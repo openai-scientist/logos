@@ -513,11 +513,13 @@ class DesignJobs:
                     actor_kind=actor.kind,
                     actor_user_id=actor.user_id,
                 )
-            # a dry run the researcher started that fails goes to their assistant at once; one the
+            # a dry run the researcher started that fails goes to the assistant at once; one the
             # assistant started, it waits for itself (design_dry_run_wait)
             fixing = getattr(app_state, "design_auto_fix", True)
             if fixing and actor.kind == "user" and result.status != "passed" and result.rows > 0:
-                await start_dry_run_fix(app_state, design_workspace_id, actor.user_id, design_id)
+                from management.workspace.design.initiative import rehearsal_failed
+
+                rehearsal_failed(app_state, design_workspace_id, actor.user_id, design_id)
 
         task = asyncio.create_task(job())
         self.tasks[job_id] = task
@@ -536,6 +538,11 @@ def design_jobs(app_state) -> DesignJobs:
         found = DesignJobs()
         app_state.design_jobs = found
     return found
+
+
+def held(app_state) -> set[str]:
+    """The rehearsals this process runs, by id."""
+    return set(design_jobs(app_state).tasks)
 
 
 def running(design) -> bool:
@@ -632,13 +639,3 @@ def counted(dry: dict[str, Any]) -> bool:
     and failed, did not match or ran past its time limit (not one the sandbox was missing for)."""
     timed_out = any(TIMED_OUT_MARK in p.get("message", "") for p in dry.get("problems", []))
     return dry["status"] != "passed" and (dry.get("rows", 0) > 0 or timed_out)
-
-
-async def start_dry_run_fix(app_state, workspace_id: UUID, user_id: UUID, design_id: str) -> None:
-    """The assistant is asked to repair a failed dry run of ``design_id``."""
-    from management.workspace.design import assistant
-
-    try:
-        await assistant.fix_dry_run(app_state, workspace_id, design_id, user_id)
-    except Exception as error:  # noqa: BLE001 - the screen offers it by hand
-        logger.warning("dry run fix not started: %s", type(error).__name__)

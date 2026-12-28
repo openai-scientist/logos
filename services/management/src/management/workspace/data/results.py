@@ -39,6 +39,7 @@ from logos_data.objects import (
     Seal,
     TimingAnswer,
 )
+from logos_data.reads import date_orders_of
 from logos_dataset import analyses as core_analyses
 from logos_dataset import handoff as core
 from logos_dataset.compare import compare
@@ -516,7 +517,7 @@ def tables(h: Held) -> Tables:
     table = core_analyses.table_of(
         h.frame.drop(columns=hidden, errors="ignore"),
         h.cleaned.drop(columns=hidden, errors="ignore"),
-        h.min_cell, roles,
+        h.min_cell, roles, date_orders_of(h.record, h.work.version.id),
     )  # fmt: skip
     positive = h.document.get("positive_class")
     ordered = any(c.kind == "keep_row_order" for c in h.record.items(Constraint))
@@ -539,8 +540,8 @@ _ONE_AT_A_TIME = Lock()
 def key_of(x: Tables) -> str:
     frames = [x.table.before, x.table.after, *([] if x.y is None else [x.y.to_frame()]),
               *(y.to_frame() for y in x.others.values())]  # fmt: skip
-    rest = [x.table.min_cell, sorted(x.table.roles.items()), x.outcome, x.positive, x.part,
-            sorted(x.known.items()), x.ordered, x.closed]  # fmt: skip
+    rest = [x.table.min_cell, sorted(x.table.roles.items()), x.table.day_first, x.outcome,
+            x.positive, x.part, sorted(x.known.items()), x.ordered, x.closed]  # fmt: skip
     return json.dumps(
         [[frame_sha256(f) for f in frames], np.packbits(x.read).tobytes().hex(), rest]
     )

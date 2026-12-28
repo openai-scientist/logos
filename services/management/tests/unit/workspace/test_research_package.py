@@ -303,7 +303,6 @@ def test_limitations_are_counted_once_with_where_they_were_born():
     lim = research.build(chosen, {}, made)["limitations"]
     assert lim["count"] == 3 and lim["reached_the_end"] == 2
     assert lim["by_stage"] == {"question": 2, "design": 1}
-    assert "what is known: the literature read" in lim["by_theme"]
 
 
 def test_a_limitation_carried_without_its_ids_is_one_and_two_that_differ_in_ids_stay_two():
@@ -350,6 +349,10 @@ def test_the_zip_holds_each_stage_and_the_rerunnable_packages_or_why_not():
             "workspaces/question/results.json",
             "workspaces/execution/research-package.zip", "NOT_INCLUDED.txt"} <= names  # fmt: skip
     assert b"notebook.ipynb" in z.read("NOT_INCLUDED.txt")
+    # a text a spreadsheet would run as a formula is marked as text
+    page["limitations"] = {"rows": [{"text": "=1+1", "columns": ["a"]}]}
+    made_csv = research.file(page, made, "limitations.csv", {}).decode("utf-8-sig")
+    assert made_csv.splitlines() == ["text,columns", '\'=1+1,"[""a""]"']
 
 
 # ---- one study through the four stages: every cell and every number -----------------------------
@@ -571,7 +574,12 @@ def test_one_designs_power_joins_only_that_designs_result():
 
 def test_a_choice_the_platform_made_is_not_counted_as_a_persons():
     rows = [{"set_by": x} for x in ("researcher", "platform", "standard", "agent_accepted")]
-    said = [{"decided": "set by platform: nobody chose it, not the researcher"}]
+    # a reason in words names people who decided nothing: only the field says who did
+    said = [
+        {"decided": "set by platform: nobody chose it, not the researcher"},
+        {"decided": {"choice": "as the agent said", "by": "person:ana"}},
+    ]
     made = {"design": {"overview": {"analyses": [{"key": "choices", "rows": rows}],
                                     "takeaways": said}}}  # fmt: skip
-    assert research._effort(made)["decided"] == {"platform": 3, "person": 1, "agent": 1}
+    assert research._effort(made)["decided"] == {
+        "platform": 2, "person": 2, "agent": 1, "not recorded": 1}  # fmt: skip

@@ -292,6 +292,10 @@ def test_another_compared_column_or_other_groups_change_the_question():
     # the input itself may name another column than the question asked about
     found, _ = _compared(compared=["nganh"])
     assert found.state == "changed" and "nganh" in found.asked
+    # the same rows written in another way are the same groups
+    for a, b in ((asked.a, [RowFilter(column="gio_lam", op="in", value=[0])]),
+                 ([RowFilter(column="gio_lam", op=">", value=15.0)], asked.b)):  # fmt: skip
+        assert _compared(asked.model_copy(update={"a": a, "b": b}))[0].state == "kept"
     # the same groups the other way round are told by the side they predict
     turned = asked.model_copy(update={"a": asked.b, "b": asked.a})
     assert _compared(turned)[0].state == "kept"
@@ -347,6 +351,7 @@ def test_a_condition_on_the_rows_the_plan_does_not_apply_is_said_on_the_plan():
     made = _of([ADULTS])
     p = made.protocol
     assert any("nam_hoc >= 2" in x and "does not apply" in x for x in p.limits)
+    assert any("unless the data hold only those rows" in x for x in p.limits)
     assert "does not apply nam_hoc >= 2" in p.estimand.population
     (row,) = [r for r in p.received if r.kind == "population" and r.state == "limit"]
     assert row.asked == "nam_hoc >= 2"
@@ -354,14 +359,32 @@ def test_a_condition_on_the_rows_the_plan_does_not_apply_is_said_on_the_plan():
     assert not problem.blocking
 
 
-def test_a_condition_both_groups_hold_is_applied():
+def test_a_condition_both_groups_hold_is_applied_and_is_no_other_question():
+    """The plan advised to add it to both groups, then said the question had changed and that the
+    groups drawn at random showed no cause."""
     groups = gpa_decisions().groups
     both = groups.model_copy(
-        update={s: [*getattr(groups, s), RowFilter(**ADULTS)] for s in ("a", "b")}
+        update={s: [RowFilter(**ADULTS), *getattr(groups, s)] for s in ("a", "b")}
     )
-    made = _of([ADULTS], groups=both)
-    assert not any("does not apply" in x for x in made.protocol.limits)
-    assert not any(x.code == "POPULATION_NOT_APPLIED" for x in made.problems)
+    asked = {"contrast": "work hours", "compared": ["gio_lam"], "claim_kind": "effect",
+             "assigned": {"gio_lam": "drawn by lot"}}  # fmt: skip
+
+    def made(eligibility):
+        return fill(gpa_question(hypothesis={
+            "population": {"text": "Later years only.", "eligibility": eligibility},
+            "contrast": {"kind": "groups", "groups": groups.model_dump(mode="json")},
+            "asked": asked,
+        }), gpa_data(), gpa_decisions(population="Later years only.", groups=both))  # fmt: skip
+
+    # the same condition, written as another input writes a number
+    applied = made([{**ADULTS, "value": 2.0}])
+    assert not any("does not apply" in x for x in applied.protocol.limits)
+    assert not any(x.code == "POPULATION_NOT_APPLIED" for x in applied.problems)
+    assert "compares" not in _lost(applied.protocol)
+    assert applied.protocol.estimand.claim == "causal"
+    # a condition the question never asked for is another question, in both groups too
+    added = made([]).protocol
+    assert "nam_hoc" in _lost(added) and added.estimand.claim == "associational"
 
 
 def _effect(assigned, **decisions):

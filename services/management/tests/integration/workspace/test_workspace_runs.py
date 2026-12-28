@@ -20,17 +20,21 @@ import pytest
 from agents.testing import ScriptedModel, assistant_message, function_call
 from httpx import AsyncClient
 from logos_agent import Refused, Role
+from logos_question import proposals
+from logos_question.objects import Appraisal
 from sqlalchemy import select, update
 
+from management.core.errors import APIError
 from management.datasets.models import DatasetVersion
 from management.workspace import context as source_context
 from management.workspace import kinds as workspace_kinds
-from management.workspace import objects, results
+from management.workspace import objects, results, waiting
 from management.workspace.data import critic as data_critic
 from management.workspace.data import lifecycle
 from management.workspace.models import AgentSession, StudyRecord, Workspace
+from management.workspace.question import critic as question_critic
 from management.workspace.question import store as question_store
-from management.workspace.record import append_record, study_reads, study_writes
+from management.workspace.record import Actor, append_record, study_reads, study_writes
 from management.workspace.turns import WorkspaceContext, read_input_tool, turns_of
 from tests.helpers.harness import Harness
 from tests.helpers.identity import login, mutation_headers
@@ -46,6 +50,7 @@ from tests.integration.workspace.helpers import (
     verify,
     workspace,
 )
+from tests.integration.workspace.test_chat_contract import ask
 from tests.integration.workspace.test_dataset_lifecycle import _approve, _published, _step
 from tests.integration.workspace.test_workspace_context import _upload
 from tests.integration.workspace.test_workspace_data_agent import sent
@@ -156,6 +161,36 @@ async def test_a_turn_opens_a_run_and_a_run_cannot_end_under_a_turn(harness: Har
         # its process is gone, so the row alone holds nothing
         ended = await _finish(client, s, ws, opened["id"], "stopped", "enough")
         assert ended.status_code == 200, ended.text
+
+
+async def test_stopping_a_run_closes_the_card_nobody_answered(harness: Harness):
+    """The person stopped the study over an open question: the session was held by it for good."""
+    async with harness.client() as client:
+        s, ws, _ = await _prepared(harness, client)
+        sess = await agent_session(client, s, ws["id"])
+        question = ask("What is one row?", ["one client", "one call"])
+        await _say(harness, client, s, ws, sess,
+                   function_call("ask_researcher", question, call_id="q1"))  # fmt: skip
+        (run,) = (await client.get(_runs_base(s, ws))).json()["data"]
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            row = await db.get(AgentSession, UUID(sess["id"]))  # one sent as the turn paused
+            row.run_state = json.dumps({**json.loads(row.run_state), "inbox": ["Income is in €"]})
+        ended = await _finish(client, s, ws, run["id"], "stopped", "enough")
+        assert ended.status_code == 200, ended.text
+        async with study_reads(harness.app.state) as db:
+            held = await db.get(Workspace, UUID(ws["id"]))
+        line = (await waiting.stands(harness.app.state, held, []))["line"]
+        # a new Run is opened by the next message, and the model is asked nothing left hanging
+        s.model = ScriptedModel([[assistant_message("Here I am.")]])
+        await turn(harness, client, s, ws["id"], sess["id"], "go on")
+        await settle(harness)
+        rows = await records(harness, ws["id"])
+    assert {"role": "user", "content": "Income is in €"} in s.model.calls[0].input
+    assert "What is one row?" not in line and "stopped" in line
+    assert not [r for r in rows if r.kind == "approval.decided"]  # nobody declined it
+    (closed,) = [r for r in rows if r.payload.get("reason") == "run_ended"]
+    assert closed.kind == "turn.finished" and closed.actor_kind == "platform"
+    assert "Here I am." in [r.payload.get("text") for r in rows if r.kind == "message.done"]
 
 
 async def _published_run(harness, client, *, sealed=False):
@@ -775,9 +810,10 @@ async def test_complete_question_run_hands_on_once_the_review_is_answered(
             if row.object_kind == "question.critique"
         ]
         assert reviews and reviews[-1].payload["data"]["state"] == "done"
-        # the budget of reviews is spent: no other round runs
+        # the work did not change: no other round runs
         repeated = await _post(client, critique_url, {}, s.headers)
-        assert repeated.status_code == 409 and repeated.json()["error"]["code"] == "REVIEW_LIMIT"
+        assert repeated.status_code == 409, repeated.text
+        assert repeated.json()["error"]["code"] == "REVIEW_UNCHANGED"
         assert "record_finding_recheck" in repeated.json()["message"]  # the way on, not a dead end
         draft = await client.get(f"{s.base}/{ws['id']}/question/handoff")
         assert draft.is_success, draft.text
@@ -909,6 +945,16 @@ async def test_a_new_data_link_keeps_the_literature_and_names_what_to_look_at_ag
         def ids(record, *kinds):
             return [x.id for x in record.items() if type(x).__name__ in kinds]
 
+        async with study_writes(harness.app.state) as db:
+            of = await db.get(Workspace, UUID(ws["id"]))
+            record = await question_store.load(db, of)
+            (card,) = [x for x in record.items() if type(x).__name__ == "SourceCard"]
+            record.append(Appraisal(card=card.id, design="cohort", risk_of_bias="low",
+                                    applies="yes", why="same clients", proposed_by="agent:q",
+                                    confirmed_by="person:ana"))  # fmt: skip
+            taken_back = proposals.hypotheses(record)[-1]
+            proposals.withdraw_hypothesis(record, taken_back.id, "a duplicate", "agent:q")
+            await question_store.flush(db, of, record, Actor("user", UUID(s.session["user"]["id"])))
         before = await held()
         assert (await _finish(client, s, ws, run_id, "stopped", "newer data")).is_success
         later = await _start(client, s, data_ws, title="Correct the data")
@@ -928,16 +974,16 @@ async def test_a_new_data_link_keeps_the_literature_and_names_what_to_look_at_ag
         )).fn  # fmt: skip
         assert (await read(card)).data["title"] == "Regional work"
     # what the literature says and what the answer is for do not hang on the data
-    kept = ("Purpose", "Protocol", "SourceCard", "Look")
+    kept = ("Purpose", "Protocol", "SourceCard", "Appraisal", "Look")
     assert ids(after, *kept) == ids(before, *kept) and ids(before, "Purpose")
     # what was asked of the data before is named, and is not taken as asked of the data now
     assert not ids(after, "Question", "Hypothesis", "Decision", "PhaseEntered")
     assert after.data_handoff.version != before.data_handoff.version
     again = progress["data"]["look_again"]
-    assert [x["kind"] for x in again] == ["question", "hypothesis", "hypothesis"] or [
-        x["kind"] for x in again
-    ] == ["hypothesis", "hypothesis", "question"]
+    # one taken back is not asked for again
+    assert sorted(x["kind"] for x in again) == ["hypothesis", "question"]
     assert chosen["text"] in [x["text"] for x in again]
+    assert taken_back.id not in [x["id"] for x in again]
 
 
 async def test_a_review_that_fails_twice_holds_no_question_and_is_its_limitation(harness: Harness):
@@ -963,6 +1009,57 @@ async def test_a_review_that_fails_twice_holds_no_question_and_is_its_limitation
     assert any("No independent review" in line for line in handed["limitations"])
 
 
+@pytest.mark.parametrize("rounds", [3, 2])
+async def test_new_work_no_review_can_read_goes_on_with_the_review_before_it(
+    harness: Harness, monkeypatch, rounds
+):
+    """A hypothesis written after the review was read by nobody: two failures, one that raises and
+    one that ends without reading, or one and no round left, hold the study no more, and the
+    points found before stay."""
+    async with harness.client() as client:
+        harness.settings.workspace_final_review_max_rounds = rounds
+        s, _, ws, _, run_id, chosen = await _ready_question(harness, client)
+        url, doubt = f"{s.base}/{ws['id']}/question", "The gap may be one of the kind of work."
+        first = _critic(objection=_objection(chosen["id"], doubt, "") | {"rule": None})
+        harness.app.state.workspace_models = lambda role: first if role == Role.CRITIC else s.model
+        done = await _post(client, f"{url}/critique", {}, s.headers)
+        assert done.json()["data"]["state"] == "done", done.text
+        grounds = (await client.get(f"{url}/handoff")).json()["data"]["hypotheses"][0]["chain"]
+        added = await _post(client, f"{url}/hypotheses", {
+            "question_id": chosen["id"], "form": "effect", "rival": True, "prediction": "!= 0",
+            "statement": "Income differs by city only through the kind of work.",
+            "rival_prediction": "no gap once the kind of work is held",
+            "columns": {"group": ["city"], "measure": ["income"]},
+            "chain": {"theory": "Regional wages", "theory_grounds": grounds["theory_grounds"],
+                      "mechanism": "Cities hold other work"},
+        }, s.headers)  # fmt: skip
+        assert added.status_code == 201, added.text
+
+        async def down(*args, **kwargs):
+            raise APIError(504, "REVIEW_TIMED_OUT", "The independent review timed out.")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(question_critic, "_critique", down)
+            assert (await _post(client, f"{url}/critique", {}, s.headers)).status_code == 504
+        early = (await client.get(f"{url}/handoff")).json()["data"]
+        silent = ScriptedModel([[assistant_message("Looks fine.")]])  # it read nothing
+        silent.model = "critic-without-evidence"
+        harness.app.state.workspace_models = lambda role: silent if role == Role.CRITIC else s.model
+        again = await _post(client, f"{url}/critique", {}, s.headers)
+        assert again.status_code == 201, again.text
+        finish = await _post(
+            client, f"{_runs_base(s, ws)}/{run_id}/finish",
+            {"status": "completed", "handoff": True}, s.headers,
+        )  # fmt: skip
+        assert finish.status_code == 200, finish.text
+        handed = (await client.get(f"{url}/handoff")).json()["data"]
+    assert early["critique"]["state"] == "stale" and not early["ready_for_design"]
+    assert handed["critique"]["state"] == "unavailable"
+    new = added.json()["data"]["id"]
+    assert any("No independent review" in x and new in x for x in handed["limitations"])
+    assert any(doubt in x for x in handed["limitations"])
+
+
 async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitation(
     harness: Harness,
 ):
@@ -986,6 +1083,8 @@ async def test_a_question_run_hands_on_with_an_objection_left_open_as_a_limitati
         (finding,) = document["critique"]["objections"]
         assert finding["answer"] is None and finding["blocking"] is True
         assert f"Open after the independent review (#0): {text}" in document["limitations"]
+        # handed on from the first phase: what the phases not walked leave open is named
+        assert any("(not met: " in line for line in document["limitations"])
 
 
 async def test_a_hypothesis_new_since_the_review_is_read_by_another_round(harness: Harness):
@@ -1046,7 +1145,11 @@ async def test_the_agent_has_a_stale_review_read_again_and_the_handoff_becomes_r
     """The hypotheses change after the review read them: the review is stale and the handoff is
     not ready. The agent asks for another round, the critic reads the study again, and the
     handoff is ready."""
+    from logos_data.objects import PhaseEntered
+    from logos_question.phases import PLAN
+
     from management.workspace import final_review
+    from management.workspace.record import Actor
 
     async with harness.client() as client:
         s, _, ws, _, _, chosen = await _ready_question(harness, client)
@@ -1095,6 +1198,18 @@ async def test_the_agent_has_a_stale_review_read_again_and_the_handoff_becomes_r
             user_id=UUID(s.session["user"]["id"]), role="tutor", model="m",
         )  # fmt: skip
         (again,) = [t for t in final_review.toolkit(context) if t.name == "run_final_review"]
+        rounds = [r for r in await records(harness, ws["id"]) if r.kind == final_review.STARTED]
+        early = (await again.fn()).data  # asked before its phase: what is open, and no round spent
+        assert early["state"] == "not_yet" and early["still_open"]
+        after = [r for r in await records(harness, ws["id"]) if r.kind == final_review.STARTED]
+        assert len(after) == len(rounds)
+        async with study_writes(harness.app.state, UUID(ws["id"])) as db:
+            held = await db.get(Workspace, UUID(ws["id"]))
+            record = await question_store.load(db, held)
+            now = PLAN.current(record)
+            record.append(PhaseEntered(plan="question", phase="critique", from_phase=now,
+                                       by="test", number=1))  # fmt: skip
+            await question_store.flush(db, held, record, Actor("user", None, None))
         assert (await again.fn()).data["state"] == "done"
         ready = (await client.get(f"{question_url}/handoff")).json()["data"]
         assert ready["critique"]["state"] == "done" and ready["ready_for_design"] is True
@@ -1380,7 +1495,6 @@ async def _ready_question(harness, client, intake=None):
 async def test_a_question_of_how_much_goes_from_question_to_a_plan_without_a_hypothesis(
     harness: Harness,
 ):
-    harness.app.state.design_auto_review = False
     async with harness.client() as client:
         s, data_ws, question_ws, dataset_run = await _published_run(harness, client, sealed=True)
         url = f"{s.base}/{question_ws['id']}/question"
@@ -1443,7 +1557,6 @@ async def test_a_question_of_how_much_goes_from_question_to_a_plan_without_a_hyp
 async def _designed_from_handoff(harness: Harness, client) -> SimpleNamespace:
     """A reviewed question published, accepted by a design Workspace, and planned there from its
     handoff: what the tests below read of it."""
-    harness.app.state.design_auto_review = False
     s, data_ws, question_ws, _, run_id, _ = await _ready_question(harness, client)
     question_url = f"{s.base}/{question_ws['id']}/question"
 
@@ -1596,6 +1709,7 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
         accepted, endpoint, create = made.accepted, made.endpoint, made.create
         data, fields, exported = made.data, made.fields, made.exported
         linked_plan, version = made.linked_plan, made.version
+        await settle(harness)  # the Design turn it began writes through the same connection
         version_id = str(version.id)
         assert linked_plan["question"]["external"] is False
         assert linked_plan["question"]["text"] == hypothesis["statement"]
@@ -1679,6 +1793,9 @@ async def test_a_reviewed_question_exports_the_design_input_from_the_pinned_publ
         assert response.status_code == 200, response.text
         view = response.json()["data"]
         assert view["sealed_held_by"] == other_lock.object_id
+        # sessions share one SQLite connection here: a Design turn that fails now would roll back
+        # the Workspace made next
+        await settle(harness)
         explore = await workspace(client, s, kind="explore")
         binding = published["data_handoff"]
         pin = await send(
@@ -1768,7 +1885,6 @@ async def test_the_design_agent_drafts_on_the_data_the_question_was_built_on_wit
     out and the platform fills them from its records, so no id is typed by anyone. The
     data handoff behind the question is still not a pinned input of Design: reading it is
     refused, as for every object of another Workspace that is not pinned."""
-    harness.app.state.design_auto_review = False
     async with harness.client() as client:
         s, data_ws, question_ws, _, run_id, _ = await _ready_question(
             harness, client, SCREEN_INTAKE

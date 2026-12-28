@@ -41,7 +41,7 @@ def test_amounts_among_missing_words_are_numbers_and_codes_stay_codes():
     assert (before.forms["lab"], before.forms["zip"]) == ("text", "int")
 
 
-def _checked(tmp_path, dates, meaning=None, seal=None):
+def _checked(tmp_path, dates, meaning=None, seal=None, day_first=None):
     rng = np.random.default_rng(0)
     path = tmp_path / "t.csv"
     path.write_bytes(_raw(day=dates, x=rng.normal(size=len(dates)), y=rng.choice([0, 1], ROWS)))
@@ -49,7 +49,7 @@ def _checked(tmp_path, dates, meaning=None, seal=None):
     version = ingest(path, record).version
     if meaning:
         record.append(ColumnMeaning(column="day", meaning=meaning, role="other", proposed_by="a",
-                                    based_on=[version.id]))  # fmt: skip
+                                    day_first=day_first, based_on=[version.id]))  # fmt: skip
     return check(path, record, outcome="y", seal_text=seal), record
 
 
@@ -81,11 +81,40 @@ def test_dates_that_read_both_ways_are_a_question_until_their_meaning_says(tmp_p
     assert [x.columns for x in Cleaning(record, version).limitations()
             if x.kind == ORDER_UNSURE] == [["day"]]  # fmt: skip
 
-    checked, record = _checked(tmp_path, dates, "the visit, dd/mm/yyyy", "by_time:0.2:day")
+    checked, record = _checked(tmp_path, dates, "ngày khám", "by_time:0.2:day", day_first=True)
     assert checked.profile.recommendation.method == "by_time"
     assert checked.seal.date_format == "%d/%m/%Y"
     assert not [f for f in checked.findings if f.kind == "ambiguous_dates"]
     assert not [x for x in Cleaning(record, version).limitations() if x.kind == ORDER_UNSURE]
+
+
+def test_dates_whose_meaning_says_day_first_are_read_so_by_every_check(tmp_path):
+    """Days up to 12 alone: the drift along the date and the rule between two dates were lost."""
+    rng, n = np.random.default_rng(0), 400
+    month = rng.integers(1, 12, n)
+    seen, again = (pd.to_datetime({"year": 2024, "month": m, "day": rng.integers(1, 13, n)})
+                   for m in (month, month + 1))  # fmt: skip
+    late = np.arange(n) % 80 == 0  # five visits are written in the wrong order
+    told = {}
+    for form, day_first in (("%Y-%m-%d", None), ("%d/%m/%Y", True)):
+        path, record = tmp_path / "t.csv", MemoryRecord()
+        path.write_bytes(_raw(
+            seen=seen.where(~late, again).dt.strftime(form),
+            again=again.where(~late, seen).dt.strftime(form), load=month + rng.random(n),
+        ))  # fmt: skip
+        version = ingest(path, record).version
+        for column in ("seen", "again"):
+            record.append(ColumnMeaning(column=column, meaning="the visit", role="other",
+                                        day_first=day_first,
+                                        proposed_by="a", based_on=[version.id]))  # fmt: skip
+        found = check(path, record).findings
+        told[form] = sorted((f.kind, f.columns, f.counts.get("n_violations"))
+                            for f in found if f.kind in ("drift", "cross_rule"))  # fmt: skip
+    assert told["%Y-%m-%d"] == [
+        ("cross_rule", ["seen", "again"], 5), ("drift", ["load", "again"], None),
+        ("drift", ["load", "seen"], None),
+    ]  # fmt: skip
+    assert told["%d/%m/%Y"] == told["%Y-%m-%d"]
 
 
 @pytest.mark.parametrize(

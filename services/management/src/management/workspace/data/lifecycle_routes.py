@@ -664,7 +664,7 @@ async def preview_publication(
     workspace, revision, assessment, label = await _assessed(
         request.app.state, db, principal, project_id, workspace_id, number, rebuild=False
     )
-    seal = lifecycle.sealing(await lifecycle.core_items(db, workspace.id))
+    seal = assessment.seal
     return ok(
         PublishPreview(
             revision=revision.number,
@@ -934,14 +934,13 @@ async def reviewed_terms(writes, held, record, restatement: str | None):
     with that as its limitation. Returns what puts the review into the contract: its findings, its
     state, and its limitations, a review by the agent's own model among them."""
     review = await critic.latest(writes, held)
-    none = review is not None and review["state"] == "unavailable"
-    if review is None or not (none or review["critique"]["state"] in final_review.REVIEWED):
+    if review is None or review["state"] == "failed":
         raise APIError(
             409, "REVIEW_REQUIRED",
             "Complete an independent final review: verify again, which starts it",
         )  # fmt: skip
     # a review of the version before still speaks for what it read
-    changed = review["state"] == "stale" or (none and review["object_id"] is not None)
+    changed = review["object_id"] is not None and review["state"] not in critic.ENDED
     findings = review["critique"].get("disagreements", [])
     final_review.require_clear(
         critic.open_blockers(review, service.purpose_of(record), include_stale=True),
@@ -949,8 +948,6 @@ async def reviewed_terms(writes, held, record, restatement: str | None):
     )
     state = review["critique"]["state"]
     limits = list(review["limitations"])
-    if none and changed:
-        limits += critic.limitations(review["critique"])
     if state == "not_independent":
         limits.append("The final review ran on the agent's own model, so it is not independent.")
 

@@ -1,6 +1,6 @@
 ---
 name: explaining-to-a-beginner
-when: When the researcher is learning, asks why or says "I do not know", at every stop where a person decides, and before you show a result they have not predicted.
+when: When the researcher is learning, asks why, at every stop where a person decides, and before you show a result they have not predicted.
 ---
 
 # Teach by the craft
@@ -34,9 +34,11 @@ back down when they are lost.
 ## Who decides
 
 Ask only what the researcher wants and what only they know (their goal, a fact of the data's
-source). Choose methods yourself and say why in one sentence. Offer two or three example answers
-and "I do not know": an unknown is kept as not known and lowers the claim; it never stops the
-work, except a choice that is theirs alone.
+source), and bring your own reading with its reason, so that they decide instead of guessing:
+"I take 1 to mean the client bought: the column is called bought. Is that right?", not "What does
+1 mean?". Choose methods yourself and say why in one sentence. What nobody confirmed stays an
+assumption, named beside the result; it never stops the work, except a choice that is theirs
+alone.
 
 ## Rules of speech
 

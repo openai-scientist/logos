@@ -4,6 +4,7 @@ core (cards, notebook, Methods, instructor's zip). Read at export; nothing of it
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -29,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
-from management.datasets.intake import by_writing_of, decimal_comma_of, int_decimal_comma_of
+from management.datasets.intake import read_as
 from management.datasets.models import Dataset
 from management.datasets.models import DatasetVersion as PlatformVersion
 from management.identity.models import User
@@ -342,9 +343,7 @@ async def _file_parts(db: AsyncSession, inputs: list[dict[str, Any]]) -> list[no
                 file_name=source.original_filename,
                 stored_name=source.storage_key.rsplit("/", 1)[-1], file_sha256=source.sha256,
                 kind=version.kind, output_sha256=version.output_sha256,
-                decimal_comma=version.kind == "intake" and decimal_comma_of(version),
-                int_decimal_comma=version.kind == "intake" and int_decimal_comma_of(version),
-                by_writing=version.kind == "intake" and by_writing_of(version),
+                **read_as(version if version.kind == "intake" else None),
             )
         )  # fmt: skip
     return parts
@@ -398,11 +397,8 @@ async def study(
         if (v.source_details or {}).get("recipe_object_id") == revision.object_id
         and v.source_details.get("revision") == revision.number
     ]
-    origin = await _origin(db, original, rows)
     first = next((v for v in chain if v.kind == "intake"), None)
-    origin.decimal_comma = first is not None and decimal_comma_of(first)
-    origin.int_decimal_comma = first is not None and int_decimal_comma_of(first)
-    origin.by_writing = first is not None and by_writing_of(first)
+    origin = replace(await _origin(db, original, rows), **read_as(first))
     made = notebook.Study(
         title=f"{original.original_filename}: revision {revision.number}",
         origin=origin,
@@ -434,11 +430,6 @@ async def study(
         for x in items
         if isinstance(x, Limitation)
     ]
-    defaults = {
-        r.payload.get("question"): r.payload.get("safe_default")
-        for r in rows
-        if r.kind == "ask.safe_default"
-    }
     records = review_pack.Records(
         limitations=limits,
         forbidden=[
@@ -459,15 +450,6 @@ async def study(
             }
             for x in items
             if isinstance(x, Look)
-        ],
-        unknown_questions=[
-            {
-                "question": r.payload.get("question"),
-                "safe_default": defaults.get(r.payload.get("question")),
-                "ref": {"kind": r.kind, "id": str(r.id), "version": None},
-            }
-            for r in rows
-            if r.kind == "ask.instructor"
         ],
         fast_approvals=[
             {**r.payload, "ref": {"kind": r.kind, "id": str(r.id), "version": None}}

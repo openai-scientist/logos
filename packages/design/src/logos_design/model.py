@@ -250,6 +250,22 @@ class RowFilter(_Strict):
             return f"{self.column} is missing"
         return f"{self.column} {self.op} {self.value}"
 
+    def key(self) -> tuple[str, str, Any]:
+        """The rows the condition keeps, however it is written: two filters with one key are the
+        same. A list of one value is that value, a list has no order, and 15 is 15.0."""
+
+        def form(v: Any) -> str:
+            number = isinstance(v, int | float) and not isinstance(v, bool)
+            return repr(float(v)).removesuffix(".0") if number else str(v).strip()
+
+        op, value = self.op, self.value
+        if op in ("in", "not_in") and isinstance(value, list):
+            held = tuple(sorted({form(v) for v in value}))
+            if len(held) != 1:
+                return self.column, op, held
+            return self.column, "==" if op == "in" else "!=", held[0]
+        return self.column, op, form(value)
+
     def misfit(self) -> str | None:
         """Why the value does not fit the comparison; asked when a filter is set, not when a
         stored one is read."""

@@ -71,9 +71,10 @@ from logos_dataset.study import check, recheck
 from logos_dataset.verify import verify as verify_version
 from sqlalchemy import select
 
+from management.datasets.holdings import SOURCE_PREFIX
 from management.workspace import objects, plain
 from management.workspace.data import store
-from management.workspace.data.store import SOURCE_PREFIX, WorkspaceRecord
+from management.workspace.data.store import WorkspaceRecord
 from management.workspace.data.tables import TABLE_NAME
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import append_record, core_id, object_id, study_writes

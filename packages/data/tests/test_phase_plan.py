@@ -146,13 +146,6 @@ def test_going_back_is_always_allowed_and_carries_nothing():
         PLAN.change(PLAN.progress(_rows(), "b"), "b")
 
 
-def test_the_tools_of_another_phase_are_refused_with_the_phase_that_owns_them():
-    at_a = PLAN.tools_refused("a")
-    assert sorted(at_a) == ["tool_w", "tool_y"]
-    assert "tool_y does the work of Second or Third; the study is in First" in at_a["tool_y"]
-    assert sorted(PLAN.tools_refused("c")) == ["tool_x"]  # tool_y works in Second and Third
-
-
 def test_a_phase_that_does_not_apply_carries_nothing_and_shows_no_work():
     done = passed("ok")
     out = PLAN.progress(_rows(x=done, y=done, z=done, c_applies=False), "c")

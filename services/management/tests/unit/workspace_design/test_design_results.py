@@ -247,6 +247,7 @@ async def test_a_locked_plan_that_no_longer_has_its_hash_is_not_handed_on(monkey
 
     monkeypatch.setattr(hand_on.objects, "creation", creation)
     design = SimpleNamespace(object_id="d1", title="Plan", status="committed", run_source=None,
+                             run_sources=[],
                              committed={"version": 2}, data_workspace_id="ws")  # fmt: skip
     handed = await hand_on._locked(None, None, design)
     assert handed["lock_hash"] == kept["lock_hash"]
@@ -266,7 +267,7 @@ def _committed(monkeypatch, plans: dict[str, dict[str, Any]]) -> list[Any]:
 
     monkeypatch.setattr(hand_on.objects, "creation", creation)
     return [
-        SimpleNamespace(object_id=k, title=k, status="committed", run_source=None,
+        SimpleNamespace(object_id=k, title=k, status="committed", run_source=None, run_sources=[],
                         committed={"version": 2}, data_workspace_id="ws",
                         question=SimpleNamespace(family=None))
         for k in plans
@@ -280,7 +281,12 @@ async def test_only_the_run_function_the_dry_run_checked_is_handed_on(monkeypatc
     (design,) = _committed(monkeypatch, {"d1": plan})
     design.run_source = checked
     assert (await hand_on._locked(None, None, design))["run_source"] == checked
+    # a newer version with other code takes nothing from the locked one, whatever became of it
     design.run_source = checked.replace("1", "2")
+    design.run_sources = [checked, design.run_source]
+    for design.status in ("draft", "proposed", "rejected"):
+        assert (await hand_on._locked(None, None, design))["run_source"] == checked
+    design.run_sources = [design.run_source]
     with pytest.raises(APIError) as refused:
         await hand_on._locked(None, None, design)
     assert refused.value.code == "RUN_FUNCTION_CHANGED"

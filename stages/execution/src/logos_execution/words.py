@@ -16,10 +16,14 @@ VERDICT = {
     "inconclusive": "The data do not settle it.",
     "not_answerable": "No result answers it.",
 }
-#: how far an answer goes, by its level: said the same on this page and in the appendix
-STRENGTH = {
-    "confirmation": "the final check, on rows not used before",
-    "exploration": "a lead, not a confirmed result",
+#: why the data do not settle it, by the code of ``answer.causes``
+OPEN = {
+    "changes_across_folds": "the parts of the rows do not agree on the side",
+    "one_fold_carries_it": "one part of the rows carries most of the difference",
+    "too_imprecise": "the range is too wide for the size that matters",
+    "adjusted_for_many_tests": "several results were read together, which asks more of each",
+    "close_to_the_limit": "the number lies close to a limit of the rule",
+    "comparisons_disagree": "its comparisons do not agree",
 }
 
 
@@ -95,8 +99,19 @@ def verdict(a: dict[str, Any], bends: list[dict] | None = None) -> str:
         # "goes against it" beside a range above zero reads as a contradiction
         read = [r.get("together") or r for r in found]
         if all(r["low"] > 0 or r["high"] < 0 for r in read):
-            return "There is a difference, but it is smaller than the size that matters."
+            other = "on the other side and " if any(r.get("opposite") for r in found) else ""
+            return f"There is a difference, but it is {other}smaller than the size that matters."
         return "The difference, if there is one, is smaller than the size that matters."
     if any(b["below"][0] * b["above"][0] < 0 for b in bends):
         return "That can hold in one part only: the two parts go opposite ways."
     return said + (" That is read on the one line; the parts say more." if bends else "")
+
+
+def left_open(a: dict[str, Any]) -> str:
+    """After a verdict that settles nothing: why, and the side the numbers alone are on."""
+    out = "".join(f" {x[:1].upper()}{x[1:]}." for c in a.get("causes") or []
+                  if (x := OPEN.get(c["code"])))  # fmt: skip
+    sides = {"no" if x == "no" else "yes" for r in a["results"] if (x := r.get("leans"))}
+    if len(sides) == 1:
+        out += f" The estimate alone leans to {sides.pop()}: a lead to go by, not a conclusion."
+    return out

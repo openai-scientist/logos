@@ -93,9 +93,9 @@ def test_failure_is_read_from_the_condition_evidence(key):
     codes = {
         "estimand": ("INPUT_NOT_OFFICIAL", "estimand"), "columns": ("COLUMN_UNKNOWN", "features"),
         "forbidden": ("COLUMN_FORBIDDEN", "features"), "rows": ("DATA_FACT_MISSING", "validation"),
-        "configs": ("DECISION_INVALID", "arms"), "rule": ("POWER_TOO_LOW", "analysis.rule"),
-        "power": ("PRECISION_TOO_LOW", "diagnosis"), "ceiling": ("LEVEL_ABOVE_CEILING", "level"),
-        "sensitivity": ("GROUPS_UNBALANCED", "analysis.sensitivity"),
+        "configs": ("DECISION_INVALID", "arms"), "rule": ("CHOICE_NOT_ALLOWED", "target"),
+        "power": ("SEALED_ROWS_SPENT", "diagnosis"), "ceiling": ("LEVEL_ABOVE_CEILING", "level"),
+        "sensitivity": ("SUBGROUP_INVALID", "subgroups"),
     }  # fmt: skip
     if key in codes:
         code, field = codes[key]
@@ -131,7 +131,13 @@ def test_failure_is_read_from_the_condition_evidence(key):
     assert criterion.state == "fail"
 
 
-def test_every_problem_code_belongs_to_a_phase_exit():
+def test_a_problem_that_only_warns_fails_no_exit():
+    warning = Problem(code="POWER_TOO_LOW", field="diagnosis", message="Low.", blocking=False)
+    outcomes = rows(Progress((replace(_complete(), problems=(warning,)),)))
+    assert all(c.state == "pass" for row in outcomes.values() for c in row.criteria.values())
+
+
+def test_every_problem_code_that_can_block_belongs_to_a_phase_exit():
     import ast
     from pathlib import Path
 
@@ -142,9 +148,11 @@ def test_every_problem_code_belongs_to_a_phase_exit():
     emitted = {
         keyword.value.value
         for path in Path(logos_design.__file__).parent.glob("*.py")
-        for keyword in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-        if isinstance(keyword, ast.keyword)
-        and keyword.arg == "code"
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(call, ast.Call)
+        and not any(k.arg == "blocking" and ast.unparse(k.value) == "False" for k in call.keywords)
+        for keyword in call.keywords
+        if keyword.arg == "code"
         and isinstance(keyword.value, ast.Constant)
         and isinstance(keyword.value.value, str)
         and keyword.value.value.isupper()
@@ -180,14 +188,6 @@ def test_a_look_before_the_seal_leaves_an_exploration_open_and_a_confirmation_na
     assert "set the level to exploration" in confirmation["why"]
     ceiling = fill(bank_question(), data, bank_decisions()).protocol.ceiling
     assert ceiling.level == "exploration"
-
-
-def test_a_plan_is_repaired_in_whatever_phase_the_fault_shows():
-    from logos_design.phases import PLAN
-
-    for phase in ("estimand", "dry_run", "lock"):
-        refused = PLAN.tools_refused(phase)
-        assert not {"design_decide", "design_dry_run"} & set(refused)
 
 
 def _walk(record, *moves, ready=True, by="agent:a"):

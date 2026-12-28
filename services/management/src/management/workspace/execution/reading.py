@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from functools import partial
 from typing import Any
 
 from sqlalchemy import select
 
-from management.workspace import result_files
+from management.workspace import drawn, result_files
+from management.workspace.drawn import rows as _rows
 from management.workspace.execution import results, service
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.record import Actor, record_item, study_reads
@@ -44,13 +46,7 @@ async def gathered(
     return await asyncio.to_thread(results.results, found, rows, extra)
 
 
-async def analysed(app_state, workspace: Workspace, actor: Actor, key: str) -> dict | None:
-    made = await gathered(app_state, workspace, actor)
-    return next((a for a in made["overview"]["analyses"] if a["key"] == key), None)
-
-
-def _rows(made: dict[str, Any], key: str) -> list[dict[str, Any]]:
-    return next((a["rows"] for a in made["overview"]["analyses"] if a["key"] == key), [])
+analysed = partial(drawn.analysed, gathered)
 
 
 def _results_csv(made: dict[str, Any]) -> bytes:

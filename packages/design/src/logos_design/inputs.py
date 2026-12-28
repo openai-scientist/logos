@@ -254,6 +254,10 @@ class QuestionAsked(_Doc):
     #: its unit, and who or what gave it, in the question stage's words
     sesoi_unit: str | None = Field(default=None, exclude_if=lambda value: value is None)
     sesoi_source: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    #: set when the researcher gave it themselves; without it nothing says whose it was
+    sesoi_given_by: Literal["researcher"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     #: the columns whose groups or amount the question compares
     compared: list[str] = Field(default=[], exclude_if=lambda value: not value)
     #: the columns a person said are known only after the outcome

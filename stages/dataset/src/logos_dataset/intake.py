@@ -434,6 +434,23 @@ def mismatches(intake: Intake, readable: Readable) -> int:
     )
 
 
+@dataclass(kw_only=True)
+class ReadAs:
+    """How an Intake read its file, as ``build_intake`` takes it. One recorded before a way of
+    reading was known did not read so, and is built again without it."""
+
+    decimal_comma: bool = False
+    int_decimal_comma: bool = False
+    by_writing: bool = False
+
+    @property
+    def read_as(self) -> dict[str, bool]:
+        return {k: getattr(self, k) for k in READ_AS}
+
+
+READ_AS = tuple(ReadAs.__dataclass_fields__)
+
+
 def build_intake(
     data: bytes,
     file_name: str,

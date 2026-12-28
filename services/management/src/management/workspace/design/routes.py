@@ -44,30 +44,27 @@ from management.core.roles import ProjectRole
 from management.core.sessions import Principal, require_active_csrf, require_active_principal
 from management.db.session import get_db
 from management.projects.settings_service import effective_section
-from management.workspace import objects, plain, skill_context
+from management.workspace import objects, plain
 from management.workspace.access import workspace_in
 from management.workspace.configuration import in_use
 from management.workspace.data.store import Actor
 from management.workspace.design import (
     aggregates,
-    assistant,
     build,
     critic,
     exports,
     facts,
     hand_on,
-    handoff,
     intake,
     run,
     service,
     toolkit,
 )
-from management.workspace.design import review as step_agents
 from management.workspace.design.follow import follow
 from management.workspace.design.initiative import turn_ended
 from management.workspace.design.service import KIND, Design
 from management.workspace.models import Workspace
-from management.workspace.record import append_record, caused_by, study_reads, study_writes
+from management.workspace.record import append_record, study_reads, study_writes
 from management.workspace.turns import ensure_turn_allowed
 
 router = APIRouter(
@@ -360,10 +357,9 @@ async def _view(
             "budget": int(load().budgets["critique_runs"]),
         },
         "suggestions": await toolkit.suggestions_of(db, workspace.id, design.object_id),
-        "reviews": design.reviews,
         "drafts": design.drafts,
         "family": await _family_light(db, workspace, design),
-        # what the agents' reviews and the critic's checks were made on: they hold for this hash
+        # what the critic's checks were made on: they hold for this hash
         "plan_hash": None if protocol is None else dry_check.content_hash(protocol),
         "fix_checks": _fix_checks(design, protocol),
         "steps": steps(design.status, protocol, problems, running),
@@ -502,74 +498,23 @@ async def waiting_sessions(
     workspace_id: UUID,
     principal: Principal = Depends(require_active_principal),
     db: AsyncSession = Depends(get_db, scope="function"),
-    design_id: str | None = None,
 ) -> ApiResponse[list[dict[str, Any]]]:
     """Find the sessions behind approvals the screen can show after a reload."""
-    from sqlalchemy import and_, or_, select
+    from sqlalchemy import select
 
     from management.workspace.models import AgentSession
 
     workspace, _ = await _workspace(db, principal, project_id, workspace_id)
-    mine = and_(AgentSession.created_by == principal.user.id, AgentSession.design_id.is_not(None))
-    scope = (
-        and_(mine, AgentSession.design_id == design_id)
-        if design_id is not None
-        else or_(AgentSession.design_id.is_(None), mine)
-    )
     rows = await db.scalars(
         select(AgentSession).where(
             AgentSession.workspace_id == workspace.id,
             AgentSession.status == "waiting_approval",
-            scope,
+            AgentSession.design_id.is_(None),
         )
     )
-    found = [
-        {
-            "id": str(r.id),
-            "turn_id": r.turn_id,
-            **({"design_id": r.design_id} if r.design_id is not None else {}),
-        }
-        for r in rows
-    ]
+    found = [{"id": str(r.id), "turn_id": r.turn_id} for r in rows]
     await db.commit()
     return ok(found)
-
-
-@router.post(
-    "/designs/{design_id}/ask", status_code=202, response_model=ApiResponse[dict[str, Any]]
-)
-async def ask_assistant(
-    project_id: UUID,
-    workspace_id: UUID,
-    design_id: str,
-    body: assistant.Ask,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """A question to the researcher's assistant about this design, with what they have on
-    screen: the conversation goes on in their own session (its memory kept), the answer comes on
-    the Workspace's stream."""
-    workspace, _ = await _workspace(db, principal, project_id, workspace_id, write=True)
-    await db.commit()
-    async with study_reads(request.app.state, workspace.id) as reads:
-        design = await _design(reads, workspace, design_id)
-        view = await _view(reads, workspace, design, principal.user.id)
-    session = await assistant.session_for(
-        request.app.state, workspace, principal.user.id, design.object_id
-    )
-    text = assistant.prefix(design) + body.text.strip() + assistant.screen_block(view, body.screen)
-    turn_id = await assistant.start(
-        request.app.state,
-        workspace,
-        session,
-        principal.user.id,
-        text,
-        step=assistant.focus_step(view, body.screen),
-        base_seq=design.revision,
-        said=body.text.strip(),
-    )
-    return ok({"turn_id": turn_id, "session_id": str(session.id)})
 
 
 @router.get("/input-standard", response_model=ApiResponse[dict[str, Any]])
@@ -925,21 +870,19 @@ async def _create_from_input(
                 ceiling = None
             if ceiling is not None and ceiling.level == "exploration":
                 decisions = decisions.model_copy(update={"level": "exploration"})
-        await append_record(
+        await service.change(
             writes,
-            workspace.id,
-            kind="design.decided",
-            payload={
+            workspace,
+            await _design(writes, workspace, made.object_id),
+            "design.decided",
+            {
                 "summary": "The first choices were taken from the input document.",
                 "decisions": decisions.model_dump(mode="json"),
                 "accepted": [],
                 "prefilled": True,
                 "level_asked": level_asked,
             },
-            actor_kind="platform" if agent else "user",
-            actor_user_id=user_id,
-            object_id=made.object_id,
-            object_kind=KIND,
+            Actor("platform" if agent else "user", user_id),
         )
         for p in proposals:
             await append_record(
@@ -964,12 +907,8 @@ async def _create_from_input(
         await build.record(writes, workspace, design, user_id, "made")
     # the question may stand on a version Data corrected since: the plan reads the corrected one
     await follow(app_state, workspace.id, user_id)
-    # the agents read the first plan at once: the researcher meets them at work
-    if not agent and getattr(app_state, "design_auto_review", True):
-        try:
-            await start_review(app_state, workspace, design, "plan", user_id)
-        except APIError:
-            pass
+    if not agent:  # a plan a person made from an input: the assistant takes it up
+        turn_ended(app_state, workspace.id, user_id)
     return made.object_id
 
 
@@ -1060,17 +999,8 @@ async def _record_event(
         await _ensure_editor(writes, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
         _ensure_fresh(design, base_seq)
-        await service.reopened(writes, workspace, design, "user", principal.user.id)
-        await append_record(
-            writes,
-            workspace.id,
-            kind=kind,
-            payload=payload,
-            actor_kind="user",
-            actor_user_id=principal.user.id,
-            object_id=design_id,
-            object_kind=KIND,
-        )
+        mine = Actor("user", principal.user.id)
+        await service.change(writes, workspace, design, kind, payload, mine)
         design = await _design(writes, workspace, design_id)
         if kind not in ("design.decided", "design.deviation"):
             return await _view(writes, workspace, design, principal.user.id, membership)
@@ -1085,22 +1015,7 @@ async def _record_event(
         design = await _design(writes, workspace, design_id)
         await build.record(writes, workspace, design, principal.user.id, kind)
         design = await _design(writes, workspace, design_id)
-        view = await _view(writes, workspace, design, principal.user.id, membership)
-    # the agents read the plan again when what makes its main number changed since they read it
-    auto = getattr(request.app.state, "design_auto_review", True)
-    if auto and design.object_id in review_jobs(request.app.state):
-        # they are reading an older plan: they read it again as soon as they finish
-        review_again(request.app.state).add(design.object_id)
-    elif auto and "plan" in design.reviews and _unread(design, "plan"):
-        try:
-            await start_review(request.app.state, workspace, design, "plan", principal.user.id)
-            async with study_reads(request.app.state, workspace.id) as reads:
-                design = await _design(reads, workspace, design_id)
-                view = await _view(reads, workspace, design, principal.user.id, membership)
-        except APIError as error:
-            if error.code == "REVIEW_RUNNING":
-                review_again(request.app.state).add(design.object_id)
-    return view
+        return await _view(writes, workspace, design, principal.user.id, membership)
 
 
 @router.put("/designs/{design_id}/decisions", response_model=ApiResponse[dict[str, Any]])
@@ -1237,9 +1152,8 @@ async def refresh_data(
         await _ensure_editor(writes, workspace, design, membership, principal.user.id)
         _ensure_editable(design)
         if data.model_dump(mode="json") != design.data.model_dump(mode="json"):
-            await service.refreshed(
-                writes, workspace, design, data, principal.user.id, "user", changed
-            )
+            mine = Actor("user", principal.user.id)
+            await service.refreshed(writes, workspace, design, data, mine, changed)
     # the counts are read once the move is saved, as when a design is made
     async with study_writes(request.app.state, workspace.id) as writes:
         design = await _design(writes, workspace, design_id)
@@ -1759,195 +1673,6 @@ async def critique_design(app_state, workspace, design, made, user_id):
     return found
 
 
-@router.post("/designs/{design_id}/steps/{step}/review", response_model=ApiResponse[dict[str, Any]])
-async def review_step(
-    project_id: UUID,
-    workspace_id: UUID,
-    design_id: str,
-    step: str,
-    request: Request,
-    principal: Principal = Depends(require_active_csrf),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """The step's agents (ed-flow.html): the methodologist proposes, the skeptic challenges, code
-    checks each proposal; each proposal waits for the researcher. Changes no decision. They work
-    in the background: ``design.review_started`` now, their calls as they make them, and
-    ``design.step_review`` when they are done, on the Workspace's stream."""
-    workspace, membership = await _workspace(db, principal, project_id, workspace_id, write=True)
-    design = await _design(db, workspace, design_id)
-    await _ensure_editor(db, workspace, design, membership, principal.user.id)
-    _ensure_editable(design)
-    await db.commit()
-    await start_review(request.app.state, workspace, design, step, principal.user.id)
-    async with study_reads(request.app.state, workspace.id) as reads:
-        design = await _design(reads, workspace, design_id)
-        return ok(await _view(reads, workspace, design, principal.user.id, membership))
-
-
-def review_jobs(app_state) -> dict[str, Any]:
-    found = getattr(app_state, "design_reviews", None)
-    if found is None:
-        found = app_state.design_reviews = {}
-    return found
-
-
-def review_again(app_state) -> set[str]:
-    found = getattr(app_state, "design_reviews_again", None)
-    if found is None:
-        found = app_state.design_reviews_again = set()
-    return found
-
-
-def _unread(design: Design, step: str) -> bool:
-    """Whether the step's agents have something new to read: what makes the main number changed
-    since their last reading, and no independent reviewer reads the plan's changes in their
-    place (``check_fixes``)."""
-    made, last = service.filled(design), design.reviews.get(step)
-    if made is None or design.read is not None:
-        return False
-    if last is None:
-        return True
-    if last.get("main_sha256") is None:  # recorded before it was kept
-        return last.get("plan_hash") != dry_check.content_hash(made.protocol)
-    return last["main_sha256"] != reviewed.reading(made.protocol)["main_sha256"]
-
-
-async def _review_again(app_state, workspace, design_id: str, step: str, user_id: UUID) -> None:
-    """The plan changed while the agents read it: they read the plan as it is now."""
-    async with study_reads(app_state, workspace.id) as reads:
-        design = await _design(reads, workspace, design_id)
-    if not _unread(design, step):
-        return
-    try:
-        await start_review(app_state, workspace, design, step, user_id)
-    except APIError:
-        pass
-
-
-async def settle_reviews(app_state) -> None:
-    """Wait for every review of the agents running in this process (tests)."""
-    import asyncio
-
-    while review_jobs(app_state):
-        await asyncio.gather(*list(review_jobs(app_state).values()), return_exceptions=True)
-
-
-async def start_review(app_state, workspace, design, step: str, user_id: UUID) -> None:
-    """Start the step's agents in the background; refused while they work on this design."""
-    import asyncio
-
-    try:
-        made = service.filled(design)
-    except DesignError as error:
-        raise _refused(error) from error
-    if made is None:
-        raise APIError(409, "NO_DECISIONS", "Save the decisions of the estimand step first")
-    step_agents.check_step(step)
-    jobs = review_jobs(app_state)
-    # Seed before scheduling work alongside the request's read of the updated design.
-    await skill_context.ensure_seeded(app_state)
-    async with study_writes(app_state, workspace.id) as writes:
-        if design.object_id in jobs:
-            raise APIError(409, "REVIEW_RUNNING", "The agents are already reading this design")
-        await ensure_turn_allowed(app_state, writes, workspace.project_id)
-        started = await append_record(
-            writes,
-            workspace.id,
-            kind="design.review_started",
-            payload={
-                "summary": "The assistants started to read this part of the plan.",
-                "step": step,
-            },
-            actor_kind="platform",
-            actor_user_id=user_id,
-            actor_label="platform:step-review",
-            object_id=design.object_id,
-            object_kind=KIND,
-        )
-    with caused_by(started.id):  # the agents' turns were asked for by this record
-        task = asyncio.create_task(
-            _review(app_state, workspace, design, made.protocol, step, user_id)
-        )
-    jobs[design.object_id] = task
-
-    def finished(_task) -> None:
-        jobs.pop(design.object_id, None)
-        if design.object_id in review_again(app_state):
-            review_again(app_state).discard(design.object_id)
-            key = f"{design.object_id}:again"
-            again = asyncio.create_task(
-                _review_again(app_state, workspace, design.object_id, step, user_id)
-            )
-            jobs[key] = again
-            again.add_done_callback(lambda _: jobs.pop(key, None))
-
-    task.add_done_callback(finished)
-
-
-async def _review(app_state, workspace, design, protocol, step: str, user_id: UUID) -> None:
-    design_id = design.object_id
-    try:
-        found = await step_agents.review_step(app_state, workspace, design, protocol, step, user_id)
-    except Exception as error:  # noqa: BLE001 - recorded, the screen offers it again
-        message = error.message if isinstance(error, APIError) else type(error).__name__
-        async with study_writes(app_state, workspace.id) as writes:
-            await append_record(
-                writes,
-                workspace.id,
-                kind="design.review_failed",
-                payload={
-                    "summary": "The assistants stopped before they finished.",
-                    "step": step,
-                    "message": message,
-                },
-                actor_kind="platform",
-                actor_user_id=user_id,
-                actor_label="platform:step-review",
-                object_id=design_id,
-                object_kind=KIND,
-            )
-        return
-    async with study_writes(app_state, workspace.id) as writes:
-        actor = f"methodologist:{found['models']['methodologist']}"
-        causes = found.pop("causes", [])
-        for i, p in enumerate(found["proposals"]):
-            # each proposal was made by one call of the methodologist: it is its cause
-            with caused_by(causes[i] if i < len(causes) else None):
-                await append_record(
-                    writes,
-                    workspace.id,
-                    kind=toolkit.SUGGESTED,
-                    payload={
-                        "summary": f"Suggested, for you to decide: {field_label(p['field'])}.",
-                        "field": p["field"],
-                        "value": p["value"],
-                        "why": p["why"],
-                    },
-                    actor_kind="agent",
-                    actor_user_id=user_id,
-                    actor_label=actor,
-                    object_id=design_id,
-                    object_kind=KIND,
-                )
-        with caused_by(found.pop("finished", None)):
-            await append_record(
-                writes,
-                workspace.id,
-                kind=service.STEP_REVIEW,
-                payload={
-                    "summary": "Read this part of the plan: "
-                    f"{len(found['proposals'])} suggestion(s), "
-                    f"{len(found['challenges'])} objection(s).",
-                    **found,
-                },
-                actor_kind="platform",
-                actor_user_id=user_id,
-                actor_label="platform:step-review",
-                object_id=design_id,
-                object_kind=KIND,
-            )
-
-
 @router.put("/designs/{design_id}/critique/{item_id}", response_model=ApiResponse[dict[str, Any]])
 async def answer_critique(
     project_id: UUID,
@@ -2080,10 +1805,25 @@ async def check_fixes(app_state, workspace: Workspace, design_id: str, user_id: 
             change=service.main_change(design, now) if moved else None,
         )  # fmt: skip
     except Exception as error:
-        why = await critic.gave_up(app_state, workspace.id, design_id, user_id, error, moved)
+        why = await critic.gave_up(app_state, workspace.id, design_id, user_id, error)
         found = {"checks": {}, "items": [], "independent": False, "model": None, "reason": why}
-    if not found["independent"] and not moved:
-        return found  # nobody read it: what was checked before still stands
+    plan_hash = dry_check.content_hash(made.protocol)
+    if not found["independent"]:
+        # a repair nobody could read goes with the plan as a limitation, but not one the reviewer
+        # read in this very plan and found not repaired
+        earlier = before.get("checks", {})
+        read = valid if before.get("plan_hash") == plan_hash else {}
+        found["checks"] = {
+            i["id"]: {
+                "resolved": None,
+                "why": review.REFUSED_BEFORE
+                if earlier.get(i["id"], {}).get("resolved") is False
+                or earlier.get(i["id"], {}).get("why") == review.REFUSED_BEFORE
+                else review.UNCHECKED,
+            }
+            for i in asked
+            if i["answer"] == "fixed" and read.get(i["id"], {}).get("resolved") is not False
+        }  # fmt: skip
     if not moved:
         found["checks"] = {**valid, **found["checks"]}
         answers = {**before.get("answers", {}), **answers}
@@ -2093,10 +1833,12 @@ async def check_fixes(app_state, workspace: Workspace, design_id: str, user_id: 
             workspace.id,
             kind=service.VERIFIED,
             payload={
-                "summary": "The reviewer read what changed since the review."
+                "summary": "The reviewer did not read it: its repairs go unchecked."
+                if not found["independent"]
+                else "The reviewer read what changed since the review."
                 if moved
                 else "The reviewer checked what was repaired.",
-                "plan_hash": dry_check.content_hash(made.protocol),
+                "plan_hash": plan_hash,
                 "answers": answers,
                 **found,
                 **(now if moved else {"main_sha256": now["main_sha256"]}),
@@ -2134,43 +1876,6 @@ async def export_design(
         content=found.body,
         media_type=found.media_type,
         headers={"Content-Disposition": f'attachment; filename="{found.filename}"'},
-    )
-
-
-@router.get("/designs/{design_id}/handoff", response_model=ApiResponse[dict[str, Any]])
-async def read_handoff(
-    project_id: UUID,
-    workspace_id: UUID,
-    design_id: str,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """What a locked design hands on, in the shared contract: the experiment index and the
-    ``protocol`` and ``design`` sections of the result package. Only a locked design has one."""
-    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
-    design = await _design(db, workspace, design_id)
-    locked = await service.locked_protocol(db, workspace.project_id, design)
-    await db.commit()
-    committed = design.committed
-    if locked is None or committed is None:
-        raise APIError(
-            409, "NOT_LOCKED", "Only a locked design hands on a plan", reason="LOCK_REFUSED"
-        )
-    index, built = handoff.sections(
-        locked,
-        design.object_id,
-        {
-            "hash": committed["hash"],
-            "locked_by": committed["by"],
-            "locked_at": committed["created_at"],
-            "self_approved": bool(committed.get("self_approved")),
-        },
-    )
-    return ok(
-        {
-            "experiment_index": index,
-            "sections": [x.model_dump(mode="json") for x in built],
-        }
     )
 
 
@@ -2319,51 +2024,6 @@ async def put_family(
         for d in await _family_members(writes, workspace, key):
             await build.record(writes, workspace, d, principal.user.id, "family")
     return ok({"key": key, "combine": body.combine})
-
-
-@router.get("/families/{key}/handoff", response_model=ApiResponse[dict[str, Any]])
-async def read_family_handoff(
-    project_id: UUID,
-    workspace_id: UUID,
-    key: str,
-    principal: Principal = Depends(require_active_principal),
-    db: AsyncSession = Depends(get_db, scope="function"),
-) -> ApiResponse[dict[str, Any]]:
-    """What the family hands on once every one of its designs is locked: one experiment index
-    with an experiment per hypothesis, and the hypotheses in one ``protocol`` section."""
-    workspace, _ = await _workspace(db, principal, project_id, workspace_id)
-    members = await _family_members(db, workspace, key)
-    locked = []
-    waiting = []
-    for d in members:
-        p = await service.locked_protocol(db, workspace.project_id, d)
-        committed = d.committed
-        if p is None or committed is None:
-            waiting.append(d.title)
-            continue
-        locked.append(
-            (
-                p,
-                d.object_id,
-                {
-                    "hash": committed["hash"],
-                    "locked_by": committed["by"],
-                    "locked_at": committed["created_at"],
-                    "self_approved": bool(committed.get("self_approved")),
-                },
-            )
-        )
-    await db.commit()
-    if waiting:
-        raise APIError(
-            409,
-            "NOT_LOCKED",
-            "The plans are handed on together, once each is locked. Not locked yet: "
-            + ", ".join(waiting),
-            reason="LOCK_REFUSED",
-        )
-    index, built = handoff.family_sections(locked)
-    return ok({"experiment_index": index, "sections": [x.model_dump(mode="json") for x in built]})
 
 
 @router.get("/designs/{design_id}/document", response_model=ApiResponse[dict[str, Any]])

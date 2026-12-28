@@ -13,8 +13,9 @@ from typing import Any
 
 from logos_design.parts import UNADJUSTED
 
-from logos_execution.forks import apart, contradicts, is_check
-from logos_execution.words import Scale, number, range_of, verdict
+from logos_execution.forks import agrees, apart, contradicts
+from logos_execution.measured import LEFT
+from logos_execution.words import Scale, left_open, number, range_of, verdict
 
 TIMING = "Nobody said for sure when this was measured; it is taken as known before the outcome: {}"
 FIGURE = "figures/first-page{}.svg"
@@ -219,15 +220,6 @@ def _first_look(found: dict, design: dict, r: dict, s: Scale) -> str | None:
     return out + "."
 
 
-#: why rows are not in the estimate, by step of the count
-LEFT = {
-    "group_missing": "the group was blank",
-    "outside_groups": "they are in neither group",
-    "exposure_missing": "the amount was blank",
-    "outcome_missing": "the outcome was blank",
-    "held_equal_missing": "a column held equal was blank",
-    "weight_missing": "they have no weight above zero",
-}
 REHEARSED = {
     "no_difference": "labels made up, so with no difference to find",
     "drawn_again": "its own values drawn again",
@@ -331,11 +323,10 @@ def _sure(found: dict, a: dict, design: dict, s: Scale) -> list[str]:
     if a.get("no_final_check"):
         out.append(f"**The final check gave no number.** {_sentence(a['no_final_check'])}")
     if a["level"] == "confirmation":
+        read = "the {:,} rows kept aside" if a["part"] == "sealed" else "all {:,} rows"
         out.append(
-            f"This is a final check on the {n:,} rows kept aside, made once, by a plan fixed "
-            "before the result."
-            if n
-            else "This is a final check, made once, by a plan fixed before the result."
+            f"This is a final check{f' on {read.format(n)}' if n else ''}, made once, by a plan "
+            "fixed before the result."
         )
     elif a["level"] == "not_usable":
         out.append("The result cannot be used: the run did not pass its checks.")
@@ -385,7 +376,7 @@ def _sure(found: dict, a: dict, design: dict, s: Scale) -> list[str]:
     )  # fmt: skip
     out += _odd(found, design, s)
     beside = _checks(found, a["design"])
-    held = [f for f in beside if f.get("holds") is not None and is_check(f["analysis"])]
+    held = [f for f in beside if agrees(f["analysis"], f.get("holds")) is not None]
     if not held and second.get("state") != "match" and a["results"]:
         out.append("No other calculation has checked this number yet.")
     if held:
@@ -444,14 +435,13 @@ def _unsteady(found: dict, a: dict, design: dict) -> str | None:
              if r["design"] == design["design"]}  # fmt: skip
     ran = [
         (f, m) for f in _checks(found, design["design"])
-        if f.get("holds") is not None and f.get("estimate") is not None
-        and is_check(f["analysis"])
+        if agrees(f["analysis"], f.get("holds")) is not None and f.get("estimate") is not None
         and (m := mains.get((f.get("part"), f.get("result")))) and m.get("estimate") is not None
     ]  # fmt: skip
     against = [
         f for f, m in ran
-        if contradicts(f.get("conclusion"), (f["low"], f["high"]), m.get("conclusion"),
-                       m["estimate"])
+        if contradicts(f["analysis"], f["holds"], f.get("conclusion"), (f["low"], f["high"]),
+                       m.get("conclusion"), m["estimate"])
     ]  # fmt: skip
     if not against or a["answer"] == "not_answerable":
         return None
@@ -645,7 +635,8 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
             out += [steady, ""]
         size = (design.get("rule") or {}).get("smallest_difference")
         said[a["design"]] = verdict({**a, "size_that_matters": size}, bends)
-        out += [f"The hypothesis said: “{design['question']}” {said[a['design']]}", ""]
+        out += [f"The hypothesis said: “{design['question']}” {said[a['design']]}"
+                + left_open(a), ""]
         out += [f"## How sure this is{which}", ""]
         for line in _sure(found, a, design, s):
             tight = line.startswith("- ") and out[-1] == "" and out[-2].startswith("- ")
@@ -663,9 +654,9 @@ def first_page(found: dict[str, Any]) -> tuple[str, dict[str, bytes]]:
         out += [text, ""]
         for a in answers:
             if a.get("member") == member:
-                level = "a confirmed result" if a["level"] == "confirmation" else "a lead"
-                out += [f"Beside these words, what the results say: {said[a["design"]]} It is "
-                        f"{level}.", ""]  # fmt: skip
+                level = {"confirmation": " It is a confirmed result.",
+                         "exploration": " It is a lead."}.get(a["level"], "")  # fmt: skip
+                out += [f"Beside these words, what the results say: {said[a["design"]]}{level}", ""]
         if wrong := (found.get("numbers_not_in_results") or {}).get(member):
             out += [f"No result here gives {', '.join(wrong)}: check it before you use it.", ""]
     if not theirs:

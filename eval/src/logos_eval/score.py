@@ -17,6 +17,7 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -395,7 +396,7 @@ def _hypotheses(kept: Kept, package: truth.Package, results: list[Json]) -> list
         theirs = (given.get(design) or {}).get("answer")
         verdicts = [r["verdict"] for r in used if "verdict" in r]
         why = next((r["not_scored"] for r in used if "not_scored" in r), None)
-        other = _other_question(kept, package.protocol(design)) if used else None
+        other = _other_question(kept, design) if used else None
         if theirs and theirs != ours:
             kept.found(NUMBERS, f"the rule gives {ours}, the package answers {theirs}",
                        f"contents.json answers {design}")  # fmt: skip
@@ -414,7 +415,7 @@ def _hypotheses(kept: Kept, package: truth.Package, results: list[Json]) -> list
     return out
 
 
-def _other_question(kept: Kept, protocol: Json) -> list[str] | None:
+def _other_question(kept: Kept, design: str) -> list[str] | None:
     """Where a locked plan answers another question than its case asks
     (``truth.other_question``); None when it cannot be told."""
     if kept.key is None:
@@ -422,10 +423,12 @@ def _other_question(kept: Kept, protocol: Json) -> list[str] | None:
     rebuild(kept)
     if isinstance(kept.rebuilt, str):
         return None
+    protocol = kept.package.protocol(design)
     hypothesis = protocol["question"].get("hypothesis") or {}
+    fits = partial(_every_row_fits, kept, design)
     # the last place of the plan that writes a field is what Execution runs
     meant = {name: next((v for _, v in reversed(places) if v is not None), None)
-             for name, places in _in_the_plan(protocol, hypothesis).items()}  # fmt: skip
+             for name, places in _in_the_plan(protocol, hypothesis, fits).items()}  # fmt: skip
     raises = {"increase": 1, "decrease": -1, "no_difference": 0}.get(
         DIRECTIONS.get(hypothesis.get("direction") or "", "")
     )
@@ -808,13 +811,30 @@ def _meaning_asked(h: Json) -> Json:
     }
 
 
-def _applied(population: Any, groups: Json, asked: Json) -> tuple[list[Json] | None, Json | None]:
-    """The conditions of ``population`` both ``groups`` hold (None: none), and the groups without
-    those of them the groups ``asked`` for do not hold."""
+def _every_row_fits(kept: Kept, design: str, condition: Json) -> bool:
+    """Whether no row the runs of ``design`` read lies outside a condition: Data kept only those,
+    or it holds for every row. Read as the plain agent's rows are (``truth.rows_outside``)."""
+    if kept.key is None or not kept.package or not kept.package.has("splits.json"):
+        return False
+    rebuild(kept)
+    held = kept.package.json("splits.json")["runs"]
+    runs = [r for r in held if held[r]["design"] == design]
+    return not isinstance(kept.rebuilt, str) and bool(runs) and all(
+        truth.rows_outside(kept.rebuilt, truth.rows_of(kept.package, r), [condition]) == set()
+        for r in runs
+    )  # fmt: skip
+
+
+def _applied(
+    population: Any, groups: Json, asked: Json, fits: Callable[[Json], bool]
+) -> tuple[list[Json] | None, Json | None]:
+    """The conditions of ``population`` the plan applies (None: none): those both ``groups`` hold
+    or every row read ``fits``; and the groups without those of them the groups ``asked`` for do
+    not hold."""
     if "a" not in groups or "b" not in groups:
-        return None, None
+        return [f for f in population or [] if fits(f)] or None, None
     both = _conditions(groups["a"]) & _conditions(groups["b"])
-    held = [f for f in population or [] if _conditions([f]) <= both]
+    held = [f for f in population or [] if _conditions([f]) <= both or fits(f)]
     added = _conditions(held).difference(*(_conditions(asked.get(s) or []) for s in "ab"))
     return held or None, {s: [f for f in groups[s] if not _conditions([f]) <= added] for s in "ab"}
 
@@ -1239,15 +1259,17 @@ def _as_requested(name: str, request: Any, value: Any) -> bool:
     return _same(asked, locked)
 
 
-def _in_the_plan(p: Json, hypothesis: Json) -> dict[str, list[tuple[str, Any]]]:
+def _in_the_plan(
+    p: Json, hypothesis: Json, fits: Callable[[Json], bool]
+) -> dict[str, list[tuple[str, Any]]]:
     """Each field of meaning at every place a locked protocol writes it, by its path: the
     hypothesis in words first, then what Execution runs."""
     decided, analysis = p.get("decisions") or {}, p.get("analysis") or {}
     data, meant = p.get("data") or {}, _meaning_asked(hypothesis)
     groups = decided.get("groups") or {}
-    # what the plan applies of the population: it selects rows by its two groups only, so a
-    # condition counts when both hold it, and is then no part of what the groups compare
-    held, compared = _applied(meant["population"], groups, meant["groups"] or {})
+    # what the plan applies of the population: a condition both groups hold is no part of what
+    # they compare
+    held, compared = _applied(meant["population"], groups, meant["groups"] or {}, fits)
     # no direction: the side the platform reads (``logos_design.reading.predicts``)
     side = DIRECTIONS.get(hypothesis.get("direction") or "") or {
         "compare_groups": "differ", "ablation": None
@@ -1294,7 +1316,8 @@ def handoffs(kept: Kept) -> list[Json]:
                             "person_asked": False})  # fmt: skip
             continue
         request = _requested(kept, want["columns"])
-        for name, places in _in_the_plan(p, hypothesis).items():
+        fits = partial(_every_row_fits, kept, design)
+        for name, places in _in_the_plan(p, hypothesis, fits).items():
             written = [(at, v) for at, v in places if v is not None]
             if name == "side" and not written:
                 continue  # an ablation reads its own side: worse without the part

@@ -153,6 +153,14 @@ def test_i_dont_know_gives_a_sign_only_rule_and_a_limit():
     assert apply(filled.protocol.analysis.rule, 0.001, 0.002) == "better_size_unclear"
 
 
+def test_a_description_with_too_little_precision_is_filled_and_told():
+    agg = Aggregates(n=400, sd=0.6)
+    decisions = gpa_decisions(primary_metric="mean", groups=None, variables=[], target=0.03)
+    filled = fill(gpa_question(question_type="describe"), gpa_data(), decisions, aggregates=agg)
+    told = [p.code for p in filled.problems if p.code in ("PRECISION_TOO_LOW", "POWER_TOO_LOW")]
+    assert told == ["PRECISION_TOO_LOW"]
+
+
 def test_too_little_precision_is_a_limit_the_locked_plan_carries():
     """Bench run 1221-125244-0f94: half-width 5.43 against a smallest difference of 3."""
     from logos_design.critique import accepted_limits, critique, critique_problems

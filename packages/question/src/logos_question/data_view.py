@@ -20,7 +20,7 @@ from logos_data.facts import facts as facts_of
 from logos_data.kinds import NOT_PROBLEMS
 from logos_data.objects import Look, Run
 from logos_data.record import StudyRecord
-from logos_question.objects import Decision
+from logos_question.objects import Decision, Meaning
 
 #: The stop where the researcher gives the domain (``phases.DOMAIN``).
 DOMAIN = "domain"
@@ -515,9 +515,8 @@ CLEANED = "already applied to the rows by the data stage"
 def cleaned(step: Mapping[str, Any]) -> str:
     """A step the data stage already applied to the rows, in one line."""
     params = ", ".join(f"{k} {v}" for k, v in (step.get("params") or {}).items())
-    return (
-        f"{CLEANED}: {step.get('kind')} on "
-        f"{', '.join(step.get('columns') or [])}" + (f" ({params})" if params else "")
+    return f"{CLEANED}: {step.get('kind')} on {', '.join(step.get('columns') or [])}" + (
+        f" ({params})" if params else ""
     )
 
 
@@ -659,34 +658,11 @@ def _quotes(facts: Mapping[str, Any]) -> dict[str, tuple[str, ...]]:
     return out
 
 
-#: the first word of an answer that says no; the last two are answers stored before the core was
-#: English only: a stored "no" about sensitive data must not turn into a yes
-_REFUSAL_WORDS = frozenset({"no", "not", "none", "không", "khong"})
-#: after "no" or "not", these say the matter is open, not that the answer is no
-_OPEN_WORDS = frozenset(
-    {"sure", "certain", "clear", "known", "documented", "stated", "recorded", "idea", "reason",
-     "doubt", "source", "information"}
-)  # fmt: skip
-
-
-def says_no(choice: str) -> bool:
-    """Whether an answer to a yes-or-no stop says no: "no", "No, it does not". Anything else, "not
-    sure" or an empty answer, counts as yes."""
-    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
-    return bool(words) and words[0] in _REFUSAL_WORDS and not _OPEN_WORDS & set(words[1:2])
-
-
-def left_open(choice: str) -> bool:
-    """Whether an answer to a yes-or-no stop settles nothing: empty, "not sure", "I do not
-    know"."""
-    words = choice.strip().lower().replace(",", " ").replace(".", " ").split()
-    return (
-        not words
-        or (words[0] in _REFUSAL_WORDS and bool(_OPEN_WORDS & set(words[1:2])))
-        or words[0] in ("unsure", "unknown")
-        or words[:3] in (["i", "do", "not"], ["i", "am", "not"])
-        or words[:2] in (["i", "don't"], ["i'm", "not"], ["don't", "know"])
-    )
+def meaning(decision: Decision) -> Meaning:
+    """What an answer to a yes-or-no stop means, as recorded with it. Without that, only a bare
+    "yes" or "no" is one: any other words settle nothing until somebody reads them."""
+    bare = decision.choice.strip().lower()
+    return decision.reads_as or (bare if bare in ("yes", "no") else "open")  # type: ignore[return-value]
 
 
 def timing_columns(subject: str) -> list[str]:
@@ -743,9 +719,9 @@ def read(
     if given:
         domain, by_person = given[-1].choice, True  # type: ignore[attr-defined]
     ordered = next((d for d in reversed(decisions) if d.stop == ROW_ORDER), None)  # type: ignore[attr-defined]
-    denied = ordered is not None and says_no(ordered.choice)  # type: ignore[attr-defined]
+    denied = ordered is not None and meaning(ordered) == "no"  # type: ignore[arg-type]
     said = f"{ordered.choice} ({ordered.reason})" if ordered else ""  # type: ignore[attr-defined]
-    unsettled = ordered is not None and left_open(ordered.choice)  # type: ignore[attr-defined]
+    unsettled = ordered is not None and meaning(ordered) == "open"  # type: ignore[arg-type]
     seal = facts.get("seal")
     issues, skipped = issues_of(facts)
     return DataView(
@@ -788,8 +764,10 @@ def read(
         attributes=frozenset(
             subject
             for subject, d in {
-                d.subject: d for d in decisions if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
+                d.subject: d
+                for d in decisions
+                if d.stop == ATTRIBUTE and d.known  # type: ignore[attr-defined]
             }.items()
-            if not says_no(d.choice)  # type: ignore[attr-defined]
+            if meaning(d) != "no"  # type: ignore[arg-type]
         ),
     )

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from management.workspace.design.researcher import _margin
+from management.workspace.design import service
 from management.workspace.design.service import Design, _decided
 
 START = {"level": "exploration", "outcome": "y", "primary_metric": "risk_difference"}
@@ -91,20 +91,6 @@ def test_the_assistants_reason_stays_with_its_value_and_goes_when_the_person_cha
     assert _replayed(LOWERED, chose, theirs).whys == {}
 
 
-@pytest.mark.parametrize(
-    ("said", "value"),
-    [("250 USD", 250), ("0.02: worth a new campaign", 0.02), ("about 14.5 seconds", 14.5),
-     ("2%", None), ("50-100 USD", None), ("50 - 100 USD", None),
-     ("0.05: 5 points more", 0.05), ("I don't know, maybe 5", None), ("1,000 USD", None),
-     ("250k", None), ("2 million", None), ("not sure", None)],
-)  # fmt: skip
-def test_an_amount_alone_is_the_persons_own_and_an_unclear_one_is_never_guessed(said, value):
-    """A newcomer who taps "250 USD" was refused for giving no source."""
-    read = _margin(said)
-    assert (read and read["sesoi"]) == value
-    assert read is None or read["sesoi_source"]
-
-
 def test_the_questions_size_taken_after_a_dont_know_is_the_assistants():
     """The page said "yes, you agreed" to someone who had just said they did not know."""
     size = {"sesoi": 0.02, "sesoi_basis": "practical", "sesoi_source": "The question"}
@@ -127,5 +113,16 @@ def test_a_size_the_assistant_wrote_into_the_input_is_not_the_questions():
             hypothesis={"sesoi_suggestion": {"value": 0.02}, "asked": {"sesoi": size}}
         )
         assert design.keeps_size is kept and ("sesoi" in design.unasked) is not kept
-    design.size_said = 0.02  # they answered it there, though no hypothesis carried it
-    assert design.keeps_size and design.size_given
+
+
+def test_a_size_handed_on_is_the_researchers_only_when_the_package_says_so():
+    size = {"sesoi": 0.02, "sesoi_basis": "practical", "sesoi_source": "The question"}
+    design = _replayed(LOWERED, ("agent", size, {"field": "sesoi", "accepted": [],
+                                                 "approved_by": None}))  # fmt: skip
+    design.handoff = {"link_id": "l"}
+    for said, words in (
+        ({}, "from the question you handed on"),
+        ({"sesoi_given_by": "researcher"}, "your own amount"),
+    ):
+        design.question = SimpleNamespace(hypothesis={"asked": {"sesoi": 0.02, **said}})
+        assert "sesoi" not in design.unasked and service.size_from(design) == words

@@ -207,9 +207,9 @@ def test_the_package_names_every_product_by_hash_and_writes_the_report(family_ru
           for d, p in protocols.items()),
     ]  # fmt: skip
     text = report.render(
-        title="Can x predict y?", products=products, protocols=protocols, readings=readings,
-        deviations=[], conclusions={"H1": "The forest finds what the line misses."},
-        limitations=["Synthetic data."], not_computed=[],
+        held={"title": "Can x predict y?", "guidelines": ["TRIPOD+AI"]}, products=products,
+        protocols=protocols, readings=readings, deviations=[], not_computed=[],
+        conclusions={"H1": "The forest finds what the line misses."},
     )  # fmt: skip
     assert "Stale" in text and "Better by a meaningful amount" in text
     assert "TRIPOD+AI" in text and "(the researcher's own words)" in text
@@ -273,6 +273,12 @@ def test_the_package_checks_itself_without_logos(family_run, tmp_path):
     assert any(line.startswith("MISMATCH") and "conclusion" in line for line in lines)
 
 
+def _limited(design, protocol):
+    """The limitations of a package that holds this one plan."""
+    work = contents.Work(protocols={design: protocol}, members={design: "H1"}, runs={}, readings=[])
+    return contents.limitations(work, contents.Sources(), contents._reader(contents.Sources()))
+
+
 def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
     """What the plan already said limits a result (a dry run's warning, a design too weak for its
     margin, an analysis planned and not run, a departure from the standard) is printed with it."""
@@ -294,16 +300,14 @@ def test_a_warning_locked_with_the_plan_stays_with_its_result(family_run):
         "deviations": [Locked(field="validation.tuning", standard_value="small_random_search",
                                  value="none", reason="A short test of the flow, on purpose.")],
     })  # fmt: skip
-    said = report.carried(warned)
-    assert any("power at the margin 4%" in x for x in said)
-    assert any("12 scoring rows repeat" in x for x in said)
     readings = read_family(members)
     text = report.render(
-        title="t", products=[], protocols={design: warned}, readings=readings, deviations=[],
-        conclusions={}, limitations=[], not_computed=[],
+        held={"title": "t", "limitations": _limited(design, warned)}, products=[],
+        protocols={design: warned}, readings=readings, deviations=[], conclusions={},
+        not_computed=[],
     )  # fmt: skip
     assert "locked with the plan before any result" in text and "small_random_search" in text
-    assert "power at the margin 4%" in text
+    assert "power at the margin 4%" in text and "12 scoring rows repeat" in text
 
 
 @pytest.mark.parametrize(
@@ -322,7 +326,9 @@ def test_the_report_keeps_the_planning_diagnosis_method_and_power_band(
     planned = protocol.model_copy(update={"diagnosis": Diagnosis(
         method=method, power_at_sesoi=0.58, power_at_sesoi_low=low, adequate=False, note=source,
     )})  # fmt: skip
-    diagnostic = next(x for x in report.carried(planned) if "diagnosis" in x)
+    diagnostic = next(
+        line for x in _limited("D-H1", planned) if "diagnosis" in (line := report._limit(x))
+    )
     assert f"power at the margin {displayed}" in diagnostic
     assert source in diagnostic
 

@@ -3,16 +3,20 @@ second computation. Each case is one that once gave a wrong answer with every ch
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import inspect
 import io
 import json
+import operator
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 from logos_data import cells
 from logos_design.check import sandbox_files
+from logos_design.model import RowFilter
 from logos_design.rules import comparison
 
 from logos_execution import recount
@@ -65,11 +69,40 @@ def study(tmp_path):
 
 
 def test_the_harness_reads_a_class_by_the_one_shared_rule():
-    for shared in (cells.is_class, cells.together, cells.unit_codes, cells.main_unit):
+    for shared in (cells.is_class, cells.keeps, cells.together, cells.unit_codes, cells.main_unit):
         assert inspect.getsource(shared) in HARNESS
     whole = pd.Series([1, 0, None])  # one blank cell stores whole numbers as decimals
     assert cells.is_class(whole, "1").tolist() == [True, False, False]
     assert cells.is_class(pd.Series([" yes", None, "no"]), "yes").tolist() == [True, False, False]
+
+
+def test_a_row_filter_keeps_the_rows_the_harness_keeps():
+    """Blank cells, the types a stored table has and a size given as text: the rows counted
+    before a run and described after it are the rows it read."""
+    own = [x for x in ast.parse(HARNESS).body if getattr(x, "name", "") in ("keeps", "mask")
+           or isinstance(x, ast.Assign) and ast.unparse(x.targets[0]) == "OPS"]  # fmt: skip
+    table = pd.DataFrame({
+        "whole": pd.array([1, 2, 3, None], dtype="Int64"), "size": [1.0, 2.0, 3.0, None],
+        "town": pd.array(["a", "b", "a", None], dtype="string"), "said": ["a", "b", "a", None],
+        "yes": pd.array([True, False, True, None], dtype="boolean"),
+        "told": ["1", "2", "none", None],
+    })  # fmt: skip
+    run = {"np": np, "pd": pd, "operator": operator, "SimpleNamespace": SimpleNamespace,
+           "TABLE": table}  # fmt: skip
+    exec(ast.unparse(ast.Module(own, [])), run)  # noqa: S102
+    asked = [(c, op, v) for c in ("whole", "size") for op, v in [
+        ("==", 1), ("!=", 1), ("in", [1, 2]), ("not_in", [1]), ("<", "3"), (">=", 2),
+        ("is_missing", None)]]  # fmt: skip
+    asked += [(c, op, v) for c in ("town", "said") for op, v in [
+        ("==", "a"), ("!=", "a"), ("in", ["b"]), ("not_in", ["b"]), ("is_missing", None)]]
+    asked += [("yes", "==", True), ("yes", "!=", True), ("told", "<", 2), ("told", ">=", "2")]
+    assert not run["mask"]([{"column": "whole", "op": "==", "value": "1"}]).any()
+    for column, op, value in asked:
+        one = RowFilter(column=column, op=op, value=value)
+        kept = cells.keeps(table, [one])
+        assert kept.tolist() == run["mask"]([one.model_dump()]).tolist(), one.said()
+        assert kept.tolist() == recount.side_of(table, [one.model_dump()]).tolist(), one.said()
+        assert 0 < kept.sum() < 4 and kept[3] == (op == "is_missing"), one.said()
 
 
 def _blank_cells(n=1000):
@@ -104,7 +137,7 @@ def test_the_second_computation_finds_the_faults_the_first_one_had(study):
         '(raw.astype(str) == str(PLAN["positive_class"])).to_numpy(dtype=float)',
     ).replace("elif np.ptp(values) == 0:", "elif False:")
     blank_in = HARNESS.replace(
-        "        keep &= column.notna().to_numpy()\n        value", "        value"
+        "else column.notna())", "else column.notna() | True)"
     )
     assert HARNESS not in (by_text, blank_in)
     for source in (by_text, blank_in):

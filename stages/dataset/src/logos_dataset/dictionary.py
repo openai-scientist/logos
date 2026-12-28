@@ -199,9 +199,11 @@ def propose_meaning(
     unit: str | None = None,
     document_sha256: str | None = None,
     quote: str | None = None,
+    day_first: bool | None = None,
 ) -> ColumnMeaning:
     """A meaning of ``column`` from ``by``. A quote not found in the document leaves the column
-    unsourced; a number neither the document nor the column's profile gives is warned about."""
+    unsourced; a number neither the document nor the column's profile gives is warned about.
+    ``day_first``: of a date, what the source says; left out, what was said before stands."""
     if column not in cleaning.frame.columns:
         raise CleaningError(f"no column {column}")
     if not meaning.strip():
@@ -213,7 +215,10 @@ def propose_meaning(
     profile = _profile(cleaning, column)
     sources = [doc.text if doc else "", profile.model_dump(mode="json") if profile else {}]
     strange = unknown(f"{meaning} {unit or ''}", *sources)
+    if day_first is None:
+        day_first = date_orders_of(cleaning.record, cleaning.version.id).get(column)
     made = ColumnMeaning(
+        day_first=day_first,
         column=column,
         meaning=meaning,
         unit=unit,

@@ -192,9 +192,7 @@ def reader(app_state, workspace_id: UUID, actor: Actor) -> Callable[[], Awaitabl
         note = await reached.note() if reached.note is not None else ""
         async with study_reads(app_state, workspace_id) as db:
             before = await settled.note(db, workspace)
-        return PhaseNow(
-            key, "\n\n".join(t for t in (text, note, before, WAY_OUT) if t), plan.tools_refused(key)
-        )
+        return PhaseNow(key, "\n\n".join(t for t in (text, note, before, WAY_OUT) if t))
 
     return now
 

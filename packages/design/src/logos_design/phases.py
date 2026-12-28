@@ -57,7 +57,8 @@ SEEN_CLEAR = (
     "level) to go on, or confirm on new rows from the data stage."
 )
 
-# A code has one primary owner. The step list also accounts for the field of each problem.
+# A code that can block has one primary owner; a warning fails no exit. The step list also
+# accounts for the field of each problem.
 PROBLEM_EXIT = {
     "EXPLORATION_ONLY": "estimand",
     "DECISION_INVALID": "configs",
@@ -75,9 +76,6 @@ PROBLEM_EXIT = {
     "CHOICE_NOT_ALLOWED": "configs",
     "LEVEL_ABOVE_CEILING": "ceiling",
     "SEALED_ROWS_SPENT": "power",
-    "SMALLEST_DIFFERENCE_MISSING": "power",
-    "PRECISION_TOO_LOW": "power",
-    "TOO_FEW_ROWS": "configs",
     "DRY_RUN_FAILED": "dry_run",
     "OVER_RUN_BUDGET": "budget",
     "CRITIQUE_BLOCKING": "no_blocker",
@@ -87,16 +85,10 @@ PROBLEM_EXIT = {
     "STANDARD_RULE_FIXED": "configs",
     "CHANGED_SINCE_LOADED": "locked",
     "RUN_FUNCTION_MISMATCH": "aligned",
-    "POWER_TOO_LOW": "rule",
-    "ADJUSTMENT_SET_INVALID": "sensitivity",
     "FAMILY_READING_FIXED": "configs",
-    "GROUPS_UNBALANCED": "sensitivity",
     "SUBGROUP_INVALID": "sensitivity",
     "REVIEW_STALE": "critiqued",
     "OWN_METHOD_INVALID": "own_checked",
-    "POPULATION_NOT_APPLIED": "estimand",
-    "SIZE_BEFORE_CORRECTION": "power",
-    "NO_STANDARD_ERROR": "power",
 }
 
 
@@ -176,10 +168,6 @@ PLAN = PhasePlan(
          "design.refreshed", "request.answered"}
     ),
     by_code=False,
-    # a plan is repaired where the fault shows, without walking back and forth between steps
-    cross_phase_tools=frozenset(
-        {"design_decide", "design_own_method", "design_write_run_function", "design_dry_run"}
-    ),
 )
 
 

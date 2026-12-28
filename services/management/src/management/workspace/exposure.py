@@ -30,12 +30,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.datasets.governance import classification
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion
 from management.datasets.personal_columns import stored_overrides
 from management.datasets.preview import guess_personal_column
 from management.projects.settings_service import effective_section
 from management.workspace import kinds
-from management.workspace.data.store import SOURCE_PREFIX
 from management.workspace.models import StudyRecord, Workspace
 
 OPEN, STRICT = "open", "strict"

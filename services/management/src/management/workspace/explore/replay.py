@@ -20,7 +20,7 @@ from management.core.errors import APIError
 from management.workspace import objects
 from management.workspace.explore import rules, service
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import study_writes
+from management.workspace.record import CELL, study_writes
 from management.workspace.sandbox import client_and_options
 
 #: The most cells one move runs again, the newest questions first; the others are listed skipped.
@@ -142,14 +142,14 @@ async def advance(
                 await objects.create_object(
                     writes,
                     own,
-                    object_kind=service.CELL,
+                    object_kind=CELL,
                     object_id=row.object_id,
                     data=cell,
                     status="committed",
                     actor_kind="user",
                     actor_user_id=user_id,
                     based_on=[objects.ref(objects.DATA_HANDOFF, item.object_id, newest)],
-                    refs=[objects.ref(service.CELL, row.object_id, row.version)],
+                    refs=[objects.ref(CELL, row.object_id, row.version)],
                 )
             )
             await service.record_look(writes, own.id, user_id, rows[-1])

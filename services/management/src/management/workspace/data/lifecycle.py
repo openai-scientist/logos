@@ -73,10 +73,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from management.audit.service import record_audit
 from management.core.errors import APIError
 from management.core.heavy import PARQUET, run_heavy
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import SEALED_POSITIONS, Dataset, DatasetVersion
 from management.infra.file_store import FileStore, discard
-from management.workspace import objects, settled
-from management.workspace.data.store import KIND_PREFIX, SOURCE_PREFIX, facts_of
+from management.workspace import objects, runs, settled
+from management.workspace.data.store import KIND_PREFIX, facts_of
 from management.workspace.data.tables import (
     RECIPE,
     ParentUnreadable,
@@ -85,7 +86,7 @@ from management.workspace.data.tables import (
 )
 from management.workspace.models import StudyRecord, Workspace
 from management.workspace.objects import DATA_HANDOFF
-from management.workspace.opened import positions
+from management.workspace.opened import line_root, positions
 from management.workspace.record import CORE, Actor, append_record, parse
 
 logger = logging.getLogger("management.workspace.data")
@@ -178,6 +179,31 @@ async def latest_revision(db: AsyncSession, workspace: Workspace) -> Revision | 
     return await revision_at(db, workspace, int(number))
 
 
+async def datasets_read(db: AsyncSession, workspace: Workspace) -> list[dict[str, Any]]:
+    """The version the Workspace was opened from (``primary``) with the recipe revision it stands
+    at, and the files its line stacks or joins (``stack``, ``lookup``)."""
+    revision = await latest_revision(db, workspace)
+    if revision is None:
+        return []
+    found = [
+        await runs.describe_version(
+            db, revision.opened_from_version_id, "primary",
+            revision={"number": revision.number,
+                      "approved_steps": sum(1 for s in revision.steps
+                                            if s.get("state") == "approved"),
+                      "output_sha256": revision.output_sha256},
+        )
+    ]  # fmt: skip
+    for spec in revision.inputs:
+        found.append(
+            await runs.describe_version(
+                db, spec["version_id"], spec["role"],
+                **({"key": spec["key"]} if spec.get("key") else {}),
+            )
+        )  # fmt: skip
+    return [entry for entry in found if entry is not None]
+
+
 async def opening(db: AsyncSession, workspace: Workspace) -> Revision | None:
     """Revision 1: the version the Workspace was opened from, with its purpose and outcome."""
     return await revision_at(db, workspace, 1)
@@ -232,15 +258,19 @@ class _Held:
         return (i for i in self._items if kind is None or type(i) is kind)
 
 
+def _read_from(items: list[Stored], opened_from: UUID | str) -> CoreVersion | None:
+    versions = [v for v in items if isinstance(v, CoreVersion)]
+    mine = [v for v in versions if v.source.partition("#")[0] == f"{SOURCE_PREFIX}{opened_from}"]
+    return next(reversed(mine or versions), None)
+
+
 def outcomes_of(items: list[Stored], opened_from: UUID | str, outcome: str | None) -> list[str]:
     """Every column declared an outcome of the Workspace's data version
     (``cleaning.declared_outcomes``), the outcome declared at the opening first: what every build
     of a revision's table hides, and what the API names. The data version is that of the version
     the Workspace was opened from, else the latest, as ``service.cleaning`` takes it."""
-    versions = [v for v in items if isinstance(v, CoreVersion)]
-    mine = [v for v in versions if v.source.partition("#")[0] == f"{SOURCE_PREFIX}{opened_from}"]
-    chosen = (mine or versions)[-1:]
-    declared = [o for v in chosen for o in declared_outcomes(_Held(items), v.id)]  # type: ignore[arg-type]
+    read = _read_from(items, opened_from)
+    declared = declared_outcomes(_Held(items), read.id) if read else []  # type: ignore[arg-type]
     return [str(o) for o in dict.fromkeys([outcome, *declared]) if o]
 
 
@@ -294,17 +324,6 @@ async def replacement(db: AsyncSession, version: DatasetVersion) -> DatasetVersi
         if await line_root(db, candidate) == root:
             return candidate
     return None
-
-
-async def line_root(db: AsyncSession, version: DatasetVersion) -> UUID:
-    """The raw file a version comes from: each raw file is one line of the lineage."""
-    current_version = version
-    while current_version.parent_version_id is not None:
-        parent = await db.get(DatasetVersion, current_version.parent_version_id)
-        if parent is None:
-            break
-        current_version = parent
-    return current_version.id
 
 
 # ---- revisions ------------------------------------------------------------------------------
@@ -374,6 +393,7 @@ class Assessment:
     errors: list[dict[str, Any]]
     limitations: list[dict[str, Any]]
     claim_level: str
+    seal: Sealing
     output_sha256: str | None
     table: bytes | None = None
     child: pd.DataFrame | None = None
@@ -657,7 +677,7 @@ async def assess(
     parent = await db.get(DatasetVersion, revision.opened_from_version_id)
     items = await core_items(db, workspace.id)
     hidden = outcomes_of(items, revision.opened_from_version_id, outcome)
-    seal = sealing(items)
+    seal = sealing(items, _read_from(items, revision.opened_from_version_id))
     steps = list(revision.steps)
     errors = _integrity_of_steps(steps, seal)
     missing = _looks_missing(items)
@@ -714,7 +734,7 @@ async def assess(
                         }
                     )
     limitations = _limitations(items, steps, seal, parent, outcome)
-    return Assessment(errors, limitations, seal.claim_level, output, table, child, hidden)
+    return Assessment(errors, limitations, seal.claim_level, seal, output, table, child, hidden)
 
 
 # ---- publishing, withdrawing, telling the Workspaces -----------------------------------------
@@ -792,9 +812,7 @@ SEAL_NOT_FOLLOWED = {
 
 
 async def _sealed_part(
-    db: AsyncSession,
     store: FileStore,
-    workspace: Workspace,
     assessment: Assessment,
     recipe: list[dict[str, Any]],
     key: str,
@@ -804,7 +822,7 @@ async def _sealed_part(
     for every reader; a reader opens it only through ``PartGate``. None without a seal, or when
     the part cannot be followed from the parent rows: a reader then cannot open the version's
     confirmation rows, and nothing is guessed."""
-    seal = sealing(await core_items(db, workspace.id)).seal
+    seal = assessment.seal.seal
     if seal is None or assessment.table is None or assessment.child is None:
         return None
     # a step written as code keeps the row key, so its rows are followed too: its result is the one
@@ -884,8 +902,8 @@ async def publish(
             # the same rows: the part each had when it was published, not today's seal
             sealed = await _copied_part(store, earlier_part, key)
         elif not same:
-            sealed = await _sealed_part(db, store, workspace, assessment, recipe, key)
-        if sealed is None and sealing(await core_items(db, workspace.id)).held_out:
+            sealed = await _sealed_part(store, assessment, recipe, key)
+        if sealed is None and assessment.seal.held_out:
             assessment.limitations.append(SEAL_NOT_FOLLOWED)
         env = environment()
         version = DatasetVersion(

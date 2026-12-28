@@ -32,8 +32,11 @@ from management.workspace.sandbox import image
 from tests.helpers.datasets import upload_dataset
 from tests.helpers.harness import Harness
 from tests.integration.workspace.helpers import (
+    add_step,
     agent_session,
+    approve_step,
     intake_of,
+    latest_revision,
     open_data,
     phases_url,
     records,
@@ -515,6 +518,66 @@ async def test_a_critique_that_fails_again_holds_the_study_no_more(harness: Harn
     contract = handed.payload["data"]["research_contract"]
     assert "No independent review" in json.dumps(contract["limitations"])
     assert contract["critic_review"]["state"] == "unavailable"
+
+
+async def test_a_failed_attempt_never_hides_the_review_before_it(harness: Harness, monkeypatch):
+    """The work changed after a review with a point nobody settled: attempts that fail since leave
+    the change said and the point on the label, and an answer to the point is no new review."""
+    doubt = "No document confirms the unit of campaign."
+
+    async def down(*args, **kwargs):
+        raise ConnectionError("no model")
+
+    async with harness.client() as client:
+        s, ws, base = await _open_lifecycle(harness, client)
+        library = await _work(harness, ws, "user", lambda r: [
+            f.id for f in service.cleaning(r).findings() if f.source == "library"
+            and f.kind not in ("clear", "skipped") and not f.reads_outcome
+        ])  # fmt: skip
+        point = {"kind": "missed", "text": doubt, "assistant_evidence": [],
+                 "critic_evidence": [object_id(library[0], UUID(ws["id"]))]}  # fmt: skip
+        _critic(harness, s, [
+            [assistant_message("Blind analysis done.")],
+            [function_call("critic_disagree", point, call_id="doubt")],
+            [assistant_message("Comparison done.")],
+        ])  # fmt: skip
+        await verify(harness, client, s, base)
+        added = await add_step(harness, client, s, ws, kind="clip", columns=["age"],
+                               params={"upper": 70}, reason="the codebook says so")  # fmt: skip
+        assert added.status_code == 201, added.text
+        (step,) = added.json()["data"]["steps"]
+        approved = await approve_step(harness, client, s, ws, step["id"], "seen")
+        assert approved.is_success, approved.text
+        number = await latest_revision(harness, ws)
+        monkeypatch.setattr(critic_module, "_critique", down)
+
+        async def attempt():
+            await _job(harness, client, base, await client.post(f"{base}/verify", json={},
+                                                                headers=s.headers))  # fmt: skip
+            await critic_module.critics_of(harness.app.state).settle()
+            return (await client.get(f"{base}/critique")).json()["data"]
+
+        once = await attempt()
+        published = await client.post(f"{base}/revisions/{number}/publish", headers=s.headers)
+        assert published.status_code == 201, published.text
+        twice = await attempt()
+        decided = await client.post(
+            f"{base}/critique/disagreements/0/decision",
+            json={"choice": "assistant", "reason": "The codebook names it."}, headers=s.headers,
+        )  # fmt: skip
+        assert decided.status_code == 200, decided.text
+        answered = (await client.get(f"{base}/critique")).json()["data"]
+    (handed,) = [
+        r for r in await records(harness, ws["id"])
+        if r.object_kind == objects.DATA_HANDOFF and r.kind == "object.committed"
+    ]  # fmt: skip
+    contract = handed.payload["data"]["research_contract"]
+    assert once["state"] == "stale" and contract["critic_review"]["state"] == "repaired"
+    limits = json.dumps(contract["limitations"])
+    assert doubt in limits and "did not finish" in limits
+    assert twice["state"] == answered["state"] == "unavailable"
+    assert "No independent review" in twice["limitations"][0] and doubt in twice["limitations"][1]
+    assert "No independent review" in answered["limitations"][0]
 
 
 class _LosesReplies:

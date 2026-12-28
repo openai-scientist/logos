@@ -214,9 +214,12 @@ async def test_rows_opened_under_one_split_are_seen_under_another(harness: Harne
             after = [await with_current_exposure(db, project, f) for f in facts]
             question = [await with_openings(db, project, {"seal": {"id": x}}) for x in seals]
             counts = [await rows_opened(db, project, x) for x in seals]
+            unpublished = await rows_opened(db, project, "seal-of-no-version")
 
     assert [f.sealed.spent for f in before] == [False] * 3
     assert [f.sealed.spent for f in after] == [True] * 3
+    # its rows cannot be followed to those opened: they count as seen
+    assert unpublished is not None and unpublished.rows is None
     # counted on the parts themselves, row by row
     shared = [int((masks[0] & m).sum()) for m in masks]
     assert shared[1] == 60 and 0 < shared[2] < 60

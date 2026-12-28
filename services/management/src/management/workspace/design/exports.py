@@ -28,7 +28,7 @@ from management.core.errors import APIError
 from management.identity.models import User
 from management.projects.models import Project
 from management.workspace import objects
-from management.workspace.design.service import Design, run_source
+from management.workspace.design.service import Design, locked_source, run_source
 
 TIMEOUT = 300
 
@@ -117,7 +117,7 @@ async def _chosen(
     else:
         protocol, lock = made.protocol, None
         status, version = design.status, design.latest["version"]
-    source = run_source(design, made) if committed is None else design.run_source
+    source = run_source(design, made) if committed is None else locked_source(design, protocol)
     if source is None:
         from logos_design.runfn import source as platform_source
 

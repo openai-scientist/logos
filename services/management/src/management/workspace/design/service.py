@@ -17,8 +17,6 @@ run function), a review for what makes the main number (``logos_design.reviewed`
 
 from __future__ import annotations
 
-import math
-import re
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
@@ -26,7 +24,7 @@ from uuid import UUID
 from logos_design import Decisions, Deviation, fill, reviewed
 from logos_design import check as dry_check
 from logos_design import critique as review
-from logos_design.fill import Aggregates, Filled, diagnosis_of, readings_of, rehearsed
+from logos_design.fill import Aggregates, Filled
 from logos_design.model import CritiqueItem, DataFacts, DryRun, Protocol, QuestionFacts
 from logos_design.problems import Problem
 from logos_design.runfn import source as platform_source
@@ -35,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core import ablation
 from management.workspace.models import StudyRecord, Workspace
-from management.workspace.record import append_record
+from management.workspace.record import Actor, append_record
 
 KIND = "design.protocol"
 EVENTS = (
@@ -52,7 +50,6 @@ DRY_RUN_STARTED = "design.dry_run_started"
 #: a rehearsal a restart of the server cut off: no try is spent (``continuity.JOBS``)
 DRY_RUN_LOST = "design.dry_run_lost"
 AGGREGATES = "design.aggregates"
-STEP_REVIEW = "design.step_review"
 DRAFTED = "design.answer_drafted"
 ASSIGNED = "design.assigned"
 #: How the hypotheses of one input document are read together, as the researcher set it: an event
@@ -98,6 +95,8 @@ class Design:
     last_seq: int = 0
     versions: list[dict[str, Any]] = field(default_factory=list)
     run_source: str | None = None
+    #: Every run function recorded for the design: a locked version runs the one it was locked with.
+    run_sources: list[str] = field(default_factory=list)
     run_by: str = "platform"
     dry_runs: list[dict[str, Any]] = field(default_factory=list)
     critic: dict[str, Any] | None = None
@@ -116,25 +115,25 @@ class Design:
     aggregates: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The other design whose locked version holds the same sealed rows, when it was loaded.
     sealed_held_by: str | None = None
-    #: The size the researcher gave with the question themselves: they answered it there, or typed
-    #: the question in (``_with_size_said``).
-    size_said: float | None = None
     #: Asked for the size here, they did not know it or left it to the assistant: whatever it
     #: then takes is its own choice, the size of the question too.
     size_left: bool = False
-    #: The latest review of each step by its agents (``review.review_step``).
-    reviews: dict[str, dict[str, Any]] = field(default_factory=dict)
-    #: The assistant's latest draft answer to each critique item, by item id.
+    #: The answers an older assistant drafted to the critique, by item id: kept to be read, and
+    #: nothing is decided by them.
     drafts: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: How the hypotheses of the design's family are read together (``FAMILY``), when set.
     family_choice: dict[str, Any] | None = None
+    #: What a change of the locked plan opened, for whoever made it (``change``).
+    opened: str = ""
     #: The critic's latest check (``VERIFIED``): what it read and a verdict by item.
     verified: dict[str, Any] | None = None
 
     @property
     def size_given(self) -> bool:
-        """The plan uses the size the researcher gave with the question."""
-        return self.size_said is not None and self.size_said == self.decisions.sesoi  # type: ignore[union-attr]
+        """The plan uses the size the researcher gave with the question: they typed the question
+        in, or it was handed on as theirs. A package that does not say so claims nothing."""
+        asked = (self.question.hypothesis or {}).get("asked") or {}
+        return self.keeps_size and (self.handoff is None or "sesoi_given_by" in asked)
 
     @property
     def keeps_size(self) -> bool:
@@ -146,7 +145,7 @@ class Design:
         if h.get("asked"):
             told = h["asked"].get("sesoi")
         mine = getattr(self.decisions, "sesoi", None)
-        return mine is not None and not self.size_left and (self.size_given or mine == told)
+        return mine is not None and not self.size_left and mine == told
 
     @property
     def unasked(self) -> list[str]:
@@ -289,6 +288,8 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                 design.run_by = body.get("by", "agent")
                 if body.get("by") == "platform":
                     design.run_source = None
+                else:
+                    design.run_sources.append(body["source"])
             elif row.kind == "design.critique_answered":
                 design.answers[body["item_id"]] = {
                     "resolution": body["resolution"],
@@ -330,9 +331,6 @@ def _fold(rows: list[StudyRecord], object_id: str) -> Design | None:
                 }
                 if row.payload.get("independent"):
                     design.read = design.verified
-        elif row.kind == STEP_REVIEW:
-            review = {k: v for k, v in row.payload.items() if k != "summary"}
-            design.reviews[row.payload["step"]] = {**review, "seq": row.seq}
     return design
 
 
@@ -347,7 +345,6 @@ async def design_of(
         design.family_choice = await family_choice(db, workspace_id, design.family_key)
     if design is not None:
         await _with_asked(db, workspace_id, design)
-        await _with_size_said(db, design)
         await with_exposure(db, workspace_id, [design])
     return design
 
@@ -365,80 +362,6 @@ async def with_exposure(db: AsyncSession, workspace_id: UUID, designs: list[Desi
     for design in sealed:
         design.data = await with_current_exposure(db, project_id, design.data)
         design.sealed_held_by = _sealed_holder(locked, design)
-
-
-async def _with_size_said(db: AsyncSession, design: Design) -> None:
-    """The size of the plan when the researcher gave it: a typed input is their own; one from the
-    Question Workspace is theirs when it is what they answered there (``size_answered``). Where
-    the record does not say, the assistant may have set it."""
-    size = getattr(design.decisions, "sesoi", None)
-    if size is None:
-        return
-    if design.handoff is None:
-        design.size_said = size if design.keeps_size else None
-        return
-    pinned = await db.scalar(
-        select(StudyRecord.workspace_id)
-        .where(
-            StudyRecord.object_id == design.handoff["question"]["id"],
-            StudyRecord.version == design.handoff["question"]["version"],
-        )
-        .limit(1)
-    )
-    if pinned is None:
-        return
-    rows = await db.scalars(
-        select(StudyRecord)
-        .where(
-            StudyRecord.workspace_id == pinned,
-            (
-                StudyRecord.kind.in_(("approval.requested", "approval.decided"))
-                & (StudyRecord.payload["tool"].as_string() == "ask_researcher")
-            )
-            | (StudyRecord.object_kind == "question.decision"),
-        )
-        .order_by(StudyRecord.seq)
-    )
-    if size_answered(list(rows), size):
-        design.size_said = size
-
-
-def _numbers(text: str) -> list[float]:
-    """Every number written in ``text``, a comma or a point read as the decimal mark."""
-    return [float(n.replace(",", ".")) for n in re.findall(r"\d+(?:[.,]\d+)?", text)]
-
-
-def size_answered(rows: list[StudyRecord], size: float) -> bool:
-    """Whether the researcher's last answer on the size gives ``size``. An option they chose gives
-    it when that is the only amount it names. Their own words give it when the decision recorded
-    from them (``question_record_answer``) holds it as the size and they wrote that number: which
-    of the numbers in a sentence is meant is not for code to guess."""
-
-    def said(text: Any) -> list[bool]:  # as written, or a share in percentage points
-        ways = (size, size * 100) if size < 1 else (size,)
-        return [any(math.isclose(n, w) for w in ways) for n in _numbers(str(text))]
-
-    chosen: dict[Any, bool] = {}
-    given: dict[str, bool] = {}
-    asked: dict[Any, dict[str, Any]] = {}
-    for r in rows:
-        body = r.payload
-        call = body.get("call_id")
-        if r.kind == "approval.requested":
-            if (body.get("arguments") or {}).get("stop") == "sesoi":
-                asked[call] = body["arguments"]
-        elif r.kind == "approval.decided":
-            if call in asked and body.get("response") == "choose":
-                hits = said(body.get("answer"))
-                chosen[body.get("answer")] = bool(hits) and all(hits)
-        elif (made := body.get("data") or {}).get("stop") == "sesoi":
-            held = made.get("size")
-            theirs = made.get("known", True) and (
-                chosen[made["choice"]] if made["choice"] in chosen
-                else bool(held) and math.isclose(held["value"], size) and any(said(made["choice"]))
-            )  # fmt: skip
-            given[made["subject"]] = theirs
-    return any(given.values())
 
 
 async def _with_asked(db: AsyncSession, workspace_id: UUID, design: Design) -> None:
@@ -488,9 +411,17 @@ async def designs_of(db: AsyncSession, workspace_id: UUID) -> list[Design]:
         if d.family_key is not None:
             d.family_choice = choices.get(d.family_key)
         await _with_asked(db, workspace_id, d)
-        await _with_size_said(db, d)
     await with_exposure(db, workspace_id, designs)
     return designs
+
+
+async def method_titles(db, workspace_id: UUID) -> dict[str, str]:
+    """The methods the designs declared themselves, by id: each with its title."""
+    titles: dict[str, str] = {}
+    for design in await designs_of(db, workspace_id):
+        if design.decisions is not None:
+            titles |= {m.id: m.label for m in design.decisions.own_methods}
+    return titles
 
 
 def replaced(designs: list[Design]) -> dict[str, str]:
@@ -611,6 +542,18 @@ def run_source(design: Design, made: Filled) -> str:
     return design.run_source or platform_source(made.protocol)
 
 
+def locked_source(design: Design, protocol: Protocol) -> str | None:
+    """The run function a locked plan was locked with, whatever a newer version runs: the design's
+    own, the platform's, or an earlier one recorded for it; None when it is none of them."""
+    from logos_design.runfn import source as platform_source
+
+    wanted = protocol.run_function_sha256
+    for candidate in (design.run_source, platform_source(protocol), *design.run_sources):
+        if candidate is not None and (wanted is None or dry_check.sha256(candidate) == wanted):
+            return candidate
+    return None
+
+
 def dry_runs_for(design: Design, plan_hash: str) -> list[dict[str, Any]]:
     return [d for d in design.dry_runs if d["plan_hash"] == plan_hash]
 
@@ -653,7 +596,7 @@ def filled(design: Design) -> Filled | None:
         return None
     from management.workspace.design.aggregates import key_of
 
-    def filled_with(agg: Aggregates | None) -> Filled:
+    def filled_with(agg: Aggregates | None, dry: DryRun | None = None) -> Filled:
         return fill(
             design.question,
             design.data,
@@ -662,6 +605,7 @@ def filled(design: Design) -> Filled | None:
             sealed_held_by_other=design.sealed_held_by is not None,
             statement=design.statement,
             aggregates=agg,
+            dry=dry,
             family_combine=(design.family_choice or {}).get("combine"),
             family_reason=(design.family_choice or {}).get("reason"),
             alpha=design.alpha,
@@ -669,13 +613,20 @@ def filled(design: Design) -> Filled | None:
             level_by=design.level_by,
         )
 
-    made = filled_with(None)
+    made, counts = filled_with(None), None
     stored = design.aggregates.get(key_of(made.protocol) or "")
     if stored:
-        made = filled_with(
-            Aggregates(**{k: v for k, v in stored.items() if k in Aggregates.__annotations__})
-        )
-    protocol = made.protocol
+        counts = Aggregates(**{k: v for k, v in stored.items() if k in Aggregates.__annotations__})
+        made = filled_with(counts)
+    text = run_source(design, made)
+    run_sha = dry_check.sha256(text)
+    # a dry run is valid for the plan without it: what it found is then read into the plan
+    plan_hash = dry_check.plan_hash(made.protocol, run_sha)
+    needed = dry_check.needs_dry_run(made.protocol)
+    if needed and (mine := dry_runs_for(design, plan_hash)):
+        latest = {k: v for k, v in mine[-1].items() if k not in ("seq", "at")}
+        made = filled_with(counts, DryRun.model_validate(latest))
+    protocol = made.protocol.model_copy(update={"run_function_sha256": run_sha})
     if design.accepted or design.alone:
 
         def whose(c):
@@ -688,52 +639,13 @@ def filled(design: Design) -> Filled | None:
             return c
 
         protocol = protocol.model_copy(update={"choices": [whose(c) for c in protocol.choices]})
-        made = Filled(protocol=protocol, problems=made.problems)
-    text = run_source(design, made)
-    run_sha = dry_check.sha256(text)
-    plan_hash = dry_check.plan_hash(protocol, run_sha)
-    protocol = protocol.model_copy(update={"run_function_sha256": run_sha})
     problems = list(made.problems)
     if design.run_source is not None:
         from logos_design.own import names
 
         problems += dry_check.static(text, declared_methods=bool(names(protocol)))
-    if dry_check.needs_dry_run(protocol):
-        mine = dry_runs_for(design, plan_hash)
-        if mine:
-            latest = {k: v for k, v in mine[-1].items() if k not in ("seq", "at")}
-            protocol = protocol.model_copy(update={"dry_run": DryRun.model_validate(latest)})
-            protocol, problems = rehearsed(protocol, problems)
+    if needed:
         dry = protocol.dry_run
-        if dry is not None and (dry.twin_folds or dry.rehearsal) and protocol.diagnosis is not None:
-            found = diagnosis_of(protocol, dry.twin_folds, rehearsal=dry.rehearsal)
-            if found is not None and found.method != "pending":
-                from logos_design import parts
-
-                protocol = protocol.model_copy(
-                    update={
-                        "diagnosis": found,
-                        "margins": parts.margins(
-                            protocol.question,
-                            protocol.decisions,
-                            protocol.decisions.primary_metric,
-                            found,
-                        ),
-                    }
-                )
-                protocol = protocol.model_copy(update={"readings": readings_of(protocol)})
-                if found.adequate is False:
-                    problems.append(
-                        Problem(
-                            code="POWER_TOO_LOW",
-                            field="diagnosis",
-                            message=f"Power at the smallest difference is "
-                            f"{found.power_at_sesoi:.0%}: a 'no difference' result would mean "
-                            "little. Keep it and state the low power as a limit, compare fewer "
-                            "arms, or move to exploration.",
-                            blocking=False,
-                        )
-                    )
         if dry is None:
             problems.append(
                 Problem(
@@ -792,7 +704,7 @@ def filled(design: Design) -> Filled | None:
             )
         )
     problems += review.critique_problems(found, required=critic is None, checks=checks)
-    limits = protocol.limits + review.accepted_limits(found)
+    limits = protocol.limits + review.accepted_limits(found, checks)
     if stands and (later := changed_after(design, now)):
         limits.append(reviewed.told(later))
     if design.size_doubt and protocol.decisions.sesoi is not None:
@@ -849,69 +761,59 @@ def checks_now(design: Design, protocol: Protocol, now: dict[str, Any]) -> dict[
         same = checked.get("plan_hash") == dry_check.content_hash(protocol)
     else:
         same = main == now["main_sha256"]
-    return dict(checked.get("checks", {})) if same and checked.get("independent", True) else {}
+    return dict(checked.get("checks", {})) if same else {}
 
 
-async def reopened(
-    writes: AsyncSession, workspace: Workspace, design: Design, by: str, user_id,
-    actor_label: str | None = None,
-) -> str:  # fmt: skip
-    """Before a change of a locked plan: open the new version the change belongs to. The locked
-    one stays as it is and stays the one Execution runs until the new one is locked. What was
-    done, for whoever made the change; empty when the plan was not locked."""
+async def change(
+    writes: AsyncSession, workspace: Workspace, design: Design, kind: str,
+    payload: dict[str, Any], actor: Actor,
+) -> StudyRecord:  # fmt: skip
+    """The one way a plan changes: record one of ``EVENTS`` on it. The first change of a locked
+    plan opens the new version it belongs to (``design.opened``). The locked one stays as it is
+    and stays the one Execution runs until the new one is locked."""
     from management.workspace import objects
 
-    if design.status != LOCKED:
-        return ""
-    locked = design.latest["version"]
-    said = (
-        f"This plan was locked, so the change opened version {locked + 1}. Version {locked} stays "
-        f"the locked plan until version {locked + 1} is approved."
-    )
-    await objects.create_object(
-        writes, workspace, object_kind=KIND, object_id=design.object_id, status="draft",
-        data={"after_lock": True}, actor_kind=by, actor_user_id=user_id, actor_label=actor_label,
-        labels=["design_deviation"], summary=said,
+    if design.status == LOCKED and not design.opened:
+        locked = design.latest["version"]
+        design.opened = (
+            f"This plan was locked, so the change opened version {locked + 1}. Version {locked} "
+            f"stays the locked plan until version {locked + 1} is approved."
+        )
+        await objects.create_object(
+            writes, workspace, object_kind=KIND, object_id=design.object_id, status="draft",
+            data={"after_lock": True}, actor_kind=actor.kind, actor_user_id=actor.user_id,
+            actor_label=actor.label, labels=["design_deviation"], summary=design.opened,
+        )  # fmt: skip
+    return await append_record(
+        writes, workspace.id, kind=kind, payload=payload, actor_kind=actor.kind,
+        actor_user_id=actor.user_id, actor_label=actor.label, object_id=design.object_id,
+        object_kind=KIND,
     )  # fmt: skip
-    return said
 
 
-def new_version(opened: str) -> dict[str, str]:
-    """What the assistant passes on when its call opened a new version (``reopened``)."""
-    return {"new_version": f"{opened} Tell the researcher so."} if opened else {}
+def new_version(design: Design) -> dict[str, str]:
+    """What the assistant passes on when its call opened a new version (``change``)."""
+    return {"new_version": f"{design.opened} Tell the researcher so."} if design.opened else {}
 
 
 async def refreshed(
-    writes: AsyncSession, workspace: Workspace, design: Design, data: DataFacts, user_id, by: str,
+    writes: AsyncSession, workspace: Workspace, design: Design, data: DataFacts, actor: Actor,
     changed: str = "",
 ) -> None:  # fmt: skip
     """Record that a design goes on with another version of its data (``changed``: what that did
     to its outcome)."""
-    await reopened(writes, workspace, design, by, user_id)
-    await append_record(
-        writes,
-        workspace.id,
-        kind="design.refreshed",
-        payload={
-            "summary": " ".join(
-                filter(
-                    None,
-                    (
-                        "Data published a corrected table: the plan reads it now.",
-                        changed,
-                        "Its choices stay; its trial runs are to be made again.",
-                    ),
-                )
-            ),  # fmt: skip
-            "data": data.model_dump(mode="json"),
-            "from_clean_version": design.data.clean_version_id,
-            **({"outcome_change": changed} if changed else {}),
-        },
-        actor_kind=by,
-        actor_user_id=user_id,
-        object_id=design.object_id,
-        object_kind=KIND,
+    said = (
+        "Data published a corrected table: the plan reads it now.",
+        changed,
+        "Its choices stay; its trial runs are to be made again.",
     )
+    payload = {
+        "summary": " ".join(filter(None, said)),
+        "data": data.model_dump(mode="json"),
+        "from_clean_version": design.data.clean_version_id,
+        **({"outcome_change": changed} if changed else {}),
+    }
+    await change(writes, workspace, design, "design.refreshed", payload, actor)
 
 
 def answer_text(answer: dict[str, Any] | None) -> str:

@@ -1,6 +1,6 @@
 """The critic's own runtime: no ``critique`` tool of its own; in the blind analysis a result that
-holds the assistant's work is refused by a ``ToolOutputGuardrail``, even from a tool chosen by
-mistake. The models are scripted."""
+holds the assistant's work is refused, even from a tool chosen by mistake. The models are
+scripted."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ def critic_runtime(model, record, *, blind=True) -> Runtime:
     )
 
 
-async def test_the_blind_guardrail_refuses_the_assistants_work_even_from_a_wrong_tool():
+async def test_the_blind_analysis_refuses_the_assistants_work_even_from_a_wrong_tool():
     model = ScriptedModel(
         [
             [function_call("library_findings", {}, call_id="ok")],

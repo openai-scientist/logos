@@ -41,7 +41,7 @@ READ_CHARS = 12_000
 SEARCH_CONTEXT = 240  # characters on each side of a hit
 SEARCH_HITS = 20  # hits one search shows; the result counts them all and says where to go on
 #: records of the Workspace the agent reads as the researcher's decisions and their consequences
-DECIDED = ("ask.resolved", "ask.method_chosen", "ask.limitation", "claim.lowered")
+DECIDED = ("ask.resolved", "ask.method_chosen", "claim.lowered")
 
 
 @dataclass(frozen=True)
@@ -198,7 +198,7 @@ async def _decided(db, workspace: Workspace) -> list[ContextItem]:
     return [
         ContextItem(
             id=f"{RECORD}{r.seq}",
-            source="limitation" if r.kind in ("ask.limitation", "claim.lowered") else "decision",
+            source="limitation" if r.kind == "claim.lowered" else "decision",
             title=str((r.payload or {}).get("summary") or r.kind),
             status="provided",
             how="context_read",

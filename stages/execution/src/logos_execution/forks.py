@@ -26,6 +26,7 @@ conclusion holds when one reasonable choice changes, never a second chance at a 
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Literal
 
 from logos_design import decide as causes
@@ -319,24 +320,40 @@ def apart(a: tuple[float, float], b: tuple[float, float]) -> bool:
     return a[0] > b[1] or a[1] < b[0]
 
 
-def is_check(fork: str) -> bool:
-    """Whether an analysis beside the main one speaks for or against it. The comparison before
-    adjustment does not: columns are held equal because the number without them is another one, so
-    it is shown, never counted (it differed in 12 of 14 stored studies, right or wrong)."""
-    return fork != UNADJUSTED
+def agrees(fork: str, holds: bool | None) -> bool | None:
+    """Whether an analysis beside the main one gives its answer; None when it says nothing of it.
+    The comparison before adjustment never does: columns are held equal because the number without
+    them is another one, so it is shown, never counted (it differed in 12 of 14 stored studies,
+    right or wrong)."""
+    return None if fork == UNADJUSTED else holds
 
 
 def contradicts(
-    conclusion: str | None, interval: tuple[float, float], main: str | None, estimate: float
-) -> bool:
-    """Whether a check speaks against the main result: it concludes on another side, and its
-    interval leaves the main estimate out. One that only settles less (the size, or nothing, with
-    the main estimate still possible) differs in what it can show, not in what it says. The one
-    meaning of a check that goes against a result: the level and the first page both ask here."""
+    fork: str, holds: bool | None, conclusion: str | None, interval: tuple[float, float],
+    main: str | None, estimate: float,
+) -> bool:  # fmt: skip
+    """Whether a check speaks against the main result: it does not give the same answer
+    (``agrees``), concludes on another side, and its interval leaves the main estimate out. One that
+    only settles less (the size, or nothing, with the main estimate still possible) differs in what
+    it can show, not in what it says. The one meaning of a check that goes against a result: the
+    level, the first page and the appendix ask here."""
     side = {"better_size_unclear": "better", "better_meaningful": "better"}
-    if conclusion is None or side.get(conclusion, conclusion) == side.get(main or "", main):
+    if agrees(fork, holds) is not False or conclusion is None:
+        return False
+    if side.get(conclusion, conclusion) == side.get(main or "", main):
         return False
     return apart(interval, (estimate, estimate))
+
+
+def speaking(
+    forks: Iterable[ForkReading], estimate: float
+) -> tuple[list[ForkReading], list[ForkReading]]:
+    """Of the analyses beside a result, those that speak for or against it, and those against."""
+    ran = [f for f in forks if f.decision and agrees(f.fork, f.holds) is not None]
+    return ran, [
+        f for f in ran if f.decision and contradicts(
+            f.fork, f.holds, f.decision.conclusion, f.decision.interval, f.main, estimate)
+    ]  # fmt: skip
 
 
 def correlated_t(estimate: float, se: float, df: int, rope: float) -> dict[str, float]:

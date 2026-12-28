@@ -16,18 +16,22 @@ its notes and a takeaway; it never takes the rest down."""
 from __future__ import annotations
 
 import json
+import math
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
 from typing import Any
 
 from logos_execution.answer import ONE_FOLD, OPPOSITE
-from logos_execution.forks import SAME_MODELS
+from logos_execution.forks import SAME_MODELS, agrees
+from logos_execution.measured import LEFT
 from logos_execution.sensitivity import Sensitivity
 from logos_execution.words import Scale, verdict
 from scipy import stats
 
-from management.workspace import guard, report, result_files, timeline
+from management.workspace import drawn, guard, report, result_files, timeline
+from management.workspace.drawn import count as _count
+from management.workspace.drawn import shown as _shown
 
 IMPORTANCE = {
     5: "would break a conclusion if missed",
@@ -95,14 +99,8 @@ HIGHER = {"average_precision", "roc_auc", "accuracy", "balanced_accuracy", "f1",
 LOWER = {"brier", "log_loss", "rmse", "mae", "mse", "mape"}
 IDEAL = {"calibration_slope": 1.0, "calibration_intercept": 0.0}
 #: why rows leave the analysis, by step of the flow
-DROPPED = {
+DROPPED = LEFT | {
     "other_part": "kept aside: the other part of the rows (sealed or development)",
-    "outside_groups": "in neither of the groups compared",
-    "exposure_missing": "the amount asked about is missing",
-    "outcome_missing": "the outcome is missing",
-    "group_missing": "the column that names the group is blank",
-    "held_equal_missing": "a column held equal is blank",
-    "weight_missing": "no weight above zero",
 }
 #: each curve the sandbox draws, by the analysis key: the field of ``shown.curves`` it reads
 CURVES = {"pr_curve": "pr", "roc_curve": "roc", "calibration": "calibration",
@@ -110,40 +108,21 @@ CURVES = {"pr_curve": "pr", "roc_curve": "roc", "calibration": "calibration",
           "clusters": "sizes"}  # fmt: skip
 
 
-def listed() -> list[dict[str, Any]]:
-    return [{"name": n, "media_type": m, "what": w, "holds_rows": False}
-            for n, (m, w) in FILES.items()]  # fmt: skip
+listed = partial(drawn.files, FILES)
+_takeaway = partial(drawn.takeaway, IMPORTANCE)
 
 
-def _analysis(key: str, question: str, rows: list[dict[str, Any]], draw: dict[str, Any],
-              empty: str, **more: Any) -> dict[str, Any]:  # fmt: skip
-    made = {"key": key, "question": question, "rows": rows, "draw": draw, "n": len(rows),
-            "part": None, "table": None, "hidden": None, "skipped": [], "notes": [],
-            "empty": None if rows else empty}  # fmt: skip
-    made |= more
+def _analysis(*args: Any, **more: Any) -> dict[str, Any]:
+    """An analysis, with the parts its rows name when it gives none."""
+    made = drawn.analysis(*args, **more)
     if made["part"] is None:
-        parts = sorted({str(r["part"]) for r in rows if r.get("part")})
+        parts = sorted({str(r["part"]) for r in made["rows"] if r.get("part")})
         made["part"] = ", ".join(parts) or None
     return made
 
 
-def _takeaway(importance: int, kind: str, phase: str, section: str, text: str,
-              **more: Any) -> dict[str, Any]:  # fmt: skip
-    kept = {k: v for k, v in more.items() if v not in (None, [], {}, "")}
-    return {"importance": importance, "because": IMPORTANCE[importance], "kind": kind,
-            "section": section, "phase": phase, "text": text, **kept}  # fmt: skip
-
-
-def _shown(key: str, **where: Any) -> dict[str, Any]:
-    return {"analysis": key, **({"where": where} if where else {})}
-
-
 def _basis(key: str, field: str | None = None, **where: Any) -> dict[str, Any]:
     return {"analysis": key, "where": where, **({"field": field} if field else {})}
-
-
-def _count(n: int, name: str, names: str | None = None) -> str:
-    return f"{n:,} {name if n == 1 else names or name + 's'}"
 
 
 def _num(x: Any, digits: int = 4) -> str:
@@ -768,7 +747,9 @@ def _t_power(true: float, se: float, df: float, alpha: float) -> float | None:
     if not se or se <= 0 or not df or df <= 0:
         return None
     crit, nc = stats.t.ppf(1 - alpha / 2, df), abs(true) / se
-    return float(stats.nct.sf(crit, df, nc) + stats.nct.cdf(-crit, df, nc))
+    # scipy gives nan for the far side's vanishing chance when the truth is many errors away
+    far = stats.nct.cdf(-crit, df, nc)
+    return float(stats.nct.sf(crit, df, nc) + (0.0 if math.isnan(far) else far))
 
 
 def _sensitivity(h: Held) -> dict[str, Any]:
@@ -785,7 +766,7 @@ def _sensitivity(h: Held) -> dict[str, Any]:
         true = s.get("true_difference", _margin(h, r.get("design"))[0])
         rows.append({
             "result": r.get("key"), "hypothesis": h.name_of(r.get("member"), r.get("design")),
-            "size_that_matters": true, "planned_by": dg.get("method"),
+            "design": r.get("design"), "size_that_matters": true, "planned_by": dg.get("method"),
             "expected_se": expected, "measured_se": measured,
             "se_ratio": None if not expected or measured is None else measured / expected,
             "expected_power": dg.get("power_at_sesoi"),
@@ -822,9 +803,10 @@ def _p_values(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _status(holds: Any, why: str | None = None) -> str:
-    if why == SAME_MODELS:
+def _status(fork: dict[str, Any]) -> str:
+    if fork.get("why") == SAME_MODELS:
         return NO_DIFFERENCE
+    holds = agrees(str(fork.get("analysis")), fork.get("holds"))
     return {True: "holds", False: "does not hold"}.get(holds, NOT_TESTABLE)
 
 
@@ -832,8 +814,7 @@ def _forks(h: Held) -> dict[str, Any]:
     rows = [
         {
             **r,
-            "status": r.get("status")
-            or ("main" if r.get("analysis") == "main" else _status(r.get("holds"), r.get("why"))),
+            "status": r.get("status") or ("main" if r.get("analysis") == "main" else _status(r)),
         }
         for r in (_rows_of(h, "robustness") or _rows_of(h, "robustness", "tables"))
     ]
@@ -1275,8 +1256,9 @@ def _t_sensitivity(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, A
             expected = "The plan gave no expected standard error"
         if t_power is not None:
             fields += ["measured_power_t", "df"]
-            under = (f"power {t_power:.1%} under the {r['test'] or 'test'} with "
-                     f"{_num(r['df'])} degrees of freedom")  # fmt: skip
+            under = f"power {t_power:.1%} under the {r['test'] or 'test'}"
+            if r["df"] < 1e9:  # the harness writes a normal interval as that many
+                under += f" with {_num(r['df'])} degrees of freedom"
         elif power is not None:
             fields.append("measured_power")
             under = f"power {power:.1%} (normal approximation)"
@@ -1303,25 +1285,17 @@ def _t_sensitivity(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, A
     return out
 
 
-def _claims_sealed(h: Held, design: str | None) -> bool:
-    d = h.by_design.get(design) or {}
-    text = " ".join(str(d.get(k) or "") for k in ("question", "statement")).lower()
-    return any(w in text for w in ("sealed", "held-out", "held out"))
-
-
 def _t_sealed(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for r in made["sealed"]["rows"]:
         if r["opened"] or not r["sealed_rows"]:
             continue
-        claims = _claims_sealed(h, r["design"])
         used = r["development_rows"]
         out.append(_takeaway(
-            5 if r["level"] == "confirmation" or claims else 4, "warning", "confirm", "limits",
+            5 if r["level"] == "confirmation" else 4, "warning", "confirm", "limits",
             f"The {r['sealed_rows']:,} sealed rows were never opened: every number here comes from "
             + (f"the {used:,} development rows." if used else "the development rows."),
-            why="A result on rows already seen is a lead; only the sealed rows could confirm it."
-            + (" The question itself names the sealed rows." if claims else ""),
+            why="A result on rows already seen is a lead; only the sealed rows could confirm it.",
             basis=[_basis("sealed", f, design=r["design"])
                    for f in ("sealed_rows", "development_rows", "opened")],
             figure=_shown("sealed", design=r["design"]), ids=[r["design"]],
@@ -1434,7 +1408,7 @@ def _t_forks(h: Held, made: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out = []
     rows = made["forks"]["rows"]
     for r in rows:
-        if r.get("analysis") != "main" and r.get("holds") is False:
+        if r["status"] == "does not hold":
             out.append(_takeaway(
                 4, "finding", "read", "robustness",
                 f"The conclusion does not hold under one alternative: "

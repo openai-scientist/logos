@@ -10,50 +10,50 @@ from logos_design.reading import _FITS, predicts
 
 from logos_execution.decide import Decision, answer_of
 from logos_execution.page import first_page
-from logos_execution.report import _answer
 from logos_execution.words import Scale
 from tests.test_page import SEALED, _contents
 
-PLAN = SimpleNamespace(question=SimpleNamespace(hypothesis={}, text="Early visits help."))
 
-
-def _both(*, result, answer, size, measure="mean_difference", purpose=None):
-    """The first page and the appendix of one study."""
+def _page(*, result, answer, size, measure="mean_difference", purpose=None):
+    """The first page of one study."""
     found = _contents(SEALED | result, measure=measure)
     (design,) = found["designs"]
     design["rule"]["smallest_difference"] = size
     found["question"]["purpose"] = purpose
     found["answers"][0] |= {"answer": answer, "size_that_matters": size, "member": "H1",
                             "causes": [], "results": found["results"]}  # fmt: skip
-    scale = Scale(design, found["data"])
-    return first_page(found)[0], "\n".join(_answer(found["answers"][0], PLAN, [], scale))
+    return first_page(found)[0]
 
 
 def test_no_because_the_effect_is_small_does_not_deny_the_effect():
     small = {"estimate": 0.5, "low": 0.2, "high": 0.8}
-    for text in _both(result=small, answer="no", size=1.0):
-        assert "There is a difference, but it is smaller than the size that matters." in text
+    page = _page(result=small, answer="no", size=1.0)
+    assert "There is a difference, but it is smaller than the size that matters." in page
+    against = {"estimate": -0.5, "low": -0.8, "high": -0.2, "opposite": True}
+    page = _page(result=against, answer="no", size=1.0)
+    assert "but it is on the other side and smaller than the size that matters." in page
     around_zero = {"estimate": 0.1, "low": -0.2, "high": 0.4}
-    for text in _both(result=around_zero, answer="no", size=1.0):
-        assert "The difference, if there is one, is smaller than the size that matters." in text
+    page = _page(result=around_zero, answer="no", size=1.0)
+    assert "The difference, if there is one, is smaller than the size that matters." in page
     other_side = {"estimate": -5.0, "low": -6.0, "high": -4.0}
-    for text in _both(result=other_side, answer="no", size=1.0):
-        assert "The result goes against it." in text
+    page = _page(result=other_side, answer="no", size=1.0)
+    assert "The result goes against it." in page
 
 
 def test_a_difference_of_shares_has_the_same_unit_in_the_appendix_as_on_the_page():
     result = {"estimate": 0.0643, "low": 0.052, "high": 0.075}
-    page, appendix = _both(result=result, answer="yes", size=0.05, measure="risk_difference")
+    page = _page(result=result, answer="yes", size=0.05, measure="risk_difference")
     assert "6.43 percentage points higher" in page or "6.4 percentage points higher" in page
-    assert "6.43 percentage points, 95% range 5.2 to 7.5" in appendix
-    assert "the size that matters is 5 percentage points" in appendix
+    appendix = Scale({"estimand": {"measure": "risk_difference"}}, {}).result(result, 0.05)
+    assert appendix == (
+        "6.43 percentage points, 95% range 5.2 to 7.5; the size that matters is 5 percentage points"
+    )
 
 
 @pytest.mark.parametrize(("alpha", "said"), [(0.05, "95%"), (0.025, "97.5%"), (0.1, "90%")])
 def test_a_range_is_named_by_the_level_of_the_plan(alpha, said):
     result = {"estimate": 2.0, "low": 1.0, "high": 3.0, "alpha": alpha}
-    for text in _both(result=result, answer="yes", size=1.0):
-        assert f"{said} range" in text
+    assert f"{said} range" in _page(result=result, answer="yes", size=1.0)
 
 
 def test_what_a_rehearsal_may_miss_and_what_counts_as_a_curve_follow_the_level_of_the_plan():
@@ -76,9 +76,8 @@ def test_the_wider_range_an_answer_was_read_on_is_printed_beside_the_plain_one()
     result = {"estimate": 2.0, "low": 1.0, "high": 3.0, "read_with": ["a", "b"],
               "rule_says": "better by a size that matters",
               "together": {"low": 0.7, "high": 3.3, "alpha": 0.05 / 3}}  # fmt: skip
-    page, appendix = _both(result=result, answer="yes", size=1.0)
+    page = _page(result=result, answer="yes", size=1.0)
     assert "98.33% range" in page and "0.7 higher to 3.3 higher" in page
-    assert "98.33% range 0.7 to 3.3" in appendix
 
 
 PURPOSE = {"use": "decide", "if_a": "Open the clinic early.", "if_b": "Keep the usual hours."}
@@ -92,14 +91,14 @@ PURPOSE = {"use": "decide", "if_a": "Open the clinic early.", "if_b": "Keep the 
 def test_the_action_printed_is_the_one_the_person_tied_to_the_answer(answer, shown):
     tied = PURPOSE | {"a_when": ["yes", "more_unclear_size"], "b_when": ["no"]}
     result = {"estimate": 2.0, "low": 1.0, "high": 3.0}
-    page, _ = _both(result=result, answer=answer, size=1.0, purpose=tied)
+    page = _page(result=result, answer=answer, size=1.0, purpose=tied)
     assert ("Open the clinic early." in page) == ("a" in shown)
     assert ("Keep the usual hours." in page) == ("b" in shown)
 
 
 def test_actions_nobody_tied_to_an_answer_are_both_printed_and_none_is_chosen():
     result = {"estimate": 2.0, "low": 1.0, "high": 3.0}
-    page, _ = _both(result=result, answer="yes", size=1.0, purpose=PURPOSE)
+    page = _page(result=result, answer="yes", size=1.0, purpose=PURPOSE)
     assert "Open the clinic early." in page and "Keep the usual hours." in page
     assert "nobody said which answer leads to which" in page
 

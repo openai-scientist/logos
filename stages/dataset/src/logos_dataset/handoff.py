@@ -61,7 +61,7 @@ from logos_data.objects import (
 )
 from logos_data.phase_plan import still_carried
 from logos_data.reads import current as newest
-from logos_data.reads import latest_meanings, lineage
+from logos_data.reads import latest_meanings, lineage, sealing
 from logos_dataset.cleaning import CLASS_METRIC, LATE_OUTCOME, Cleaning, CleaningError
 from logos_dataset.coverage import touches
 from logos_dataset.decisions import decisions, same_code
@@ -1088,11 +1088,12 @@ def readiness(
         else "every phase was left with its conditions met",
     }
     # a read of the outcome before the seal saw rows the seal then kept: they no longer confirm
-    seen_first = (
-        [k for k in cleaning.record.items(Look) if k.seal == UNSEALED]  # type: ignore[attr-defined]
-        if seal is not None and seal.method != "none"
-        else []
-    )
+    # (one with no seal counts whenever it came: it may have read every row of another version)
+    sealed = sealing(list(cleaning.record.items()), cleaning.version)
+    before = {k.id for k in sealed.looks_before_seal}
+    seen_first = [
+        k for k in sealed.looks if sealed.held_out and (k.id in before or k.seal == UNSEALED)
+    ]
     if checked_outcome:
         outcome_why = (
             "the relation to the outcome was checked after the seal"
@@ -1171,7 +1172,7 @@ def readiness(
                     "name": "seal_before_looks",
                     "holds": not seen_first,
                     "why": f"late seal: {len(seen_first)} looks at the outcome before the seal "
-                    f"read up to {max(k.rows_read for k in seen_first)} rows"  # type: ignore[attr-defined]
+                    f"read up to {max(k.rows_read for k in seen_first)} rows"
                     if seen_first
                     else "no look at the outcome came before the seal",
                 },

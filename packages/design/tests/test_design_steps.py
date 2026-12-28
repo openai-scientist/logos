@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+import pytest
 from fixtures import (
     bank_data,
     bank_decisions,
@@ -15,7 +16,7 @@ from fixtures import (
 
 from logos_design import diagnosis, fill
 from logos_design.fill import Aggregates
-from logos_design.model import DataLimit, ForkOff, Intercurrent
+from logos_design.model import DataLimit, DryRun, ForkOff, Groups, Intercurrent, RowFilter
 
 AGG = Aggregates(n_a=120, n_b=300, sd=0.6)
 
@@ -36,6 +37,24 @@ def test_the_estimand_names_population_contrast_summary_and_the_outcome_event():
     # a missing outcome is missing data (the missing-data part), not an intercurrent event
     assert not any("outcome" in x.event.lower() for x in e.intercurrent)
     assert e.level == "confirmation"
+
+
+@pytest.mark.parametrize(
+    "a, b, left_out",
+    [
+        ((">=", 10), ("<", 10), False),  # two sides of one threshold hold every row
+        (("<=", 10), (">", 10), False),
+        ((">", 10), ("<", 10), True),  # the row at 10 is in neither
+        ((">", 10), ("==", 10), True),  # the rows below 10 are in neither
+        ((">=", 10), ("<=", 10), False),  # the two overlap: another check says so
+        (("in", ["a"]), ("in", ["b"]), False),  # levels have no rows between them
+    ],
+)
+def test_the_population_says_when_the_groups_leave_rows_out(a, b, left_out):
+    sides = [[RowFilter(column="gio_lam", op=op, value=value)] for op, value in (a, b)]
+    groups = Groups(a=sides[0], b=sides[1], a_label="A", b_label="B")
+    e = _gpa(groups=groups, population="First-year students").protocol.estimand
+    assert ("rows between the two groups are left out" in e.population) is left_out
 
 
 def test_a_researcher_event_replaces_nothing_and_is_kept():
@@ -97,7 +116,10 @@ def test_low_power_is_a_warning_never_a_block():
 
 
 def test_a_comparison_of_models_waits_for_the_dry_run_then_reads_its_folds_or_its_rehearsal():
-    from logos_design.fill import diagnosis_of
+    def dried(decisions=None, **found):
+        dry = DryRun(plan_hash="p", run_function_sha256="r", status="passed", rows=100, **found)
+        made = fill(bank_question(), bank_data(), decisions or bank_decisions(), dry=dry)
+        return made.protocol.diagnosis
 
     plain = fill(bank_question(), bank_data(), bank_decisions()).protocol
     assert plain.diagnosis is not None and plain.diagnosis.method == "pending"
@@ -114,12 +136,11 @@ def test_a_comparison_of_models_waits_for_the_dry_run_then_reads_its_folds_or_it
         for i, cid in enumerate(ids)
     }
     assert plain.validation.sealed
-    assert diagnosis_of(plain, twin).method == "pending"  # the twin's folds give no power
+    assert dried(twin_folds=twin).method == "pending"  # the twin's folds give no power
     noise = {"se": {"C2-C1": 0.004}, "rows": 100, "sealed_rows": 100, "ordered": False}
-    d = diagnosis_of(plain, twin, rehearsal=noise)
+    d = dried(twin_folds=twin, rehearsal=noise)
     assert d.method == "sealed_rehearsal" and d.se == 0.004 and d.detectable is not None
-    explored = bank_decisions(level="exploration")
-    e = fill(bank_question(), bank_data(), explored, twin=twin).protocol.diagnosis
+    e = dried(bank_decisions(level="exploration"), twin_folds=twin)
     assert e.method == "twin_folds" and e.power_at_sesoi is None and e.inputs["folds_read"] == 5
 
 

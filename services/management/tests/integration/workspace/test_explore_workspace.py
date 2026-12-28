@@ -247,6 +247,20 @@ def _without_text(value):
 # ---- the tests ----------------------------------------------------------------------------------
 
 
+async def test_a_stopped_exploration_ends_with_a_page_that_names_the_data_it_read(harness: Harness):
+    async with harness.client() as client:
+        s, ws, _ = await _explore(harness, client)
+        runs = f"{s.base}/{ws['id']}/runs"
+        run = await client.post(runs, json={"title": "Look"}, headers=s.headers)
+        ended = await client.post(f"{runs}/{run.json()['data']['id']}/finish",
+                                  json={"status": "stopped", "reason": "Enough for me."},
+                                  headers=s.headers)  # fmt: skip
+        assert ended.status_code == 200, ended.text
+        page = (await client.get(f"{runs}/{run.json()['data']['id']}/closing")).json()["data"]
+    said = [page["answer"], *page["not_done"]]
+    assert not any("no version of the data was read" in x for x in said), said
+
+
 async def test_a_question_gives_a_cell_with_the_numbers_of_the_rerun_and_what_the_code_did(
     harness: Harness, agent_env
 ):

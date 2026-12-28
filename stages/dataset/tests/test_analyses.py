@@ -147,3 +147,12 @@ def test_the_lines_of_a_column_and_its_unlisted_rows_make_every_row():
         sizes = sum(r["n"] for r in made["rows"] if r["column"] == column)
         assert sizes + held.get(column, {}).get("unlisted_rows", 0) == N, column
     assert held["town"]["unlisted_rows"] == 3
+
+
+def test_the_calendar_of_a_column_whose_day_comes_first():
+    days = pd.Series(pd.date_range("2024-01-01", periods=12)).dt.strftime("%d/%m/%Y")
+    x = pd.DataFrame({"day": list(days) * 10})
+    table = analyses.table_of(x, x, 5, day_first={"day": True})
+    (span,) = {a["key"]: a for a in analyses.describe(table)}["calendar"]["spans"]
+    assert span["last"].startswith("2024-01-12")
+    assert table.groups["day"].names[-1] == "2024-01-12"

@@ -31,10 +31,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from management.core.errors import APIError
 from management.core.heavy import run_heavy
+from management.datasets.holdings import SOURCE_PREFIX
 from management.datasets.models import DatasetVersion as PlatformVersion
+from management.workspace import objects
 from management.workspace.data import code, lifecycle, told
 from management.workspace.data.store import (
-    SOURCE_PREFIX,
     WorkspaceRecord,
     flush,
     load,
@@ -360,6 +361,11 @@ def jobs_of(app_state) -> DataJobs:
     return jobs
 
 
+def held(app_state) -> set[str]:
+    """The jobs on the data this process runs, by id."""
+    return set(jobs_of(app_state).tasks)
+
+
 async def mine_at(
     app_state, workspace_id, version: str, method: str, columns, actor: Actor
 ) -> tuple[dict, list[str]]:
@@ -468,7 +474,6 @@ async def _stale_on_columns(db, workspace, latest, committed, record: WorkspaceR
     columns stands."""
     from logos_dataset.explore import EVERY_COLUMN, changed_columns, resting_on
 
-    from management.workspace import objects
     from management.workspace.data import service
 
     touched = changed_columns(latest.steps, record.steps or [])

@@ -673,8 +673,7 @@ class Run:
             ends = [e for e in space.of("turn.finished") if e.get("role") != "critic"]
             if not ends or ends[-1].get("reason") != "provider_unavailable":
                 return
-            if at := (ends[-1].get("provider") or {}).get("resume_at"):
-                # a usage limit: the platform goes on by itself then
+            if at := ends[-1].get("resume_at"):  # the platform goes on by itself then
                 left = (datetime.fromisoformat(at) - datetime.now(UTC)).total_seconds()
                 await asyncio.sleep(max(left, 0) + OUTAGE_WAIT_S)
                 continue

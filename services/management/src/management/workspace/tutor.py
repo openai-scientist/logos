@@ -1,4 +1,5 @@
-"""The researcher's tutor in a Workspace whose agent does the work (data, question).
+"""The researcher's tutor in a Workspace whose agent does the work (data, question,
+design).
 
 - One conversation per researcher and Workspace, beside the Workspace's working sessions: a
   question asked here does not steer the agent at work, and the agent at work never reads it.
@@ -91,12 +92,17 @@ async def session_for(app_state, workspace: Workspace, user_id: UUID) -> AgentSe
 
 async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Screen | None) -> str:
     """The ``<screen>`` block: what the researcher sees, then what the platform knows now."""
+    from management.workspace.turns import turns_of
+
     lines = researcher_lines(screen)
-    if kinds.kind_of(workspace.kind).phases is not None:
+    kind = kinds.kind_of(workspace.kind)
+    if kind.phases is not None:
         actor = Actor("user", user_id)
         state = await phase_service.progress(app_state, workspace, actor)
         lines.append(f"The study is in the phase {state['current']}.")
     async with study_reads(app_state, workspace.id) as db:
+        if screen is not None and screen.object_id and kind.on_screen is not None:
+            lines += await kind.on_screen(db, workspace, screen.object_id)
         working = (
             await db.scalars(
                 select(AgentSession).where(
@@ -109,8 +115,8 @@ async def screen_text(app_state, workspace: Workspace, user_id: UUID, screen: Sc
         ).all()
         waiting = await _waiting_calls(db, workspace.id, working)
         explanation = (await in_use(db, workspace))["agent.explanation"]
-        review = await final_review.review_report(db, workspace)
-    if any(w.status == "running" for w in working):
+        review = await final_review.review_report(db, workspace) if kind.review else None
+    if any(turns_of(app_state).status_of(w) == "running" for w in working):
         lines.append("The agent at work is running a turn now: the record may change as you read.")
     for call in waiting:
         lines.append(

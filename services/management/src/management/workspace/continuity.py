@@ -15,6 +15,7 @@ import itertools
 import json
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -24,7 +25,7 @@ from logos_agent.events import FINISHED, TURN_FINISHED, USER_MESSAGE_DELIVERED, 
 from sqlalchemy import select
 
 from management.core.errors import APIError
-from management.workspace import objects, requests, runs
+from management.workspace import kinds, objects, requests, runs
 from management.workspace.models import AgentSession, StudyRecord, Workspace
 from management.workspace.record import append_record, study_reads, study_writes
 
@@ -130,45 +131,41 @@ async def _ends(db, workspace_id: UUID) -> list[StudyRecord]:
     )
 
 
-def _goes_on_at(row: StudyRecord) -> datetime | None:
-    """When the turn a usage limit stopped goes on by itself, as its end says."""
-    at = (row.payload.get("provider") or {}).get("resume_at")
-    return None if at is None else datetime.fromisoformat(at)
+def _limited(provider: Mapping | None) -> bool:
+    """Whether a usage limit cut the turn: the provider's word then holds the wait it asks for."""
+    return "wait_s" in (provider or {})
 
 
-def _in_a_row(ends: list[StudyRecord], *, limited: bool) -> int:
-    """How many turns in a row were cut off, by a usage limit or by anything else."""
-    cut = itertools.takewhile(lambda row: row.payload.get("status") in CUT, ends)
-    return sum((_goes_on_at(row) is not None) == limited for row in cut)
-
-
-async def goes_on(app_state, workspace_id: UUID, wait: float | None) -> str | None:
-    """When the turn a usage limit stops now goes on by itself, None when it does not. ``wait``:
-    the seconds the provider asks for, None when it does not say."""
-    wait = LIMIT_WAIT if wait is None else wait
+async def goes_on(app_state, workspace_id: UUID, provider: Mapping | None) -> str | None:
+    """When a turn cut off now goes on by itself (``resume_at`` on its end), None when it waits for
+    the researcher: past ``LIMIT_TRIES`` limits or as many other cuts as ``DELAYS`` in a row.
+    ``provider``: what the provider said when it was the one to stop."""
+    limited = _limited(provider)
     async with study_reads(app_state, workspace_id) as db:
-        tries = _in_a_row(await _ends(db, workspace_id), limited=True)
-    if wait > LIMIT_LONGEST or tries >= LIMIT_TRIES:
+        ends = await _ends(db, workspace_id)
+    cut = itertools.takewhile(lambda row: row.payload.get("status") in CUT, ends)
+    tries = sum(_limited(row.payload.get("provider")) == limited for row in cut)
+    if tries >= (LIMIT_TRIES if limited else len(DELAYS)):
+        return None
+    wait = provider["wait_s"] if limited else DELAYS[tries]
+    wait = LIMIT_WAIT if wait is None else wait
+    if wait > LIMIT_LONGEST:
         return None
     return (datetime.now(UTC) + timedelta(seconds=wait)).isoformat()
 
 
 async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID) -> None:
-    from management.workspace.design.assistant import start
+    from management.workspace.turns import start, turns_of
 
     async with study_reads(app_state, workspace_id) as db:
         ends = await _ends(db, workspace_id)
         if await runs.open_run(db, workspace_id) is None:
             return
-    at = _goes_on_at(ends[0]) if ends else None
-    if at is not None:
-        await asyncio.sleep(max(0.0, (at - datetime.now(UTC)).total_seconds()))
-    else:
-        tries = _in_a_row(ends, limited=False)
-        limited = ends and (ends[0].payload.get("provider") or {}).get("status_code") == 429
-        if limited or not 0 < tries <= len(DELAYS):
-            return
-        await asyncio.sleep(DELAYS[tries - 1])
+    at = ends[0].payload.get("resume_at") if ends else None
+    if at is None:
+        return
+    left = datetime.fromisoformat(at) - datetime.now(UTC)
+    await asyncio.sleep(max(0.0, left.total_seconds()))
     async with study_reads(app_state, workspace_id) as db:
         latest = await _ends(db, workspace_id)
         session = await db.get(AgentSession, session_id)
@@ -177,7 +174,7 @@ async def _resume(app_state, workspace_id: UUID, session_id: UUID, user_id: UUID
         if (
             latest[0].id != ends[0].id
             or session is None
-            or session.status != "idle"
+            or turns_of(app_state).status_of(session) != "idle"
             or await runs.open_run(db, workspace_id) is None
         ):
             return
@@ -250,13 +247,10 @@ JOBS = (
 )  # fmt: skip
 
 
-def _held(app_state) -> set[str]:
-    """The jobs this process runs, by id."""
-    from management.workspace.data.jobs import jobs_of
-    from management.workspace.design.run import design_jobs
-    from management.workspace.execution import service
-
-    return {*service._tasks, *jobs_of(app_state).tasks, *design_jobs(app_state).tasks}
+def held_jobs(app_state) -> set[str]:
+    """The jobs this process runs, by id, those of every kind (``WorkspaceKind.jobs``)."""
+    of = [k.jobs for k in kinds.registry().values() if k.jobs is not None]
+    return {job for jobs in of for job in jobs(app_state)}
 
 
 async def end_lost_jobs(app_state) -> list[StudyRecord]:
@@ -265,7 +259,7 @@ async def end_lost_jobs(app_state) -> list[StudyRecord]:
     does."""
     from management.workspace.final_review import background_of
 
-    held, reviewed = _held(app_state), background_of(app_state).tasks
+    held, reviewed = held_jobs(app_state), background_of(app_state).tasks
     lost = []
     for job in JOBS:
         async with app_state.session_factory() as db:
@@ -306,8 +300,6 @@ async def end_lost_jobs(app_state) -> list[StudyRecord]:
 async def _start_again(app_state, lost: list[StudyRecord]) -> None:
     """Each kind starts again what the platform had started by itself (``restarted``), in the Run
     it was started in."""
-    from management.workspace import kinds
-
     by_workspace: dict[UUID, list[StudyRecord]] = {}
     async with app_state.session_factory() as db:
         # what Execution does after its runs (the reading, its review) has no start on the
@@ -383,6 +375,8 @@ async def _recover_turns(app_state) -> int:
         ):
             resume(app_state, session.workspace_id, session.id, session.created_by)
     for session in lost:
+        main = session.role == Role.ASSISTANT and not scoped(session) and session.created_by
+        at = await goes_on(app_state, session.workspace_id, None) if main else None
         async with study_writes(app_state, session.workspace_id) as db:
             row = await db.get(AgentSession, session.id)
             ended = await db.scalar(
@@ -406,19 +400,14 @@ async def _recover_turns(app_state) -> int:
                     actor_user_id=row.created_by,
                     payload={"v": VERSION, "type": TURN_FINISHED, "turn_id": row.turn_id,
                              "session_id": str(row.id), "role": row.role,
-                             "status": "interrupted", "reason": RESTARTED,
+                             "status": "interrupted", "reason": RESTARTED, "resume_at": at,
                              "summary": FINISHED["interrupted"]},
                 )  # fmt: skip
         if unread and not waits:
             await memory_of(app_state, session.id).add_items(
                 [{"role": "user", "content": text} for text in unread]
             )
-        if (
-            not waits
-            and session.role == Role.ASSISTANT
-            and session.design_id is None
-            and session.created_by is not None
-        ):
+        if main and not waits:
             resume(app_state, session.workspace_id, session.id, session.created_by)
     return len(lost)
 
@@ -504,7 +493,7 @@ async def _deliver(app_state, workspace_id: UUID) -> None:
 
 
 async def _tell(app_state, workspace_id: UUID) -> None:
-    from management.workspace.design.assistant import start
+    from management.workspace.turns import free_session, start
 
     async with study_writes(app_state, workspace_id) as db:
         workspace = await db.get(Workspace, workspace_id, with_for_update=True)
@@ -514,26 +503,9 @@ async def _tell(app_state, workspace_id: UUID) -> None:
         user_id = next((u for _, _, u in waiting if u is not None), None)
         if user_id is None:
             return
-        sessions = list(
-            await db.scalars(
-                select(AgentSession)
-                .where(
-                    AgentSession.workspace_id == workspace_id,
-                    AgentSession.role == Role.ASSISTANT,
-                    AgentSession.design_id.is_(None),
-                )
-                .order_by(AgentSession.created_at.desc())
-            )
-        )
-        if any(s.status != "idle" for s in sessions):
-            return  # told when that turn ends
-        session = next((s for s in sessions if s.created_by == user_id), None)
+        session = await free_session(db, app_state, workspace_id, user_id)
         if session is None:
-            session = AgentSession(
-                workspace_id=workspace_id, role=Role.ASSISTANT, status="idle", created_by=user_id
-            )
-            db.add(session)
-            await db.flush()
+            return  # told when that turn ends
     text = "\n\n".join(t for _, t, _ in waiting)
     if workspace.kind == "execution":
         async with study_reads(app_state, workspace_id) as db:
@@ -597,7 +569,7 @@ def toolkit(context) -> list[ToolSpec]:
         """Answer a request another Workspace sent to this one. ``done``: the work is made and its
         new version is handed on, or asked to be. False when it cannot be done here. ``answer``:
         what was found or changed, or what is missing; it goes to who asked."""
-        text = answer.strip()[:2000]
+        text = answer.strip()
         if not text:
             raise Refused("say what was found or changed, or what is missing")
         label = f"{context.role}:{context.model}"

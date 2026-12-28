@@ -22,8 +22,8 @@ from uuid import UUID
 import numpy as np
 import pandas as pd
 from fastapi.concurrency import run_in_threadpool
-from logos_data.cells import is_class, main_unit, unit_codes
-from logos_design.model import Protocol, RowFilter
+from logos_data.cells import is_class, keeps, main_unit, unit_codes
+from logos_design.model import Protocol
 
 from management.core.errors import APIError
 from management.workspace.data import service as data_service
@@ -60,35 +60,6 @@ def key_of(protocol: Protocol) -> str | None:
     }
     text = json.dumps(body, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode()).hexdigest()
-
-
-def _mask(table: pd.DataFrame, filters: list[RowFilter]) -> np.ndarray:
-    keep = np.ones(len(table), dtype=bool)
-    for f in filters:
-        column = table[f.column]
-        if f.op == "is_missing":
-            keep &= column.isna().to_numpy()
-            continue
-        keep &= column.notna().to_numpy()  # as the harness: a blank satisfies no other filter
-        if f.op == "in":
-            keep &= column.isin(f.value).to_numpy()
-        elif f.op == "not_in":
-            keep &= ~column.isin(f.value).to_numpy()
-        elif f.op == "==":
-            keep &= (column == f.value).to_numpy()
-        elif f.op == "!=":
-            keep &= (column != f.value).to_numpy()
-        else:
-            numbers = pd.to_numeric(column, errors="coerce")
-            value = float(f.value)
-            compare = {
-                "<": numbers < value,
-                "<=": numbers <= value,
-                ">": numbers > value,
-                ">=": numbers >= value,
-            }[f.op]
-            keep &= compare.fillna(False).to_numpy()
-    return keep
 
 
 def compute(record, protocol: Protocol) -> dict[str, Any]:
@@ -146,8 +117,8 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
             if part == "sealed_part"
             else answered[outcome].notna().to_numpy()
         )
-        found["n_a"] = int((_mask(answered, d.groups.a) & has_outcome).sum())
-        only_b = _mask(answered, d.groups.b) & ~_mask(answered, d.groups.a)
+        found["n_a"] = int((keeps(answered, d.groups.a) & has_outcome).sum())
+        only_b = keeps(answered, d.groups.b) & ~keeps(answered, d.groups.a)
         found["n_b"] = int((only_b & has_outcome).sum())  # a row in both counts in the first
     else:
         there = answered if part == "sealed_part" else answered[answered[outcome].notna()]
@@ -165,7 +136,7 @@ def _compute(whole: pd.DataFrame, explore: pd.DataFrame, protocol: Protocol) -> 
         if icc is not None:
             masks = [np.ones(len(answered), dtype=bool)]
             if d.groups is not None:
-                a, b = (_mask(answered, side) for side in (d.groups.a, d.groups.b))
+                a, b = (keeps(answered, side) for side in (d.groups.a, d.groups.b))
                 masks = [a, b & ~a]
             found.update(_repeats(icc, units.loc[answered.index], masks))
     found["outcome_read_on"] = "exploration rows, pooled"
@@ -297,7 +268,7 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome) -> dict[str, Any
     held = [c for c in protocol.adjust_for if c in answered.columns]
     if held and d.exposed and not by_outcome:  # read from the blanks alone
         among = (
-            _mask(answered, d.groups.a) | _mask(answered, d.groups.b)
+            keeps(answered, d.groups.a) | keeps(answered, d.groups.b)
             if d.groups is not None
             else answered[d.exposure.column].notna().to_numpy()
         )
@@ -307,8 +278,8 @@ def _plan_facts(protocol: Protocol, answered, explore, outcome) -> dict[str, Any
             )
     if protocol.question_type == "compare_groups" and d.groups is not None \
             and protocol.adjust_for and not by_outcome:  # fmt: skip
-        a = answered[_mask(answered, d.groups.a)]
-        b = answered[_mask(answered, d.groups.b)]
+        a = answered[keeps(answered, d.groups.a)]
+        b = answered[keeps(answered, d.groups.b)]
         balance: dict[str, Any] = {}
         for c in protocol.adjust_for:
             if c not in answered.columns or c == outcome:

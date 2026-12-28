@@ -22,10 +22,13 @@ import re
 from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
-from management.workspace import guard, report, requests, timeline
+from management.workspace import drawn, guard, report, requests, timeline
+from management.workspace.drawn import count as _count
+from management.workspace.drawn import shown as _shown
 
 IMPORTANCE = {
     5: "would break a conclusion if missed",
@@ -86,9 +89,8 @@ WITHHELD = (
 )
 
 
-def listed() -> list[dict[str, Any]]:
-    return [{"name": n, "media_type": m, "what": w, "holds_rows": False}
-            for n, (m, w) in FILES.items()]  # fmt: skip
+listed = partial(drawn.files, FILES)
+_takeaway = partial(drawn.takeaway, IMPORTANCE)
 
 
 def _dict(x: Any) -> dict[str, Any]:
@@ -110,28 +112,11 @@ def _analysis(key: str, question: str, rows: list[dict[str, Any]], draw: dict[st
             "basis": basis or [table], "empty": None if rows else empty, **more}  # fmt: skip
 
 
-def _takeaway(importance: int, kind: str, section: str, phase: str, text: str,
-              **more: Any) -> dict[str, Any]:  # fmt: skip
-    kept = {k: v for k, v in more.items() if v not in (None, [], {}, "")}
-    return {"importance": importance, "because": IMPORTANCE[importance], "kind": kind,
-            "section": section, "phase": phase, "text": text, **kept}  # fmt: skip
-
-
-def _shown(key: str, **where: Any) -> dict[str, Any]:
-    return {"analysis": key, **({"where": where} if where else {})}
-
-
 def _basis(key: str, read: str | None = None, /, **where: Any) -> dict[str, Any]:
     """The cells a number comes from: the rows of analysis ``key`` that match ``where``, and the
     field ``read`` of them."""
     return {"analysis": key, **({"where": where} if where else {}),
             **({"field": read} if read else {})}  # fmt: skip
-
-
-def _count(n: Any, name: str, names: str | None = None) -> str:
-    if n is None:
-        return f"an unknown number of {names or name + 's'}"
-    return f"{n:,} {name if n == 1 else names or name + 's'}"
 
 
 def _num(x: Any, digits: int = 4) -> str:
@@ -721,24 +706,6 @@ def _critique(h: Held) -> dict[str, Any]:
     )  # fmt: skip
 
 
-def _step_reviews(h: Held) -> dict[str, Any]:
-    def read(d: One) -> list[dict[str, Any]]:
-        out = []
-        for step, r in _dict(d.view.get("reviews")).items():
-            out += [{"step": step, "kind": "proposal", "field": x.get("field"),
-                     "value": x.get("value"), "text": x.get("why")}
-                    for x in _dicts(_dict(r).get("proposals"))]  # fmt: skip
-            out += [
-                {"step": step, "kind": "objection", "text": n} for n in _dict(r).get("notes") or []
-            ]
-        return out
-
-    return _analysis(
-        "step_reviews", "What did the reviewing agents say at each step?", h.each(read),
-        {"kind": "table", "group": "step"}, "no agent reviewed a step", table="study record",
-    )  # fmt: skip
-
-
 def _planned_outputs(h: Held) -> dict[str, Any]:
     def read(d: One) -> list[dict[str, Any]]:
         return [*({"kind": "figure", **f} for f in _dicts(d.p.get("figures"))),
@@ -1218,7 +1185,7 @@ ANALYSES: dict[str, Callable[[Held], dict[str, Any]]] = {
                      "does each rule out?", "forks", "no other analysis is planned",
                      {"kind": "table", "group": "kept"}),
     "rivals": _rivals, "leakage": _leakage, "missing": _missing,
-    "critique": _critique, "step_reviews": _step_reviews, "planned_outputs": _planned_outputs,
+    "critique": _critique, "planned_outputs": _planned_outputs,
     "compliance": _compliance, "looks": _looks, "requests": _requests,
     "decision_history": _decision_history, "input_gaps": _input_gaps, "versions": _versions,
     "versions_compared": _versions_compared, "designs_compared": _designs_compared,
@@ -1688,7 +1655,7 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
             _MORE.set([])
             if unlisted:
                 more["basis"] = [*(more.get("basis") or []), *unlisted]
-            out.append(_takeaway(importance, kind, section, phase, h.named(d, text), ids=[d.id],
+            out.append(_takeaway(importance, kind, phase, section, h.named(d, text), ids=[d.id],
                                  **more))  # fmt: skip
 
         for group, may_warn in GROUPS:
@@ -1702,13 +1669,13 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
             if len(h.failed) > before:
                 h.failed[-1]["may_warn"] = may_warn
     if not h.designs:
-        out.append(_takeaway(5, "warning", "summary", "estimand", "No design is made yet."))
+        out.append(_takeaway(5, "warning", "estimand", "summary", "No design is made yet."))
     if h.designs and not h.handed:
-        out.append(_takeaway(3, "open", "next", "lock", "Nothing is handed on to Execution yet."))
+        out.append(_takeaway(3, "open", "lock", "next", "Nothing is handed on to Execution yet."))
     if h.withheld:
         out.append(
             _takeaway(
-                2, "noted", "limits", "lock", WITHHELD, figure=_shown("expected_and_measured")
+                2, "noted", "lock", "limits", WITHHELD, figure=_shown("expected_and_measured")
             )
         )
     if h.designs and h.report is None:
@@ -1716,8 +1683,8 @@ def _takeaways(h: Held) -> list[dict[str, Any]]:
             _takeaway(
                 2,
                 "open",
-                "summary",
                 "lock",
+                "summary",
                 "The assistant has not written the report over these results yet.",
             )
         )
@@ -1730,7 +1697,7 @@ def _failures(h: Held) -> list[dict[str, Any]]:
     for f in h.failed:
         top = bool(f.get("may_warn"))
         out.append(_takeaway(
-            5 if top else 3, "warning" if top else "open", "limits", "lock",
+            5 if top else 3, "warning" if top else "open", "lock", "limits",
             f"{f['what'][0].upper()}{f['what'][1:]} could not be read: {f['error']}; what it "
             "would have said is unknown.",
             why="It may hide a warning that would break a conclusion: do not rely on the rest "
@@ -2043,7 +2010,6 @@ def _value(d: One, key: str) -> Any:
     if key == "question":
         return d.q
     if key in (
-        "reviews",
         "versions",
         "limits",
         "problems",
@@ -2065,7 +2031,7 @@ PARTS: dict[str, tuple[tuple[str, Any], ...]] = {
                                               "precision")),
     "robustness": tuple((k, _each(k)) for k in ("forks", "if_then", "subgroups", "missing",
                                                 "figures", "tables")),
-    "dry_run": tuple((k, _each(k)) for k in ("dry_run", "critique", "reviews", "problems",
+    "dry_run": tuple((k, _each(k)) for k in ("dry_run", "critique", "problems",
                                              "steps", "suggestions", "fix_checks")),
     "lock": (
         *((k, _each(k)) for k in ("statement", "versions", "limits", "family", "execution")),
